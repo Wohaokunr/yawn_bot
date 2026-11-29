@@ -16,6 +16,7 @@ WebUI 后端。全局规则（迁移、权限注入写法、Ruff 约定）见 [�
 | 路径 | 职责 | 文档 |
 |---|---|---|
 | `data_models/` | ORM 模型（核心 + Agent 的表都在这里） | [data_models/CLAUDE.md](data_models/CLAUDE.md) |
+| `platform/` | 平台无关身份与纯文本消息（按平台隔离，不改表、不接适配器） | [platform/CLAUDE.md](platform/CLAUDE.md) |
 | `webui/` | WebUI 后端 FastAPI 路由与服务层 | [webui/CLAUDE.md](webui/CLAUDE.md) |
 | `yawn_agent/` | 群聊 Agent 子插件 | [yawn_agent/CLAUDE.md](yawn_agent/CLAUDE.md) |
 | `yawn_werewolf/` | 狼人杀子插件 | [yawn_werewolf/CLAUDE.md](yawn_werewolf/CLAUDE.md) |
