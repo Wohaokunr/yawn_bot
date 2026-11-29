@@ -19,6 +19,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from .platform.identity import Platform
+
+_QUALIFIED_PLATFORMS = frozenset(item.value for item in Platform)
+
 SUPERUSER_ROLE = "superuser"
 MANAGER_ROLES = frozenset({"owner", "admin"})
 #: 判权限用的“管理身份”：群主、管理员、以及开了全权的超级管理员
@@ -44,14 +48,67 @@ def superuser_ids() -> frozenset[str]:
         return frozenset()
 
 
+def qualified_superusers() -> frozenset[tuple[str, str]]:
+    """把 SUPERUSERS 收成 ``(platform, platform_id)``。
+
+    裸数字是 QQ，和原来的配置兼容。``qq:<id>`` / ``telegram:<id>`` 按平台限定，
+    所以 Telegram 用户不会因为数字相同而变成 QQ 超级用户。
+    """
+
+    found: set[tuple[str, str]] = set()
+    for item in superuser_ids():
+        text = str(item).strip()
+        if not text:
+            continue
+        if ":" in text:
+            platform, _, platform_id = text.partition(":")
+            platform = platform.strip().lower()
+            platform_id = platform_id.strip()
+            if (
+                platform in _QUALIFIED_PLATFORMS
+                and platform_id
+                and ":" not in platform_id
+                and not any(char.isspace() for char in platform_id)
+            ):
+                found.add((platform, platform_id))
+            continue
+        found.add((Platform.QQ.value, text))
+    return frozenset(found)
+
+
+def qq_superuser_ids() -> frozenset[str]:
+    """QQ 超级用户的平台内 ID。裸数字和 ``qq:`` 都算。"""
+
+    return frozenset(
+        platform_id
+        for platform, platform_id in qualified_superusers()
+        if platform == Platform.QQ.value
+    )
+
+
 def superuser_numeric_ids() -> tuple[int, ...]:
-    return tuple(sorted(int(item) for item in superuser_ids() if item.isdigit()))
+    return tuple(
+        sorted(
+            {
+                int(platform_id)
+                for platform_id in qq_superuser_ids()
+                if platform_id.isdigit()
+            }
+        )
+    )
 
 
-def is_superuser(user_id: Any) -> bool:
+def is_superuser(user_id: Any, platform: str | Platform = Platform.QQ) -> bool:
     if user_id is None:
         return False
-    return str(user_id).strip() in superuser_ids()
+    if isinstance(platform, Platform):
+        platform_name = platform.value
+    else:
+        platform_name = str(platform).strip().lower()
+    token = str(user_id).strip()
+    if not token:
+        return False
+    return (platform_name, token) in qualified_superusers()
 
 
 def _flag(name: str, *, default: bool = True) -> bool:
@@ -158,6 +215,8 @@ __all__ = [
     "is_manager_role",
     "is_owner_level",
     "is_superuser",
+    "qq_superuser_ids",
+    "qualified_superusers",
     "role_label",
     "skips_daily_limits",
     "superuser_full_access",

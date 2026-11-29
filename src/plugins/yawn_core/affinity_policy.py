@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import threading
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -570,8 +571,9 @@ _cache: tuple[float, AffinityPolicy] | None = None
 
 
 def data_root() -> Path:
-    raw = os.environ.get("AFFINITY_DATA_DIR", "").strip()
-    return Path(raw) if raw else Path("data") / "affinity"
+    from .affinity_files import affinity_root
+
+    return affinity_root()
 
 
 def _policy_path() -> Path:

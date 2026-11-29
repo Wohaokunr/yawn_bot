@@ -18,7 +18,7 @@ HOST=127.0.0.1
 PORT=8080
 # 日志级别：TRACE / DEBUG / INFO / WARNING / ERROR / CRITICAL
 LOG_LEVEL=INFO
-# 超级用户 QQ 号，JSON 字符串数组
+# 超级用户，JSON 字符串数组。裸数字是 QQ 号；也可写 qq:<QQ号> 或 telegram:<平台内 ID>
 SUPERUSERS=["123456789"]
 # NoneBot 多轮会话过期时间，格式 HH:MM:SS
 SESSION_EXPIRE_TIMEOUT=00:02:00

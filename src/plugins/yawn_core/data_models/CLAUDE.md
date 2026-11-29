@@ -15,7 +15,7 @@ yawn_core 与群聊 Agent 共用的 SQLAlchemy 2.0 模型（`nonebot_plugin_orm.
 
 | 分组 | 文件 | 主要使用者 |
 |---|---|---|
-| 用户/群身份 | `bot_user.py`、`bot_group.py`、`user_group.py` | `presence.py` 写入，几乎所有表的外键根 |
+| 用户/群身份 | `bot_user.py`、`bot_group.py`、`user_group.py`、`identity.py` | `presence.py` 写入，几乎所有表的外键根。`user_id` / `group_id` 是内部主键（存量 QQ 行仍等于原来的号）；跨平台身份是 `platform` + `platform_id` |
 | 权限开关 | `group_feature.py`、`user_feature.py`、`global_user_feature.py` | `permission.py` |
 | 签到 | `checkin_user.py`、`checkin_record.py` | `checkin.py` |
 | 好友申请 | `friend_request.py` | `friend_approve.py` |

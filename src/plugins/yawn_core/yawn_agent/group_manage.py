@@ -42,9 +42,9 @@ from ..superuser import (
     bypasses_group_policy,
     effective_role,
     is_owner_level,
+    qq_superuser_ids,
     skips_daily_limits,
     superuser_full_access,
-    superuser_ids,
 )
 from .capabilities import (
     _probe_member_role,  # pyright: ignore[reportPrivateUsage]
@@ -504,7 +504,7 @@ class Access:
 
 
 def _superusers() -> set[str]:
-    return set(superuser_ids())
+    return set(qq_superuser_ids())
 
 
 async def live_role(bot: Any, group_id: int, user_id: int) -> str | None:
