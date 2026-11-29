@@ -24,7 +24,7 @@ QQ 与 Telegram 共用的身份和文本消息模型。身份是「平台 + 身�
 | `PrivateMessageEvent.user_id` / `get_user_id()` | `sender` 与 `chat`：`IdentityKind.USER` |
 | `GroupMessageEvent.user_id` | `sender`：`IdentityKind.USER` |
 | `GroupMessageEvent.group_id` | `chat`：`IdentityKind.GROUP` |
-| `message_id` | `IncomingMessage.message_id`（十进制字符串） |
+| `message_id` | `IncomingMessage.message_id`（十进制字符串，负数和 0 原样保留） |
 | `get_plaintext()` | `IncomingMessage.text`（允许空字符串，不裁剪） |
 | `self_id` | 不进入本模型，那是机器人自己的 QQ |
 | `sender.role` | 不进入本模型 |

@@ -10,7 +10,7 @@
 | ``user_id`` / ``get_user_id()`` | ``sender``，``IdentityKind.USER`` |
 | 无 ``group_id``（``PrivateMessageEvent``） | ``chat`` 与 ``sender`` 相同 |
 | ``group_id``（``GroupMessageEvent``） | ``chat``，``IdentityKind.GROUP`` |
-| ``message_id`` | ``message_id``，十进制字符串 |
+| ``message_id`` | ``message_id``，十进制字符串，负数和 0 原样保留 |
 | ``get_plaintext()`` | ``text``，空字符串表示没有纯文本 |
 
 ``self_id`` 是机器人自己的 QQ，不进入消息。``sender.role`` 不进入本模型。
@@ -67,11 +67,8 @@ def incoming_from_qq(
     """把一条 OneBot 消息事件的标量字段收成平台消息。"""
 
     if isinstance(message_id, bool) or not isinstance(message_id, int):
-        msg = "QQ 消息 ID 必须是正整数"
+        msg = "QQ 消息 ID 必须是整数"
         raise TypeError(msg)
-    if message_id <= 0:
-        msg = "QQ 消息 ID 必须是正整数"
-        raise ValueError(msg)
     if not isinstance(text, str):
         msg = "text 必须是字符串"
         raise TypeError(msg)
@@ -125,12 +122,9 @@ def qq_outbound_call(message: OutboundText) -> QQOutboundCall:
             target_id=target_id,
             text=message.text,
         )
-    if target.kind is IdentityKind.GROUP:
-        return QQOutboundCall(
-            api="send_group_msg",
-            id_field="group_id",
-            target_id=target_id,
-            text=message.text,
-        )
-    msg = "未知的身份种类"
-    raise ValueError(msg)
+    return QQOutboundCall(
+        api="send_group_msg",
+        id_field="group_id",
+        target_id=target_id,
+        text=message.text,
+    )

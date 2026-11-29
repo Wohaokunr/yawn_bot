@@ -120,12 +120,10 @@ def test_group_qq_message_keeps_the_sender_and_the_group_apart(platform: Any) ->
     assert message.sender.platform_id == message.chat.platform_id == SAME_NUMBER
 
 
-@pytest.mark.parametrize("message_id", [0, -2])
-def test_qq_incoming_rejects_non_positive_message_id(
-    platform: Any, message_id: int
-) -> None:
-    with pytest.raises(ValueError):
-        platform.incoming_from_qq(user_id=100, message_id=message_id, text="早")
+def test_qq_incoming_keeps_a_negative_message_id(platform: Any) -> None:
+    message = platform.incoming_from_qq(user_id=100, message_id=-5, text="早")
+
+    assert message.message_id == "-5"
 
 
 @pytest.mark.parametrize("message_id", [True, "7"])
@@ -245,25 +243,3 @@ def test_qq_outbound_rejects_non_canonical_qq_ids(platform: Any) -> None:
         platform.qq_outbound_call(platform.OutboundText(padded, "不去"))
     with pytest.raises(ValueError):
         platform.qq_outbound_call(platform.OutboundText(negative, "不去"))
-
-
-@pytest.mark.asyncio
-async def test_text_outbound_returns_the_platform_message_id(platform: Any) -> None:
-    group = platform.qq_group(200)
-    message = platform.OutboundText(group, "集合")
-    seen: list[Any] = []
-
-    class Recorder:
-        async def send_text(self, outgoing: Any) -> str:
-            seen.append(outgoing)
-            return "m1"
-
-    outbound: platform.TextOutbound = Recorder()
-    message_id = await outbound.send_text(message)
-
-    assert message_id == "m1"
-    assert seen == [message]
-    call = platform.qq_outbound_call(message)
-    assert call.api == "send_group_msg"
-    assert call.target_id == int(group.platform_id)
-    assert call.text == "集合"

@@ -46,12 +46,6 @@ class IncomingMessage:
         if self.chat.kind is IdentityKind.USER and self.chat != self.sender:
             msg = "私聊会话必须就是发送者"
             raise ValueError(msg)
-        if (
-            self.chat.kind is not IdentityKind.GROUP
-            and self.chat.kind is not IdentityKind.USER
-        ):
-            msg = "未知的会话身份种类"
-            raise ValueError(msg)
         _message_id(self.message_id)
         if not isinstance(self.text, str):
             msg = "text 必须是字符串"
