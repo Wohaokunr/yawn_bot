@@ -16,6 +16,7 @@ from .command_ux import command_failure
 from .data_models.global_user_feature import GlobalUserFeature
 from .data_models.group_feature import GroupFeature
 from .data_models.user_feature import UserFeature
+from .platform.command import CommandActor
 from .platform.event_access import command_actor, command_reply_text
 
 # handler 的 DI 注入 scoped session 与后台任务 get_session() 的普通会话皆收
@@ -74,16 +75,16 @@ def resolve_feature_key(name: str) -> Optional[str]:
     return None
 
 
-def is_group_admin(event: Event) -> bool:
+def is_group_admin(event: Event | CommandActor) -> bool:
     """只检查平台提供的群角色，不把超级管理员算作实际群管。"""
-    actor = command_actor(event)
+    actor = event if isinstance(event, CommandActor) else command_actor(event)
     return actor is not None and actor.is_group_admin
 
 
-def can_manage_group(event: Event) -> bool:
+def can_manage_group(event: Event | CommandActor) -> bool:
     """群管命令的权限：群主、群管理员，或开了全权（SUPERUSER_FULL_ACCESS）的超级管理员。
 
-    ``is_group_admin`` 只回答“他在 QQ 里是不是群管”，判命令权限一律用这个。
+    ``is_group_admin`` 只回答实际群角色。Telegram 需要先解析经 Bot API 核实的 actor。
     """
     from .superuser import event_can_manage_group
 

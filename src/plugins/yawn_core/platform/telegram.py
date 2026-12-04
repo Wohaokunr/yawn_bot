@@ -1,26 +1,34 @@
-"""将 Telegram 私聊文本映射到平台接口，不开放群聊、媒体或 Agent。"""
+"""把 Telegram 文本映射到平台接口，群管权限必须向 Bot API 核实。"""
 
+import asyncio
+from dataclasses import replace
+
+from nonebot import logger
 from nonebot.adapters.telegram import Bot
-from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.adapters.telegram.event import (
+    ForumTopicMessageEvent,
+    GroupMessageEvent,
+    PrivateMessageEvent,
+)
 from nonebot.adapters.telegram.model import LinkPreviewOptions
 
-from .command import CommandActor
+from .command import CommandActor, GroupRole
 from .event_access import command_actor
 from .identity import ChatIdentity, IdentityKind, Platform
 from .message import IncomingMessage, OutboundText, TextOutbound
 from .presence import PresenceProfile, presence_profile
 
+_TelegramTextEvent = PrivateMessageEvent | GroupMessageEvent
+_ROLE_TIMEOUT = 5.0
+_ROLE_MAP = {"creator": GroupRole.OWNER, "administrator": GroupRole.ADMIN}
 
-def incoming_from_telegram(event: PrivateMessageEvent) -> IncomingMessage | None:
-    """原始 Bot API 文本不受 Telegram 适配器的昵称/提及预处理影响。"""
-    # b20 将输入中的 text/caption 消费掉，telegram_model 不总是保留正文。
-    # original_message 保留原始消息段；有媒体时即便存在 caption 也不进入文本链路。
+
+def incoming_from_telegram(event: _TelegramTextEvent) -> IncomingMessage | None:
+    """使用原始文本段；不接收匿名发言、Bot 消息、媒体和论坛话题。"""
     original = event.original_message
     if (
         not original
         or any(not segment.is_text() for segment in original)
-        or event.chat.type != "private"
-        or event.chat.id != event.from_.id
         or event.from_.id <= 0
         or event.from_.is_bot
     ):
@@ -29,22 +37,75 @@ def incoming_from_telegram(event: PrivateMessageEvent) -> IncomingMessage | None
     if not text.strip():
         return None
     sender = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(event.from_.id))
-    return IncomingMessage(sender, sender, str(event.message_id), text)
+    if isinstance(event, PrivateMessageEvent):
+        if event.chat.type != "private" or event.chat.id != event.from_.id:
+            return None
+        chat = sender
+    elif (
+        isinstance(event, ForumTopicMessageEvent)
+        or event.chat.type not in {"group", "supergroup"}
+        or event.chat.id >= 0
+        or event.sender_chat is not None
+    ):
+        return None
+    else:
+        chat = ChatIdentity(Platform.TELEGRAM, IdentityKind.GROUP, str(event.chat.id))
+    return IncomingMessage(sender, chat, str(event.message_id), text)
 
 
-@command_actor.register
-def _telegram_actor(event: PrivateMessageEvent) -> CommandActor | None:
+def parse_telegram_command(
+    text: str, bot_username: str | None
+) -> tuple[str, str] | None:
+    """仅匹配完整命令头，忽略显式发给其他 Bot 的命令。"""
+    words = text.split(maxsplit=1)
+    if not words or not words[0].startswith("/"):
+        return None
+    name, separator, recipient = words[0].lower().partition("@")
+    if separator and (not bot_username or recipient != bot_username.lower()):
+        return None
+    return name, words[1] if len(words) > 1 else ""
+
+
+@command_actor.register(PrivateMessageEvent)
+@command_actor.register(GroupMessageEvent)
+def _telegram_actor(event: _TelegramTextEvent) -> CommandActor | None:
     incoming = incoming_from_telegram(event)
     return CommandActor(incoming.sender, incoming.chat) if incoming else None
 
 
-@presence_profile.register
-def _telegram_profile(event: PrivateMessageEvent) -> PresenceProfile | None:
+@presence_profile.register(PrivateMessageEvent)
+@presence_profile.register(GroupMessageEvent)
+def _telegram_profile(event: _TelegramTextEvent) -> PresenceProfile | None:
     actor = command_actor(event)
     if actor is None:
         return None
     name = " ".join(filter(None, (event.from_.first_name, event.from_.last_name)))
-    return PresenceProfile(actor, nickname=name or event.from_.username)
+    return PresenceProfile(
+        actor,
+        nickname=name or event.from_.username,
+        group_name=event.chat.title if actor.scope == "group" else None,
+    )
+
+
+async def resolve_telegram_group_actor(
+    bot: Bot, event: GroupMessageEvent
+) -> CommandActor | None:
+    """群管命令按当前 Bot API 判断角色，不信任事件或数据库里的角色字段。"""
+    actor = command_actor(event)
+    if actor is None or actor.scope != "group":
+        return None
+    uid = int(actor.sender.platform_id)
+    try:
+        member = await asyncio.wait_for(
+            bot.get_chat_member(chat_id=int(actor.chat.platform_id), user_id=uid),
+            timeout=_ROLE_TIMEOUT,
+        )
+    except Exception:  # noqa: BLE001 - 网络/解码异常不得提升群角色
+        logger.debug("Telegram 群角色查询失败，按普通成员处理")
+        return actor
+    if member.user.id != uid:
+        return actor
+    return replace(actor, group_role=_ROLE_MAP.get(member.status, GroupRole.MEMBER))
 
 
 class TelegramTextOutbound(TextOutbound):
@@ -53,15 +114,13 @@ class TelegramTextOutbound(TextOutbound):
 
     async def send_text(self, message: OutboundText) -> str:
         target = message.target
-        if (
-            target.platform is not Platform.TELEGRAM
-            or target.kind is not IdentityKind.USER
-        ):
-            msg = "本阶段只允许向 Telegram 私聊发文本"
+        if target.platform is not Platform.TELEGRAM:
+            msg = "Telegram Bot 只允许发送到 Telegram 目标"
             raise ValueError(msg)
         chat_id = int(target.platform_id)
-        if chat_id <= 0 or str(chat_id) != target.platform_id:
-            msg = "Telegram 私聊 ID 必须是十进制正整数"
+        valid_sign = chat_id > 0 if target.kind is IdentityKind.USER else chat_id < 0
+        if not valid_sign or str(chat_id) != target.platform_id:
+            msg = "Telegram 目标 ID 格式与会话类型不匹配"
             raise ValueError(msg)
         sent = await self._bot.send_message(
             chat_id=chat_id,

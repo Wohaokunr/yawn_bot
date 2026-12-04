@@ -166,9 +166,14 @@ async def test_no_membership_and_global_feature_switch(harness: Any) -> None:
     assert "没有可签到的 Telegram 群" in await ask("/签到状态")
     assert "/签到" in await ask("/help 1")
     assert not await ask("/签到@OtherBot")
-    assert not await ask("/签到", chat="supergroup")
     async with maker() as db:
         assert not (await db.scalars(select(models["BotGroup"]))).all()
+    assert not await ask("/签到", chat="supergroup")
+    async with maker() as db:
+        # 群消息可登记成员，但群内签到留给 #144，仍不能因此写入签到。
+        (seen_group,) = (await db.scalars(select(models["BotGroup"]))).all()
+        assert seen_group.platform == "telegram"
+        assert not (await db.scalars(select(models["CheckinRecord"]))).all()
         db.add(
             models["GlobalUserFeature"](
                 user_id=_TG_USER, feature="checkin", enabled=False

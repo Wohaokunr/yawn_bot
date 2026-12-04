@@ -6,7 +6,7 @@ from typing import Literal
 from nonebot.adapters import Event
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import Event as TelegramEvent
-from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.adapters.telegram.event import GroupMessageEvent, PrivateMessageEvent
 from nonebot.exception import IgnoredException
 from nonebot.message import event_preprocessor
 from nonebot.plugin import on_message
@@ -16,9 +16,13 @@ from nonebot_plugin_orm import async_scoped_session
 from .command_access import resolve_command_access_context
 from .help_panel import render_telegram_private_help
 from .platform.message import IncomingMessage, OutboundText
-from .platform.telegram import TelegramTextOutbound, incoming_from_telegram
+from .platform.telegram import (
+    TelegramTextOutbound,
+    incoming_from_telegram,
+    parse_telegram_command,
+)
 
-_IGNORED_UPDATE = "Telegram M1 only accepts private text messages"
+_IGNORED_UPDATE = "Telegram accepts supported private and group text messages only"
 _PING = "/yawn_ping"
 _MAX_REPLY_TEXT = 4096
 _HelpCommand = Literal["help", "actions"]
@@ -41,12 +45,16 @@ class _PrivateCommand:
 
 
 @event_preprocessor
-async def telegram_private_only(event: Event) -> None:
+async def filter_unsupported_telegram_updates(event: Event) -> None:
     if isinstance(event, TelegramEvent) and (
-        not isinstance(event, PrivateMessageEvent)
+        not isinstance(event, (PrivateMessageEvent, GroupMessageEvent))
         or incoming_from_telegram(event) is None
     ):
         raise IgnoredException(_IGNORED_UPDATE)
+
+
+# 旧集成测试及扩展模块的引用仍指向同一个前置过滤器。
+telegram_private_only = filter_unsupported_telegram_updates
 
 
 def _parse_private_command(
@@ -55,13 +63,8 @@ def _parse_private_command(
     incoming = incoming_from_telegram(event)
     if incoming is None:
         return None
-    words = incoming.text.split(maxsplit=1)
-    if not words or not words[0].startswith("/"):
-        return None
-    name, separator, recipient = words[0].lower().partition("@")
-    if separator and (not bot.username or recipient != bot.username.lower()):
-        return None
-    return _PrivateCommand(incoming, name, words[1] if len(words) > 1 else "")
+    parsed = parse_telegram_command(incoming.text, bot.username)
+    return _PrivateCommand(incoming, *parsed) if parsed else None
 
 
 def _is_ping(event: PrivateMessageEvent, bot: Bot) -> bool:
