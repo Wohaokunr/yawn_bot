@@ -217,13 +217,15 @@ Release 在部署镜像前还会把一个只包含 `compose.yaml`、`deploy-rele
 
 ```dotenv
 DRIVER=~fastapi+~httpx
-TELEGRAM_BOTS=[{"token":"替换为测试 Bot 的 Token"}]
+TELEGRAM_BOT_TOKEN=
 ```
 
-只用测试 Bot 的 Token，不要提交或发到聊天。若该 Bot 已被其他服务使用，
+在本机填入测试 Bot 的 Token，不要提交或发到聊天。既有的非空 `TELEGRAM_BOTS`
+配置仍然优先；详见 [Telegram 配置参考](configuration/core.md#telegram可选)。
+若该 Bot 已被其他服务使用，
 不要把同一个 Token 给第二个实例：上游轮询会撤销现有 webhook。两个平台
 的机器人本身也应使用不同的数字 ID（NoneBot 的在线 Bot 注册表按 ID 索引）。
-留空或不设置 `TELEGRAM_BOTS` 时仍是原来的 QQ 单平台部署。
+单 Token 留空、兼容数组为空时仍是原来的 QQ 单平台部署。
 启动后私聊发送 `/yawn_ping` 应收到「YawnBot 在线」；发送
 `/yawn_ping 测试文本` 应收到原样文本。用 `/help` 查分类，发 `/help 1`
 或 `/help 分类名` 查看详情；`/操作`（也可用 `/actions`）只列出当前账号在

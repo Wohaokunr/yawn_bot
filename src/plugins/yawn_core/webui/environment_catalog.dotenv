@@ -32,6 +32,13 @@ ONEBOT_V11_WS_URLS=[]
 # HTTP API 根地址，JSON 对象（键为 Bot self_id）；使用时 DRIVER 需包含 ~httpx
 ONEBOT_V11_API_ROOTS={}
 
+# ── Telegram 私聊（可选） ───────────────────────────────────────────────────
+
+# 轮询使用的单 Bot Token，留空保持 QQ 单平台；启用时 DRIVER 需包含 ~httpx
+TELEGRAM_BOT_TOKEN=
+# 兼容上游的机器人 JSON 数组；非空时优先，列表内的 Token 同样为密钥
+TELEGRAM_BOTS=[]
+
 # ── 本地数据与 SQLite/ORM ──────────────────────────────────────────────────────
 
 # 把 localstore 数据目录固定在工作目录的 ./data

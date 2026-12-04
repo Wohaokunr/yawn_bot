@@ -374,6 +374,7 @@ def test_bundled_catalog_lists_every_plugin_setting(
     entries = {item["key"]: item for item in snapshot["entries"]}
 
     config_modules = {
+        "src.yawn_telegram_adapter": ("TelegramConfig",),
         "src.plugins.yawn_core.llm": ("AIChatConfig",),
         "src.plugins.yawn_core.private_chat_bridge": ("PrivateAgentConfig",),
         "src.plugins.yawn_core.webui.config": ("WebUIConfig",),
@@ -405,3 +406,26 @@ def test_bundled_catalog_lists_every_plugin_setting(
         assert entries[key]["secret"] is True
     assert entries["RPG_KP_MAX_TOKENS"]["kind"] == "integer"
     assert entries["WW_AI_ENABLED"]["kind"] == "boolean"
+
+
+def test_telegram_tokens_are_masked_in_environment_snapshot(
+    env_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_path, _ = env_files
+    env_path.write_text(
+        "TELEGRAM_BOT_TOKEN=123:synthetic-single\n"
+        'TELEGRAM_BOTS=[{"token":"234:synthetic-list"}]\n'
+        "TELEGRAM_PROXY=http://proxy-user:synthetic-proxy@localhost:8765\n",
+        encoding="utf-8",
+    )
+    for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOTS", "TELEGRAM_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    snapshot = environment.load_environment()
+    entries = {item["key"]: item for item in snapshot["entries"]}
+    for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOTS", "TELEGRAM_PROXY"):
+        assert entries[key]["secret"]
+        assert entries[key]["value"] is None
+        assert entries[key]["defaultValue"] is None
+    assert "synthetic-single" not in str(snapshot)
+    assert "synthetic-list" not in str(snapshot)
+    assert "synthetic-proxy" not in str(snapshot)
