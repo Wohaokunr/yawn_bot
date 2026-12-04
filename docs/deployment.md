@@ -225,7 +225,10 @@ TELEGRAM_BOTS=[{"token":"替换为测试 Bot 的 Token"}]
 的机器人本身也应使用不同的数字 ID（NoneBot 的在线 Bot 注册表按 ID 索引）。
 留空或不设置 `TELEGRAM_BOTS` 时仍是原来的 QQ 单平台部署。
 启动后私聊发送 `/yawn_ping` 应收到「YawnBot 在线」；发送
-`/yawn_ping 测试文本` 应收到原样文本。群聊和非文本更新仍忽略，不启动私聊 Agent。
+`/yawn_ping 测试文本` 应收到原样文本。用 `/help` 查分类，发 `/help 1`
+或 `/help 分类名` 查看详情；`/操作`（也可用 `/actions`）只列出当前账号在
+Telegram 私聊里可用的命令。帮助和操作只发纯文本，不等待下一条普通消息。
+群聊和非文本更新仍忽略，不启动私聊 Agent。
 
 
 ## 7. 回滚
