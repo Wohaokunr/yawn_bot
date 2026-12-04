@@ -158,7 +158,10 @@ async def test_platform_permissions_do_not_use_same_number_qq_roles_or_features(
 
     assert await modules.definition._scope_rule(
         modules.definition.CommandDefinition(
-            name="帮助", description="帮助", scope="group"
+            name="帮助",
+            description="帮助",
+            scope="group",
+            platforms=frozenset({modules.identity.Platform.TELEGRAM}),
         )
     )(None, event, {})
     game_access = Mock(side_effect=AssertionError("Telegram 不能进入 QQ 游戏"))

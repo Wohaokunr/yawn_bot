@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .command_access import CommandAccessContext
+from .platform.identity import Platform
 
 CommandScope = Literal["all", "group", "private"]
 CommandDisplayLevel = Literal[
@@ -49,6 +50,7 @@ class CommandSpec:
     display_level: CommandDisplayLevel = "entry"
     help_section: HelpSectionKey | None = None
     operation_support: bool = False
+    platforms: frozenset[Platform] = frozenset({Platform.QQ})
 
 
 CommandAvailability = Callable[[CommandAccessContext], Collection[str]]
@@ -79,10 +81,15 @@ class PluginCommandGroup:
     ) -> tuple[CommandSpec, ...]:
         """按插件自己的状态判断保留当前真正可用的命令。"""
 
-        if self.get_available_commands is None:
-            return self.commands
+        candidates = tuple(
+            command
+            for command in self.commands
+            if context.platform in command.platforms
+        )
+        if not candidates or self.get_available_commands is None:
+            return candidates
         available = frozenset(self.get_available_commands(context))
-        return tuple(command for command in self.commands if command.name in available)
+        return tuple(command for command in candidates if command.name in available)
 
     def help_hint(self, context: CommandAccessContext) -> str | None:
         """返回插件根据当前状态提供的一句操作提示。"""
