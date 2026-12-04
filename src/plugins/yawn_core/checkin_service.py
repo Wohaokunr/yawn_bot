@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from random import randint
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -32,6 +32,9 @@ from .data_models.bot_user import BotUser
 from .data_models.checkin_record import CheckinRecord
 from .data_models.checkin_user import CheckinUser
 from .data_models.user_group import UserGroup
+
+if TYPE_CHECKING:
+    from .platform.identity import Platform
 
 # 签到日期按照中国时间计算
 CHECKIN_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -405,13 +408,14 @@ class GroupCheckinStatus:
         }
 
 
-async def checkin_overview(
+async def checkin_overview(  # noqa: PLR0913
     session: Any,
     user_id: int,
     *,
     group_ids: list[int] | None = None,
     now: datetime | None = None,
     active_only: bool = True,
+    platform: Platform | None = None,
 ) -> list[GroupCheckinStatus]:
     """列出某人在各群的签到状态，按“今天没签 + 连签长”优先排序。
 
@@ -421,7 +425,7 @@ async def checkin_overview(
     today = checkin_today(now)
     yesterday = today - timedelta(days=1)
     statement = (
-        select(UserGroup, BotGroup.group_name, CheckinUser)
+        select(UserGroup, BotGroup.group_name, BotGroup.platform_id, CheckinUser)
         .join(BotGroup, BotGroup.group_id == UserGroup.group_id)
         .outerjoin(
             CheckinUser,
@@ -430,6 +434,8 @@ async def checkin_overview(
         )
         .where(UserGroup.user_id == user_id)
     )
+    if platform is not None:
+        statement = statement.where(BotGroup.platform == platform.value)
     if active_only:
         statement = statement.where(UserGroup.is_active.is_(True))
     if group_ids is not None:
@@ -438,14 +444,14 @@ async def checkin_overview(
         statement = statement.where(UserGroup.group_id.in_(sorted(set(group_ids))))
     rows = (await session.execute(statement)).all()
     result: list[GroupCheckinStatus] = []
-    for membership, group_name, summary in rows:
+    for membership, group_name, platform_id, summary in rows:
         last = summary.last_checkin_date if summary else None
         stored_streak = int(summary.streak_days or 0) if summary else 0
         broken = bool(last is not None and last < yesterday)
         result.append(
             GroupCheckinStatus(
                 group_id=int(membership.group_id),
-                group_name=group_name,
+                group_name=group_name or (f"群 {platform_id}" if platform else None),
                 checked_today=last == today,
                 streak_days=0 if broken else stored_streak,
                 streak_broken=broken and stored_streak > 0,

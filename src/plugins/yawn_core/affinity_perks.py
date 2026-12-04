@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import math
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -633,30 +634,35 @@ async def run_decay(session: Any, *, now: datetime) -> dict[int, int]:
 
     from . import affinity
     from .data_models.bot_user import BotUser
+    from .data_models.identity import QQ, user_identity
 
     pol = load_policy()
     if not (pol.enabled and pol.decay.enabled) or affinity.ledger_known_missing():
         return {}
     today = now.date()
-    rows = (await session.execute(select(BotUser.user_id, BotUser.affinity).where(BotUser.affinity > 0))).all()
+
+    rows = (await session.scalars(select(BotUser).where(BotUser.affinity > 0))).all()
     if not rows:
         return {}
-    active = await last_active_days(session, [int(uid) for uid, _ in rows])
+    active = await last_active_days(session, [int(user.user_id) for user in rows])
     result: dict[int, int] = {}
-    for uid, points in rows:
-        uid, points = int(uid), int(points or 0)
-        record = store.load(uid) if store.exists(uid) else store.empty_record()
-        amount = decay_amount(points, active.get(uid), today, record, pol)
-        if amount <= 0:
-            continue
-        change = await affinity.grant(session, uid, "decay", -amount, note=f"{pol.decay.idle_days} 天以上没有来往", now=now)
-        if change.applied:
-            result[uid] = -change.applied
+    for user in rows:
+        uid, points = int(user.user_id), int(user.affinity or 0)
+        # QQ 保留旧文件名（含迁移前的负数 ID）。非 QQ 使用真实的平台内 ID。
+        files = nullcontext() if user.platform == QQ else store.user_files(uid, user_identity(user))
+        with files:
+            record = store.load(uid) if store.exists(uid) else store.empty_record()
+            amount = decay_amount(points, active.get(uid), today, record, pol)
+            if amount <= 0:
+                continue
+            change = await affinity.grant(session, uid, "decay", -amount, note=f"{pol.decay.idle_days} 天以上没有来往", now=now)
+            if change.applied:
+                result[uid] = -change.applied
 
-            def mark(rec: dict[str, Any]) -> None:
-                rec["decay_day"] = today.isoformat()
+                def mark(rec: dict[str, Any]) -> None:
+                    rec["decay_day"] = today.isoformat()
 
-            store.update(uid, mark)
+                store.update(uid, mark)
     return result
 
 

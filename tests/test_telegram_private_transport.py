@@ -109,6 +109,7 @@ async def test_dispatcher_receives_private_text_and_sends_literal_telegram_reply
 
     await tele.handle_event(event)
     http.assert_awaited_once()
+    assert http.await_args is not None
     method, payload = http.await_args.args
     assert method == "sendMessage"
     assert payload["chat_id"] == str(TELEGRAM_ID)
@@ -268,6 +269,7 @@ async def test_telegram_help_dispatch_uses_private_platform_identity_and_permiss
             await seed.flush()
             seed.add(feature(user_id=TELEGRAM_ID, feature="info", enabled=True))
             seed.add(feature(user_id=private_id, feature="info", enabled=False))
+            seed.add(feature(user_id=private_id, feature="checkin", enabled=False))
             await seed.commit()
 
         await _assert_private_help_replies(tele, replies, hidden)
