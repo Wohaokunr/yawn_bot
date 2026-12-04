@@ -25,7 +25,8 @@ _REVIEWED_COPYLEFT = {
         "0.1.0rc5",
         ("MIT AND LGPL-3.0-or-later",),
     ),
-    "certifi": ("2026.7.22", ("MPL", "Mozilla Public License")),
+    # Exact upstream wheel retains the license; see THIRD_PARTY_NOTICES.md.
+    "certifi": ("2026.11.20", ("MPL-2.0",)),
     "tqdm": ("4.70.0", ("MPL", "Mozilla Public License")),
 }
 
