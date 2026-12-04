@@ -5,17 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from nonebot.adapters.onebot.v11 import (
-    GroupMessageEvent,
-    MessageEvent,
-    PrivateMessageEvent,
-)
+from nonebot.adapters import Event  # noqa: TC002 - NoneBot DI needs the type at runtime
 from nonebot.params import Command
 from nonebot.plugin import on_command
 from nonebot.rule import Rule
 
 from . import game_registry
 from .command_catalog import CommandSpec
+from .platform.event_access import command_actor
+from .platform.identity import Platform
 
 _DUPLICATE_COMMAND_ERROR = "CommandDefinition 存在重复命令名"
 
@@ -78,12 +76,9 @@ class CommandDefinition(CommandSpec):
 
 
 def _scope_rule(definition: CommandDefinition) -> Rule:
-    def _matches(event: MessageEvent) -> bool:
-        if definition.scope == "group":
-            return isinstance(event, GroupMessageEvent)
-        if definition.scope == "private":
-            return isinstance(event, PrivateMessageEvent)
-        return True
+    def _matches(event: Event) -> bool:
+        actor = command_actor(event)
+        return actor is not None and definition.scope in ("all", actor.scope)
 
     return Rule(_matches)
 
@@ -117,10 +112,16 @@ def _context_rule(definition: CommandDefinition) -> Rule:
     """短命令按活跃玩法分流；显式命名空间始终按指定插件路由。"""
 
     def _matches(
-        event: MessageEvent,
+        event: Event,
         cmd: tuple[str, ...] | None = Command(),
     ) -> bool:
-        group_id = int(event.group_id) if isinstance(event, GroupMessageEvent) else None
+        if definition.context_game is None:
+            return True
+        actor = command_actor(event)
+        # 狼人杀/跑团仍只支持 QQ；绝不用其他平台的群号查 QQ 游戏。
+        if actor is None or actor.sender.platform is not Platform.QQ:
+            return False
+        group_id = int(actor.chat.platform_id) if actor.scope == "group" else None
         return command_context_matches(definition, group_id=group_id, cmd=cmd)
 
     return Rule(_matches)

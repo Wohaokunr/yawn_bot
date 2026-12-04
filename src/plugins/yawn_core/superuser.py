@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .platform.event_access import command_actor
 from .platform.identity import Platform
 
 _QUALIFIED_PLATFORMS = frozenset(item.value for item in Platform)
@@ -126,10 +127,10 @@ def full_access_enabled() -> bool:
     return _flag("superuser_full_access")
 
 
-def superuser_full_access(user_id: Any) -> bool:
-    """这个人是超级管理员，并且全权开关开着。"""
+def superuser_full_access(user_id: Any, platform: str | Platform = Platform.QQ) -> bool:
+    """这个平台上的发言者是超级管理员，并且全权开关开着。"""
 
-    return full_access_enabled() and is_superuser(user_id)
+    return full_access_enabled() and is_superuser(user_id, platform)
 
 
 def skips_daily_limits(user_id: Any) -> bool:
@@ -170,18 +171,14 @@ def role_label(role: Any) -> str:
     return ROLE_LABELS.get(str(role or "member"), str(role or "成员"))
 
 
-def event_can_manage_group(event: Any) -> bool:
-    """群消息事件的发送者能不能用群管命令：群主/管理员，或开了全权的超级管理员。"""
-
-    sender = getattr(event, "sender", None)
-    role = str(getattr(sender, "role", None) or "member")
-    if role in MANAGER_ROLES:
-        return True
-    try:
-        user_id = event.get_user_id()
-    except Exception:  # noqa: BLE001
-        user_id = getattr(event, "user_id", None)
-    return superuser_full_access(user_id)
+def event_can_manage_group(event: object) -> bool:
+    """群主/管理员，或在该平台配置了全权的超级管理员。"""
+    actor = command_actor(event)
+    if actor is None or actor.scope != "group":
+        return False
+    return actor.is_group_admin or superuser_full_access(
+        actor.sender.platform_id, actor.sender.platform
+    )
 
 
 def bot_role_hint(bot_role: Any, *, need_owner: bool = False) -> str | None:
