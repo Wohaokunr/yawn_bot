@@ -123,7 +123,9 @@ async def test_only_opted_in_group_matchers_receive_supported_messages(
         await fake.handle_event(
             Event.parse_event(_group_update("/yawn_group_ping@YawnBot **字面**"))
         )
-        (method, payload) = any_call.await_args.args
+        call = any_call.await_args
+        assert call is not None
+        (method, payload) = call.args
         assert method == "sendMessage"
         assert payload["chat_id"] == str(GROUP_ID)
         assert payload["text"] == "**字面**"

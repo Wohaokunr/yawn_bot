@@ -78,6 +78,7 @@ async def test_platform_presence_keeps_equal_numbers_separate(
         async with factory() as session:
             await sources.presence.track_user(qq_bot, _qq_event(role="admin"), session)
             qq_member = await session.get(member, (CHAT_ID, SENDER_ID))
+            assert qq_member is not None
             assert qq_member.role == "admin"
             await sources.presence.track_user(telegram_bot, telegram_event, session)
             await sources.presence.track_user(qq_bot, _qq_event(role="member"), session)
@@ -226,4 +227,6 @@ async def test_qq_help_still_sends_image_when_available(
     monkeypatch.setattr(help_page, "help_cmd", SimpleNamespace(send=send))
     await help_page.handle_help_entry(_qq_event(), None, None, Message())
     send.assert_awaited_once()
-    assert send.await_args.args[0].type == "image"
+    call = send.await_args
+    assert call is not None
+    assert call.args[0].type == "image"
