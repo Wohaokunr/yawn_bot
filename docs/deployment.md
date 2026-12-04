@@ -156,6 +156,41 @@ uv run nb orm revision -m "short description"
 
 自动生成脚本必须人工审查，尤其是 SQLite table rebuild、外键、nullable/default 变化。migration 属于源码，必须与触发它的模型变更一起提交。
 
+### Telegram M0：身份迁移副本演练
+
+[#134](https://github.com/Wohaokunr/yawn_bot/issues/134) 要求用 **M0 升级前的生产库副本** 演练。
+[合成库回归](../tests/test_identity_migration.py) 可以验证迁移逻辑，但不能代替此项验收。
+
+1. 由维护者准备升到 M0 **之前**的 SQLite 一致性备份，以及同一备份点的
+   `data/affinity/users/`；保留原备份不动。不要在写入 WAL 时直接复制主库文件。
+   若只有已经过 M0 或已有非 QQ 数据的库，不要在该库上强行回退；请找迁移前的备份。
+2. 在隔离环境另建一份可丢弃的检出和工作副本。用 [#155](https://github.com/Wohaokunr/yawn_bot/pull/155)
+   合并时的代码及对应依赖，不用后续功能的迁移链代替 M0 本身。提前准备依赖；
+   演练时不启动 Bot，不加载生产 `.env`，不挂载生产卷，不连接 QQ 或 Telegram。
+   确认下面两个路径都指向可丢弃的工作副本，不是原备份或指向生产的符号链接。
+3. 在该检出的仓库根目录运行。先看 `current`，核对它与备份点的迁移版本相符；
+   不相符就停下来查明来源，不要用 `stamp` 跳过迁移。
+
+```bash
+export ENVIRONMENT=prod LOCALSTORE_USE_CWD=true
+export SQLALCHEMY_DATABASE_URL='sqlite+aiosqlite:////绝对路径/演练工作副本/yawnbot.sqlite3'
+export AFFINITY_DATA_DIR='/绝对路径/演练工作副本/affinity'
+uv run --python 3.10 nb orm current
+```
+
+确认备份版本无误后，分阶段执行并核对：
+
+| 阶段 | 命令 | 核对 |
+| --- | --- | --- |
+| 基线 | 不写库；记录迁移版本、完整性检查、已有外键异常和关键表行数 | 保存 QQ 用户、群、成员、签到、权限、提醒等的基线；保留好感文件的本地校验值 |
+| 升级 | `uv run --python 3.10 nb orm upgrade heads` | `current` 含 `c4a1d3e5b7f9`；旧 QQ 主键不变，`platform=qq` 且 `platform_id` 等于原 ID 文本；好感文件位于 `users/qq/` |
+| 回退 | `uv run --python 3.10 nb orm downgrade f6b8d0a2c4e6` | 旧版表结构和好感文件路径恢复；用旧版代码对副本做不联网的 QQ 历史数据读取，核对外键和行数不劣于基线 |
+| 再升级 | 恢复演练检出中的原始迁移目录后，再运行 `upgrade heads` 和 `nb orm check` | 再次核对版本、外键、行数和文件内容；无待生成迁移 |
+
+每一步不通过就停止并保留诊断。回退命令可能改写当前检出的迁移目录，不要把这些改动提交。
+验收时只记录备份对应版本、代码 SHA、检查是否通过和必要的匿名统计，不要把 SQLite、好感文件、
+QQ 号、消息正文或生产配置附到 GitHub。生产回滚仍按下文的备份恢复流程执行。
+
 ## 6. 标准升级流程
 
 ### Docker / GitHub Release
