@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from nonebot import get_bot
 from nonebot.adapters.onebot.v11 import (
     Bot,
     FriendRequestEvent,
@@ -17,6 +16,7 @@ from sqlalchemy import select
 
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
 from .data_models.friend_request import FriendRequest
+from .platform.qq_bots import get_qq_bot as get_bot
 from .superuser import is_superuser, superuser_numeric_ids
 
 _CST = timezone(timedelta(hours=8))

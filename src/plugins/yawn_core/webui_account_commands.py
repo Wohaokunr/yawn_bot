@@ -45,6 +45,7 @@ from nonebot.rule import Rule
 
 from . import webui_accounts, webui_devices
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
+from .platform.qq_bots import get_qq_bots as get_bots
 
 LOGIN_COMMAND = "网页登录"
 LOGIN_ALIASES = ("webui", "WebUI", "WEBUI", "网页账号")
@@ -337,7 +338,7 @@ async def send_login_alert(user_id: int, event: dict[str, Any]) -> bool:
     if not getattr(_webui_config(), "webui_login_alert", True):
         return False
     text = login_alert_text(event)
-    from nonebot import get_bots
+
 
     for bot in list(get_bots().values()):
         try:

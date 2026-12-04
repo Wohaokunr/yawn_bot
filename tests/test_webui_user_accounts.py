@@ -1155,7 +1155,7 @@ async def test_login_alert_text_and_send(monkeypatch):
     async def fake_record(_user_id, value):
         recorded.append(value)
 
-    monkeypatch.setattr(nonebot, "get_bots", lambda: {"1": FakeBot()})
+    monkeypatch.setattr(commands, "get_bots", lambda: {"1": FakeBot()})
     monkeypatch.setattr(commands, "_record_capture_result", fake_record)
     assert await commands.send_login_alert(OWNER, event) is True
     assert sent[0]["user_id"] == OWNER and recorded == [sent[0]["message"]]

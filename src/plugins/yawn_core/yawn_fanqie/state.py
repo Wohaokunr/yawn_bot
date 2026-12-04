@@ -13,13 +13,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
 
-from nonebot import get_bot, get_driver, get_plugin_config, logger
+from nonebot import get_driver, get_plugin_config, logger
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_localstore import get_plugin_data_dir
 from nonebot_plugin_orm import async_scoped_session, get_session
 from sqlalchemy import func, select
 
 from ..permission import check_feature_permission  # noqa: TID252
+from ..platform.qq_bots import get_qq_bot as get_bot  # noqa: TID252
 from .config import Config
 from .delivery import notify_group, send_file_to_user
 from .models import FanqieBook, FanqieJob, FanqieJobChapter, _now_bj

@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot import get_bots
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..yawn_agent import private_offer_policy as policy
 from ..yawn_agent import private_offer_turn as turn
 from ..yawn_agent import private_offers as po

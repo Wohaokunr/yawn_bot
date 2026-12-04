@@ -757,7 +757,7 @@ def test_wake_payload_marks_where_task_was_set() -> None:
 def test_creator_is_told_privately_when_task_auto_pauses(monkeypatch) -> None:
     bot = FakeBot()
     monkeypatch.setattr(
-        importlib.import_module("nonebot"), "get_bots", lambda: {"9": bot}
+        hub, "get_bots", lambda: {"9": bot}
     )
     monkeypatch.setattr(sched, "record_outgoing", _noop)
     assert asyncio.run(

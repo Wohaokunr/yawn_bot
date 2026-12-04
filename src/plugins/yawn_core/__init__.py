@@ -23,6 +23,7 @@ from . import (
     reminder,
     replay,
     replay_commands,
+    telegram_private,
     webui_account_commands,
 )
 from .command_catalog import unregister_command_group
@@ -46,6 +47,7 @@ __all__ = [
     "reminder",
     "replay",
     "replay_commands",
+    "telegram_private",
     "webui",
     "webui_account_commands",
 ]

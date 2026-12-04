@@ -12,7 +12,6 @@ import asyncio
 from typing import TYPE_CHECKING, Optional
 
 from nonebot import (
-    get_bot,
     get_driver,
     get_plugin_config,
     logger,
@@ -40,6 +39,7 @@ from ..permission import (  # noqa: TID252
     is_group_admin,
     require_feature,
 )
+from ..platform.qq_bots import get_qq_bot as get_bot  # noqa: TID252
 from . import engine
 from .charsheet import SKILLS
 from .command_definitions import COMMAND_BY_NAME
