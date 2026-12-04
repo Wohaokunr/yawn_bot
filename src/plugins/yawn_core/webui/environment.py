@@ -61,6 +61,8 @@ _SECRET_SUFFIXES = {
     "AUTH",
 }
 _SECRET_PARTS = {"SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"}
+# JSON Bot 列表内含 token，代理字符串也可能内嵌用户名与密码。
+_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY"}
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\d*\.\d+)$")
 _GLOBAL_THINKING_KEYS = {
@@ -329,6 +331,7 @@ def _is_secret(key: str) -> bool:
         parts[-1] in _SECRET_SUFFIXES
         or bool(_SECRET_PARTS.intersection(parts))
         or key.endswith("DATABASE_URL")
+        or key.upper() in _SECRET_FIELDS
     )
 
 

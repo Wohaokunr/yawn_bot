@@ -1,4 +1,4 @@
-# Core、OneBot 与存储配置
+# Core、QQ / Telegram 与存储配置
 
 ## NoneBot / HTTP
 
@@ -48,6 +48,30 @@ ONEBOT_V11_API_ROOTS={"123456789":"http://127.0.0.1:5700"}
 ```
 
 不要把 OneBot Token 与 WebUI 管理 Token 或 AI Key 复用。
+
+## Telegram（可选）
+
+默认不连接 Telegram，QQ 的反向 WebSocket 地址保持不变。需要同一实例处理
+QQ 和 Telegram 时，在测试环境先完成数据库迁移演练，然后启用带 HTTP 客户端的驱动：
+
+```dotenv
+DRIVER=~fastapi+~httpx
+TELEGRAM_BOT_TOKEN=
+```
+
+| 变量 | 默认 | 用途 |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | 留空 | 本机单 Bot 轮询简写；在本机填入 BotFather Token，不要提交或分享。 |
+| `TELEGRAM_BOTS` | `[]` | 兼容既有适配器配置；非空数组优先于单 Token，避免两处重复连接。 |
+
+首次测试用单独的 Telegram Bot。不要在其他实例复用同一个 Token：适配器启用
+轮询时会清除该测试 Bot 的旧 webhook。两个平台的 Bot 自己的数字 ID 也应不同。
+启动后发 `/yawn_ping` 验证 Telegram；QQ 仍通过原来的反向 WebSocket 收发。
+
+`SUPERUSERS` 示例：`["qq:123456789","telegram:987654321"]`。裸数字只代表 QQ，
+不会授权同号 Telegram 用户；平台前缀也不代表已为该账号开放尚未移植的功能。
+WebUI 仅显示 Token 和含 Token 的 JSON 列表是否已配置，不回显内容。停用
+Telegram 时清空单 Token 和兼容数组并重启即可，不需要更改 NapCat。
 
 ## localstore / SQLite / ORM
 

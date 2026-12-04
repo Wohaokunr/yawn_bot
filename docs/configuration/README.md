@@ -10,7 +10,7 @@ YawnBot 使用 NoneBot / Pydantic 配置：环境变量名称为字段名的大�
 
 ## 文档入口
 
-- [Core、OneBot 与存储](core.md)：NoneBot、OneBot V11、SQLite/localstore、Sentry。
+- [Core、QQ / Telegram 与存储](core.md)：NoneBot、OneBot V11、Telegram 可选双平台配置、SQLite/localstore、Sentry。
 - [AI 与 Agent](ai-agent.md)：OpenAI-compatible Provider、模型路由、Agent 媒体/文件、人设。
 - [WebUI](webui.md)：管理台启用、管理 Token、Cookie 与访客访问。
 - [番茄、RPG 与狼人杀](fanqie-games.md)：浏览器、下载任务和游戏高级参数。
