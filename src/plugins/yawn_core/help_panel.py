@@ -1,14 +1,11 @@
 """渐进式帮助：先选功能分类，再展示当前场景真正可用的命令。"""
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from nonebot import logger
-from nonebot.adapters.onebot.v11 import (
-    Message,
-    MessageEvent,
-    MessageSegment,
-)
+from nonebot.adapters import Event, Message
+from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.matcher import Matcher
 from nonebot.params import Arg, CommandArg
 from nonebot.plugin import PluginMetadata, on_command
@@ -25,6 +22,8 @@ from .command_catalog import (
 )
 from .command_definition import CommandDefinition
 from .command_ux import invalid_choice
+from .platform.event_access import command_actor
+from .platform.identity import Platform
 from .session_interaction import (
     SessionIntent,
     pass_through_new_command,
@@ -64,12 +63,14 @@ COMMAND_GROUP = register_command_group(
                 aliases=("帮助", "命令"),
                 description="按功能分类查看当前可用命令",
                 display_level="entry",
+                platforms=frozenset(Platform),
             ),
             CommandSpec(
                 name="操作",
                 aliases=("当前操作", "下一步"),
                 description="查看当前场景真正能执行的动作",
                 display_level="entry",
+                platforms=frozenset(Platform),
             ),
         ),
     )
@@ -197,7 +198,18 @@ def _collect_visible_sections(
             if commands:
                 section_groups.append((group, commands, group.help_hint(context)))
         if section_groups:
-            views.append(HelpSectionView(section, tuple(section_groups)))
+            visible_section = section
+            if context.platform is not Platform.QQ:
+                names = tuple(
+                    command.name
+                    for _group, commands, _hint in section_groups
+                    for command in commands
+                )
+                if section.entrypoint not in names:
+                    visible_section = replace(
+                        section, entrypoint=names[0], summary="、".join(names)
+                    )
+            views.append(HelpSectionView(visible_section, tuple(section_groups)))
     return tuple(views)
 
 
@@ -371,8 +383,13 @@ def _resolve_section(
     return None
 
 
+def _supports_help_images(event: Event) -> bool:
+    actor = command_actor(event)
+    return actor is not None and actor.sender.platform is Platform.QQ
+
+
 async def _current_help_sections(
-    event: MessageEvent,
+    event: Event,
     session: async_scoped_session,
 ) -> tuple[HelpSectionView, ...]:
     context = await resolve_command_access_context(event, session)
@@ -381,7 +398,7 @@ async def _current_help_sections(
 
 @help_cmd.handle()
 async def handle_help_entry(
-    event: MessageEvent,
+    event: Event,
     matcher: Matcher,
     session: async_scoped_session,
     arg: Message = CommandArg(),
@@ -390,12 +407,15 @@ async def handle_help_entry(
 
     topic = arg.extract_plain_text().strip()
     if topic:
-        matcher.set_arg("help_topic", Message(topic))
+        matcher.set_arg("help_topic", arg.__class__(topic))
         return
 
     sections = await _current_help_sections(event, session)
     if not sections:
         await help_cmd.finish("当前没有可用的帮助分类。")
+    if not _supports_help_images(event):
+        await help_cmd.send(_build_section_menu(sections))
+        return
     cards = tuple(
         HelpMenuCard(
             index=index,
@@ -414,7 +434,7 @@ async def handle_help_entry(
 
 @help_cmd.got("help_topic")
 async def handle_help_topic(
-    event: MessageEvent,
+    event: Event,
     matcher: Matcher,
     session: async_scoped_session,
     topic: Message = Arg("help_topic"),
@@ -437,23 +457,24 @@ async def handle_help_topic(
             "help_topic",
             invalid_choice(valid=f"1-{len(sections)} 或分类名称"),
         )
-    command_sections = _build_command_sections(_view_commands(view))
-    help_image = await render_command_sections(
-        title=view.section.display_name,
-        subtitle="只展示你在当前场景真正能使用的命令。",
-        sections=command_sections,
-        note="；".join(_view_hints(view)) or None,
-    )
-    if help_image is None:
-        await help_cmd.finish(_build_section_text(view))
-    await help_cmd.finish(
-        MessageSegment.image(help_image) + "\n发送 /操作 查看当前动作"
-    )
+    if _supports_help_images(event):
+        help_image = await render_command_sections(
+            title=view.section.display_name,
+            subtitle="只展示你在当前场景真正能使用的命令。",
+            sections=_build_command_sections(_view_commands(view)),
+            note="；".join(_view_hints(view)) or None,
+        )
+        if help_image is not None:
+            await help_cmd.finish(
+                MessageSegment.image(help_image) + "\n发送 /操作 查看当前动作"
+            )
+            return
+    await help_cmd.finish(_build_section_text(view))
 
 
 @operation_cmd.handle()
 async def handle_operation(
-    event: MessageEvent,
+    event: Event,
     session: async_scoped_session,
 ) -> None:
     """显示当前上下文最值得执行的动作，不另做游戏状态判断。"""
@@ -463,21 +484,23 @@ async def handle_operation(
     if not commands:
         await operation_cmd.finish("当前没有可执行的操作。发送 /help 查看帮助。")
 
-    operation_image = await render_command_sections(
-        title="当前可做什么",
-        subtitle="已按当前会话、身份、阶段和权限筛选。",
-        sections=_build_command_sections(commands),
-    )
-    if operation_image is None:
-        await operation_cmd.finish(
-            _build_grouped_command_text(
-                title="当前可做什么",
-                commands=commands,
-                footer="发送 /help 查看完整帮助。",
-            )
+    if _supports_help_images(event):
+        operation_image = await render_command_sections(
+            title="当前可做什么",
+            subtitle="已按当前会话、身份、阶段和权限筛选。",
+            sections=_build_command_sections(commands),
         )
+        if operation_image is not None:
+            await operation_cmd.finish(
+                MessageSegment.image(operation_image) + "\n发送 /help 查看完整帮助"
+            )
+            return
     await operation_cmd.finish(
-        MessageSegment.image(operation_image) + "\n发送 /help 查看完整帮助"
+        _build_grouped_command_text(
+            title="当前可做什么",
+            commands=commands,
+            footer="发送 /help 查看完整帮助。",
+        )
     )
 
 

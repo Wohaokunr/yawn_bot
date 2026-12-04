@@ -78,7 +78,11 @@ class CommandDefinition(CommandSpec):
 def _scope_rule(definition: CommandDefinition) -> Rule:
     def _matches(event: Event) -> bool:
         actor = command_actor(event)
-        return actor is not None and definition.scope in ("all", actor.scope)
+        return (
+            actor is not None
+            and actor.sender.platform in definition.platforms
+            and definition.scope in ("all", actor.scope)
+        )
 
     return Rule(_matches)
 

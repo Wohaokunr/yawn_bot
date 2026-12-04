@@ -32,6 +32,7 @@ class CommandAccessContext:
     is_room_host: bool = False
     is_player: bool = False
     current_game: GameKind | None = None
+    platform: Platform = Platform.QQ
 
     @property
     def chat_scope(self) -> ChatScope:
@@ -98,6 +99,7 @@ async def resolve_command_access_context(
         is_room_host=bool(game_access and game_access.is_room_host),
         is_player=bool(game_access and game_access.is_player),
         current_game=game_access.kind if game_access else None,
+        platform=actor.sender.platform,
     )
 
 
