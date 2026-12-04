@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from nonebot.adapters.onebot.v11 import GroupMessageEvent
 from test_group_manage import BOT_ID, FakeBot, _manage_env
 from test_webui_user_accounts import (
     API,
@@ -90,8 +91,21 @@ def test_superuser_sub_switches(monkeypatch):
     assert not su.bypasses_group_policy(SU)
 
 
-def _event(role: str, user_id: int):
-    return SimpleNamespace(sender=SimpleNamespace(role=role), get_user_id=lambda: str(user_id))
+def _event(role: str, user_id: int) -> GroupMessageEvent:
+    return GroupMessageEvent.model_validate({
+        "time": 0,
+        "self_id": BOT_ID,
+        "post_type": "message",
+        "sub_type": "normal",
+        "user_id": user_id,
+        "group_id": GID,
+        "message_type": "group",
+        "message_id": 1,
+        "message": "/群管理",
+        "raw_message": "/群管理",
+        "font": 0,
+        "sender": {"user_id": user_id, "role": role},
+    })
 
 
 def test_group_command_permission(monkeypatch):

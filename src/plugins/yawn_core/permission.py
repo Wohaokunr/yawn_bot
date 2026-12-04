@@ -3,7 +3,7 @@
 from typing import Optional, Union
 
 from nonebot import logger
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent, MessageSegment
+from nonebot.adapters import Event
 from nonebot.dependencies import Dependent
 from nonebot.matcher import Matcher
 from nonebot.params import Depends
@@ -11,10 +11,12 @@ from nonebot.permission import SUPERUSER
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .command_identity import command_storage_ids, require_command_actor
 from .command_ux import command_failure
 from .data_models.global_user_feature import GlobalUserFeature
 from .data_models.group_feature import GroupFeature
 from .data_models.user_feature import UserFeature
+from .platform.event_access import command_actor, command_reply_text
 
 # handler 的 DI 注入 scoped session 与后台任务 get_session() 的普通会话皆收
 _DbSession = Union[AsyncSession, async_scoped_session]
@@ -72,12 +74,13 @@ def resolve_feature_key(name: str) -> Optional[str]:
     return None
 
 
-def is_group_admin(event: GroupMessageEvent) -> bool:
-    """检查事件发送者是否为群主或群管理员。"""
-    return event.sender.role in ("owner", "admin")
+def is_group_admin(event: Event) -> bool:
+    """只检查平台提供的群角色，不把超级管理员算作实际群管。"""
+    actor = command_actor(event)
+    return actor is not None and actor.is_group_admin
 
 
-def can_manage_group(event: GroupMessageEvent) -> bool:
+def can_manage_group(event: Event) -> bool:
     """群管命令的权限：群主、群管理员，或开了全权（SUPERUSER_FULL_ACCESS）的超级管理员。
 
     ``is_group_admin`` 只回答“他在 QQ 里是不是群管”，判命令权限一律用这个。
@@ -163,21 +166,20 @@ def require_feature(feature: str) -> Dependent:
     """
 
     async def _checker(
-        event: MessageEvent,
+        event: Event,
         matcher: Matcher,
         session: async_scoped_session,
     ) -> None:
-        user_id = int(event.get_user_id())
-        group_id: Optional[int] = getattr(event, "group_id", None)
-        if group_id is not None:
-            group_id = int(group_id)
+        actor = require_command_actor(event)
+        user_id, group_id = await command_storage_ids(actor, session)
 
         allowed = await check_feature_permission(user_id, group_id, feature, session)
         if not allowed:
             display = get_feature_display(feature)
             logger.info(f"用户 {user_id} 尝试使用功能「{display}」但权限不足")
             await matcher.finish(
-                MessageSegment.text(
+                command_reply_text(
+                    actor,
                     command_failure(
                         f"功能「{display}」未执行",
                         "当前会话未开启此功能",
@@ -186,7 +188,7 @@ def require_feature(feature: str) -> Dependent:
                             if group_id is not None
                             else "联系机器人管理员开启后重试"
                         ),
-                    )
+                    ),
                 )
             )
 

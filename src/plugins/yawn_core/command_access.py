@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent
-
+from .command_identity import command_storage_ids, require_command_actor
 from .game_registry import GameKind, resolve_game_access
-from .permission import get_user_feature_status, is_group_admin
+from .permission import get_user_feature_status
+from .platform.command import ChatScope
+from .platform.identity import Platform
 from .superuser import full_access_enabled, superuser_full_access
 from .superuser import is_superuser as check_superuser
 
 if TYPE_CHECKING:
+    from nonebot.adapters import Event
     from nonebot_plugin_orm import async_scoped_session
 
     from .command_catalog import CommandPermission, CommandScope
-
-
-ChatScope = Literal["group", "private"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,16 +71,20 @@ class CommandAccessContext:
 
 
 async def resolve_command_access_context(
-    event: MessageEvent,
+    event: Event,
     session: async_scoped_session,
 ) -> CommandAccessContext:
     """从真实事件、功能设置和玩法登记生成统一访问上下文。"""
 
-    user_id = int(event.get_user_id())
-    group_id = int(event.group_id) if isinstance(event, GroupMessageEvent) else None
-    is_superuser = check_superuser(user_id)
+    actor = require_command_actor(event)
+    user_id, group_id = await command_storage_ids(actor, session)
+    is_superuser = check_superuser(actor.sender.platform_id, actor.sender.platform)
     feature_status = await get_user_feature_status(user_id, group_id, session)
-    game_access = resolve_game_access(group_id, user_id)
+    game_access = (
+        resolve_game_access(group_id, user_id)
+        if actor.sender.platform is Platform.QQ
+        else None
+    )
     return CommandAccessContext(
         user_id=user_id,
         group_id=group_id,
@@ -90,8 +93,8 @@ async def resolve_command_access_context(
         ),
         is_superuser=is_superuser,
         # 超级管理员按群管对待（受 SUPERUSER_FULL_ACCESS 控制），与 handler 口径一致
-        is_group_admin=superuser_full_access(user_id)
-        or (isinstance(event, GroupMessageEvent) and is_group_admin(event)),
+        is_group_admin=actor.is_group_admin
+        or superuser_full_access(actor.sender.platform_id, actor.sender.platform),
         is_room_host=bool(game_access and game_access.is_room_host),
         is_player=bool(game_access and game_access.is_player),
         current_game=game_access.kind if game_access else None,

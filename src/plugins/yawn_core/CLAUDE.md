@@ -50,7 +50,7 @@ WebUI 后端。全局规则（迁移、权限注入写法、Ruff 约定）见 [�
 | `checkin_service.py` | 签到唯一实现：`perform_checkin`（不提交、SAVEPOINT 防重、积分/群经验/好感/里程碑）、`checkin_overview`；命令、群 Agent 工具、私聊 Agent 共用 |
 | `affinity.py` | 全局好感唯一写入口：`grant`（来源日上限、`AffinityEvent` 流水、表未迁移时降级）、等级 `level_for`/`level_words`（给模型只给词语） |
 | `affinity_policy.py` | 好感玩法策略（pydantic，`data/affinity/policy.json`，`AFFINITY_DATA_DIR` 可改目录）：六级权益表 `LevelPerks`（额度加成、语气/分寸、关系称号/说话方式/主动程度 0–3、后台小助手加成、送礼次数、商店折扣、解锁项 `UNLOCKS`、升级礼包）、礼物（可设最低等级）、商店道具、每日任务、衰减、久别问候、羁绊子策略（心动瞬间/连续来往/周任务/今日缘分/纪念日/开关，`POLICY_VERSION=3`，旧文件经 `upgrade_raw` 在内存里补齐）；WebUI「好感度」整份读写 |
-| `affinity_store.py` | 每人一份好感玩法 JSON（`data/affinity/users/<QQ>.json`）：背包、称呼、当日任务、送礼/互动记录、升级历史、护盾/暴击卡、衰减与久别问候标记；不需要迁移 |
+| `affinity_store.py` | 每人一份好感玩法 JSON（`data/affinity/users/qq/<QQ>.json`，按平台分子目录）：背包、称呼、当日任务、送礼/互动记录、升级历史、护盾/暴击卡、衰减与久别问候标记。存量 `users/<QQ>.json` 由身份迁移挪到 `users/qq/` |
 | `affinity_perks.py` | 好感“有用”的那一层：进程内余额缓存 + `bonus_limit`（各额度检查点按等级加成，没缓存按陌生）、`has_unlock`、每日任务（进度在 `grant` 钩子里记，奖励只在入口 `settle_quests` 发）、升级礼包与“刚升级”一次性提示、`speaker_view`（给 Agent 的称呼/分寸/刚升级/今天的礼物，只有词语）、衰减 `run_decay`（每天 4:10，保级、护盾）、久别问候 `care_message`、互动回复 |
 | `affinity_economy.py` | 花签到积分：钱包（跨群合计，扣时先扣余额多的群）、送礼（今日心仪 ×N、礼物好感日上限）、商店/背包、道具（补签卡救 7 天内断的连签、护盾、暴击卡、任务刷新券）、签到积分加成 `checkin_bonus`；业务错误 `EconomyError(code)` |
 | `affinity_bond.py` | 好感 3.0「羁绊」：每人来往记录（认识第一天、活跃天数、每日涨幅、连续来往）、Bot 每日心情（按日期确定，心情糖/投喂可哄）、心动瞬间 `record_moment`（Agent 工具 `affinity_moment` 用，±1、每日上下限、冷却、不掉级）、今日缘分 `draw_fortune`、周任务、认识纪念日、18 枚羁绊徽章、升级来信、回礼与神秘礼盒；给 Agent 的视图分 `stable_view`（称号/说话方式/主动程度，只随等级变）与 `volatile_view`（纪念日、久别、连续来往、缘分、差一点升级、最近心动、心情、趋势，群聊最多 4 项）；奖励只在 `settle_bond`（经 `settle_quests`）发。全部存在每人 JSON，无迁移 |

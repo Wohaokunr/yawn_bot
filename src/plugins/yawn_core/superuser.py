@@ -19,6 +19,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from .platform.event_access import command_actor
+from .platform.identity import Platform
+
+_QUALIFIED_PLATFORMS = frozenset(item.value for item in Platform)
+
 SUPERUSER_ROLE = "superuser"
 MANAGER_ROLES = frozenset({"owner", "admin"})
 #: 判权限用的“管理身份”：群主、管理员、以及开了全权的超级管理员
@@ -44,14 +49,67 @@ def superuser_ids() -> frozenset[str]:
         return frozenset()
 
 
+def qualified_superusers() -> frozenset[tuple[str, str]]:
+    """把 SUPERUSERS 收成 ``(platform, platform_id)``。
+
+    裸数字是 QQ，和原来的配置兼容。``qq:<id>`` / ``telegram:<id>`` 按平台限定，
+    所以 Telegram 用户不会因为数字相同而变成 QQ 超级用户。
+    """
+
+    found: set[tuple[str, str]] = set()
+    for item in superuser_ids():
+        text = str(item).strip()
+        if not text:
+            continue
+        if ":" in text:
+            platform, _, platform_id = text.partition(":")
+            platform = platform.strip().lower()
+            platform_id = platform_id.strip()
+            if (
+                platform in _QUALIFIED_PLATFORMS
+                and platform_id
+                and ":" not in platform_id
+                and not any(char.isspace() for char in platform_id)
+            ):
+                found.add((platform, platform_id))
+            continue
+        found.add((Platform.QQ.value, text))
+    return frozenset(found)
+
+
+def qq_superuser_ids() -> frozenset[str]:
+    """QQ 超级用户的平台内 ID。裸数字和 ``qq:`` 都算。"""
+
+    return frozenset(
+        platform_id
+        for platform, platform_id in qualified_superusers()
+        if platform == Platform.QQ.value
+    )
+
+
 def superuser_numeric_ids() -> tuple[int, ...]:
-    return tuple(sorted(int(item) for item in superuser_ids() if item.isdigit()))
+    return tuple(
+        sorted(
+            {
+                int(platform_id)
+                for platform_id in qq_superuser_ids()
+                if platform_id.isdigit()
+            }
+        )
+    )
 
 
-def is_superuser(user_id: Any) -> bool:
+def is_superuser(user_id: Any, platform: str | Platform = Platform.QQ) -> bool:
     if user_id is None:
         return False
-    return str(user_id).strip() in superuser_ids()
+    if isinstance(platform, Platform):
+        platform_name = platform.value
+    else:
+        platform_name = str(platform).strip().lower()
+    token = str(user_id).strip()
+    if not token:
+        return False
+    return (platform_name, token) in qualified_superusers()
 
 
 def _flag(name: str, *, default: bool = True) -> bool:
@@ -69,10 +127,10 @@ def full_access_enabled() -> bool:
     return _flag("superuser_full_access")
 
 
-def superuser_full_access(user_id: Any) -> bool:
-    """这个人是超级管理员，并且全权开关开着。"""
+def superuser_full_access(user_id: Any, platform: str | Platform = Platform.QQ) -> bool:
+    """这个平台上的发言者是超级管理员，并且全权开关开着。"""
 
-    return full_access_enabled() and is_superuser(user_id)
+    return full_access_enabled() and is_superuser(user_id, platform)
 
 
 def skips_daily_limits(user_id: Any) -> bool:
@@ -113,18 +171,14 @@ def role_label(role: Any) -> str:
     return ROLE_LABELS.get(str(role or "member"), str(role or "成员"))
 
 
-def event_can_manage_group(event: Any) -> bool:
-    """群消息事件的发送者能不能用群管命令：群主/管理员，或开了全权的超级管理员。"""
-
-    sender = getattr(event, "sender", None)
-    role = str(getattr(sender, "role", None) or "member")
-    if role in MANAGER_ROLES:
-        return True
-    try:
-        user_id = event.get_user_id()
-    except Exception:  # noqa: BLE001
-        user_id = getattr(event, "user_id", None)
-    return superuser_full_access(user_id)
+def event_can_manage_group(event: object) -> bool:
+    """群主/管理员，或在该平台配置了全权的超级管理员。"""
+    actor = command_actor(event)
+    if actor is None or actor.scope != "group":
+        return False
+    return actor.is_group_admin or superuser_full_access(
+        actor.sender.platform_id, actor.sender.platform
+    )
 
 
 def bot_role_hint(bot_role: Any, *, need_owner: bool = False) -> str | None:
@@ -158,6 +212,8 @@ __all__ = [
     "is_manager_role",
     "is_owner_level",
     "is_superuser",
+    "qq_superuser_ids",
+    "qualified_superusers",
     "role_label",
     "skips_daily_limits",
     "superuser_full_access",

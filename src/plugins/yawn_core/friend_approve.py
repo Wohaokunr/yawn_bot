@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from nonebot import get_bot, get_driver
+from nonebot import get_bot
 from nonebot.adapters.onebot.v11 import (
     Bot,
     FriendRequestEvent,
@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
 from .data_models.friend_request import FriendRequest
+from .superuser import is_superuser, superuser_numeric_ids
 
 _CST = timezone(timedelta(hours=8))
 
@@ -66,17 +67,12 @@ reject_cmd = on_command("reject", aliases={"拒绝"}, priority=1, block=True)
 list_cmd = on_command("pending", aliases={"待审批"}, priority=1, block=True)
 
 
-def _superusers() -> frozenset[str]:
-    """运行时读取，避免模块导入时快照导致 SUPERUSERS 变更不生效。"""
-    return frozenset(get_driver().config.superusers)
-
-
 def _superuser_ids() -> tuple[int, ...]:
-    return tuple(int(uid) for uid in _superusers() if str(uid).isdigit())
+    return superuser_numeric_ids()
 
 
 def _is_superuser(user_id: int) -> bool:
-    return str(user_id) in _superusers()
+    return is_superuser(user_id)
 
 
 async def _notify_one_superuser(bot: Any, user_id: int, message: Message) -> None:

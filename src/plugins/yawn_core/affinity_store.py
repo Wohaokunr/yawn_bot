@@ -1,8 +1,9 @@
 # ruff: noqa: E501, TC003
 """好感玩法的个人数据：背包、专属称呼、每日任务、礼物、升级记录、护盾、问候标记。
 
-每人一个 JSON 文件（``data/affinity/users/<QQ>.json``，目录可用 ``AFFINITY_DATA_DIR``
-改），不建表、不需要迁移；读-改-写在进程内一把锁里完成，写入走临时文件再替换。
+每人一个 JSON 文件（``data/affinity/users/qq/<QQ>.json``，目录可用
+``AFFINITY_DATA_DIR`` 改）。平台内 ID 相同的另一个平台用自己的子目录，避免和 QQ
+撞文件。读-改-写在进程内一把锁里完成，写入走临时文件再替换。
 好感余额本身仍只在数据库 ``BotUser.affinity``，这里不存任何好感数值。
 """
 
@@ -14,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .affinity_policy import data_root
+from .affinity_files import affinity_root
 
 T = TypeVar("T")
 
@@ -25,7 +26,7 @@ GIFT_LOG_LIMIT = 50
 
 
 def users_dir() -> Path:
-    return data_root() / "users"
+    return affinity_root() / "users" / "qq"
 
 
 def _path(user_id: int) -> Path:
