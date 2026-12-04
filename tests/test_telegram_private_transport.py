@@ -305,6 +305,5 @@ async def _assert_private_help_replies(
     replies.clear()
     await tele.handle_event(Event.parse_event(_update(text="1")))
     await tele.handle_event(Event.parse_event(_update(text="/help@AnotherBot")))
-    await tele.handle_event(Event.parse_event(_update(text="/help", chat_type="group")))
     await tele.handle_event(Event.parse_event(_update(text="/helpful")))
     assert not replies

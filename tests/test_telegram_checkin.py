@@ -168,9 +168,9 @@ async def test_no_membership_and_global_feature_switch(harness: Any) -> None:
     assert not await ask("/签到@OtherBot")
     async with maker() as db:
         assert not (await db.scalars(select(models["BotGroup"]))).all()
-    assert not await ask("/签到", chat="supergroup")
+    assert not await ask("/签到@OtherBot", chat="supergroup")
     async with maker() as db:
-        # 群消息可登记成员，但群内签到留给 #144，仍不能因此写入签到。
+        # 群消息可登记成员，但发给其他 Bot 的命令不能写入签到。
         (seen_group,) = (await db.scalars(select(models["BotGroup"]))).all()
         assert seen_group.platform == "telegram"
         assert not (await db.scalars(select(models["CheckinRecord"]))).all()

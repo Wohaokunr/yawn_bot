@@ -413,12 +413,12 @@ def _resolve_section(
     return None
 
 
-def render_telegram_private_help(
+def render_telegram_help(
     context: CommandAccessContext,
     command: Literal["help", "actions"],
     topic: str = "",
 ) -> str:
-    """使用同一份权限目录生成 Telegram 私聊纯文本，不启动多轮会话。"""
+    """使用同一份权限目录生成 Telegram 纯文本，不启动多轮会话。"""
     sections = _collect_visible_sections(context=context)
     if command == "actions":
         commands = _select_operation_commands(sections)
@@ -569,5 +569,5 @@ __all__ = [
     "handle_operation",
     "help_cmd",
     "operation_cmd",
-    "render_telegram_private_help",
+    "render_telegram_help",
 ]
