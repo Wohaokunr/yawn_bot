@@ -80,22 +80,23 @@ class Wallet:
         }
 
 
-async def wallet(session: Any, user_id: int) -> Wallet:
+async def wallet(session: Any, user_id: int, *, eligible_groups: tuple[int, ...] | None = None) -> Wallet:
     from .data_models.bot_group import BotGroup
     from .data_models.checkin_user import CheckinUser
 
-    rows = (
-        await session.execute(
-            select(CheckinUser.group_id, BotGroup.group_name, CheckinUser.points)
-            .outerjoin(BotGroup, BotGroup.group_id == CheckinUser.group_id)
-            .where(CheckinUser.user_id == int(user_id))
-        )
-    ).all()
+    statement = (
+        select(CheckinUser.group_id, BotGroup.group_name, CheckinUser.points)
+        .outerjoin(BotGroup, BotGroup.group_id == CheckinUser.group_id)
+        .where(CheckinUser.user_id == int(user_id))
+    )
+    if eligible_groups is not None:
+        statement = statement.where(CheckinUser.group_id.in_(eligible_groups))
+    rows = (await session.execute(statement)).all()
     groups = tuple(sorted(((int(g), n, max(int(p or 0), 0)) for g, n, p in rows), key=lambda r: (-r[2], r[0])))
     return Wallet(sum(row[2] for row in groups), groups)
 
 
-async def spend(session: Any, user_id: int, amount: int, *, group_id: int | None = None) -> list[tuple[int, int]]:
+async def spend(session: Any, user_id: int, amount: int, *, group_id: int | None = None, eligible_groups: tuple[int, ...] | None = None) -> list[tuple[int, int]]:
     """扣积分，返回 [(群号, 扣了多少)]；不够时抛 ``EconomyError(code="points")``。"""
 
     from .data_models.checkin_user import CheckinUser
@@ -106,6 +107,8 @@ async def spend(session: Any, user_id: int, amount: int, *, group_id: int | None
     statement = select(CheckinUser).where(CheckinUser.user_id == int(user_id))
     if group_id is not None:
         statement = statement.where(CheckinUser.group_id == int(group_id))
+    if eligible_groups is not None:
+        statement = statement.where(CheckinUser.group_id.in_(eligible_groups))
     rows = list((await session.execute(statement)).scalars().all())
     total = sum(max(int(row.points or 0), 0) for row in rows)
     if total < amount:
@@ -217,6 +220,7 @@ async def send_gift(
     *,
     group_id: int | None = None,
     pay_group_id: int | None = None,
+    eligible_groups: tuple[int, ...] | None = None,
     now: datetime,
 ) -> GiftResult:
     pol = load_policy()
@@ -238,7 +242,7 @@ async def send_gift(
             code="quota",
         )
     cost = price_after_discount(gift.price * amount, perks.shop_discount_pct)
-    await spend(session, user_id, cost, group_id=pay_group_id)
+    await spend(session, user_id, cost, group_id=pay_group_id, eligible_groups=eligible_groups)
     favorite = (fav := favorite_gift(now, pol)) is not None and fav.key == gift.key
     gain = gift.affinity * amount * (pol.favorite_multiplier if favorite else 1)
     from .affinity_bond import FOOD_GIFTS, maybe_return_gift, mood_for
@@ -335,7 +339,7 @@ def shop_view(points: int | None, record: dict[str, Any], pol: AffinityPolicy | 
     return rows
 
 
-async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *, pay_group_id: int | None = None, now: datetime) -> dict[str, Any]:
+async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *, pay_group_id: int | None = None, eligible_groups: tuple[int, ...] | None = None, now: datetime) -> dict[str, Any]:
     pol = load_policy()
     _enabled(pol)
     item = pol.item(item_name)
@@ -354,7 +358,7 @@ async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *
         raise EconomyError(f"{item.name}最多存 {item.max_hold} 张，你已经有 {have} 张了", code="quota")
     perks = pol.perks(level.name)
     cost = price_after_discount(item.price * amount, perks.shop_discount_pct)
-    await spend(session, user_id, cost, group_id=pay_group_id)
+    await spend(session, user_id, cost, group_id=pay_group_id, eligible_groups=eligible_groups)
 
     def write(rec: dict[str, Any]) -> int:
         store.add_items(rec, {item.key: amount}, cap={item.key: item.max_hold})
@@ -389,7 +393,7 @@ def inventory_view(record: dict[str, Any], pol: AffinityPolicy | None = None, *,
 # ── 道具 ────────────────────────────────────────────────────────────
 
 
-async def _repair_streak(session: Any, user_id: int, group_id: int | None, now: datetime) -> dict[str, Any]:
+async def _repair_streak(session: Any, user_id: int, group_id: int | None, now: datetime, *, eligible_groups: tuple[int, ...] | None = None) -> dict[str, Any]:
     from .checkin_service import checkin_today
     from .data_models.bot_group import BotGroup
     from .data_models.checkin_user import CheckinUser
@@ -399,6 +403,8 @@ async def _repair_streak(session: Any, user_id: int, group_id: int | None, now: 
     statement = select(CheckinUser, BotGroup.group_name).outerjoin(BotGroup, BotGroup.group_id == CheckinUser.group_id).where(CheckinUser.user_id == int(user_id))
     if group_id is not None:
         statement = statement.where(CheckinUser.group_id == int(group_id))
+    if eligible_groups is not None:
+        statement = statement.where(CheckinUser.group_id.in_(eligible_groups))
     candidates = []
     for summary, name in (await session.execute(statement)).all():
         last = summary.last_checkin_date
@@ -418,7 +424,7 @@ async def _repair_streak(session: Any, user_id: int, group_id: int | None, now: 
     return {"group_id": int(summary.group_id), "group_name": name or f"群 {summary.group_id}", "days_restored": missed, "streak_days": int(summary.streak_days)}
 
 
-async def use_item(session: Any, user_id: int, item_name: str, *, group_id: int | None = None, now: datetime) -> dict[str, Any]:
+async def use_item(session: Any, user_id: int, item_name: str, *, group_id: int | None = None, eligible_groups: tuple[int, ...] | None = None, now: datetime) -> dict[str, Any]:
     pol = load_policy()
     _enabled(pol)
     item = pol.item(item_name)
@@ -430,7 +436,7 @@ async def use_item(session: Any, user_id: int, item_name: str, *, group_id: int 
     today = now.date()
     detail: dict[str, Any] = {}
     if key == "repair_card":
-        detail = await _repair_streak(session, user_id, group_id, now)
+        detail = await _repair_streak(session, user_id, group_id, now, eligible_groups=eligible_groups)
     elif key == "shield":
         start = today
         current = str(record.get("shield_until") or "")

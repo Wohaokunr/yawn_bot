@@ -298,3 +298,134 @@ async def test_batch_limit_counts_only_eligible_groups(harness: Any) -> None:
         records = (await db.scalars(select(models["CheckinRecord"]))).all()
         assert len(records) == limit
         assert all(row.group_id != -(limit + 3) for row in records)
+
+
+@pytest.mark.asyncio
+async def test_private_panel_and_affinity_dispatch(
+    harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, maker, ask = harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    assert nonebot.get_plugin("yawn_telegram_affinity") is not None
+    await _seed(models, maker)
+    panel = await ask("/面板@YawnBot")
+    assert "Telegram 私聊" in panel and "可签到群：1 个" in panel
+    assert "好感：陌生 · 0 点" in panel and "QQ" not in panel
+    assert not await ask("/好感@AnotherBot")
+    assert not await ask("/好感", chat="supergroup")
+    assert "/好感" in await ask("/help 1")
+
+    for command in (
+        "/好感度",
+        "/好感权益",
+        "/好感榜",
+        "/送礼",
+        "/好感商店",
+        "/兑换",
+        "/背包",
+        "/使用道具",
+        "/每日任务",
+        "/叫我",
+        "/击掌",
+        "/抽签",
+        "/周任务",
+        "/我们的回忆",
+        "/徽章",
+        "/来信",
+    ):
+        assert await ask(command), command
+
+    async with maker() as db:
+        db.add(
+            models["GlobalUserFeature"](
+                user_id=_TG_USER, feature="checkin", enabled=False
+            )
+        )
+        await db.commit()
+    assert "未开启此功能" in await ask("/背包")
+    assert "/好感" not in await ask("/help 1")
+    assert "好感" not in await ask("/面板")
+
+
+@pytest.mark.asyncio
+async def test_private_affinity_economy_and_ranking_are_platform_scoped(
+    harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, maker, ask = harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    await _seed(models, maker)
+    core_pkg = importlib.import_module(PKG.removesuffix("."))
+    identity = importlib.import_module(PKG + "platform.identity")
+    store = core_pkg.affinity_store
+    today = core_pkg.checkin_service.checkin_today()
+    store.update(TELEGRAM_ID, lambda rec: store.add_items(rec, {"shield": 2}))
+    qq_file = tmp_path / "users" / "qq" / f"{TELEGRAM_ID}.json"
+    qq_before = qq_file.read_bytes()
+    hidden_balances = {
+        (_QQ_GROUP, TELEGRAM_ID): 999,
+        (_QQ_GROUP, _TG_USER): 555,
+        (-8, _TG_USER): 444,
+        (-9, _TG_USER): 333,
+    }
+    starting_balance, card_cost, gift_cost = 160, 80, 30
+    async with maker() as db:
+        for (gid, uid), points in {
+            **hidden_balances,
+            (_TG_GROUP, _TG_USER): starting_balance,
+        }.items():
+            db.add(
+                models["CheckinUser"](
+                    user_id=uid,
+                    group_id=gid,
+                    points=points,
+                    total_days=2,
+                    streak_days=2,
+                    last_checkin_date=today - timedelta(days=3),
+                )
+            )
+        # 历史错配 QQ 成员不能参加 Telegram 排行。
+        db.add(
+            models["UserGroup"](
+                user_id=TELEGRAM_ID,
+                group_id=_TG_GROUP,
+                group_affinity=800,
+            )
+        )
+        user = await db.get(models["BotUser"], _TG_USER)
+        user.nickname = "Telegram 排行者"
+        member = await db.get(models["UserGroup"], (_TG_GROUP, _TG_USER))
+        member.group_affinity = 4
+        await db.commit()
+
+    assert f"你的签到积分：{starting_balance}" in await ask("/好感商店")
+    assert "好感护盾" not in await ask("/背包")
+    rank = await ask("/好感榜")
+    assert "4 点" in rank and "800" not in rank
+    assert "兑换成功" in await ask("/兑换 补签卡")
+    assert "补签卡×1" in await ask("/背包")
+    assert "用法" in await ask(f"/使用道具 补签卡 {_QQ_GROUP}")
+    assert "补签成功" in await ask("/使用道具 补签卡")
+    assert "花了" in await ask("/送礼 奶茶")
+    assert "积分不够" in await ask("/兑换 补签卡")
+
+    tg_identity = identity.ChatIdentity(
+        identity.Platform.TELEGRAM, identity.IdentityKind.USER, str(TELEGRAM_ID)
+    )
+    with store.user_files(_TG_USER, tg_identity):
+        store.update(
+            _TG_USER,
+            lambda rec: core_pkg.affinity_bond.queue_letter(
+                rec, "朋友", core_pkg.affinity._beijing_now()
+            ),
+        )
+    first_letter = await ask("/来信")
+    assert "💌" in first_letter
+    assert await ask("/来信") == first_letter
+    assert qq_file.read_bytes() == qq_before
+    async with maker() as db:
+        summaries = models["CheckinUser"]
+        for key, expected in hidden_balances.items():
+            assert (await db.get(summaries, key)).points == expected
+        telegram_summary = await db.get(summaries, (_TG_GROUP, _TG_USER))
+        assert telegram_summary.points == starting_balance - card_cost - gift_cost
+        assert telegram_summary.last_checkin_date == today - timedelta(days=1)
