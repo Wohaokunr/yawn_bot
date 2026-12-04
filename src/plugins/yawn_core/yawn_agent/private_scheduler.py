@@ -22,13 +22,14 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from nonebot import get_bots, get_driver, logger
+from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 from sqlalchemy import select
 
 from ..checkin_service import checkin_overview
 from ..data_models.chat_message import ChatMessage
 from ..data_models.chat_session import ChatSession
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..private_chat_bridge import auto_paused, private_agent_config
 from . import private_schedule as ps
 from . import private_store as store

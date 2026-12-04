@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot import get_bots, logger
+from nonebot import logger
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -26,6 +26,7 @@ from ..llm import (
     resolve_llm_request,
     resolve_provider,
 )
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..yawn_agent import prompt_capture
 from ..yawn_agent.capabilities import (
     BotGroupCapabilities,

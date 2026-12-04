@@ -19,11 +19,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException, status
-from nonebot import get_bots, logger
+from nonebot import logger
 from sqlalchemy import select
 
 from ..data_models.bot_group import BotGroup
 from ..data_models.user_group import UserGroup
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..superuser import SUPERUSER_ROLE, effective_role, superuser_full_access
 
 MANAGER_ROLES = ("owner", "admin")

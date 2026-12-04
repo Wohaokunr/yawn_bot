@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
-from nonebot import get_bot, get_driver, logger
+from nonebot import get_driver, logger
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupMessageEvent,
@@ -42,6 +42,7 @@ from .permission import (
     is_group_admin,
     require_feature,
 )
+from .platform.qq_bots import get_qq_bot as get_bot
 
 COMMAND_GROUP = register_command_group(
     PluginCommandGroup(

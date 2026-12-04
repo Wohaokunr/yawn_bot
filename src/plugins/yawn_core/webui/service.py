@@ -11,7 +11,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from nonebot import get_bots
 from nonebot_plugin_orm import get_session
 from sqlalchemy import String, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +32,7 @@ from ..data_models.web_admin_audit import WebAdminAudit
 from ..llm import resolve_llm_request, resolve_provider
 from ..metrics import ai_health_snapshot, snapshot_metrics, summarize_ai_metrics
 from ..permission import FEATURE_REGISTRY
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..yawn_agent import conversation as _conversation_runtime
 from ..yawn_agent import idle_warmup as _idle_warmup
 from ..yawn_agent import turn_intake as _turn_intake

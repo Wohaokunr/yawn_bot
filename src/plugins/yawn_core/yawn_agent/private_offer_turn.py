@@ -24,9 +24,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from nonebot import get_bots, get_driver, logger
+from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 
+from ..platform.qq_bots import get_qq_bots as get_bots
 from . import private_offers as po
 from . import private_store as store
 from .context import now_beijing

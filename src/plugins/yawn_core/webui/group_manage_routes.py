@@ -14,11 +14,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot import get_bots
 from nonebot_plugin_orm import get_session
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..data_models.bot_group import BotGroup
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..superuser import role_label, superuser_full_access
 from ..yawn_agent import group_manage as gm
 from .config import API_PATH

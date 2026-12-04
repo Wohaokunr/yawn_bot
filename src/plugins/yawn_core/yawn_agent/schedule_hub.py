@@ -31,6 +31,7 @@ from sqlalchemy import select
 
 from ..data_models.agent_scheduled_task import AgentScheduledTask
 from ..data_models.bot_group import BotGroup
+from ..platform.qq_bots import get_qq_bots as get_bots
 from . import private_schedule as ps
 from . import private_store
 from .log import dbg, dbg_exc
@@ -513,7 +514,7 @@ async def notify_creator_paused(group_id: int, task_id: int, title: str, creator
     if not settings.notify_creator_on_pause:
         return False
     try:
-        from nonebot import get_bots
+
 
         from . import agent_bridge as bridge
 

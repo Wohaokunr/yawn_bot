@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional, Union
 
-from nonebot import get_bot, get_plugin_config, logger
+from nonebot import get_plugin_config, logger
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
@@ -33,6 +33,7 @@ from ..metrics import (  # noqa: TID252
     record_rpg_deduction,
     record_rpg_termination,
 )
+from ..platform.qq_bots import get_qq_bot as get_bot  # noqa: TID252
 from ..replay import register_replay_participants  # noqa: TID252
 from . import ai_kp, ai_npc, ai_social, api
 from .charsheet import (

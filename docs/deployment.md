@@ -208,6 +208,26 @@ Release 在部署镜像前还会把一个只包含 `compose.yaml`、`deploy-rele
 7. `uv run nb run`。
 8. 检查启动报告、`/healthz` 和 OneBot 连接。
 
+
+### 可选：启用 Telegram 私聊文本联通测试
+
+请先在隔离的测试部署完成数据库迁移演练，再启用 Telegram。本阶段使用轮询，
+不会新增公开 webhook，也不改变原来的 OneBot 反向 WebSocket 地址。
+编辑本机的 `.env`：
+
+```dotenv
+DRIVER=~fastapi+~httpx
+TELEGRAM_BOTS=[{"token":"替换为测试 Bot 的 Token"}]
+```
+
+只用测试 Bot 的 Token，不要提交或发到聊天。若该 Bot 已被其他服务使用，
+不要把同一个 Token 给第二个实例：上游轮询会撤销现有 webhook。两个平台
+的机器人本身也应使用不同的数字 ID（NoneBot 的在线 Bot 注册表按 ID 索引）。
+留空或不设置 `TELEGRAM_BOTS` 时仍是原来的 QQ 单平台部署。
+启动后私聊发送 `/yawn_ping` 应收到「YawnBot 在线」；发送
+`/yawn_ping 测试文本` 应收到原样文本。群聊和非文本更新仍忽略，不启动私聊 Agent。
+
+
 ## 7. 回滚
 
 代码回滚不等于数据库回滚。

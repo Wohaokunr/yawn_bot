@@ -8,12 +8,13 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from nonebot import get_bots, get_driver, logger
+from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..platform.qq_bots import get_qq_bots as get_bots  # noqa: TID252
 from ..data_models.agent_audit import AgentAudit
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage

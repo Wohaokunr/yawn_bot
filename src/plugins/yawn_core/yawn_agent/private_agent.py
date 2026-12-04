@@ -30,6 +30,7 @@ from nonebot import logger
 from nonebot.adapters.onebot.v11 import MessageSegment
 
 from .. import affinity, deepseek, llm
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..private_chat_bridge import (
     PrivateTurnRequest,
     private_agent_config,
@@ -1482,7 +1483,7 @@ REPORT_HISTORY_MESSAGES = 20
 
 
 def _any_bot() -> Any:
-    from nonebot import get_bots
+
 
     bots = [bot for bot in get_bots().values() if bot is not None]
     return bots[0] if bots else None
