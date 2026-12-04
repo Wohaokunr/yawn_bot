@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import nonebot
@@ -387,6 +388,34 @@ def _columns(db: Path, table: str) -> list[str]:
         con.close()
 
 
+def _assert_group_only_refusal(db: Path, affinity: Path) -> None:
+    """只有群包含 Telegram 身份时也必须在任何 DDL 之前拒绝回退。"""
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            "INSERT INTO yawn_core_botgroup (group_id, platform, platform_id) "
+            "VALUES (-1, 'telegram', '-100')"
+        )
+        con.commit()
+        schema_sql = (
+            "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+        )
+        revision_sql = "SELECT version_num FROM alembic_version ORDER BY version_num"
+        schema = con.execute(schema_sql).fetchall()
+        revisions = con.execute(revision_sql).fetchall()
+        assert ("c4a1d3e5b7f9",) in revisions
+
+        refused = _nb(db, affinity, "downgrade", PARENT)
+        # nb orm 可能在输出错误后仍以 0 退出；以具体拒绝原因和库状态为准。
+        assert "yawn_core_botgroup 含有非 QQ 身份" in refused.stderr
+        assert con.execute(schema_sql).fetchall() == schema
+        assert con.execute(revision_sql).fetchall() == revisions
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert _legacy_names(affinity) == ["notes.json"]
+        assert _qq_names(affinity) == sorted(ID_FILES)
+        con.execute("DELETE FROM yawn_core_botgroup WHERE group_id = -1")
+        con.commit()
+
+
 def _legacy_names(affinity: Path) -> list[str]:
     return sorted(path.name for path in (affinity / "users").glob("*.json"))
 
@@ -447,6 +476,7 @@ def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> N
         con.close()
         assert _counts(db) == before
 
+        _assert_group_only_refusal(db, affinity)
         downgraded_cmd = _nb(db, affinity, "downgrade", PARENT)
         shutil.rmtree(MIGRATIONS)
         shutil.copytree(backup, MIGRATIONS)
