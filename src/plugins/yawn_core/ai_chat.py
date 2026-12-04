@@ -10,6 +10,7 @@
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Union
 
@@ -92,6 +93,7 @@ def _record_stream_metric(outcome: str, started: float) -> None:
     except Exception:  # noqa: BLE001
         logger.debug("流式 AI 指标更新失败", exc_info=True)
 
+
 COMMAND_GROUP = register_command_group(
     PluginCommandGroup(
         plugin_id="yawn_core.ai_chat",
@@ -158,7 +160,7 @@ _STREAM_IDLE_TIMEOUT = 60
 _STREAM_ACQUIRE_TIMEOUT = 5
 # 系统提示词
 _SYSTEM_PROMPT = (
-    "你是 YawnBot，一个友好、有趣的 QQ 聊天机器人。请用简洁自然的中文回复用户。"
+    "你是 YawnBot，一个友好、有趣的 {platform} 聊天机器人。请用简洁自然的中文回复用户。"
 )
 # 时间间隔阈值（秒），超过此值在提示词中注入时间
 _GAP_THRESHOLD = 20 * 60  # 20 分钟
@@ -272,6 +274,7 @@ async def _load_history(
     time_prefix: str = "",
     *,
     limit: int = _MAX_HISTORY_MESSAGES,
+    platform: str = "QQ",
 ) -> list[dict[str, str]]:
     """加载会话历史消息，构建 OpenAI messages 格式。"""
     stmt = (
@@ -296,7 +299,7 @@ async def _load_history(
     )
     messages = messages[first_user:] if first_user is not None else []
 
-    system_content = _SYSTEM_PROMPT
+    system_content = _SYSTEM_PROMPT.format(platform=platform)
     if time_prefix:
         system_content = f"{time_prefix}\n{system_content}"
     history: list[dict[str, str]] = [
@@ -316,10 +319,22 @@ def _plain_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
     return [*head, *tail]
 
 
-async def _stream_and_send(
-    bot: Bot,
-    event: MessageEvent,
-    history: list[dict[str, str]],
+TextSender = Callable[[str], Awaitable[None]]
+
+
+async def _stream_and_send_impl(
+    bot: Bot, event: MessageEvent, history: list[dict[str, str]]
+) -> Optional[str]:
+    """OneBot 出口：只在此处包装 QQ 消息段。"""
+
+    async def send(text: str) -> None:
+        await bot.send(event, MessageSegment.text(text))
+
+    return await stream_chat_text(send, history)
+
+
+async def stream_chat_text(
+    send: TextSender, history: list[dict[str, str]]
 ) -> Optional[str]:
     """在全局 AI 并发额度内执行流式对话。"""
     started = time.perf_counter()
@@ -332,22 +347,18 @@ async def _stream_and_send(
         acquired = True
     except asyncio.TimeoutError:
         _record_stream_metric("concurrency_timeout", started)
-        await bot.send(
-            event,
-            MessageSegment.text("当前 AI 请求较多，请稍后再试~"),
-        )
+        await send("当前 AI 请求较多，请稍后再试~")
         return None
 
     try:
-        return await _stream_and_send_impl(bot, event, history)
+        return await _deliver_stream(send, history)
     finally:
         if acquired:
             _COMPLETION_CONCURRENCY.release()
 
 
-async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
-    bot: Bot,
-    event: MessageEvent,
+async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
+    send: TextSender,
     history: list[dict[str, str]],
 ) -> Optional[str]:
     """流式调用 AI，边生成边发送已完成段落，返回完整回复文本。
@@ -365,7 +376,7 @@ async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
         if not piece:
             return
         for seg in _split_message(piece):
-            await bot.send(event, MessageSegment.text(seg))
+            await send(seg)
             delivered.append(seg)
 
     pending = ""  # 已生成但尚未发送的文本
@@ -378,10 +389,7 @@ async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
         llm_client = _client or _get_client(request_config.provider)
         if llm_client is None:
             _record_stream_metric("not_configured", started)
-            await bot.send(
-                event,
-                MessageSegment.text("抱歉，AI 服务尚未配置，请联系管理员~"),
-            )
+            await send("抱歉，AI 服务尚未配置，请联系管理员~")
             return None
         stream = await llm_client.chat.completions.create(
             model=request_config.model,
@@ -393,10 +401,7 @@ async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
     except OpenAIError as e:
         _record_stream_metric("error", started)
         logger.error(f"AI 调用失败: {e}")
-        await bot.send(
-            event,
-            MessageSegment.text("抱歉，AI 服务暂时不可用，请稍后再试~"),
-        )
+        await send("抱歉，AI 服务暂时不可用，请稍后再试~")
         return None
 
     try:
@@ -469,13 +474,10 @@ async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
             "timeout" if timed_out else "error" if stream_error else "empty",
             started,
         )
-        await bot.send(
-            event,
-            MessageSegment.text(
-                "抱歉，AI 响应超时了，请稍后再试~"
-                if timed_out
-                else "抱歉，AI 服务暂时不可用，请稍后再试~"
-            ),
+        await send(
+            "抱歉，AI 响应超时了，请稍后再试~"
+            if timed_out
+            else "抱歉，AI 服务暂时不可用，请稍后再试~"
         )
         return None
     if delivery_failed:
@@ -487,11 +489,70 @@ async def _stream_and_send_impl(  # noqa: C901, PLR0912, PLR0915
     else:
         _record_stream_metric("success", started)
     if timed_out:
-        await bot.send(event, MessageSegment.text("（生成超时，以上为部分内容）"))
+        await send("（生成超时，以上为部分内容）")
     return text
 
 
 # ── 核心处理函数 ──────────────────────────────────────────
+
+
+async def store_user_input(
+    session: _DbSession,
+    chat_session: ChatSession,
+    user_input: str,
+    enhanced_content: str,
+) -> int:
+    # commit 会让 ORM 对象过期（expire_on_commit=True），之后再读 chat_session.id
+    # 会在异步会话里触发 MissingGreenlet，导致整轮失败：先把 id 缓存下来。
+    chat_session_id = chat_session.id
+
+    # 保存用户消息并先行提交：
+    # 即使后续 AI 调用失败或被取消，用户消息也不丢失
+    user_msg = ChatMessage(
+        session_id=chat_session_id,
+        role="user",
+        content=enhanced_content,
+        created_at=_now_bj(),
+    )
+    session.add(user_msg)
+
+    # 自动设置会话标题（首条消息）
+    if chat_session.title is None:
+        chat_session.title = user_input[:50]
+
+    # 更新会话时间
+    chat_session.updated_at = _now_bj()
+    await session.commit()
+
+    return chat_session_id
+
+
+async def store_delivered_reply(
+    session: _DbSession,
+    chat_session_id: int,
+    reply_text: str | None,
+) -> None:
+    # 仅持久化有效回复；致歉提示不入库，避免污染上下文
+    if reply_text:
+        ai_msg = ChatMessage(
+            session_id=chat_session_id,
+            role="assistant",
+            content=reply_text,
+            created_at=_now_bj(),
+        )
+        session.add(ai_msg)
+        await session.commit()
+
+
+async def process_plain_text_turn(
+    session: _DbSession, user_id: int, text: str, send: TextSender, *, platform: str
+) -> None:
+    """纯文本通道不读取 QQ 引用、Agent 记忆或工具。调用方负责身份、权限和串行化。"""
+    chat_session = await _get_or_create_session(session, user_id)
+    session_id = await store_user_input(session, chat_session, text, text)
+    history = await _load_history(session, session_id, platform=platform)
+    reply = await stream_chat_text(send, history)
+    await store_delivered_reply(session, session_id, reply)
 
 
 async def _process_chat(  # noqa: C901
@@ -554,27 +615,9 @@ async def _process_chat(  # noqa: C901
     if reply_context:
         enhanced_content = f"{reply_context}\n\n[用户当前消息]: {user_input}"
 
-    # commit 会让 ORM 对象过期（expire_on_commit=True），之后再读 chat_session.id
-    # 会在异步会话里触发 MissingGreenlet，导致整轮失败：先把 id 缓存下来。
-    chat_session_id = chat_session.id
-
-    # 保存用户消息并先行提交：
-    # 即使后续 AI 调用失败或被取消，用户消息也不丢失
-    user_msg = ChatMessage(
-        session_id=chat_session_id,
-        role="user",
-        content=enhanced_content,
-        created_at=_now_bj(),
+    chat_session_id = await store_user_input(
+        session, chat_session, user_input, enhanced_content
     )
-    session.add(user_msg)
-
-    # 自动设置会话标题（首条消息）
-    if chat_session.title is None:
-        chat_session.title = user_input[:50]
-
-    # 更新会话时间
-    chat_session.updated_at = _now_bj()
-    await session.commit()
 
     # 加载历史；私聊 Agent 可用时先交给它（人设、工具、跨群关系），
     # 它返回 None（未配置/出错/超额）再退回流式纯对话。
@@ -600,18 +643,9 @@ async def _process_chat(  # noqa: C901
         media=media,
     )
     if reply_text is None:
-        reply_text = await _stream_and_send(bot, event, _plain_history(history))
+        reply_text = await _stream_and_send_impl(bot, event, _plain_history(history))
 
-    # 仅持久化有效回复；致歉提示不入库，避免污染上下文
-    if reply_text:
-        ai_msg = ChatMessage(
-            session_id=chat_session_id,
-            role="assistant",
-            content=reply_text,
-            created_at=_now_bj(),
-        )
-        session.add(ai_msg)
-        await session.commit()
+    await store_delivered_reply(session, chat_session_id, reply_text)
 
 
 async def _try_private_agent(  # noqa: PLR0913
