@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .platform.command import CommandActor
 from .platform.event_access import command_actor
 from .platform.identity import Platform
 
@@ -173,7 +174,7 @@ def role_label(role: Any) -> str:
 
 def event_can_manage_group(event: object) -> bool:
     """群主/管理员，或在该平台配置了全权的超级管理员。"""
-    actor = command_actor(event)
+    actor = event if isinstance(event, CommandActor) else command_actor(event)
     if actor is None or actor.scope != "group":
         return False
     return actor.is_group_admin or superuser_full_access(

@@ -23,6 +23,7 @@ from . import (
     reminder,
     replay,
     replay_commands,
+    telegram_group,
     telegram_private,
     webui_account_commands,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "reminder",
     "replay",
     "replay_commands",
+    "telegram_group",
     "telegram_private",
     "webui",
     "webui_account_commands",
