@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from nonebot_plugin_orm import async_scoped_session
 
     from .command_catalog import CommandPermission, CommandScope
+    from .platform.command import CommandActor
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +78,13 @@ async def resolve_command_access_context(
 ) -> CommandAccessContext:
     """从真实事件、功能设置和玩法登记生成统一访问上下文。"""
 
-    actor = require_command_actor(event)
+    return await command_access_for_actor(require_command_actor(event), session)
+
+
+async def command_access_for_actor(
+    actor: CommandActor, session: async_scoped_session
+) -> CommandAccessContext:
+    """调用者负责认证平台角色；此处只解析内部身份、权限与功能。"""
     user_id, group_id = await command_storage_ids(actor, session)
     is_superuser = check_superuser(actor.sender.platform_id, actor.sender.platform)
     feature_status = await get_user_feature_status(user_id, group_id, session)

@@ -14,7 +14,7 @@ from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
 
 from .command_access import resolve_command_access_context
-from .help_panel import render_telegram_private_help
+from .help_panel import render_telegram_help
 from .platform.message import IncomingMessage, OutboundText
 from .platform.telegram import (
     TelegramTextOutbound,
@@ -26,7 +26,7 @@ _IGNORED_UPDATE = "Telegram accepts supported private and group text messages on
 _PING = "/yawn_ping"
 _MAX_REPLY_TEXT = 4096
 _HelpCommand = Literal["help", "actions"]
-_HELP_COMMANDS: dict[str, _HelpCommand] = {
+TELEGRAM_HELP_COMMANDS: dict[str, _HelpCommand] = {
     "/help": "help",
     "/帮助": "help",
     "/命令": "help",
@@ -74,7 +74,7 @@ def _is_ping(event: PrivateMessageEvent, bot: Bot) -> bool:
 
 def _is_help(event: PrivateMessageEvent, bot: Bot) -> bool:
     request = _parse_private_command(event, bot)
-    return request is not None and request.name in _HELP_COMMANDS
+    return request is not None and request.name in TELEGRAM_HELP_COMMANDS
 
 
 _ping = on_message(rule=Rule(_is_ping), priority=3, block=True)
@@ -99,9 +99,9 @@ async def _handle_help(
     request = _parse_private_command(event, bot)
     if request is None:
         return
-    command = _HELP_COMMANDS.get(request.name)
+    command = TELEGRAM_HELP_COMMANDS.get(request.name)
     if command is None:
         return
     context = await resolve_command_access_context(event, session)
-    text = render_telegram_private_help(context, command, request.argument)
+    text = render_telegram_help(context, command, request.argument)
     await TelegramTextOutbound(bot).send_text(OutboundText(request.incoming.chat, text))

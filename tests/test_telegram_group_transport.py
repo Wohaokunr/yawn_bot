@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import importlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
+import pytest_asyncio
 from nonebot import message as nb_message
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.adapters.telegram.config import BotConfig
@@ -30,6 +31,10 @@ from test_telegram_private_transport import (
 from test_telegram_private_transport import (
     core as core,  # noqa: PLC0414 - pytest fixture
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
 
 GROUP_ID = -10011
 GROUP_TITLE = "测试超级群"
@@ -118,7 +123,9 @@ async def test_only_opted_in_group_matchers_receive_supported_messages(
         await fake.handle_event(
             Event.parse_event(_group_update("/yawn_group_ping@YawnBot **字面**"))
         )
-        (method, payload) = any_call.await_args.args
+        call = any_call.await_args
+        assert call is not None
+        (method, payload) = call.args
         assert method == "sendMessage"
         assert payload["chat_id"] == str(GROUP_ID)
         assert payload["text"] == "**字面**"
@@ -268,3 +275,212 @@ async def test_group_presence_cannot_overwrite_same_id_qq_rows(
     finally:
         await sessions.remove()
         await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def group_harness(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Any]:
+    adapter_type, fake = _bot()
+    orm = importlib.import_module("nonebot_plugin_orm")
+    presence = importlib.import_module(PKG + "presence")
+    models = {
+        key: getattr(importlib.import_module(PKG + "data_models." + module), key)
+        for module, key in (
+            ("bot_user", "BotUser"),
+            ("bot_group", "BotGroup"),
+            ("user_group", "UserGroup"),
+            ("group_feature", "GroupFeature"),
+            ("user_feature", "UserFeature"),
+            ("global_user_feature", "GlobalUserFeature"),
+            ("checkin_record", "CheckinRecord"),
+            ("checkin_user", "CheckinUser"),
+            ("affinity_event", "AffinityEvent"),
+        )
+    }
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_scoped_session(factory, scopefunc=lambda: "group-core-test")
+    monkeypatch.setattr(orm, "_scoped_sessions", sessions, raising=False)
+    monkeypatch.setattr(
+        nb_message,
+        "_event_preprocessors",
+        {
+            dep
+            for dep in nb_message._event_preprocessors
+            if dep.call in {core.telegram_private_only, presence.track_user}
+        },
+    )
+    role = {"status": "member", "user_id": TELEGRAM_ID}
+    sent: list[str] = []
+    role_reads: list[tuple[str, str]] = []
+
+    async def request(setup: Request) -> Response:
+        if setup.url.path.endswith("/getChatMember"):
+            role_reads.append((str(setup.json["chat_id"]), str(setup.json["user_id"])))
+            if role["status"] == "unavailable":
+                return Response(400, content='{"description":"not enough rights"}')
+            return Response(
+                200,
+                content=json.dumps(
+                    {
+                        "result": _get_member_payload(
+                            str(role["status"]), int(role["user_id"])
+                        )
+                    }
+                ),
+            )
+        assert setup.url.path.endswith("/sendMessage")
+        assert "parse_mode" not in setup.json
+        assert setup.json["chat_id"] == str(GROUP_ID)
+        sent.append(setup.json["text"])
+        return Response(
+            200, content=json.dumps({"result": _group_update("sent")["message"]})
+        )
+
+    async def ask(text: str, *, anonymous: bool = False) -> str:
+        sent.clear()
+        await fake.handle_event(
+            Event.parse_event(_group_update(text, anonymous=anonymous))
+        )
+        assert len(sent) <= 1
+        return sent[0] if sent else ""
+
+    monkeypatch.setattr(adapter_type, "request", request_adapter(request))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda db: models["BotUser"].metadata.create_all(
+                    db, tables=[model.__table__ for model in models.values()]
+                )
+            )
+        yield models, factory, ask, role, role_reads
+    finally:
+        await sessions.remove()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_group_core_commands_keep_qq_and_other_group_data_out(
+    group_harness: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    models, factory, ask, _role, role_reads = group_harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    qq_affinity = 550
+    async with factory() as db:
+        db.add(
+            models["BotUser"](
+                user_id=TELEGRAM_ID, nickname="QQ 私人名", affinity=qq_affinity
+            )
+        )
+        db.add(models["BotGroup"](group_id=GROUP_ID, group_name="同号 QQ 群"))
+        db.add(
+            models["GroupFeature"](group_id=GROUP_ID, feature="checkin", enabled=False)
+        )
+        await db.commit()
+    store = importlib.import_module(PKG + "affinity_store")
+    store.update(TELEGRAM_ID, lambda record: store.add_items(record, {"shield": 1}))
+    qq_file = tmp_path / "users" / "qq" / f"{TELEGRAM_ID}.json"
+    original = qq_file.read_bytes()
+
+    assert "今天还未签到" in await ask("/签到状态")
+    other_group_id = -999
+    async with factory() as db:
+        telegram_user = await db.scalar(
+            select(models["BotUser"]).where(models["BotUser"].platform == "telegram")
+        )
+        db.add(
+            models["BotGroup"](
+                group_id=other_group_id,
+                platform="telegram",
+                platform_id="-20000",
+                group_name="其他 Telegram 群",
+            )
+        )
+        await db.flush()
+        db.add(
+            models["UserGroup"](group_id=other_group_id, user_id=telegram_user.user_id)
+        )
+        await db.flush()
+        db.add(
+            models["CheckinUser"](
+                group_id=other_group_id,
+                user_id=telegram_user.user_id,
+                points=777,
+            )
+        )
+        await db.commit()
+    assert "签到成功" in await ask("/签到@YawnBot")
+    assert "已经签到" in await ask("/签到")
+    assert "今天已签到" in await ask("/我的签到")
+    panel = await ask("/面板")
+    assert "你的本群面板" in panel and "累计签到 1 天" in panel
+    for forbidden in (
+        "QQ 私人名",
+        "同号 QQ 群",
+        "550",
+        "其他 Telegram 群",
+        "777",
+        "私聊",
+    ):
+        assert forbidden not in panel
+    assert role_reads == []
+    assert not await ask("/签到@AnotherBot")
+    assert not await ask("/签到", anonymous=True)
+    assert not await ask("/对话")
+    assert not await ask("/好感")
+
+    assert "当前可做什么" in await ask("/操作")
+    assert role_reads == [(str(GROUP_ID), str(TELEGRAM_ID))]
+    async with factory() as db:
+        (record,) = (await db.scalars(select(models["CheckinRecord"]))).all()
+        assert record.user_id != TELEGRAM_ID
+        assert record.group_id not in {GROUP_ID, other_group_id}
+        assert (await db.get(models["BotUser"], TELEGRAM_ID)).affinity == qq_affinity
+        assert not (await db.get(models["GroupFeature"], (GROUP_ID, "checkin"))).enabled
+    assert qq_file.read_bytes() == original
+    assert (tmp_path / "users" / "telegram" / f"{TELEGRAM_ID}.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_group_switches_require_fresh_role_and_filter_help(
+    group_harness: Any,
+) -> None:
+    models, factory, ask, role, role_reads = group_harness
+    assert "/群管理" not in await ask("/help")
+    assert "只有已验证" in await ask("/群管理 关闭 签到")
+    role["status"] = "administrator"
+    assert "/群管理" in await ask("/help 群管理")
+    assert "签到：开启" in await ask("/群管理")
+    assert "用法" in await ask("/群管理 关闭 群聊 Agent")
+    assert "用法" in await ask(f"/群管理 关闭 签到 {GROUP_ID}")
+    assert "本群已关闭「签到」" in await ask("/群管理 关闭 签到")
+    assert "未开启" in await ask("/签到")
+    assert "未开启" in await ask("/签到状态")
+    assert "/签到" not in await ask("/help 1")
+    assert "本群签到对你未开启" in await ask("/面板")
+    assert "本群已关闭「个人信息」" in await ask("/群管理 关闭 info")
+    assert "未开启" in await ask("/面板")
+    assert "/面板" not in await ask("/help 1")
+
+    # 上一次是管理员，不代表下一次仍然授权。
+    role["status"] = "member"
+    assert "只有已验证" in await ask("/群管理 开启 签到")
+    role["status"] = "unavailable"
+    assert "只有已验证" in await ask("/群管理 开启 签到")
+    role.update(status="creator", user_id=TELEGRAM_ID + 1)
+    assert "只有已验证" in await ask("/群管理 开启 签到")
+    assert "未开启" in await ask("/签到")
+    role["user_id"] = TELEGRAM_ID
+    assert "本群已开启「签到」" in await ask("/群管理 开启 签到")
+    assert "今天还未签到" in await ask("/签到状态")
+    async with factory() as db:
+        features = (await db.scalars(select(models["GroupFeature"]))).all()
+        assert {f.feature: f.enabled for f in features} == {
+            "checkin": True,
+            "info": False,
+        }
+        assert len({f.group_id for f in features}) == 1
+    assert set(role_reads) == {(str(GROUP_ID), str(TELEGRAM_ID))}
