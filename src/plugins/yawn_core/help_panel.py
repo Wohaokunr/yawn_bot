@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from nonebot import logger
 from nonebot.adapters import Event, Message
@@ -9,6 +10,7 @@ from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.matcher import Matcher
 from nonebot.params import Arg, CommandArg
 from nonebot.plugin import PluginMetadata, on_command
+from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
 
 from .command_access import resolve_command_access_context
@@ -39,15 +41,23 @@ from .ui.panel_renderer import (
 
 logger.info("帮助面板模块已加载")
 
+
+def _qq_help_event(event: Event) -> bool:
+    actor = command_actor(event)
+    return actor is not None and actor.sender.platform is Platform.QQ
+
+
 help_cmd = on_command(
     "help",
     aliases={"帮助", "命令"},
+    rule=Rule(_qq_help_event),
     priority=5,
     block=True,
 )
 operation_cmd = on_command(
     "操作",
     aliases={"当前操作", "下一步"},
+    rule=Rule(_qq_help_event),
     priority=5,
     block=True,
 )
@@ -71,6 +81,13 @@ COMMAND_GROUP = register_command_group(
                 description="查看当前场景真正能执行的动作",
                 display_level="entry",
                 platforms=frozenset(Platform),
+            ),
+            CommandSpec(
+                name="yawn_ping",
+                description="测试 Telegram 私聊收发",
+                scope="private",
+                display_level="entry",
+                platforms=frozenset({Platform.TELEGRAM}),
             ),
         ),
     )
@@ -205,15 +222,19 @@ def _collect_visible_sections(
                     for _group, commands, _hint in section_groups
                     for command in commands
                 )
-                if section.entrypoint not in names:
-                    visible_section = replace(
-                        section, entrypoint=names[0], summary="、".join(names)
-                    )
+                entrypoint = (
+                    section.entrypoint if section.entrypoint in names else names[0]
+                )
+                visible_section = replace(
+                    section, entrypoint=entrypoint, summary="、".join(names)
+                )
             views.append(HelpSectionView(visible_section, tuple(section_groups)))
     return tuple(views)
 
 
-def _build_section_menu(sections: tuple[HelpSectionView, ...]) -> str:
+def _build_section_menu(
+    sections: tuple[HelpSectionView, ...], *, stateless: bool = False
+) -> str:
     """构建只含分类、单句说明和主入口的第一层菜单。"""
 
     lines = ["═══ YawnBot 帮助 ═══", ""]
@@ -223,13 +244,22 @@ def _build_section_menu(sections: tuple[HelpSectionView, ...]) -> str:
             f"{index}. {section.display_name} — {section.summary}"
             f"（入口：/{section.entrypoint}）"
         )
-    lines.extend(
-        (
-            "",
-            "回复序号或分类名称继续；也可直接发送 /help 分类名称。",
-            "发送“0 / 取消 / 退出”结束。",
+    if stateless:
+        lines.extend(
+            (
+                "",
+                "发送 /help 1 或 /help 分类名称查看详情。",
+                "发送 /操作 或 /actions 查看当前可用操作。",
+            )
         )
-    )
+    else:
+        lines.extend(
+            (
+                "",
+                "回复序号或分类名称继续；也可直接发送 /help 分类名称。",
+                "发送“0 / 取消 / 退出”结束。",
+            )
+        )
     return "\n".join(lines)
 
 
@@ -373,7 +403,7 @@ def _resolve_section(
     """按当前菜单序号、名称或别名解析分类。"""
 
     normalized = _normalize_topic(text)
-    if normalized.isdigit():
+    if normalized.isdecimal():
         index = int(normalized)
         return sections[index - 1] if 1 <= index <= len(sections) else None
     for view in sections:
@@ -381,6 +411,34 @@ def _resolve_section(
         if normalized in {_normalize_topic(name) for name in names}:
             return view
     return None
+
+
+def render_telegram_private_help(
+    context: CommandAccessContext,
+    command: Literal["help", "actions"],
+    topic: str = "",
+) -> str:
+    """使用同一份权限目录生成 Telegram 私聊纯文本，不启动多轮会话。"""
+    sections = _collect_visible_sections(context=context)
+    if command == "actions":
+        commands = _select_operation_commands(sections)
+        if not commands:
+            return "当前没有可执行的操作。发送 /help 查看帮助。"
+        return _build_grouped_command_text(
+            title="当前可做什么",
+            commands=commands,
+            footer="发送 /help 查看完整帮助。",
+        )
+    if not sections:
+        return "当前没有可用的帮助分类。"
+    if not topic:
+        return _build_section_menu(sections, stateless=True)
+    view = _resolve_section(topic, sections)
+    if view is None:
+        return invalid_choice(
+            valid=f"/help 1 到 /help {len(sections)}，或 /help 分类名称"
+        )
+    return _build_section_text(view)
 
 
 def _supports_help_images(event: Event) -> bool:
@@ -511,4 +569,5 @@ __all__ = [
     "handle_operation",
     "help_cmd",
     "operation_cmd",
+    "render_telegram_private_help",
 ]
