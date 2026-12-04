@@ -109,6 +109,7 @@ async def test_dispatcher_receives_private_text_and_sends_literal_telegram_reply
 
     await tele.handle_event(event)
     http.assert_awaited_once()
+    assert http.await_args is not None
     method, payload = http.await_args.args
     assert method == "sendMessage"
     assert payload["chat_id"] == str(TELEGRAM_ID)
