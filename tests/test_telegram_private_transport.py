@@ -293,7 +293,7 @@ async def _assert_private_help_replies(
     menu = await ask("/help")
     assert "发送 /help 1" in menu and "/actions" in menu
     assert "/public_test" in menu
-    assert "/签到" not in menu and "/面板" not in menu
+    assert "/签到" not in menu and "/面板" in menu
     assert "/yawn_ping" in await ask("/help@YawnBot 1")
     assert "/public_test" in await ask("/help 群聊Agent")
     assert "没有这个选项" in await ask("/help ²")
