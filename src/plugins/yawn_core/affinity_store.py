@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
 
 from .affinity_files import affinity_root
+from .platform.identity import ChatIdentity, IdentityKind
 
 T = TypeVar("T")
 
@@ -29,7 +32,32 @@ def users_dir() -> Path:
     return affinity_root() / "users" / "qq"
 
 
+# 旧 QQ 调用用内部 ID（即 QQ 号）。非 QQ 的内部 ID 仅供 SQL 使用，绝不当平台号。
+_file_identity: ContextVar[tuple[int, ChatIdentity] | None] = ContextVar(
+    "affinity_file_identity", default=None
+)
+
+
+@contextmanager
+def user_files(user_id: int, identity: ChatIdentity) -> Iterator[None]:
+    """只为当前任务的这个用户选取平台目录，不影响并发 QQ 请求。"""
+    if identity.kind is not IdentityKind.USER or not (
+        identity.platform_id.isascii() and identity.platform_id.isdecimal()
+    ):
+        msg = "好感文件需要十进制平台用户 ID"
+        raise ValueError(msg)
+    token = _file_identity.set((user_id, identity))
+    try:
+        yield
+    finally:
+        _file_identity.reset(token)
+
+
 def _path(user_id: int) -> Path:
+    bound = _file_identity.get()
+    if bound is not None and bound[0] == user_id:
+        identity = bound[1]
+        return affinity_root() / "users" / identity.platform.value / f"{identity.platform_id}.json"
     return users_dir() / f"{int(user_id)}.json"
 
 
@@ -199,5 +227,6 @@ __all__ = [
     "save",
     "take_item",
     "update",
+    "user_files",
     "users_dir",
 ]
