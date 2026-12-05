@@ -48,6 +48,14 @@ WEBUI_TRUSTED_PROXIES=
 - `online` 表示适配器当前登记了连接；这不是实时网络探测。`bots` 只含这些连接的 QQ 数字账号或 Telegram 用户名（不带 `@`，不可用时为空串）。QQ 能确认是 FastAPI 反向 WebSocket 时为 `reverse_ws`，否则为 `unknown`；Telegram 为 `polling` 或 `webhook`。
 - `lastError: null` 表示没有可安全展示的历史错误，不等于“从未出错”。接口不返回 Token、代理、URL 或原始异常。
 
+## Telegram 单 Bot 轮询设置
+
+运维管理员在「平台连接 → Telegram 单 Bot 轮询设置」保存 Token 或代理。保留空白输入不会更改旧配置，也没有查看旧值的入口。要停用单 Bot 或移除代理，使用表单上对应的确认操作。修改只写受管 `.env`，不会立即重连、停用、探测 Telegram 或重启进程。
+
+当前表单只管理 **单 Bot 轮询**。设置 Token 前，需确认部署的 `DRIVER` 包含 `+~httpx`；代理只接受 HTTP(S) URL。已有 `TELEGRAM_BOTS` 数组、Webhook 或外部连接配置覆盖时，请在原来的部署配置中维护；此页不会覆盖这些值，也不提供 Webhook 部署向导。重启前，平台状态卡仍显示正在运行的实例；部署未开启 WebUI 重启功能时，需在服务器手动重启。
+
+配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突时请刷新后重新填写。响应只说明配置状态，不返回 Token 或代理字符串；操作审计记录请求结果，不记录请求正文。 原生部署请避免启用 NoneBot 的 DEBUG 启动日志，框架可能在那里输出环境配置；WebUI 审计脱敏不覆盖框架日志。
+
 ## Cookie 与反向代理
 
 `WEBUI_SESSION_TTL_HOURS` 范围为 1–168 小时。公网 HTTPS 部署必须设置：

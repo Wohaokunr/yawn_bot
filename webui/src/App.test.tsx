@@ -182,6 +182,8 @@ describe("route lazy loading", () => {
     expect(await screen.findByText(role === "guest" ? "guest groups page" : "user home page")).toBeInTheDocument();
     expect(navForRole(role).some(({ key }) => key === "/platform-status")).toBe(false);
     expect(state.api.mock.calls.map(([path]) => path)).not.toContain("/platform-status");
+    expect(state.api.mock.calls.map(([path]) => path)).not.toContain("/telegram-settings");
+    expect(screen.queryByRole("button", { name: "打开单 Bot 设置" })).not.toBeInTheDocument();
   });
 
   it("opens the platform entry and fetches its snapshot for an admin", async () => {
@@ -190,6 +192,7 @@ describe("route lazy loading", () => {
     render(<MemoryRouter initialEntries={["/platform-status"]}><App /></MemoryRouter>);
 
     expect(await screen.findByText("暂无平台状态")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开单 Bot 设置" })).toBeInTheDocument();
     expect(navForRole("admin").find(({ key }) => key === "/platform-status")?.label).toBe("平台连接");
   });
 });

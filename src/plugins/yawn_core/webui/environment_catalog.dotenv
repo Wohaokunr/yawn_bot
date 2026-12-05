@@ -38,6 +38,8 @@ ONEBOT_V11_API_ROOTS={}
 TELEGRAM_BOT_TOKEN=
 # 兼容上游的机器人 JSON 数组；非空时优先，列表内的 Token 同样为密钥
 TELEGRAM_BOTS=[]
+# 可选的 Telegram HTTP(S) 代理；可含凭据、不回显。变更连接配置后需重启
+# TELEGRAM_PROXY=
 
 # ── 本地数据与 SQLite/ORM ──────────────────────────────────────────────────────
 
