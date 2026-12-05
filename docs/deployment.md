@@ -191,6 +191,24 @@ uv run --python 3.10 nb orm current
 验收时只记录备份对应版本、代码 SHA、检查是否通过和必要的匿名统计，不要把 SQLite、好感文件、
 QQ 号、消息正文或生产配置附到 GitHub。生产回滚仍按下文的备份恢复流程执行。
 
+#### 分阶段核对 SQLite 副本
+
+可从当前代码取 [离线检查脚本](../tools/check_m0_rehearsal.py)，直接用 Python 3.10
+运行；执行迁移本身仍使用上面的固定版本。以下文件必须是演练过程中分别
+保存的、独立且无人写入的一致性快照，不是在线库；不要删除 WAL 等旁文件来通过检查。
+
+```bash
+python tools/check_m0_rehearsal.py upgraded before.db after-upgrade.db
+python tools/check_m0_rehearsal.py downgraded before.db after-downgrade.db
+python tools/check_m0_rehearsal.py reupgraded before.db after-reupgrade.db
+```
+
+检查只读，不打印文件路径、原始 ID 或内容。检查项包括 M0 修订与平台列、SQLite 完整性、
+零外键异常、用户及群主键是否保留、升级后 QQ 映射，以及用户、群、成员、签到、权限、提醒
+共八张关键表的行数。若基线本已有外键异常，脚本会停止，需本地人工比对，不能当作通过。
+退出码 0 只表示所给两份库通过这些检查；脚本不认证备份来源，也不校验历史记录正文、
+好感文件或旧版程序读取行为，不能代替完整的生产副本演练。
+
 ## 6. 标准升级流程
 
 ### Docker / GitHub Release
