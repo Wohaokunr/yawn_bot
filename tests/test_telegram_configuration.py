@@ -136,3 +136,59 @@ def test_compose_fallback_never_enables_webhooks(
     with pytest.raises(ValueError, match="仅支持 Telegram 轮询") as error:
         Adapter(Driver(Env(), Config(_env_file=None)))
     assert "234:stub" not in str(error.value)
+
+
+@pytest.mark.parametrize("startup", ["native", "managed_docker"])
+def test_saved_single_bot_settings_are_used_at_next_start_only(
+    startup: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Replay the WebUI's managed assignments with both startup input modes."""
+    from dotenv import dotenv_values
+
+    managed_docker = startup == "managed_docker"
+    monkeypatch.chdir(tmp_path)
+    for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOTS", "TELEGRAM_PROXY", "PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    env_file = tmp_path / ".env"
+    seen: list[str] = []
+    proxy = "http://user:synthetic@localhost:8080"
+    monkeypatch.setattr(
+        Adapter, "setup_polling", lambda _adapter, bot: seen.append(bot.self_id)
+    )
+
+    def start() -> Adapter:
+        # Native NoneBot reads dotenv. The managed Docker loader exports it
+        # before starting a new process, with no in-image dotenv file.
+        with monkeypatch.context() as child:
+            for key, value in dotenv_values(env_file).items():
+                if managed_docker and value is not None:
+                    child.setenv(key, value)
+            driver = combine_driver(Driver, HttpxMixin)(
+                Env(), Config(_env_file=None if managed_docker else env_file)
+            )
+            return Adapter(driver)
+
+    env_file.write_text('TELEGRAM_BOT_TOKEN=""\nTELEGRAM_BOTS=[]\n')
+    original = start()
+    env_file.write_text(
+        f'TELEGRAM_BOT_TOKEN="123:synthetic"\nTELEGRAM_BOTS=[]\n'
+        f'TELEGRAM_PROXY="{proxy}"\n'
+    )
+    assert not original.adapter_config.telegram_bots
+    assert not seen
+    enabled = start()
+    assert seen == ["123"]
+    assert enabled.adapter_config.proxy == proxy
+
+    env_file.write_text('TELEGRAM_BOT_TOKEN="123:synthetic"\nTELEGRAM_BOTS=[]\n')
+    assert enabled.adapter_config.proxy == proxy
+    unproxied = start()
+    assert unproxied.adapter_config.telegram_bots
+    assert unproxied.adapter_config.proxy is None
+
+    env_file.write_text('TELEGRAM_BOT_TOKEN=""\nTELEGRAM_BOTS=[]\n')
+    assert unproxied.adapter_config.telegram_bots
+    disabled = start()
+    assert seen == ["123", "123"]
+    assert not disabled.adapter_config.telegram_bots
+    assert disabled.adapter_config.proxy is None

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, status
 from nonebot import logger
@@ -20,13 +22,16 @@ from .environment import (
     PROCESS_STARTED_AT,
     EnvironmentConflictError,
     EnvironmentValidationError,
+    TelegramDriverUnavailableError,
     load_environment,
+    load_telegram_settings,
     pending_restart,
     resolve_llm_provider,
     restart_supported,
     update_environment,
+    update_telegram_settings,
 )
-from .route_models import EnvironmentPatch, LLMConnectionTestBody
+from .route_models import EnvironmentPatch, LLMConnectionTestBody, TelegramSettingsPatch
 
 router = APIRouter(prefix=API_PATH)
 _LLM_TEST_CONCURRENCY = asyncio.Semaphore(2)
@@ -53,6 +58,81 @@ def _terminate_for_restart() -> None:
 @router.get("/environment")
 async def get_environment(_session: AdminReadSession) -> dict[str, Any]:
     return ok(await asyncio.to_thread(load_environment))
+
+
+def _valid_telegram_proxy(value: str) -> bool:
+    # No connection test. Accept only proxy transports in the shipped HTTPX
+    # install; credentials may be embedded in a URL but are never echoed.
+    if not value.isascii() or any(not c.isprintable() or c.isspace() for c in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (
+            url.scheme in {"http", "https"}
+            and bool(url.hostname)
+            and url.port != 0
+            and url.path in {"", "/"}
+            and not any(c in value for c in "?#\\")
+        )
+    except ValueError:  # Includes malformed IPv6 / invalid or out-of-range ports.
+        return False
+
+
+@router.get("/telegram-settings")
+async def get_telegram_settings(_session: AdminReadSession) -> dict[str, Any]:
+    return ok(await asyncio.to_thread(load_telegram_settings))
+
+
+def _telegram_changes(body: TelegramSettingsPatch) -> list[tuple[str, str | None]]:
+    token = body.token.get_secret_value() if body.token is not None else ""
+    proxy = body.proxy.get_secret_value() if body.proxy is not None else ""
+    if (body.disable and token.strip()) or (body.clear_proxy and proxy.strip()):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "不能同时设置与清除同一项"
+        )
+    changes: list[tuple[str, str | None]] = []
+    if body.disable:
+        changes.append(("TELEGRAM_BOT_TOKEN", ""))
+    elif token.strip():
+        if not re.fullmatch(r"[1-9][0-9]*:[A-Za-z0-9_-]+", token):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "Token 格式不正确"
+            )
+        changes.append(("TELEGRAM_BOT_TOKEN", token))
+    if body.clear_proxy:
+        changes.append(("TELEGRAM_PROXY", None))
+    elif proxy.strip():
+        if not _valid_telegram_proxy(proxy):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "代理地址格式不正确"
+            )
+        changes.append(("TELEGRAM_PROXY", proxy))
+    return changes
+
+
+@router.patch("/telegram-settings")
+async def patch_telegram_settings(
+    body: TelegramSettingsPatch, _session: AdminWriteSession
+) -> dict[str, Any]:
+    changes = _telegram_changes(body)
+    try:
+        snapshot = await asyncio.to_thread(
+            update_telegram_settings, body.version, changes
+        )
+    except EnvironmentConflictError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "配置已变更或不受本页管理，请刷新"
+        ) from None
+    except TelegramDriverUnavailableError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "请先在 DRIVER 中配置 +~httpx，再设置单 Bot Token",
+        ) from None
+    except EnvironmentValidationError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "配置值无效，未保存"
+        ) from None
+    return ok(snapshot)
 
 
 @router.get("/system/status")

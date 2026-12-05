@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import nonebot
 import pytest
@@ -429,3 +430,231 @@ def test_telegram_tokens_are_masked_in_environment_snapshot(
     assert "synthetic-single" not in str(snapshot)
     assert "synthetic-list" not in str(snapshot)
     assert "synthetic-proxy" not in str(snapshot)
+
+
+@pytest.fixture
+def telegram_editor(
+    env_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> tuple[TestClient, Path]:
+    # Config, users and network endpoints are entirely synthetic.
+    path, _ = env_files
+    path.write_text(
+        "# keep unrelated settings\nDRIVER=~fastapi+~httpx\nTELEGRAM_BOTS=[]\n"
+        "TELEGRAM_BOT_TOKEN=123:old-fake\nTELEGRAM_PROXY=http://old-fake.invalid\n",
+        encoding="utf-8",
+    )
+    for key in (
+        "DRIVER",
+        "PROXY",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOTS",
+        "TELEGRAM_PROXY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(auth.config, "webui_admin_token", SecretStr("x" * 40))
+    app = FastAPI()
+    app_module.register(app, include_spa=False)
+    return TestClient(app), path
+
+
+_TG_SETTINGS = "/webui/api/v1/telegram-settings"
+
+
+def _admin_csrf(client: TestClient) -> dict[str, str]:
+    cookie, session = auth.create_session()
+    client.cookies.set(auth.COOKIE_NAME, cookie)
+    return {"X-CSRF-Token": session.csrf_token}
+
+
+@pytest.mark.parametrize(
+    ("role", "status"), [(None, 401), ("guest", 403), ("user", 403)]
+)
+def test_telegram_editor_permissions(
+    telegram_editor: tuple[TestClient, Path], role: str | None, status: int
+) -> None:
+    client, path = telegram_editor
+    before = path.read_bytes()
+    headers = {}
+    if role:
+        cookie, session = auth.create_session(
+            role=role, credential_version=1, user_id=123 if role == "user" else None
+        )
+        client.cookies.set(auth.COOKIE_NAME, cookie)
+        headers["X-CSRF-Token"] = session.csrf_token
+    assert client.get(_TG_SETTINGS).status_code == status
+    response = client.patch(
+        _TG_SETTINGS, headers=headers, json={"version": "a" * 64, "disable": True}
+    )
+    assert response.status_code == status
+    assert path.read_bytes() == before
+
+
+def test_telegram_editor_roundtrip(
+    telegram_editor: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, path = telegram_editor
+    # Exercise the real audit middleware using a capturing in-memory DB sink.
+    audit_db = MagicMock()
+    audit_db.commit = AsyncMock()
+    session_context = MagicMock()
+    session_context.__aenter__.return_value = audit_db
+    monkeypatch.setattr(app_module, "get_session", lambda: session_context)
+    monkeypatch.setenv("YAWNBOT_SUPERVISED", "1")
+    headers = _admin_csrf(client)
+    initial = client.get(_TG_SETTINGS)
+    data = initial.json()["data"]
+    assert "old-fake" not in initial.text
+    assert data["tokenConfigured"] and data["proxyConfigured"] and data["editable"]
+    assert data["restartSupported"] and data["blockedReason"] is None
+    version = data["version"]
+    original = path.read_bytes()
+    body = {"version": version, "token": "321:new-fake", "proxy": " "}
+    assert client.patch(_TG_SETTINGS, json=body).status_code == 403  # noqa: PLR2004
+    keep = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": version, "token": "", "proxy": ""},
+    )
+    assert keep.json()["data"]["version"] == version
+    assert path.read_bytes() == original
+    changed = client.patch(_TG_SETTINGS, headers=headers, json=body)
+    assert "new-fake" not in changed.text and "old-fake" not in changed.text
+    data = changed.json()["data"]
+    assert (
+        data["pendingRestart"] and data["tokenConfigured"] and data["proxyConfigured"]
+    )
+    assert data["version"] != version
+    text = path.read_text()
+    assert "321:new-fake" in text and "http://old-fake.invalid" in text
+    second = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={
+            "version": data["version"],
+            "proxy": "https://user:fake-pass@proxy.invalid:8080",
+        },
+    )
+    assert "fake-pass" not in second.text and "proxy.invalid" not in second.text
+    assert "fake-pass" in path.read_text()
+    conflict = client.patch(_TG_SETTINGS, headers=headers, json=body)
+    assert conflict.status_code == 409  # noqa: PLR2004
+    final = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={
+            "version": second.json()["data"]["version"],
+            "disable": True,
+            "clearProxy": True,
+        },
+    )
+    data = final.json()["data"]
+    assert (
+        not data["tokenConfigured"]
+        and not data["proxyConfigured"]
+        and data["pendingRestart"]
+    )
+    text = path.read_text()
+    assert 'TELEGRAM_BOT_TOKEN=""' in text and "TELEGRAM_PROXY=" not in text
+    assert "TELEGRAM_BOTS=[]" in text and "# keep unrelated settings" in text
+    records = [call.args[0] for call in audit_db.add.call_args_list]
+    assert {row.result for row in records} == {"success", "failed"}
+    assert all(row.resource_type == "telegram-settings" for row in records)
+    assert all(
+        row.detail == {"statusCode": code, "queryKeys": [], "actorRole": "admin"}
+        for row, code in zip(records, [403, 200, 200, 200, 409, 200], strict=True)
+    )
+    for secret in ("old-fake", "new-fake", "fake-pass", "proxy.invalid"):
+        assert secret not in str([vars(row) for row in records])
+
+
+
+@pytest.mark.parametrize(
+    ("location", "key", "value", "reason"),
+    [
+        ("process", "TELEGRAM_BOT_TOKEN", "", "override"),
+        ("overlay", "TELEGRAM_PROXY", "http://fake-pass.invalid", "override"),
+        ("root", "PROXY", "http://fake-pass.invalid", "override"),
+        ("root", "PROXY", "", "override"),
+        ("root", "telegram_bot_token", "123:fake-pass", "override"),
+        ("root", "TELEGRAM_BOTS", '[{"token":"888:fake-pass"}]', "multi_bot"),
+        ("process", "TELEGRAM_BOTS", "broken-fake-pass", "multi_bot"),
+    ],
+)
+def test_telegram_editor_refuses_shadowing(  # noqa: PLR0913,PLR0917
+    telegram_editor: tuple[TestClient, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+    key: str,
+    value: str,
+    reason: str,
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    stale = client.get(_TG_SETTINGS).json()["data"]["version"]
+    if location == "process":
+        monkeypatch.setenv(key, value)
+    elif location == "overlay":
+        (path.parent / ".env.prod").write_text(f"{key}={value}\n")
+    else:
+        path.write_text(path.read_text() + f"{key}={value}\n")
+    original = path.read_bytes()
+    current = client.get(_TG_SETTINGS)
+    assert "fake-pass" not in current.text
+    if key == "PROXY":
+        assert "fake-pass" not in client.get("/webui/api/v1/environment").text
+    assert current.json()["data"]["blockedReason"] == reason
+    assert current.json()["data"]["editable"] is False
+    for version in {stale, current.json()["data"]["version"]}:
+        resp = client.patch(
+            _TG_SETTINGS, headers=headers, json={"version": version, "disable": True}
+        )
+        assert resp.status_code == 409 and "fake-pass" not in resp.text  # noqa: PLR2004
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"token": "123:fake-pass", "disable": True},
+        {"proxy": "http://fake-pass", "clearProxy": True},
+        {"token": "bad fake-pass"},
+        {"proxy": "http://fake-pass.invalid:65536"},
+        {"proxy": "invalid://fake-pass.invalid"},
+        {"proxy": "http://fake-pass.invalid/resource"},
+        {"token": {"fake-pass": "x"}},
+        {"fake-pass": True},
+    ],
+)
+def test_telegram_editor_rejects_invalid_changes_without_echo(
+    telegram_editor: tuple[TestClient, Path], change: dict[str, object]
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    version = client.get(_TG_SETTINGS).json()["data"]["version"]
+    before = path.read_bytes()
+    response = client.patch(
+        _TG_SETTINGS, headers=headers, json={"version": version, **change}
+    )
+    assert response.status_code == 422 and "fake-pass" not in response.text  # noqa: PLR2004
+    assert path.read_bytes() == before
+
+
+def test_telegram_editor_handles_managed_keys_and_driver_precondition(
+    telegram_editor: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    path.write_text("DRIVER=~fastapi\n")
+    # The container bootstrap owns these keys. Old process values should not
+    # mask edits to the managed root file for the next startup.
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:old-fake")
+    monkeypatch.setenv("YAWNBOT_DOTENV_KEYS", "TELEGRAM_BOT_TOKEN")
+    snap = client.get(_TG_SETTINGS).json()["data"]
+    assert snap["editable"] and not snap["tokenConfigured"]
+    response = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": snap["version"], "token": "123:new-fake"},
+    )
+    assert response.status_code == 422 and "+~httpx" in response.text  # noqa: PLR2004
+    assert "new-fake" not in response.text and "new-fake" not in path.read_text()

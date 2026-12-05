@@ -62,7 +62,7 @@ _SECRET_SUFFIXES = {
 }
 _SECRET_PARTS = {"SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"}
 # JSON Bot 列表内含 token，代理字符串也可能内嵌用户名与密码。
-_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY"}
+_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY", "PROXY"}
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\d*\.\d+)$")
 _GLOBAL_THINKING_KEYS = {
@@ -144,6 +144,10 @@ _PROFILE_PROVIDER_KEYS = {
 
 class EnvironmentConflictError(RuntimeError):
     """文件已在读取后被其他操作修改。"""
+
+
+class TelegramDriverUnavailableError(ValueError):
+    """Single-bot polling requires an explicitly configured HTTPX driver."""
 
 
 class EnvironmentValidationError(ValueError):
@@ -543,6 +547,80 @@ def pending_restart() -> bool:
 
 def restart_supported() -> bool:
     return _truthy(os.environ.get("YAWNBOT_SUPERVISED"))
+
+
+def _telegram_config_state() -> tuple[dict[str, Any], str]:
+    """Read next-start configuration, not the current running adapter or its secrets."""
+    version = _file_version()
+    root = _parsed_values(ENV_PATH)
+    _, _, overlay = _environment_values(root)
+    token, token_source = _effective_value("TELEGRAM_BOT_TOKEN", root, overlay)
+    proxy, proxy_source = _effective_value("TELEGRAM_PROXY", root, overlay)
+    legacy, _ = _effective_value("TELEGRAM_BOTS", root, overlay)
+    driver, _ = _effective_value("DRIVER", root, overlay, "~fastapi")
+    alias, alias_source = _effective_value("PROXY", root, overlay)
+    # NoneBot normalizes dotenv keys to lowercase. The editor only rewrites its
+    # canonical uppercase assignments; a nonstandard spelling is left untouched.
+    watched = {
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOTS",
+        "TELEGRAM_PROXY",
+        "PROXY",
+        "DRIVER",
+    }
+    ambiguous = any(
+        key != key.upper() and key.upper() in watched
+        for source in (root, overlay, os.environ)
+        for key in source
+    )
+    shadowed = {"process", "environment"}
+    reason = None
+    if legacy and not re.fullmatch(r"\s*\[\s*\]\s*", legacy):
+        reason = "multi_bot"  # Also fail closed on invalid legacy JSON.
+    elif (
+        ambiguous
+        or alias_source != "default"
+        or token_source in shadowed
+        or proxy_source in shadowed
+    ):
+        reason = "override"
+    return {
+        "version": version,
+        "tokenConfigured": bool(token and token.strip()),
+        "proxyConfigured": bool(proxy or alias),
+        "editable": reason is None,
+        "blockedReason": reason,
+        "pendingRestart": pending_restart(),
+        "restartSupported": restart_supported(),
+    }, driver or ""
+
+
+def load_telegram_settings() -> dict[str, Any]:
+    return _telegram_config_state()[0]
+
+
+def update_telegram_settings(
+    version: str, changes: list[tuple[str, str | None]]
+) -> dict[str, Any]:
+    snapshot, driver = _telegram_config_state()
+    if snapshot["version"] != version:
+        raise EnvironmentConflictError
+    if not snapshot["editable"]:
+        raise EnvironmentConflictError
+    if not changes:
+        return snapshot
+    if any(key == "TELEGRAM_BOT_TOKEN" and value for key, value in changes):
+        httpx_drivers = {"~httpx", "nonebot.drivers.httpx"}
+        if not any(
+            part.strip().split(":")[0] in httpx_drivers for part in driver.split("+")
+        ):
+            raise TelegramDriverUnavailableError
+    update_environment(version, changes)
+    snapshot = load_telegram_settings()
+    # A successful settings write always needs a restart, even inside the
+    # global file-mtime guard's one-second startup grace period.
+    snapshot["pendingRestart"] = True
+    return snapshot
 
 
 def load_environment() -> dict[str, Any]:

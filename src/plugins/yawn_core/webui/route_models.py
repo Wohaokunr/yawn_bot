@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -75,6 +76,30 @@ class EnvironmentProviderPatch(BaseModel):
     api_key: str | None = Field(
         default=None, min_length=1, max_length=4096, alias="apiKey"
     )
+
+
+class TelegramSettingsPatch(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    token: SecretStr | None = Field(default=None, max_length=4096)
+    proxy: SecretStr | None = Field(default=None, max_length=4096)
+    disable: bool = False
+    clear_proxy: bool = Field(default=False, alias="clearProxy")
+
+    @model_validator(mode="before")
+    @classmethod
+    def known_fields(cls, data: object) -> object:
+        # Do not reflect a caller-supplied key in validation error locations.
+        if isinstance(data, dict) and data.keys() - {
+            "version",
+            "token",
+            "proxy",
+            "disable",
+            "clearProxy",
+        }:
+            raise ValueError("请求包含不支持的字段")
+        return data
 
 
 class EnvironmentPatch(BaseModel):
