@@ -211,6 +211,41 @@ jobs:
           --durations=30 --durations-min=0.05
           --ignore=tests/test_webui_spa.py
 
+  telegram-adapter-contract:
+    name: Telegram adapter contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ENVIRONMENT: prod
+      LOCALSTORE_USE_CWD: "true"
+      RPG_AI_ENABLED: "false"
+      WW_AI_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.10
+      - name: Install dependencies
+        run: uv sync --all-groups --locked --python 3.10
+      - name: Test Telegram registration, dispatch and scheduled delivery offline
+        run: >-
+          uv run --python 3.10 pytest -q
+          tests/test_telegram_configuration.py tests/test_telegram_private_transport.py
+          tests/test_telegram_group_transport.py tests/test_telegram_reminder.py
+      - name: Validate optional Telegram Compose configuration without NapCat
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          cp compose.yaml "$dir/compose.yaml"
+          printf '%s\n' 'DRIVER=~fastapi+~httpx' 'TELEGRAM_BOT_TOKEN=123:synthetic' 'TELEGRAM_BOTS=[]' > "$dir/.env"
+          docker compose --project-directory "$dir" -f "$dir/compose.yaml" config --quiet
+          services="$(docker compose --project-directory "$dir" -f "$dir/compose.yaml" config --services)"
+          grep -Fxq yawnbot <<<"$services"
+          if grep -iq napcat <<<"$services"; then exit 1; fi
+
   rpg-tool-core:
     name: RPG module editor core tests
     needs: change-scope

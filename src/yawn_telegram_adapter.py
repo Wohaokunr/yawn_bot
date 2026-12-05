@@ -1,11 +1,12 @@
 """Telegram 单 Bot 配置与 Bot API 长轮询兼容。"""
 
+import os
 import re
 
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram.config import BotConfig
 from nonebot.drivers import DEFAULT_TIMEOUT, HTTPClientMixin, Request, Response, Timeout
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
 
 
 class TelegramConfig(BaseModel):
@@ -18,9 +19,29 @@ _TOKEN_FORMAT = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
 
 class Adapter(TelegramAdapter):
     def setup(self) -> None:
+        # Docker Compose 的 env_file 只注入进程环境。NoneBot 没有本地
+        # dotenv 文件时不会把非核心字段放入 driver.config；仅补取适配器的键。
+        configured = self.config.model_dump()
+        if "telegram_bots" not in configured and (raw := os.getenv("TELEGRAM_BOTS")):
+            try:
+                self.adapter_config.telegram_bots = TypeAdapter(
+                    list[BotConfig]
+                ).validate_json(raw)
+            except ValidationError:
+                msg = "TELEGRAM_BOTS 格式无效，请检查本机配置"
+                raise ValueError(msg) from None
+            if any(bot.is_webhook for bot in self.adapter_config.telegram_bots):
+                msg = "Compose 环境变量简写仅支持 Telegram 轮询，不会启用 webhook"
+                raise ValueError(msg)
         # 保留已上线部署的上游数组配置；只在未使用数组时应用单 Bot 简写。
         if not self.adapter_config.telegram_bots:
-            settings = TelegramConfig.model_validate(self.config.model_dump())
+            settings = TelegramConfig.model_validate(
+                {
+                    "telegram_bot_token": configured.get(
+                        "telegram_bot_token", os.getenv("TELEGRAM_BOT_TOKEN", "")
+                    )
+                }
+            )
             token = settings.telegram_bot_token.get_secret_value().strip()
             if token:
                 if not _TOKEN_FORMAT.fullmatch(token):
@@ -33,6 +54,14 @@ class Adapter(TelegramAdapter):
         ):
             msg = "启用 Telegram 需要 HTTP 客户端驱动：在 DRIVER 中追加 +~httpx"
             raise ValueError(msg)
+        # 不可在用户指定了代理时悄悄直连；只在 Bot 已启用时读取。
+        if (
+            self.adapter_config.telegram_bots
+            and not self.adapter_config.proxy
+            and "telegram_proxy" not in configured
+            and "proxy" not in configured
+        ):
+            self.adapter_config.proxy = os.getenv("TELEGRAM_PROXY") or None
         super().setup()
 
     async def request(self, setup: Request) -> Response:

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import nonebot
 import pytest
 from nonebot.adapters.onebot.v11 import Adapter as QQAdapter
 from nonebot.config import Config, Env
@@ -52,6 +53,8 @@ def test_polling_config_preserves_qq_and_whole_list_precedence(
         ),
     )
     monkeypatch.setattr(driver, "_adapters", {})
+    # OneBot 通过 NoneBot 的全局 driver 读取配置，不能依赖其他测试先初始化。
+    monkeypatch.setattr(nonebot, "_driver", driver)
     driver.register_adapter(QQAdapter)
     driver.register_adapter(Adapter)
     assert set(driver._adapters) == {"OneBot V11", "Telegram"}
@@ -69,3 +72,67 @@ def test_invalid_single_token_and_missing_http_driver_do_not_expose_token() -> N
 
     with pytest.raises(ValueError, match=r"追加 \+~httpx"):
         Adapter(Driver(Env(), Config(_env_file=None, telegram_bot_token="123:stub")))
+
+
+@pytest.mark.parametrize(
+    ("token", "bots", "expected"),
+    [
+        ("", "[]", []),
+        ("123:synthetic", "[]", ["123"]),
+        ("123:synthetic", '[{"token":"234:stub"}]', ["234"]),
+    ],
+)
+def test_compose_process_env_registers_polling_without_dotenv_or_napcat(
+    token: str,
+    bots: str,
+    expected: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Compose env_file exports OS variables; there is no /app/.env in the image.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", token)
+    monkeypatch.setenv("TELEGRAM_BOTS", bots)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        Adapter, "setup_polling", lambda _adapter, bot: seen.append(bot.self_id)
+    )
+    driver = combine_driver(Driver, HttpxMixin)(Env(), Config(_env_file=None))
+    monkeypatch.setattr(driver, "_adapters", {})
+    driver.register_adapter(Adapter)
+    assert seen == expected
+    # 不把进程注入的凭据回填到可能被 DEBUG 记录的全局配置。
+    assert "synthetic" not in repr(driver.config.model_dump())
+    assert "234:stub" not in repr(driver.config.model_dump())
+
+
+def test_invalid_compose_bot_list_does_not_echo_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = '[{"token":"123:synthetic-secret","is_webhook":"invalid"}]'
+    monkeypatch.setenv("TELEGRAM_BOTS", raw)
+    with pytest.raises(ValueError, match="TELEGRAM_BOTS 格式无效") as error:
+        Adapter(Driver(Env(), Config(_env_file=None)))
+    assert "synthetic-secret" not in str(error.value)
+
+
+def test_compose_polling_honors_explicit_proxy_without_exposing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = "http://user:synthetic-proxy@localhost:8080"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:stub")
+    monkeypatch.setenv("TELEGRAM_BOTS", "[]")
+    monkeypatch.setenv("TELEGRAM_PROXY", proxy)
+    monkeypatch.setattr(Adapter, "setup_polling", lambda *_: None)
+    driver = combine_driver(Driver, HttpxMixin)(Env(), Config(_env_file=None))
+    assert Adapter(driver).adapter_config.proxy == proxy
+    assert "synthetic-proxy" not in repr(driver.config.model_dump())
+
+
+def test_compose_fallback_never_enables_webhooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOTS", '[{"token":"234:stub","is_webhook":true}]')
+    with pytest.raises(ValueError, match="仅支持 Telegram 轮询") as error:
+        Adapter(Driver(Env(), Config(_env_file=None)))
+    assert "234:stub" not in str(error.value)
