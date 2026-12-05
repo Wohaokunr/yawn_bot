@@ -283,6 +283,17 @@ async def group_harness(
     core: Any, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Any]:
     adapter_type, fake = _bot()
+    pacing = importlib.import_module(PKG + "platform.telegram_rate_limit")
+    instant = 0.0
+
+    async def advance(seconds: float) -> None:
+        nonlocal instant
+        instant += seconds
+
+    # Exercise the production pacer without making command coverage wait on real time.
+    fake.adapter._text_pacers[fake.self_id] = pacing.TelegramOutboundPacer(
+        clock=lambda: instant, sleep=advance
+    )
     orm = importlib.import_module("nonebot_plugin_orm")
     presence = importlib.import_module(PKG + "presence")
     models = {

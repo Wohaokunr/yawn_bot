@@ -3,7 +3,7 @@
 import os
 import re
 from http import HTTPStatus
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram import Bot
@@ -26,6 +26,9 @@ from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationEr
 
 from src.yawn_telegram_webhook import webhook_origin
 
+if TYPE_CHECKING:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
+
 
 class TelegramConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -33,6 +36,14 @@ class TelegramConfig(BaseModel):
 
 
 _TOKEN_FORMAT = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
+_NUMERIC_CHAT_ID = re.compile(r"-?[1-9][0-9]{0,18}")
+
+
+def _numeric_chat_id(value: object) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    key = str(value)
+    return key if _NUMERIC_CHAT_ID.fullmatch(key) else None
 
 
 ConnectionErrorCode = Literal[
@@ -56,10 +67,25 @@ def _connection_failure(method: str, response: Response) -> ConnectionErrorCode 
     return None
 
 
+def _raise_confirmed_text_rate_limit(response: Response) -> None:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramRateLimitError,
+    )
+    from src.plugins.yawn_core.platform.telegram_retry_after import (
+        parse_telegram_retry_after,
+    )
+
+    if retry_after := parse_telegram_retry_after(
+        response.status_code, response.content
+    ):
+        raise TelegramRateLimitError(retry_after)
+
+
 class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
 
     def __init__(self, driver: Driver, **kwargs: Any) -> None:
+        self._text_pacers: dict[str, TelegramOutboundPacer] = {}
         try:
             super().__init__(driver, **kwargs)
         except ValidationError:
@@ -149,6 +175,10 @@ class Adapter(TelegramAdapter):
         wire_method = api.split("_", maxsplit=1)[0] + "".join(
             part.capitalize() for part in api.split("_")[1:]
         )
+        if wire_method == "sendMessage" and (
+            chat_id := _numeric_chat_id(data.get("chat_id"))
+        ):
+            return await self._send_paced_text(bot, api, chat_id, payload=data)
         if wire_method not in _CONNECTION_APIS:
             return await super()._call_api(bot, api, **data)
 
@@ -171,6 +201,45 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
+    async def _send_paced_text(
+        self, bot: Bot, api: str, chat_id: str, *, payload: dict[str, Any]
+    ) -> Any:
+        # Adapters are registered before NoneBot loads yawn_core. Import
+        # platform helpers only once a text operation is actually requested.
+        from src.plugins.yawn_core.platform.identity import (
+            ChatIdentity,
+            IdentityKind,
+            Platform,
+        )
+        from src.plugins.yawn_core.platform.telegram_rate_limit import (
+            TelegramOutboundPacer,
+            TelegramRateLimitError,
+        )
+
+        pacer = self._text_pacers.get(bot.self_id)
+        if pacer is None:
+            pacer = self._text_pacers[bot.self_id] = TelegramOutboundPacer()
+        kind = IdentityKind.GROUP if chat_id.startswith("-") else IdentityKind.USER
+        chat = ChatIdentity(Platform.TELEGRAM, kind, chat_id)
+
+        async def attempt() -> Any:
+            rate_limit: TelegramRateLimitError
+            try:
+                return await super(Adapter, self)._call_api(bot, api, **payload)
+            except NetworkError as exc:
+                # Upstream wraps transport errors. Only our typed, validated 429
+                # may retry; never retry a timeout of uncertain delivery.
+                if not isinstance(exc.__cause__, TelegramRateLimitError):
+                    raise
+                rate_limit = exc.__cause__
+            raise rate_limit from None
+
+        try:
+            return await pacer.send(chat, attempt)
+        except TelegramRateLimitError as exc:
+            msg = "Telegram text sending is temporarily rate-limited"
+            raise NetworkError(msg) from exc
+
     async def request(self, setup: Request) -> Response:
         # 适配器 b20 请求服务端等待 30 秒，NoneBot 默认读超时也是 30 秒。
         if setup.url.path.endswith("/getUpdates") and isinstance(setup.json, dict):
@@ -184,6 +253,15 @@ class Adapter(TelegramAdapter):
                     close=DEFAULT_TIMEOUT.close,
                 )
         method = setup.url.path.rsplit("/", 1)[-1]
+        if method == "sendMessage":
+            response = await super().request(setup)
+            if (
+                response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+                and isinstance(setup.json, dict)
+                and _numeric_chat_id(setup.json.get("chat_id"))
+            ):
+                _raise_confirmed_text_rate_limit(response)
+            return response
         if method not in _CONNECTION_APIS:
             return await super().request(setup)
         try:
