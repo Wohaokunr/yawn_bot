@@ -138,3 +138,89 @@ def test_real_adapter_and_httpx_logging_with_offline_transports(tmp_path: Path) 
     assert "ordinary-health-check" in output
     for secret in ("rawBodyCanary", "rawErrorCanary", "httpLogCanary"):
         assert secret not in output
+
+
+def test_connection_errors_reach_traceback_without_upstream_details(
+    tmp_path: Path,
+) -> None:
+    output = _offline_run(
+        tmp_path,
+        """
+        import asyncio
+        import traceback
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from nonebot.adapters.telegram import Adapter as Upstream
+        from nonebot.adapters.telegram.exception import ActionFailed, NetworkError
+        from nonebot.drivers import Response
+        from src.yawn_log_guard import install_safe_logging
+        from src.yawn_telegram_adapter import Adapter
+
+        install_safe_logging()
+
+        async def exercise():
+            adapter = object.__new__(Adapter)
+            adapter.adapter_config = SimpleNamespace(proxy=None)
+            bot = SimpleNamespace(
+                bot_config=SimpleNamespace(
+                    api_server="https://offline.invalid/",
+                    token="12345:runtimeTokenCanary",
+                )
+            )
+            rejection_body = b'{"description":"remoteBodyCanary"}'
+            cases = (
+                ("get_me", OSError("runtimeProxyCanary"),
+                 NetworkError, "transport_error"),
+                ("set_webhook", Response(503, content=b"remoteBodyCanary"),
+                 NetworkError, "upstream_error"),
+                ("get_updates", Response(409, content=rejection_body),
+                 NetworkError, "polling_conflict"),
+                ("delete_webhook", Response(401, content=rejection_body),
+                 ActionFailed, "credentials_rejected"),
+                ("get_me", Response(200, content=b'{"remoteBodyCanary":true}'),
+                 NetworkError, "upstream_error"),
+            )
+            for api, result, error_type, expected_diagnosis in cases:
+                mock = (AsyncMock(side_effect=result) if isinstance(result, Exception)
+                        else AsyncMock(return_value=result))
+                with patch.object(Upstream, "request", mock):
+                    try:
+                        await adapter._call_api(bot, api)
+                    except error_type as error:
+                        assert error.__cause__ is None
+                        assert error.__context__ is None
+                        traceback.print_exception(error)
+                    else:
+                        raise AssertionError("expected connection failure")
+                assert adapter.last_connection_error == expected_diagnosis
+
+            good = AsyncMock(return_value=Response(200, content=b'{"result":true}'))
+            with patch.object(Upstream, "request", good):
+                assert await adapter._call_api(bot, "set_webhook")
+            cancelled = AsyncMock(side_effect=asyncio.CancelledError)
+            with patch.object(Upstream, "request", cancelled):
+                try:
+                    await adapter._call_api(bot, "get_updates")
+                except asyncio.CancelledError:
+                    pass
+                else:
+                    raise AssertionError("expected cancellation")
+            assert adapter.last_connection_error == "upstream_error"
+            rejected = b'{"description":"ordinary send rejection"}'
+            response = Response(400, content=rejected)
+            with patch.object(Upstream, "request", AsyncMock(return_value=response)):
+                try:
+                    await adapter._call_api(bot, "send_message", text="offline")
+                except ActionFailed as error:
+                    assert error.description == "ordinary send rejection"
+                else:
+                    raise AssertionError("expected send failure")
+
+        asyncio.run(exercise())
+        """,
+    )
+    for secret in ("runtimeTokenCanary", "runtimeProxyCanary", "remoteBodyCanary"):
+        assert secret not in output
+    assert "Telegram connection request rejected" in output
+    assert "Invalid Telegram connection response" in output
