@@ -23,6 +23,7 @@ from .environment import (
     EnvironmentConflictError,
     EnvironmentValidationError,
     TelegramDriverUnavailableError,
+    TelegramWebhookUnavailableError,
     load_environment,
     load_telegram_settings,
     pending_restart,
@@ -91,6 +92,8 @@ def _telegram_changes(body: TelegramSettingsPatch) -> list[tuple[str, str | None
             status.HTTP_422_UNPROCESSABLE_ENTITY, "不能同时设置与清除同一项"
         )
     changes: list[tuple[str, str | None]] = []
+    if body.mode is not None:
+        changes.append(("TELEGRAM_BOT_MODE", body.mode))
     if body.disable:
         changes.append(("TELEGRAM_BOT_TOKEN", ""))
     elif token.strip():
@@ -128,6 +131,11 @@ async def patch_telegram_settings(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "请先在 DRIVER 中配置 +~httpx，再设置单 Bot Token",
         ) from None
+    except TelegramWebhookUnavailableError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Webhook 需要单 Bot Token、部署端 HTTPS 源站和 FastAPI + HTTPX 驱动",
+        ) from None
     except EnvironmentValidationError:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "配置值无效，未保存"
@@ -162,6 +170,14 @@ async def restart_system(_session: AdminWriteSession) -> dict[str, Any]:
 async def patch_environment(
     body: EnvironmentPatch, _session: AdminWriteSession
 ) -> dict[str, Any]:
+    if any(item.key == "TELEGRAM_WEBHOOK_URL" for item in body.changes):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Webhook 源站只能在部署端配置"
+        )
+    if any(item.key == "TELEGRAM_BOT_MODE" for item in body.changes):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "请通过平台连接页修改 Telegram 模式"
+        )
     try:
         result = await asyncio.to_thread(
             update_environment,

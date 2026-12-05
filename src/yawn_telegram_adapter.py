@@ -7,8 +7,17 @@ from typing import Literal
 
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram.config import BotConfig
-from nonebot.drivers import DEFAULT_TIMEOUT, HTTPClientMixin, Request, Response, Timeout
+from nonebot.drivers import (
+    DEFAULT_TIMEOUT,
+    ASGIMixin,
+    HTTPClientMixin,
+    Request,
+    Response,
+    Timeout,
+)
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
+
+from src.yawn_telegram_webhook import webhook_origin
 
 
 class TelegramConfig(BaseModel):
@@ -77,7 +86,7 @@ class Adapter(TelegramAdapter):
                 if not _TOKEN_FORMAT.fullmatch(token):
                     msg = "TELEGRAM_BOT_TOKEN 格式无效，请检查本机配置"
                     raise ValueError(msg)
-                self.adapter_config.telegram_bots = [BotConfig(token=token)]
+                self._set_single_bot(configured, token)
 
         if self.adapter_config.telegram_bots and not isinstance(
             self.driver, HTTPClientMixin
@@ -93,6 +102,27 @@ class Adapter(TelegramAdapter):
         ):
             self.adapter_config.proxy = os.getenv("TELEGRAM_PROXY") or None
         super().setup()
+
+    def _set_single_bot(self, configured: dict[str, object], token: str) -> None:
+        mode = configured.get(
+            "telegram_bot_mode", os.getenv("TELEGRAM_BOT_MODE", "polling")
+        )
+        if mode not in ("polling", "webhook"):
+            msg = "TELEGRAM_BOT_MODE 只支持 polling 和 webhook"
+            raise ValueError(msg)
+        if mode == "webhook":
+            origin = webhook_origin(
+                configured.get(
+                    "telegram_webhook_url", os.getenv("TELEGRAM_WEBHOOK_URL")
+                )
+            )
+            if not origin or not isinstance(self.driver, ASGIMixin):
+                msg = "Telegram Webhook 需要已配置的 HTTPS 源站和 HTTP 服务端驱动"
+                raise ValueError(msg)
+            self.adapter_config.telegram_webhook_url = origin
+        self.adapter_config.telegram_bots = [
+            BotConfig(token=token, is_webhook=mode == "webhook")
+        ]
 
     async def request(self, setup: Request) -> Response:
         # 适配器 b20 请求服务端等待 30 秒，NoneBot 默认读超时也是 30 秒。

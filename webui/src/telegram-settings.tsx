@@ -2,7 +2,11 @@ import { Alert, Button, Card, Flex, Input, Typography } from "antd";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "./api";
 
+type Mode = "polling" | "webhook";
+
 interface Settings {
+  mode: Mode;
+  webhookAvailable: boolean;
   version: string;
   tokenConfigured: boolean;
   proxyConfigured: boolean;
@@ -13,7 +17,7 @@ interface Settings {
 }
 
 type Action = "disable" | "clearProxy";
-type Change = { token?: string; proxy?: string; disable?: boolean; clearProxy?: boolean };
+type Change = { mode?: Mode; token?: string; proxy?: string; disable?: boolean; clearProxy?: boolean };
 type Notice = { type: "error" | "success"; text: string };
 
 function SettingsEditor({ data, onSave, onReload }: {
@@ -23,12 +27,18 @@ function SettingsEditor({ data, onSave, onReload }: {
 }): React.JSX.Element {
   const [token, setToken] = useState("");
   const [proxy, setProxy] = useState("");
+  const [draftMode, setDraftMode] = useState<Mode | null>(null);
   const [confirm, setConfirm] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [conflict, setConflict] = useState(false);
   const readonly = busy || conflict || !data.editable;
-  const changed = Boolean(token.trim() || proxy.trim());
+  const mode = draftMode ?? data.mode;
+  const modeChanged = mode !== data.mode;
+  const changed = Boolean(token.trim() || proxy.trim() || modeChanged);
+  const hasToken = token.trim() ? /^[1-9][0-9]*:[A-Za-z0-9_-]+$/.test(token.trim()) : data.tokenConfigured;
+  const canSwitchToWebhook = data.webhookAvailable && hasToken;
+  const invalidSwitch = modeChanged && mode === "webhook" && !canSwitchToWebhook;
   async function save(change: Change): Promise<void> {
     if (readonly) return;
     setBusy(true);
@@ -40,6 +50,7 @@ function SettingsEditor({ data, onSave, onReload }: {
       const result = await api<Settings>("/telegram-settings", {
         method: "PATCH", body: JSON.stringify({ version: data.version, ...change }),
       });
+      setDraftMode(null);
       onSave(result.data);
       setNotice({ type: "success", text: "配置已保存，重启后生效。当前连接未变更。" });
     } catch (reason) {
@@ -73,8 +84,21 @@ function SettingsEditor({ data, onSave, onReload }: {
           <label htmlFor="tg-settings-proxy">新代理地址</label>
           <Input id="tg-settings-proxy" type="password" autoComplete="new-password" spellCheck={false}
             value={proxy} disabled={readonly || !!confirm} onChange={(e) => setProxy(e.target.value)} />
+          <label htmlFor="tg-settings-mode">重启后使用的连接模式</label>
+          <select id="tg-settings-mode" value={mode} disabled={readonly || !!confirm}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next === "polling" || (next === "webhook" && canSwitchToWebhook)) setDraftMode(next);
+            }}>
+            <option value="polling">长轮询</option>
+            <option value="webhook" disabled={!canSwitchToWebhook}>Webhook</option>
+          </select>
+          {!data.webhookAvailable
+            ? <Typography.Text type="secondary">Webhook 不可用。请先在部署端准备可用的 HTTPS 回调地址和服务端驱动，本页不编辑或显示回调地址。</Typography.Text>
+            : !hasToken && <Typography.Text type="secondary">要切换到 Webhook，请先填写有效格式的 Bot Token。</Typography.Text>}
           <Flex gap="small" wrap>
-            <Button type="primary" disabled={readonly || !changed || !!confirm} onClick={() => void save({
+            <Button type="primary" disabled={readonly || !changed || invalidSwitch || !!confirm} onClick={() => void save({
+              ...(modeChanged ? { mode } : {}),
               ...(token.trim() ? { token: token.trim() } : {}), ...(proxy.trim() ? { proxy: proxy.trim() } : {}),
             })}>保存连接设置</Button>
             <Button danger disabled={readonly || changed || !!confirm || !data.tokenConfigured} onClick={() => setConfirm("disable")}>停用单 Bot</Button>
@@ -120,7 +144,7 @@ export default function TelegramSettings(): React.JSX.Element {
   return (
     <Card title="Telegram 连接设置">
       <Flex vertical gap="small">
-        <Typography.Paragraph>此表单仅管理单 Bot 长轮询。启用前先在 DRIVER 中配置 +~httpx；Webhook 和机器人列表仍由部署端管理。</Typography.Paragraph>
+        <Typography.Paragraph>单 Bot 可选择长轮询或 Webhook，保存后需重启才会切换。启用前先在 DRIVER 中配置 +~httpx；回调地址与机器人列表仍由部署端管理。</Typography.Paragraph>
         {open ? <SettingsPanel /> : <Button onClick={() => setOpen(true)}>打开单 Bot 设置</Button>}
       </Flex>
     </Card>

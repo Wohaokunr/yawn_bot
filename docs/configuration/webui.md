@@ -48,13 +48,14 @@ WEBUI_TRUSTED_PROXIES=
 - `online` 表示适配器当前登记了连接；这不是实时网络探测。`bots` 只含这些连接的 QQ 数字账号或 Telegram 用户名（不带 `@`，不可用时为空串）。QQ 能确认是 FastAPI 反向 WebSocket 时为 `reverse_ws`，否则为 `unknown`；Telegram 为 `polling` 或 `webhook`。
 - Telegram 的 `lastError` 只显示此进程启动后最近观察到的一次连接失败类型：传输失败（`transport_error`）、凭据被拒（`credentials_rejected`）、轮询冲突（`polling_conflict`）或其他上游异常（`upstream_error`）。仅记录身份查询、设置/清除 Webhook 或拉取更新时的传输失败和可识别的异常响应；不记录普通消息发送错误。这是一条历史提示；连接恢复后仍可看到，重启后清空。QQ 的错误历史和未观察到的 Telegram 错误均为 `null`，不等于“从未出错”。接口不返回 Token、代理、URL、正文或原始异常。
 
-## Telegram 单 Bot 轮询设置
+## Telegram 单 Bot 连接设置
 
-运维管理员在「平台连接 → Telegram 单 Bot 轮询设置」保存 Token 或代理。保留空白输入不会更改旧配置，也没有查看旧值的入口。要停用单 Bot 或移除代理，使用表单上对应的确认操作。修改只写受管 `.env`，不会立即重连、停用、探测 Telegram 或重启进程。
+运维管理员在「平台连接 → Telegram 连接设置」可保存 Token、HTTP(S) 代理，或切换长轮询和 Webhook。Token 与代理留空会保留原值，不显示旧值。停用单 Bot、清除代理需单独确认。保存只写受管 `.env`，不会立即探测、重连、停用或重启；运行状态在重启前仍显示旧连接。没有可用的 WebUI 重启功能时，请在服务器手动重启。
 
-当前表单只管理 **单 Bot 轮询**。设置 Token 前，需确认部署的 `DRIVER` 包含 `+~httpx`；代理只接受 HTTP(S) URL。已有 `TELEGRAM_BOTS` 数组、Webhook 或外部连接配置覆盖时，请在原来的部署配置中维护；此页不会覆盖这些值，也不提供 Webhook 部署向导。重启前，平台状态卡仍显示正在运行的实例；部署未开启 WebUI 重启功能时，需在服务器手动重启。
+- 单 Bot 默认长轮询，`DRIVER` 需包含 `+~httpx`。Webhook 还需要 FastAPI 驱动和部署端预先设置 `TELEGRAM_WEBHOOK_URL`：一个公网 DNS 域名的 HTTPS origin（只接受默认 443 或显式 :443，不含账号密码、额外路径、查询串或片段）。适配器会使用现有 `/telegram` 路由和 Telegram 请求密钥。页面只检查配置格式，不验证域名可达、证书或反代，也不会显示或修改地址。
+- Webhook 只在预配置符合要求且有单 Bot Token 时才能启用。已有非空 `TELEGRAM_BOTS` 数组或外部模式、Token、代理覆盖时，这个表单不会改写它们；继续使用原部署配置。停用后新的进程不再注册该单 Bot 的回调；并不在保存过程中联络 Telegram 修改远端配置。
 
-配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突时请刷新后重新填写。响应只说明配置状态，不返回 Token 或代理字符串；操作审计记录请求结果，不记录请求正文。 原生部署请避免启用 NoneBot 的 DEBUG 启动日志，框架可能在那里输出环境配置；WebUI 审计脱敏不覆盖框架日志。
+配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突请刷新并重新填写。响应不返回 Token、代理或 Webhook 地址；操作审计记录请求结果，不记录请求正文。原生部署请避免启用 NoneBot 的 DEBUG 启动日志，框架可能在那里输出环境配置；WebUI 审计脱敏不覆盖框架日志。
 
 ## Cookie 与反向代理
 
