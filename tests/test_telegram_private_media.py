@@ -1,0 +1,85 @@
+"""Join the media components with real SDK event shapes and stubbed upstreams."""
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from test_telegram_file_download import platform, wire
+from test_telegram_private_file import _event
+from test_telegram_private_photo import _png
+
+__all__ = ["platform", "wire"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "payload", "expected"),
+    [
+        ("document", "一份文档".encode(), "一份文档"),
+        ("photo", _png(), None),
+        ("voice", b"OggSOpusHead", "一段语音"),
+    ],
+)
+async def test_private_media_preparation_routes_exactly_one_attachment(
+    wire: Any, kind: str, payload: bytes, expected: str | None
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        prepare_telegram_private_media,
+    )
+
+    wire.body.parts = [payload]
+    voice = AsyncMock()
+    voice.asr.return_value = {"text": "一段语音"}
+    result = await prepare_telegram_private_media(
+        wire.bot, _event(kind, size=len(payload)), asr_client=voice
+    )
+    assert result is not None and result.kind.value == kind
+    assert result.text == expected and result.notice is None
+    assert len(wire.metadata_requests) == len(wire.data_requests) == 1
+    if kind == "voice":
+        voice.asr.assert_awaited_once_with(payload, timeout_seconds=15.0)
+    else:
+        voice.asr.assert_not_awaited()
+    if kind == "photo":
+        assert result.image is not None and result.image.data == payload
+    else:
+        assert result.image is None
+
+
+@pytest.mark.asyncio
+async def test_private_media_preflight_skips_disabled_voice_groups_and_oversize(
+    wire: Any,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        prepare_telegram_private_media,
+    )
+
+    result = await prepare_telegram_private_media(wire.bot, _event("voice"))
+    assert result is not None and result.notice == "语音转写暂不可用。"
+    oversized = await prepare_telegram_private_media(
+        wire.bot, _event("voice", size=21 * 1024 * 1024)
+    )
+    assert oversized is not None and oversized.notice is not None
+    assert "21 MiB" in oversized.notice and "20 MiB" in oversized.notice
+    for event in (
+        _event("photo", group=True),
+        _event("photo", album=True),
+        _event("audio"),
+    ):
+        assert await prepare_telegram_private_media(wire.bot, event) is None
+    assert not wire.metadata_requests and not wire.data_requests
+
+
+@pytest.mark.asyncio
+async def test_private_media_download_failure_exposes_only_safe_notice(
+    wire: Any,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        prepare_telegram_private_media,
+    )
+
+    wire.api_error = OSError("private secret and endpoint")
+    result = await prepare_telegram_private_media(wire.bot, _event("document"))
+    assert result is not None
+    assert result.notice == "暂时无法下载这份 Telegram 附件。"
+    assert result.image is None and result.text is None
