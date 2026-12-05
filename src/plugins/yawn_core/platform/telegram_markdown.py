@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from html import escape
+from urllib.parse import urlsplit
 
 from .capabilities import platform_capabilities
 from .identity import Platform
@@ -15,12 +16,20 @@ _QUOTE = re.compile(r"^>[ \t]?(.*)$")
 _FENCE = re.compile(r"^(`{3,}|~{3,})[ \t]*(?:[A-Za-z0-9_+-]{1,32})?[ \t]*$")
 _FENCE_PREFIX = re.compile(r"^[ 	]*(?:`{3,}|~{3,})")
 
+_INLINE_LINK = re.compile(
+    r"""(?<![!\[\\])\[([^\[\]\n]{1,120})\]\((https://[^\s()\\<>"']{1,768})\)"""
+)
+_DNS_HOST = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+)
+
 
 def telegram_markdown_blocks_html(text: str) -> str | None:
     """Return one HTML fragment, or None so callers can send plain chunks.
 
     Handles headings, flat bullet/ordered lists, quotes and fenced code.
-    Inline Markdown and user-provided HTML are always literal, including hrefs.
+    Only explicit HTTPS links are rendered inline. Other syntax and raw HTML
+    remain literal; fenced and inline code are never inspected for links.
     Never cut a fence or HTML element to fit; no network I/O or rendering side
     effects. The function does not turn on HTML parsing in existing sends.
     """
@@ -80,7 +89,7 @@ def _render_blocks(text: str) -> str | None:
 
 def _flush_quote(quote: list[str], output: list[str]) -> None:
     if quote:
-        content = escape("\n".join(quote), quote=False)
+        content = "\n".join(map(_render_inline, quote))
         output.append(
             f"<blockquote>{content}</blockquote>"
             if content.strip()
@@ -92,8 +101,42 @@ def _flush_quote(quote: list[str], output: list[str]) -> None:
 def _render_line(line: str) -> str:
     heading = _HEADING.fullmatch(line)
     if heading and heading[1].strip():
-        return "<b>" + escape(heading[1], quote=False) + "</b>"
+        return "<b>" + _render_inline(heading[1]) + "</b>"
     bullet = _BULLET.fullmatch(line)
     if bullet and bullet[1].strip():
-        return "• " + escape(bullet[1], quote=False)
-    return escape(line, quote=False)
+        return "• " + _render_inline(bullet[1])
+    return _render_inline(line)
+
+
+def _web_anchor(url: str) -> bool:
+    if not url.isascii() or not url.isprintable():
+        return False
+    try:
+        target = urlsplit(url)
+        host = target.hostname or ""
+    except ValueError:
+        return False
+    return (
+        target.scheme == "https"
+        and _DNS_HOST.fullmatch(host) is not None
+        # Accept only a bare DNS host or its explicit default HTTPS port.
+        and target.netloc.lower() in (host, f"{host}:443")
+    )
+
+
+def _render_inline(text: str) -> str:
+    # Keep mixed inline code/raw HTML lines literal rather than reimplementing
+    # CommonMark's nesting, backslash escapes, and code-span rules.
+    if any(marker in text for marker in ("`", "<", ">")):
+        return escape(text, quote=False)
+    output: list[str] = []
+    start = 0
+    for match in _INLINE_LINK.finditer(text):
+        label, url = match.groups()
+        if not label.strip() or not _web_anchor(url):
+            continue
+        output.append(escape(text[start : match.start()], quote=False))
+        output.append(f'<a href="{escape(url)}">{escape(label, quote=False)}</a>')
+        start = match.end()
+    output.append(escape(text[start:], quote=False))
+    return "".join(output)
