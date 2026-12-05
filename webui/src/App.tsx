@@ -8,6 +8,7 @@ import { Login } from "./login";
 import { useUiPrefs } from "./me/hub-ui";
 import { OverviewPage } from "./overview";
 
+const PlatformStatusPage = lazy(() => import("./platform-status"));
 const GroupsPage = lazy(() =>
   import("./access-pages").then(({ GroupsPage: Page }) => ({ default: Page })),
 );
@@ -274,6 +275,7 @@ function App(): React.JSX.Element {
         <Route element={<Shell session={session} onLogout={() => setSession(null)} />}>
           <Route index element={<Navigate to="/overview" replace />} />
           <Route path="overview" element={<OverviewPage />} />
+          <Route path="platform-status" element={<PlatformStatusPage />} />
           <Route path="groups" element={<GroupsPage />} />
           <Route path="groups/:groupId" element={<GroupDetailPage />} />
           <Route path="users" element={<UsersPage />} />

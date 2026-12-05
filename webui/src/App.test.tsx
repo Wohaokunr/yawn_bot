@@ -75,7 +75,10 @@ vi.mock("./audits", () => {
   return { WebAuditsPage: () => <div>audits page</div> };
 });
 
+vi.mock("./me/MeHomePage", () => ({ MeHomePage: () => <div>user home page</div> }));
+
 import App from "./App";
+import { navForRole } from "./nav-config";
 
 function RouteJump(): React.JSX.Element {
   const navigate = useNavigate();
@@ -171,5 +174,22 @@ describe("route lazy loading", () => {
     expect(screen.queryByText("agent group page")).not.toBeInTheDocument();
     expect(state.lazyLoads).not.toContain("agent");
     expect(state.lazyLoads).not.toContain("environment");
+  });
+  it.each(["guest", "user"] as const)("does not expose or fetch platform status for %s deep links", async (role) => {
+    state.api.mockResolvedValueOnce({ data: { authenticated: true, role, capabilities: {} } });
+    render(<MemoryRouter initialEntries={["/platform-status"]}><App /></MemoryRouter>);
+
+    expect(await screen.findByText(role === "guest" ? "guest groups page" : "user home page")).toBeInTheDocument();
+    expect(navForRole(role).some(({ key }) => key === "/platform-status")).toBe(false);
+    expect(state.api.mock.calls.map(([path]) => path)).not.toContain("/platform-status");
+  });
+
+  it("opens the platform entry and fetches its snapshot for an admin", async () => {
+    state.api.mockResolvedValueOnce({ data: { authenticated: true, role: "admin", capabilities: {} } });
+    state.api.mockResolvedValueOnce({ data: { platforms: [] } });
+    render(<MemoryRouter initialEntries={["/platform-status"]}><App /></MemoryRouter>);
+
+    expect(await screen.findByText("暂无平台状态")).toBeInTheDocument();
+    expect(navForRole("admin").find(({ key }) => key === "/platform-status")?.label).toBe("平台连接");
   });
 });

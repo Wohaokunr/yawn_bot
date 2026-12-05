@@ -85,6 +85,7 @@ function writeCollapsed(value: boolean): void {
 
 const BREADCRUMB_LABELS: Record<string, string> = {
   overview: "运行概览",
+  "platform-status": "平台连接",
   sandbox: "代码沙箱",
   "web-search": "网页搜索",
   stickers: "表情包",
