@@ -224,3 +224,36 @@ def test_connection_errors_reach_traceback_without_upstream_details(
         assert secret not in output
     assert "Telegram connection request rejected" in output
     assert "Invalid Telegram connection response" in output
+
+
+def test_native_startup_validation_does_not_print_invalid_input(tmp_path: Path) -> None:
+    output = _offline_run(
+        tmp_path,
+        r"""
+        import traceback
+        from pathlib import Path
+        from unittest.mock import patch
+
+        import nonebot
+        import bot
+
+        # Invalid native dotenv value reaches upstream AdapterConfig before setup.
+        path = Path(".env")
+        path.write_text(
+            'LOG_LEVEL=DEBUG\nDRIVER=~fastapi+~httpx\n'
+            'TELEGRAM_BOTS=[{"token":{"invalid":"nativeConfigCanary"}}]\n',
+            encoding="utf-8",
+        )
+        with patch.object(nonebot, "run") as run:
+            try:
+                bot.main()
+            except ValueError as error:
+                assert error.__cause__ is None and error.__context__ is None
+                traceback.print_exception(error)
+            else:
+                raise AssertionError("expected startup configuration rejection")
+            run.assert_not_called()
+        """,
+    )
+    assert "Telegram 启动配置无效" in output
+    assert "nativeConfigCanary" not in output
