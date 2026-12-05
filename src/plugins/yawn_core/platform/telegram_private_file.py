@@ -1,0 +1,54 @@
+"""Explicit, non-dispatching download for a single authorized private attachment."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from nonebot.adapters.telegram.event import PrivateMessageEvent
+
+from .message import AttachmentKind
+from .telegram import incoming_with_attachments_from_telegram
+from .telegram_file import TelegramFileDownload
+
+if TYPE_CHECKING:
+    from nonebot.adapters.telegram import Bot
+    from nonebot.adapters.telegram.event import Event
+
+
+_SUPPORTED = frozenset(
+    {AttachmentKind.PHOTO, AttachmentKind.VOICE, AttachmentKind.DOCUMENT}
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TelegramPrivateFile:
+    """Bytes from the bounded Telegram download, not validated decoder input."""
+
+    kind: AttachmentKind
+    data: bytes
+
+
+async def download_telegram_private_file(
+    bot: Bot, event: Event
+) -> TelegramPrivateFile | None:
+    """Call with the receiving bot only after authorizing this private event.
+
+    Non-media, unsupported media, and albums are left to their own paths.
+    Size-limit and transport errors stay distinct; no implicit decoding,
+    persistence, response, retries or network fallback is added here.
+    """
+    if not isinstance(event, PrivateMessageEvent) or event.media_group_id is not None:
+        return None
+    incoming = incoming_with_attachments_from_telegram(event)
+    if incoming is None or len(incoming.attachments) != 1:
+        return None
+    (attachment,) = incoming.attachments
+    if attachment.kind not in _SUPPORTED:
+        return None
+    data = await TelegramFileDownload(bot).download(
+        attachment.file_id,
+        file_name=attachment.file_name,
+        size_bytes=attachment.size_bytes,
+    )
+    return TelegramPrivateFile(kind=attachment.kind, data=data)
