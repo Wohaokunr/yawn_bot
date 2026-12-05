@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from nonebot import on_message, require
 from nonebot.adapters.telegram import Bot
@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 require("yawn_core")
 
-from .yawn_core import affinity
+from .yawn_core import affinity, group_quests
 from .yawn_core import affinity_bond as bond
 from .yawn_core import affinity_commands as ui
 from .yawn_core import affinity_economy as economy
@@ -28,7 +28,6 @@ from .yawn_core.command_catalog import (
 )
 from .yawn_core.command_identity import command_storage_ids, require_command_actor
 from .yawn_core.data_models.bot_user import BotUser
-from .yawn_core.data_models.checkin_record import CheckinRecord
 from .yawn_core.data_models.user_group import UserGroup
 from .yawn_core.permission import check_feature_permission, require_feature
 from .yawn_core.platform.identity import Platform
@@ -424,7 +423,7 @@ _GROUP_SPECS = (
     ),
     CommandSpec(
         "好感任务",
-        "查看今天自己的本群签到记录；个人任务仅私聊可见",
+        "当天在本群签到可领积分：/好感任务 领取",
         aliases=("每日任务",),
         scope="group",
         feature="checkin",
@@ -432,7 +431,7 @@ _GROUP_SPECS = (
     ),
     CommandSpec(
         "周任务",
-        "查看本周自己的本群签到天数；个人周任务仅私聊可见",
+        "本周在本群签到三天可领积分：/周任务 领取",
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -606,7 +605,11 @@ def _group_interact(member: UserGroup | None, word: str, now: datetime) -> str:
 
 
 async def _group_task_activity(
-    db: async_scoped_session, member: UserGroup | None, command: str, now: datetime
+    db: async_scoped_session,
+    member: UserGroup | None,
+    command: str,
+    now: datetime,
+    argument: str = "",
 ) -> str:
     policy = load_policy()
     weekly = command == "周任务"
@@ -614,21 +617,20 @@ async def _group_task_activity(
         return f"{command}当前未开启。"
     if member is None or not member.is_active:
         return "暂时找不到你在本群的成员记录。"
-    today = now.date()
-    start = today - timedelta(days=today.weekday()) if weekly else today
-    # 不读取个人任务存档，也不通过群命令发放个人奖励。
-    days = await db.scalar(
-        select(func.count(CheckinRecord.id)).where(
-            CheckinRecord.group_id == member.group_id,
-            CheckinRecord.user_id == member.user_id,
-            CheckinRecord.checkin_date.between(start, today),
-        )
+    argument = argument.strip()
+    if argument and argument != "领取":
+        return f"用法：/{command}（查看进度）或 /{command} 领取"
+    result = await group_quests.checkin_task(
+        db,
+        member.group_id,
+        member.user_id,
+        group_quests.WEEKLY if weekly else group_quests.DAILY,
+        now.date(),
+        claim=bool(argument),
     )
-    if weekly:
-        activity = f"你本周在本群签到 {days} 天。"
-    else:
-        activity = "你今天已在本群签到。" if days else "你今天还未在本群签到。"
-    return f"{activity}\n个人任务进度和奖励请私聊 /{command} 查看。"
+    if argument:
+        await db.commit()
+    return result
 
 
 @_group_affinity.handle()
@@ -650,7 +652,7 @@ async def _handle_group_affinity(
         if name == "击掌":
             text = _group_interact(member, word, now)
         else:
-            text = await _group_task_activity(session, member, name, now)
+            text = await _group_task_activity(session, member, name, now, argument)
     elif name == "好感商店":
         text = _group_shop()
     elif name == "兑换":

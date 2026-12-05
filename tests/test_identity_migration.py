@@ -1,9 +1,9 @@
-# ruff: noqa: ANN001, C901, E501, PLR0912, PLR0915, PLR2004
+# ruff: noqa: ANN001, C901, E501, PLR0912, PLR2004
 """身份表迁移：平台回填、好感路径、upgrade/downgrade 条数。
 
 演练用的 SQLite 按迁移前的 schema 现造，不依赖生产库副本。``nb orm downgrade``
 到单个父修订时会按它的祖先重写 ``data/nonebot_plugin_orm/migrations``，
-所以这条测试在命令前后恢复那份目录。
+因此所有命令只在临时项目副本中运行。
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from contextlib import closing
 from pathlib import Path
 
 import nonebot
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 try:
@@ -55,7 +56,7 @@ from src.plugins.yawn_core.superuser import (
 )
 
 MIGRATIONS = PROJECT_ROOT / "data/nonebot_plugin_orm/migrations"
-NEW_REVISION = MIGRATIONS / "yawn_core/c4a1d3e5b7f9_platform_identity.py"
+IDENTITY_REVISION = "c4a1d3e5b7f9"
 PARENT = "f6b8d0a2c4e6"
 MAX_ID = 9223372036854775807
 AFFECTED = (
@@ -187,8 +188,29 @@ def test_same_platform_id_is_a_different_user_per_platform() -> None:
     asyncio.run(scene())
 
 
-def _nb(db: Path, affinity: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _nb(
+    db: Path, affinity: Path, *args: str, before_identity: bool = False
+) -> subprocess.CompletedProcess[str]:
+    # nb orm may rewrite migration files even for a targeted upgrade. Always
+    # reload pristine sources in the disposable checkout, never in the worktree.
+    project = db.parent / "project"
+    migrations = project / MIGRATIONS.relative_to(PROJECT_ROOT)
+    shutil.rmtree(migrations, ignore_errors=True)
+    shutil.copytree(MIGRATIONS, migrations)
+    if before_identity:
+        scripts = ScriptDirectory(
+            str(migrations),
+            version_locations=sorted({str(f.parent) for f in migrations.rglob("*.py")}),
+        )
+        for revision in list(
+            scripts.iterate_revisions("heads", IDENTITY_REVISION, inclusive=True)
+        ):
+            Path(revision.path).unlink()
+
     env = os.environ.copy()
+    env["PATH"] = (
+        f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', os.defpath)}"
+    )
     env["SQLALCHEMY_DATABASE_URL"] = f"sqlite+aiosqlite:///{db}"
     env["LOCALSTORE_USE_CWD"] = "true"
     env["AFFINITY_DATA_DIR"] = str(affinity)
@@ -196,7 +218,7 @@ def _nb(db: Path, affinity: Path, *args: str) -> subprocess.CompletedProcess[str
     return subprocess.run(
         [str(Path(sys.executable).with_name("nb")), "orm", *args],
         check=False,
-        cwd=PROJECT_ROOT,
+        cwd=project,
         env=env,
         text=True,
         capture_output=True,
@@ -430,71 +452,63 @@ def _qq_names(affinity: Path) -> list[str]:
 def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> None:
     db = tmp_path / "rehearsal.sqlite3"
     affinity = tmp_path / "affinity"
-    backup = tmp_path / "migrations-backup"
-    held = tmp_path / "hidden-revision.py"
-    shutil.copytree(MIGRATIONS, backup)
-    try:
-        shutil.move(NEW_REVISION, held)
-        _require_ok(_nb(db, affinity, "upgrade", "heads"))
-        shutil.move(held, NEW_REVISION)
-        _seed(db, affinity)
-        before = _counts(db)
-        assert before["yawn_core_botuser"] == 5
-        assert before["yawn_core_botgroup"] == 4
-        assert before["yawn_core_usergroup"] == 4
-        assert before["yawn_core_chatsession"] == 2
-        assert before["yawn_core_agentmemory"] == 2
-        assert _legacy_names(affinity) == sorted([*ID_FILES, "notes.json"])
+    project = tmp_path / "project"
+    project.mkdir()
+    shutil.copy(PROJECT_ROOT / "pyproject.toml", project)
+    for name in ("src", "sandbox"):
+        shutil.copytree(PROJECT_ROOT / name, project / name)
 
-        _require_ok(_nb(db, affinity, "upgrade", "heads"))
-        assert _counts(db) == before
-        assert _columns(db, "yawn_core_botuser")[-2:] == ["platform", "platform_id"]
-        users = _identities(db, "yawn_core_botuser", "user_id")
-        groups = _identities(db, "yawn_core_botgroup", "group_id")
-        assert [(row[0], row[1], row[2]) for row in users] == [
-            (user_id, "qq", str(user_id)) for user_id in (-5, 1, 100, 10001, MAX_ID)
-        ]
-        assert [row[0] for row in groups] == [1, 100, 888_888_888, MAX_ID]
-        assert all(row[1] == "qq" and row[2] == str(row[0]) for row in groups)
-        assert _legacy_names(affinity) == ["notes.json"]
-        assert _qq_names(affinity) == sorted(ID_FILES)
+    _require_ok(_nb(db, affinity, "upgrade", "heads", before_identity=True))
+    _seed(db, affinity)
+    before = _counts(db)
+    assert before["yawn_core_botuser"] == 5
+    assert before["yawn_core_botgroup"] == 4
+    assert before["yawn_core_usergroup"] == 4
+    assert before["yawn_core_chatsession"] == 2
+    assert before["yawn_core_agentmemory"] == 2
+    assert _legacy_names(affinity) == sorted([*ID_FILES, "notes.json"])
 
-        con = sqlite3.connect(db)
-        con.execute(
-            "INSERT INTO yawn_core_botuser "
-            "(user_id, nickname, affinity, platform, platform_id) "
-            "VALUES (-1, 'tg', 0, 'telegram', '100')"
-        )
-        con.commit()
-        con.close()
-        refused = _nb(db, affinity, "downgrade", PARENT)
-        assert "不能回退这条迁移" in refused.stderr
-        assert "platform" in _columns(db, "yawn_core_botuser")
-        con = sqlite3.connect(db)
-        con.execute("DELETE FROM yawn_core_botuser WHERE platform != 'qq'")
-        con.commit()
-        con.close()
-        assert _counts(db) == before
+    _require_ok(_nb(db, affinity, "upgrade", IDENTITY_REVISION))
+    assert _counts(db) == before
+    assert _columns(db, "yawn_core_botuser")[-2:] == ["platform", "platform_id"]
+    users = _identities(db, "yawn_core_botuser", "user_id")
+    groups = _identities(db, "yawn_core_botgroup", "group_id")
+    assert [(row[0], row[1], row[2]) for row in users] == [
+        (user_id, "qq", str(user_id)) for user_id in (-5, 1, 100, 10001, MAX_ID)
+    ]
+    assert [row[0] for row in groups] == [1, 100, 888_888_888, MAX_ID]
+    assert all(row[1] == "qq" and row[2] == str(row[0]) for row in groups)
+    assert _legacy_names(affinity) == ["notes.json"]
+    assert _qq_names(affinity) == sorted(ID_FILES)
 
-        _assert_group_only_refusal(db, affinity)
-        downgraded_cmd = _nb(db, affinity, "downgrade", PARENT)
-        shutil.rmtree(MIGRATIONS)
-        shutil.copytree(backup, MIGRATIONS)
-        _require_ok(downgraded_cmd)
-        downgraded = _counts(db)
-        assert downgraded == before
-        assert "platform" not in _columns(db, "yawn_core_botuser")
-        assert "platform" not in _columns(db, "yawn_core_botgroup")
-        assert _legacy_names(affinity) == sorted([*ID_FILES, "notes.json"])
-        assert _qq_names(affinity) == []
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO yawn_core_botuser "
+        "(user_id, nickname, affinity, platform, platform_id) "
+        "VALUES (-1, 'tg', 0, 'telegram', '100')"
+    )
+    con.commit()
+    con.close()
+    refused = _nb(db, affinity, "downgrade", PARENT)
+    assert "不能回退这条迁移" in refused.stderr
+    assert "platform" in _columns(db, "yawn_core_botuser")
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM yawn_core_botuser WHERE platform != 'qq'")
+    con.commit()
+    con.close()
+    assert _counts(db) == before
 
-        _require_ok(_nb(db, affinity, "upgrade", "heads"))
-        assert _counts(db) == before
-        assert _identities(db, "yawn_core_botuser", "user_id") == users
-        assert _qq_names(affinity) == sorted(ID_FILES)
-    finally:
-        if held.exists() and not NEW_REVISION.exists():
-            shutil.move(held, NEW_REVISION)
-        if backup.exists():
-            shutil.rmtree(MIGRATIONS, ignore_errors=True)
-            shutil.copytree(backup, MIGRATIONS)
+    _assert_group_only_refusal(db, affinity)
+    downgraded_cmd = _nb(db, affinity, "downgrade", PARENT)
+    _require_ok(downgraded_cmd)
+    downgraded = _counts(db)
+    assert downgraded == before
+    assert "platform" not in _columns(db, "yawn_core_botuser")
+    assert "platform" not in _columns(db, "yawn_core_botgroup")
+    assert _legacy_names(affinity) == sorted([*ID_FILES, "notes.json"])
+    assert _qq_names(affinity) == []
+
+    _require_ok(_nb(db, affinity, "upgrade", IDENTITY_REVISION))
+    assert _counts(db) == before
+    assert _identities(db, "yawn_core_botuser", "user_id") == users
+    assert _qq_names(affinity) == sorted(ID_FILES)
