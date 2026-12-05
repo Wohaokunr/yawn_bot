@@ -24,9 +24,14 @@ class AttachmentKind(str, Enum):
 
     PHOTO = "photo"
     VOICE = "voice"
+    AUDIO = "audio"
+    STICKER = "sticker"
     DOCUMENT = "document"
     VIDEO = "video"
     ANIMATION = "animation"
+
+
+StickerFormat = Literal["static", "animated", "video"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +43,8 @@ class Attachment:
     size_bytes: int | None = None
     mime_type: str | None = None
     file_name: str | None = None
+    sticker_format: StickerFormat | None = None
+    sticker_emoji: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, AttachmentKind):
