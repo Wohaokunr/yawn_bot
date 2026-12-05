@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Literal, Protocol
 
 from .identity import ChatIdentity, IdentityKind, Platform
@@ -18,6 +19,45 @@ def _message_id(value: object) -> str:
     return value
 
 
+class AttachmentKind(str, Enum):
+    """平台无关的入站媒体种类；不表示可下载或已获取权限。"""
+
+    PHOTO = "photo"
+    VOICE = "voice"
+    DOCUMENT = "document"
+    VIDEO = "video"
+    ANIMATION = "animation"
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """只保存元数据；file_id 是平台内标识，不是下载地址。"""
+
+    kind: AttachmentKind
+    file_id: str
+    size_bytes: int | None = None
+    mime_type: str | None = None
+    file_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, AttachmentKind):
+            msg = "附件种类无效"
+            raise TypeError(msg)
+        if (
+            not isinstance(self.file_id, str)
+            or not self.file_id
+            or not self.file_id.isprintable()
+            or any(char.isspace() for char in self.file_id)
+        ):
+            msg = "附件 ID 必须是不含空白的非空字符串"
+            raise ValueError(msg)
+        if self.size_bytes is not None and (
+            type(self.size_bytes) is not int or self.size_bytes < 0
+        ):
+            msg = "附件大小必须是非负字节数"
+            raise ValueError(msg)
+
+
 @dataclass(frozen=True, slots=True)
 class IncomingMessage:
     """一条脱离具体适配器的消息。
@@ -30,6 +70,10 @@ class IncomingMessage:
     chat: ChatIdentity
     message_id: str
     text: str
+    attachments: tuple[Attachment, ...] = ()
+    reply_to_message_id: str | None = None
+    forwarded: bool = False
+    mention_user_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.sender, ChatIdentity) or not isinstance(
@@ -50,6 +94,24 @@ class IncomingMessage:
         if not isinstance(self.text, str):
             msg = "text 必须是字符串"
             raise TypeError(msg)
+        self._validate_metadata()
+
+    def _validate_metadata(self) -> None:
+        if not isinstance(self.attachments, tuple) or any(
+            not isinstance(item, Attachment) for item in self.attachments
+        ):
+            msg = "附件必须是 Attachment 元组"
+            raise TypeError(msg)
+        if self.reply_to_message_id is not None:
+            _message_id(self.reply_to_message_id)
+        if not isinstance(self.forwarded, bool):
+            msg = "转发标记必须是布尔值"
+            raise TypeError(msg)
+        if not isinstance(self.mention_user_ids, tuple):
+            msg = "提及用户必须是 ID 元组"
+            raise TypeError(msg)
+        for user_id in self.mention_user_ids:
+            _message_id(user_id)
 
     @property
     def platform(self) -> Platform:

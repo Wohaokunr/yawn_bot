@@ -1,21 +1,29 @@
 """把 Telegram 文本映射到平台接口，群管权限必须向 Bot API 核实。"""
 
 import asyncio
+import re
 from dataclasses import replace
 
 from nonebot import logger
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import (
+    Event,
     ForumTopicMessageEvent,
     GroupMessageEvent,
     PrivateMessageEvent,
 )
-from nonebot.adapters.telegram.model import LinkPreviewOptions
+from nonebot.adapters.telegram.model import LinkPreviewOptions, User
 
 from .command import CommandActor, GroupRole
 from .event_access import command_actor
 from .identity import ChatIdentity, IdentityKind, Platform
-from .message import IncomingMessage, OutboundText, TextOutbound
+from .message import (
+    Attachment,
+    AttachmentKind,
+    IncomingMessage,
+    OutboundText,
+    TextOutbound,
+)
 from .presence import PresenceProfile, presence_profile
 
 _TelegramTextEvent = PrivateMessageEvent | GroupMessageEvent
@@ -23,18 +31,8 @@ _ROLE_TIMEOUT = 5.0
 _ROLE_MAP = {"creator": GroupRole.OWNER, "administrator": GroupRole.ADMIN}
 
 
-def incoming_from_telegram(event: _TelegramTextEvent) -> IncomingMessage | None:
-    """使用原始文本段；不接收匿名发言、Bot 消息、媒体和论坛话题。"""
-    original = event.original_message
-    if (
-        not original
-        or any(not segment.is_text() for segment in original)
-        or event.from_.id <= 0
-        or event.from_.is_bot
-    ):
-        return None
-    text = original.extract_plain_text()
-    if not text.strip():
+def _identities(event: _TelegramTextEvent) -> tuple[ChatIdentity, ChatIdentity] | None:
+    if event.from_.id <= 0 or event.from_.is_bot:
         return None
     sender = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(event.from_.id))
     if isinstance(event, PrivateMessageEvent):
@@ -50,7 +48,80 @@ def incoming_from_telegram(event: _TelegramTextEvent) -> IncomingMessage | None:
         return None
     else:
         chat = ChatIdentity(Platform.TELEGRAM, IdentityKind.GROUP, str(event.chat.id))
+    return sender, chat
+
+
+def incoming_from_telegram(event: _TelegramTextEvent) -> IncomingMessage | None:
+    """使用原始文本段；不接收匿名发言、Bot 消息、媒体和论坛话题。"""
+    original = event.original_message
+    if not original or any(not segment.is_text() for segment in original):
+        return None
+    text = original.extract_plain_text()
+    identities = _identities(event)
+    if identities is None or not text.strip():
+        return None
+    sender, chat = identities
     return IncomingMessage(sender, chat, str(event.message_id), text)
+
+
+_MEDIA_KINDS = {kind.value: kind for kind in AttachmentKind}
+_FILE_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _media_metadata(event: _TelegramTextEvent) -> tuple[Attachment, ...]:
+    # 原生入站段只保留 file_id；照片的多个尺寸由适配器选成一个，不猜测其余字段。
+    result = []
+    for segment in event.original_message:
+        kind = _MEDIA_KINDS.get(segment.type)
+        file_id = segment.data.get("file")
+        if kind and isinstance(file_id, str) and _FILE_ID.fullmatch(file_id):
+            result.append(Attachment(kind=kind, file_id=file_id))
+    return tuple(result)
+
+
+def _mentions(event: _TelegramTextEvent) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            str(user.id)
+            for segment in event.original_message
+            if segment.type == "text_mention"
+            and isinstance(user := segment.data.get("user"), User)
+            and user.id > 0
+        )
+    )
+
+
+def incoming_with_attachments_from_telegram(event: Event) -> IncomingMessage | None:
+    """仅供显式读取元数据；说明文字不是命令，不会触发下载或 API 调用。"""
+    if not isinstance(event, (PrivateMessageEvent, GroupMessageEvent)):
+        return None
+    identities = _identities(event)
+    if identities is None:
+        return None
+    original = event.original_message
+    attachments = _media_metadata(event)
+    text = original.extract_plain_text()
+    if not attachments and (
+        not text.strip() or any(not segment.is_text() for segment in original)
+    ):
+        return None
+    update = event.telegram_model
+    native = update.message if update is not None else None
+    forwarded = event.forward_date is not None or (
+        native is not None and native.forward_origin is not None
+    )
+    reply = event.reply_to_message
+    return IncomingMessage(
+        *identities,
+        message_id=str(event.message_id),
+        text=text,
+        attachments=attachments,
+        reply_to_message_id=str(reply.message_id)
+        if reply is not None and reply.chat.id == event.chat.id
+        else None,
+        forwarded=forwarded,
+        mention_user_ids=_mentions(event),
+    )
 
 
 def parse_telegram_command(
