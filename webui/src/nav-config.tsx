@@ -44,6 +44,7 @@ export interface NavEntry {
 
 export const ADMIN_NAV: NavEntry[] = [
   { key: "/overview", label: "运行概览", icon: <DashboardOutlined />, group: "运行监控", description: "Bot、AI 与任务的健康状况", keywords: "overview dashboard 首页 状态" },
+  { key: "/platform-status", label: "平台连接", icon: <GlobalOutlined />, group: "运行监控", description: "查看 QQ 和 Telegram 的在线状态、账号与连接方式", keywords: "platform qq telegram bot 平台 连接 在线" },
   { key: "/sandbox", label: "代码沙箱", icon: <CodeOutlined />, group: "运行监控", description: "Agent 的内置电脑：群聊附件收件箱、运行记录、工作区文件与限额", keywords: "sandbox python 虚拟机 内置电脑 代码 运行 vm 附件 图片 文件 语音 inbox 收件箱" },
   { key: "/web-search", label: "网页搜索", icon: <GlobalOutlined />, group: "运行监控", description: "Agent 的 DeepSeek 联网搜索：开放范围、次数预算、费用与最近调用", keywords: "web search 搜索 联网 上网 deepseek 网页 新闻 费用 预算" },
   { key: "/stickers", label: "表情包", icon: <SmileOutlined />, group: "运行监控", description: "Agent 的表情包库：上传、打标签、审核群友收藏，发送频率与菜单预览", keywords: "sticker emoji 表情 表情包 斗图 贴图 收藏 meme reaction" },

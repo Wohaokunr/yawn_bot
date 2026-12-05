@@ -1,0 +1,164 @@
+"""Platform status is an admin projection, not a dump of adapter internals."""
+
+from __future__ import annotations
+
+import importlib
+from http import HTTPStatus
+
+import nonebot
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from nonebot.adapters.onebot.v11 import Adapter as QQAdapter
+from nonebot.adapters.onebot.v11 import Bot as QQBot
+from nonebot.adapters.telegram import Bot as TelegramBot
+from nonebot.adapters.telegram.config import BotConfig
+from nonebot.drivers.fastapi import FastAPIWebSocket
+from pydantic import SecretStr
+
+from src.yawn_telegram_adapter import Adapter as TelegramAdapter
+
+try:
+    nonebot.get_driver()
+except ValueError:
+    nonebot.init()
+if nonebot.get_plugin("yawn_core") is None:
+    nonebot.load_from_toml("pyproject.toml")
+
+app_module = importlib.import_module("src.plugins.yawn_core.webui.app")
+auth = importlib.import_module("src.plugins.yawn_core.webui.auth")
+routes = importlib.import_module("src.plugins.yawn_core.webui.platform_status_routes")
+PATH = f"{routes.API_PATH}/platform-status"
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(auth.config, "webui_admin_token", SecretStr("x" * 40))
+    app = FastAPI()
+    app_module.register(app, include_spa=False)
+    return TestClient(app)
+
+
+@pytest.fixture
+def adapters(monkeypatch: pytest.MonkeyPatch) -> tuple[QQAdapter, TelegramAdapter]:
+    # Real adapter types, no registered network listeners or live credentials.
+    monkeypatch.setattr(QQAdapter, "_setup", lambda _self: None)
+    monkeypatch.setattr(TelegramAdapter, "setup", lambda _self: None)
+    qq = QQAdapter(nonebot.get_driver())
+    tg = TelegramAdapter(nonebot.get_driver())
+    monkeypatch.setattr(
+        routes, "get_adapters", lambda: {qq.get_name(): qq, tg.get_name(): tg}
+    )
+    return qq, tg
+
+
+@pytest.mark.parametrize(
+    ("role", "code"),
+    [
+        (None, HTTPStatus.UNAUTHORIZED),
+        ("guest", HTTPStatus.FORBIDDEN),
+        ("user", HTTPStatus.FORBIDDEN),
+    ],
+)
+def test_permissions_precede_registry_access(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, role: str | None, code: int
+) -> None:
+    monkeypatch.setattr(routes, "get_adapters", lambda: pytest.fail("read registry"))
+    if role:
+        cookie, _ = auth.create_session(
+            role=role, credential_version=1, user_id=12345 if role == "user" else None
+        )
+        client.cookies.set(auth.COOKIE_NAME, cookie)
+    assert client.get(PATH).status_code == code
+
+
+def _admin(client: TestClient) -> None:
+    cookie, _ = auth.create_session()
+    client.cookies.set(auth.COOKIE_NAME, cookie)
+
+
+def test_distinguishes_disabled_offline_and_not_loaded(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+) -> None:
+    _admin(client)
+    _, tg = adapters
+    tg.adapter_config.telegram_bots = []
+
+    def row(platform: str, *, enabled: bool) -> dict[str, object]:
+        return {
+            "platform": platform,
+            "enabled": enabled,
+            "online": False,
+            "bots": [],
+            "lastError": None,
+        }
+
+    def rows() -> list[dict[str, object]]:
+        response = client.get(PATH)
+        assert response.status_code == HTTPStatus.OK
+        return response.json()["data"]["platforms"]
+
+    assert rows() == [row("qq", enabled=True), row("telegram", enabled=False)]
+    tg.adapter_config.telegram_bots = [BotConfig(token="1001:private-secret")]
+    assert rows() == [row("qq", enabled=True), row("telegram", enabled=True)]
+    monkeypatch.setattr(routes, "get_adapters", dict)
+    assert rows() == [row("qq", enabled=False), row("telegram", enabled=False)]
+
+
+def test_projects_connections_and_never_returns_secrets(
+    client: TestClient,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+) -> None:
+    _admin(client)
+    qq, tg = adapters
+    qq.onebot_config.onebot_access_token = "private-access-token"
+    qq_bot = QQBot(qq, "12345")
+    qq.bots[qq_bot.self_id] = qq_bot
+    qq.connections[qq_bot.self_id] = object.__new__(FastAPIWebSocket)
+    bad_qq = QQBot(qq, "private-access-token")
+    qq.bots[bad_qq.self_id] = bad_qq
+    tg.adapter_config.proxy = "https://secret-user:secret-password@example.invalid"
+    tg.adapter_config.telegram_bots = [
+        BotConfig(token="1001:secret-api-token", is_webhook=True),
+        BotConfig(token="1002:secret-api-token"),
+    ]
+    for config, name in zip(
+        tg.adapter_config.telegram_bots,
+        ["ExampleBot", "1002:secret-api-token"],
+        strict=True,
+    ):
+        bot_id = TelegramBot.get_bot_id_by_token(config.token)
+        bot = TelegramBot(tg, bot_id, config=config)
+        bot.username = name
+        tg.bots[bot_id] = bot
+    response = client.get(PATH)
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {
+        "data": {
+            "platforms": [
+                {
+                    "platform": "qq",
+                    "enabled": True,
+                    "online": True,
+                    "bots": [
+                        {"account": "", "mode": "unknown"},
+                        {"account": "12345", "mode": "reverse_ws"},
+                    ],
+                    "lastError": None,
+                },
+                {
+                    "platform": "telegram",
+                    "enabled": True,
+                    "online": True,
+                    "bots": [
+                        {"account": "", "mode": "polling"},
+                        {"account": "ExampleBot", "mode": "webhook"},
+                    ],
+                    "lastError": None,
+                },
+            ]
+        },
+        "meta": {},
+    }

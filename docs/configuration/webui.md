@@ -33,6 +33,21 @@ WEBUI_TRUSTED_PROXIES=
 
 由镜像或 compose 固定的部署参数（`YAWNBOT_PINNED_ENV_KEYS` 列出的 `HOST`、`PORT` 等）在页面上标为「部署固定」，与真正的外部覆盖区分开。
 
+## 平台连接状态（只读）
+
+运维管理员可请求 `GET /webui/api/v1/platform-status`。未登录返回 401，访客和 QQ 个人账号返回 403。示例（QQ 已注册、暂未连上，Telegram 已连接）：
+
+```json
+{"data":{"platforms":[
+  {"platform":"qq","enabled":true,"online":false,"bots":[],"lastError":null},
+  {"platform":"telegram","enabled":true,"online":true,"bots":[{"account":"ExampleBot","mode":"polling"}],"lastError":null}
+]},"meta":{}}
+```
+
+- 两个平台始终都列出。`enabled` 表示**当前进程**已加载 QQ 适配器，或 Telegram 适配器已加载至少一条 Bot 配置，不代表刚保存的配置已生效。
+- `online` 表示适配器当前登记了连接；这不是实时网络探测。`bots` 只含这些连接的 QQ 数字账号或 Telegram 用户名（不带 `@`，不可用时为空串）。QQ 能确认是 FastAPI 反向 WebSocket 时为 `reverse_ws`，否则为 `unknown`；Telegram 为 `polling` 或 `webhook`。
+- `lastError: null` 表示没有可安全展示的历史错误，不等于“从未出错”。接口不返回 Token、代理、URL 或原始异常。
+
 ## Cookie 与反向代理
 
 `WEBUI_SESSION_TTL_HOURS` 范围为 1–168 小时。公网 HTTPS 部署必须设置：

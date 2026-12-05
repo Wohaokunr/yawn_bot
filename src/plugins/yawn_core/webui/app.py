@@ -49,6 +49,7 @@ from .me_insight_routes import router as me_insight_router
 from .me_schedule_routes import router as me_schedule_router
 from .me_space_routes import router as me_space_router
 from .overview_routes import router as overview_router
+from .platform_status_routes import router as platform_status_router
 from .private_agent_routes import router as private_agent_router
 from .private_offer_routes import router as private_offer_router
 from .rpg_modules import router as rpg_modules_router
@@ -136,6 +137,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 def register(app: FastAPI, *, include_spa: bool = True) -> None:
     app.include_router(auth_router)
     app.include_router(overview_router)
+    app.include_router(platform_status_router)
     app.include_router(environment_router)
     app.include_router(guest_access_router)
     app.include_router(groups_router)
