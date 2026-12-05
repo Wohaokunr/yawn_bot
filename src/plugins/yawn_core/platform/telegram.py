@@ -29,6 +29,7 @@ from .message import (
     TextOutbound,
 )
 from .presence import PresenceProfile, presence_profile
+from .telegram_markdown import telegram_markdown_blocks_html
 
 if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
@@ -315,22 +316,25 @@ def _plain_text_chunks(text: str) -> tuple[str, ...]:
     return tuple(chunks)
 
 
+def _outbound_chat_id(target: ChatIdentity) -> int:
+    if target.platform is not Platform.TELEGRAM:
+        msg = "Telegram Bot 只允许发送到 Telegram 目标"
+        raise ValueError(msg)
+    chat_id = int(target.platform_id)
+    valid_sign = chat_id > 0 if target.kind is IdentityKind.USER else chat_id < 0
+    if not valid_sign or str(chat_id) != target.platform_id:
+        msg = "Telegram 目标 ID 格式与会话类型不匹配"
+        raise ValueError(msg)
+    return chat_id
+
+
 class TelegramTextOutbound(TextOutbound):
     def __init__(self, bot: Bot) -> None:
         self._bot = bot
 
     async def send_text(self, message: OutboundText) -> str:
-        target = message.target
-        if target.platform is not Platform.TELEGRAM:
-            msg = "Telegram Bot 只允许发送到 Telegram 目标"
-            raise ValueError(msg)
-        chat_id = int(target.platform_id)
-        valid_sign = chat_id > 0 if target.kind is IdentityKind.USER else chat_id < 0
-        if not valid_sign or str(chat_id) != target.platform_id:
-            msg = "Telegram 目标 ID 格式与会话类型不匹配"
-            raise ValueError(msg)
         sent = await self._bot.send_message(
-            chat_id=chat_id,
+            chat_id=_outbound_chat_id(message.target),
             text=message.text,
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
@@ -346,3 +350,25 @@ class TelegramTextOutbound(TextOutbound):
             replace(message, text=part) for part in _plain_text_chunks(message.text)
         )
         return tuple([await self.send_text(part) for part in parts])
+
+    async def send_private_markdown(self, message: OutboundText) -> tuple[str, ...]:
+        """Send a private reply with the supported Markdown block formatting.
+
+        Fall back to plain chunks only before attempting delivery. Exceptions
+        propagate after a send attempt so uncertain outcomes cannot duplicate
+        a reply. No existing caller is switched to HTML.
+        """
+        chat_id = _outbound_chat_id(message.target)
+        if message.target.kind is not IdentityKind.USER:
+            msg = "Telegram Markdown 出站仅支持私聊"
+            raise ValueError(msg)
+        rendered = telegram_markdown_blocks_html(message.text)
+        if rendered is None:
+            return await self.send_plain_text_chunks(message)
+        sent = await self._bot.send_message(
+            chat_id=chat_id,
+            text=rendered,
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+        return (str(sent.message_id),)
