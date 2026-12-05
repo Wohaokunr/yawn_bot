@@ -1,11 +1,13 @@
 """把 Telegram 文本映射到平台接口，群管权限必须向 Bot API 核实。"""
 
+from __future__ import annotations
+
 import asyncio
 import re
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from nonebot import logger
-from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import (
     Event,
     ForumTopicMessageEvent,
@@ -25,6 +27,19 @@ from .message import (
     TextOutbound,
 )
 from .presence import PresenceProfile, presence_profile
+
+if TYPE_CHECKING:
+    from nonebot.adapters.telegram import Bot
+    from nonebot.adapters.telegram.model import (
+        Animation,
+        Document,
+        Message,
+        PhotoSize,
+        Video,
+        Voice,
+    )
+
+    _NativeMedia = Animation | Document | PhotoSize | Video | Voice
 
 _TelegramTextEvent = PrivateMessageEvent | GroupMessageEvent
 _ROLE_TIMEOUT = 5.0
@@ -66,16 +81,64 @@ def incoming_from_telegram(event: _TelegramTextEvent) -> IncomingMessage | None:
 
 _MEDIA_KINDS = {kind.value: kind for kind in AttachmentKind}
 _FILE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,63}/[A-Za-z0-9][A-Za-z0-9+._-]{0,63}")
+_MAX_FILE_NAME = 120
 
 
-def _media_metadata(event: _TelegramTextEvent) -> tuple[Attachment, ...]:
-    # 原生入站段只保留 file_id；照片的多个尺寸由适配器选成一个，不猜测其余字段。
+def _safe_file_name(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if (
+        name in {"", ".", ".."}
+        or len(name) > _MAX_FILE_NAME
+        or not name.isprintable()
+        or any(char in name for char in "/\\:")
+    ):
+        return None
+    return name
+
+
+def _native_media(
+    native: Message, kind: AttachmentKind, file_id: str
+) -> _NativeMedia | None:
+    if kind is AttachmentKind.PHOTO:
+        return next(
+            (photo for photo in native.photo or () if photo.file_id == file_id), None
+        )
+    media = {
+        AttachmentKind.VOICE: native.voice,
+        AttachmentKind.DOCUMENT: native.document,
+        AttachmentKind.VIDEO: native.video,
+        AttachmentKind.ANIMATION: native.animation,
+    }.get(kind)
+    return media if media is not None and media.file_id == file_id else None
+
+
+def _media_metadata(
+    event: _TelegramTextEvent, native: Message | None
+) -> tuple[Attachment, ...]:
+    # 原生段决定附件种类和 ID；只从同一条更新补充同一种类、同 ID 的字段。
     result = []
     for segment in event.original_message:
         kind = _MEDIA_KINDS.get(segment.type)
         file_id = segment.data.get("file")
-        if kind and isinstance(file_id, str) and _FILE_ID.fullmatch(file_id):
-            result.append(Attachment(kind=kind, file_id=file_id))
+        if not kind or not isinstance(file_id, str) or not _FILE_ID.fullmatch(file_id):
+            continue
+        media = _native_media(native, kind, file_id) if native is not None else None
+        size = media.file_size if media is not None else None
+        mime = getattr(media, "mime_type", None)
+        result.append(
+            Attachment(
+                kind=kind,
+                file_id=file_id,
+                size_bytes=size if type(size) is int and size >= 0 else None,
+                mime_type=mime
+                if isinstance(mime, str) and _MIME.fullmatch(mime)
+                else None,
+                file_name=_safe_file_name(getattr(media, "file_name", None)),
+            )
+        )
     return tuple(result)
 
 
@@ -99,14 +162,21 @@ def incoming_with_attachments_from_telegram(event: Event) -> IncomingMessage | N
     if identities is None:
         return None
     original = event.original_message
-    attachments = _media_metadata(event)
+    update = event.telegram_model
+    native = update.message if update is not None else None
+    if native is not None and (
+        native.message_id != event.message_id
+        or native.chat.id != event.chat.id
+        or native.from_ is None
+        or native.from_.id != event.from_.id
+    ):
+        native = None
+    attachments = _media_metadata(event, native)
     text = original.extract_plain_text()
     if not attachments and (
         not text.strip() or any(not segment.is_text() for segment in original)
     ):
         return None
-    update = event.telegram_model
-    native = update.message if update is not None else None
     forwarded = event.forward_date is not None or (
         native is not None and native.forward_origin is not None
     )
