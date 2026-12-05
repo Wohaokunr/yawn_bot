@@ -3,10 +3,16 @@
 import os
 import re
 from http import HTTPStatus
-from typing import Literal
+from typing import Any, Literal
 
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
+from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.config import BotConfig
+from nonebot.adapters.telegram.exception import (
+    ActionFailed,
+    ApiNotAvailable,
+    NetworkError,
+)
 from nonebot.drivers import (
     DEFAULT_TIMEOUT,
     ASGIMixin,
@@ -123,6 +129,33 @@ class Adapter(TelegramAdapter):
         self.adapter_config.telegram_bots = [
             BotConfig(token=token, is_webhook=mode == "webhook")
         ]
+
+    async def _call_api(self, bot: Bot, api: str, **data: Any) -> Any:
+        # The upstream adapter converts snake_case before calling the wire API.
+        wire_method = api.split("_", maxsplit=1)[0] + "".join(
+            part.capitalize() for part in api.split("_")[1:]
+        )
+        if wire_method not in _CONNECTION_APIS:
+            return await super()._call_api(bot, api, **data)
+
+        # Webhook startup can propagate out of ASGI lifespan; polling can
+        # propagate out of its background task. Neither may carry raw HTTP
+        # exception chains, remote descriptions or response bodies there.
+        safe_failure: Exception
+        try:
+            return await super()._call_api(bot, api, **data)
+        except ActionFailed:
+            safe_failure = ActionFailed("Telegram connection request rejected")
+        except ApiNotAvailable:
+            safe_failure = ApiNotAvailable()
+        except NetworkError:
+            safe_failure = NetworkError("Telegram connection request failed")
+        except (ValueError, KeyError, TypeError):
+            self._last_connection_error = "upstream_error"
+            safe_failure = NetworkError("Invalid Telegram connection response")
+        # Raise outside the handlers so there is no retained original context
+        # (including for reporters that also inspect suppressed exceptions).
+        raise safe_failure from None
 
     async def request(self, setup: Request) -> Response:
         # 适配器 b20 请求服务端等待 30 秒，NoneBot 默认读超时也是 30 秒。

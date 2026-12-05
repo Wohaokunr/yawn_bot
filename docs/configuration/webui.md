@@ -55,7 +55,7 @@ WEBUI_TRUSTED_PROXIES=
 - 单 Bot 默认长轮询，`DRIVER` 需包含 `+~httpx`。Webhook 还需要 FastAPI 驱动和部署端预先设置 `TELEGRAM_WEBHOOK_URL`：一个公网 DNS 域名的 HTTPS origin（只接受默认 443 或显式 :443，不含账号密码、额外路径、查询串或片段）。适配器会使用现有 `/telegram` 路由和 Telegram 请求密钥。页面只检查配置格式，不验证域名可达、证书或反代，也不会显示或修改地址。
 - Webhook 只在预配置符合要求且有单 Bot Token 时才能启用。已有非空 `TELEGRAM_BOTS` 数组或外部模式、Token、代理覆盖时，这个表单不会改写它们；继续使用原部署配置。停用后新的进程不再注册该单 Bot 的回调；并不在保存过程中联络 Telegram 修改远端配置。
 
-配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突请刷新并重新填写。响应不返回 Token、代理或 Webhook 地址；操作审计记录请求结果，不记录请求正文。请用项目自带的 `uv run nb run` 入口（官方容器也使用它）。该入口在 NoneBot 初始化前就保护默认输出，不打印完整配置、Telegram 适配器原始调试载荷或附带的异常，也过滤 HTTPX 里带 Bot Token 的请求摘要。正常连接提示仍可看到。自定义日志收集、未捕获异常及绕过入口直接初始化不受此保护。
+配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突请刷新并重新填写。响应不返回 Token、代理或 Webhook 地址；操作审计记录请求结果，不记录请求正文。请用项目自带的 `uv run nb run` 入口（官方容器也使用它）。该入口在 NoneBot 初始化前就保护默认输出，不打印完整配置、Telegram 适配器原始调试载荷或附带的异常，也过滤 HTTPX 里带 Bot Token 的请求摘要。正常连接提示仍可看到。Telegram 握手和轮询相关 Bot API 的异常只保留固定描述，不把远端响应或传输异常链传播到默认运行日志。自定义日志收集、包含栈局部变量的外部上报以及绕过项目入口不在此保护范围内。
 
 ## Cookie 与反向代理
 
