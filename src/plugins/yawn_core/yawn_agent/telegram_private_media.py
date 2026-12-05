@@ -5,16 +5,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from nonebot.adapters.telegram.event import PrivateMessageEvent
+
 from src.plugins.yawn_core.platform.identity import Platform
 from src.plugins.yawn_core.platform.message import AttachmentKind
 from src.plugins.yawn_core.platform.outbound import (
     MediaSizeLimitError,
     check_media_download,
 )
+from src.plugins.yawn_core.platform.telegram import (
+    incoming_with_attachments_from_telegram,
+)
 from src.plugins.yawn_core.platform.telegram_file import TelegramFileDownloadError
 from src.plugins.yawn_core.platform.telegram_private_file import (
     download_telegram_private_file,
     telegram_private_file_attachment,
+)
+from src.plugins.yawn_core.platform.telegram_visual_fallback import (
+    telegram_private_visual_fallbacks,
 )
 
 from .telegram_private_document import read_telegram_private_document
@@ -65,7 +73,7 @@ async def prepare_telegram_private_media(
     """
     attachment = telegram_private_file_attachment(event)
     if attachment is None:
-        return None
+        return _unresolved_visual(event)
     kind = attachment.kind
     try:
         if attachment.size_bytes is not None:
@@ -79,6 +87,32 @@ async def prepare_telegram_private_media(
         return TelegramPreparedMedia(kind, notice=str(error))
     except TelegramFileDownloadError:
         return TelegramPreparedMedia(kind, notice="暂时无法下载这份 Telegram 附件。")
+
+
+def _unresolved_visual(event: Event) -> TelegramPreparedMedia | None:
+    if not isinstance(event, PrivateMessageEvent) or event.media_group_id is not None:
+        return None
+    incoming = incoming_with_attachments_from_telegram(event)
+    if incoming is None or len(incoming.attachments) != 1:
+        return None
+    (attachment,) = incoming.attachments
+    if attachment.kind not in {AttachmentKind.STICKER, AttachmentKind.ANIMATION}:
+        return None
+    # Without a visual decoder in this route, preserve the safe placeholder.
+    # Report known transport limits separately and never attempt a download.
+    try:
+        if attachment.size_bytes is not None:
+            check_media_download(
+                Platform.TELEGRAM,
+                file_name=attachment.file_name,
+                size_bytes=attachment.size_bytes,
+            )
+    except MediaSizeLimitError as error:
+        return TelegramPreparedMedia(attachment.kind, notice=str(error))
+    (placeholder,) = telegram_private_visual_fallbacks(
+        incoming, unresolved_positions=frozenset({0})
+    )
+    return TelegramPreparedMedia(attachment.kind, notice=placeholder)
 
 
 async def _prepare(
