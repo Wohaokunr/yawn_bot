@@ -414,8 +414,15 @@ async def _handle_panel(
 
 
 # 群回复是公开的：只显式注册群内指令，不沿用私聊的全局钱包、
-# 用户昵称、任务结算、私人回忆、来信和跨群榜单。
+# 个人昵称、个人任务结算、私人回忆、来信和跨群榜单。
 _GROUP_SPECS = (
+    CommandSpec(
+        "叫我",
+        "设置仅在本群公开互动使用的称呼；/叫我 清除 可取消",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
     CommandSpec(
         "今日缘分",
         "按北京时间每天查看一支自己的本群签，不加分",
@@ -640,6 +647,36 @@ async def _send_group_gift(
     return reply
 
 
+async def _group_nickname(  # noqa: PLR0911 - separate membership, policy and input checks
+    db: async_scoped_session, member: UserGroup | None, argument: str
+) -> str:
+    if member is None or not member.is_active:
+        return "暂时找不到你在本群的成员记录。"
+    argument = argument.strip()
+    if argument.casefold() in {"清除", "取消", "clear"}:
+        if member.group_affinity_nickname is not None:
+            member.group_affinity_nickname = None
+            await db.commit()
+        return "已清除本群称呼，其他群和私聊不受影响。"
+    policy = load_policy()
+    if not policy.enabled:
+        return "好感玩法当前未开启。"
+    if not perks.has_unlock(member.group_affinity, "nickname", policy):
+        return "本群尚未解锁专属称呼。/好感权益 可查看各等级说明。"
+    if not argument:
+        name = ui.clean_nickname(member.group_affinity_nickname or "")
+        if name is None:
+            return "用法：/叫我 小明；此称呼会在本群公开互动中使用。"
+        return f"现在在本群叫你「{name}」。/叫我 清除 可取消。"
+    name = ui.clean_nickname(argument)
+    if name is None:
+        return "这个称呼不适合公开使用，请换一个。"
+    if member.group_affinity_nickname != name:
+        member.group_affinity_nickname = name
+        await db.commit()
+    return f"本群专属称呼已设为「{name}」，不会影响其他群和私聊。"
+
+
 def _group_interact(member: UserGroup | None, word: str, now: datetime) -> str:
     # 个人互动会读取昵称、发全局好感和礼包，并推进跨群任务。公开互动只读本群。
     policy = load_policy()
@@ -650,7 +687,10 @@ def _group_interact(member: UserGroup | None, word: str, now: datetime) -> str:
     unlock = perks.INTERACT_COMMANDS[word]
     if not perks.has_unlock(member.group_affinity, unlock, policy):
         return "本群尚未解锁这个互动。/好感权益 可查看各等级说明。"
-    reply = perks.interact_reply(unlock, member.user_id, now, name="你")
+    name = None
+    if perks.has_unlock(member.group_affinity, "nickname", policy):
+        name = ui.clean_nickname(member.group_affinity_nickname or "")
+    reply = perks.interact_reply(unlock, member.user_id, now, name=name or "你")
     return f"{reply}\n（群内互动不加分，不计入个人任务。）"
 
 
@@ -683,6 +723,22 @@ async def _group_task_activity(
     return result
 
 
+async def _member_affinity_action(
+    db: async_scoped_session,
+    member: UserGroup | None,
+    command: tuple[str, str, str],
+) -> str:
+    name, word, argument = command
+    now = datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None)
+    if name == "叫我":
+        return await _group_nickname(db, member, argument)
+    if name == "击掌":
+        return _group_interact(member, word, now)
+    if name in {"好感任务", "周任务"}:
+        return await _group_task_activity(db, member, name, now, argument)
+    return await group_relationship_view(db, member, name, now.date())
+
+
 @_group_affinity.handle()
 async def _handle_group_affinity(
     bot: Bot, event: GroupMessageEvent, session: async_scoped_session
@@ -696,13 +752,6 @@ async def _handle_group_affinity(
         return
     if not await check_feature_permission(user_id, group_id, "checkin", session):
         text = "当前会话未开启「签到」。"
-    elif name in {"击掌", "好感任务", "周任务"}:
-        member = await session.get(UserGroup, (group_id, user_id))
-        now = datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None)
-        if name == "击掌":
-            text = _group_interact(member, word, now)
-        else:
-            text = await _group_task_activity(session, member, name, now, argument)
     elif name == "送礼":
         request = GroupGiftRequest(
             group_id, user_id, event.message_id, datetime.now(CHECKIN_TIMEZONE)
@@ -717,7 +766,5 @@ async def _handle_group_affinity(
         text = await _group_board(session, group_id)
     else:
         member = await session.get(UserGroup, (group_id, user_id))
-        text = await group_relationship_view(
-            session, member, name, datetime.now(CHECKIN_TIMEZONE).date()
-        )
+        text = await _member_affinity_action(session, member, (name, word, argument))
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))
