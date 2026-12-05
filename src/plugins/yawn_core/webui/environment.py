@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 
 from dotenv import dotenv_values
 
+from src.yawn_telegram_webhook import webhook_origin
+
 from .environment_schema import (
     EXTRA_ENUM_OPTIONS,
     LOCKOUT_KEYS,
@@ -62,7 +64,7 @@ _SECRET_SUFFIXES = {
 }
 _SECRET_PARTS = {"SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"}
 # JSON Bot 列表内含 token，代理字符串也可能内嵌用户名与密码。
-_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY", "PROXY"}
+_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY", "PROXY", "TELEGRAM_WEBHOOK_URL"}
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\d*\.\d+)$")
 _GLOBAL_THINKING_KEYS = {
@@ -148,6 +150,10 @@ class EnvironmentConflictError(RuntimeError):
 
 class TelegramDriverUnavailableError(ValueError):
     """Single-bot polling requires an explicitly configured HTTPX driver."""
+
+
+class TelegramWebhookUnavailableError(ValueError):
+    """Single-bot webhook needs a token, a provisioned origin and server support."""
 
 
 class EnvironmentValidationError(ValueError):
@@ -549,7 +555,18 @@ def restart_supported() -> bool:
     return _truthy(os.environ.get("YAWNBOT_SUPERVISED"))
 
 
-def _telegram_config_state() -> tuple[dict[str, Any], str]:
+def _telegram_drivers(driver: str | None) -> tuple[bool, bool]:
+    # NoneBot resolves the first term as a Driver and later terms as mixins.
+    base, *mixins = (driver or "").split("+")
+    fastapi = {"~fastapi", "nonebot.drivers.fastapi"}
+    httpx = {"~httpx", "nonebot.drivers.httpx"}
+    return (
+        any(part.removesuffix(":Mixin") in httpx for part in mixins),
+        base.removesuffix(":Driver") in fastapi,
+    )
+
+
+def _telegram_config_state() -> tuple[dict[str, Any], bool]:
     """Read next-start configuration, not the current running adapter or its secrets."""
     version = _file_version()
     root = _parsed_values(ENV_PATH)
@@ -559,9 +576,13 @@ def _telegram_config_state() -> tuple[dict[str, Any], str]:
     legacy, _ = _effective_value("TELEGRAM_BOTS", root, overlay)
     driver, _ = _effective_value("DRIVER", root, overlay, "~fastapi")
     alias, alias_source = _effective_value("PROXY", root, overlay)
+    mode, mode_source = _effective_value("TELEGRAM_BOT_MODE", root, overlay, "polling")
+    url, _ = _effective_value("TELEGRAM_WEBHOOK_URL", root, overlay)
     # NoneBot normalizes dotenv keys to lowercase. The editor only rewrites its
     # canonical uppercase assignments; a nonstandard spelling is left untouched.
     watched = {
+        "TELEGRAM_BOT_MODE",
+        "TELEGRAM_WEBHOOK_URL",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_BOTS",
         "TELEGRAM_PROXY",
@@ -579,20 +600,27 @@ def _telegram_config_state() -> tuple[dict[str, Any], str]:
         reason = "multi_bot"  # Also fail closed on invalid legacy JSON.
     elif (
         ambiguous
+        or mode not in {"polling", "webhook"}
+        or mode_source in shadowed
         or alias_source != "default"
         or token_source in shadowed
         or proxy_source in shadowed
     ):
         reason = "override"
+    has_httpx, has_server = _telegram_drivers(driver)
     return {
         "version": version,
+        "mode": mode if mode in {"polling", "webhook"} else "polling",
+        "webhookAvailable": bool(
+            webhook_origin(url) and has_httpx and has_server and not reason
+        ),
         "tokenConfigured": bool(token and token.strip()),
         "proxyConfigured": bool(proxy or alias),
         "editable": reason is None,
         "blockedReason": reason,
         "pendingRestart": pending_restart(),
         "restartSupported": restart_supported(),
-    }, driver or ""
+    }, has_httpx
 
 
 def load_telegram_settings() -> dict[str, Any]:
@@ -602,19 +630,31 @@ def load_telegram_settings() -> dict[str, Any]:
 def update_telegram_settings(
     version: str, changes: list[tuple[str, str | None]]
 ) -> dict[str, Any]:
-    snapshot, driver = _telegram_config_state()
+    snapshot, has_httpx = _telegram_config_state()
     if snapshot["version"] != version:
         raise EnvironmentConflictError
     if not snapshot["editable"]:
         raise EnvironmentConflictError
     if not changes:
         return snapshot
-    if any(key == "TELEGRAM_BOT_TOKEN" and value for key, value in changes):
-        httpx_drivers = {"~httpx", "nonebot.drivers.httpx"}
-        if not any(
-            part.strip().split(":")[0] in httpx_drivers for part in driver.split("+")
-        ):
-            raise TelegramDriverUnavailableError
+    if not has_httpx and any(
+        key == "TELEGRAM_BOT_TOKEN" and value for key, value in changes
+    ):
+        raise TelegramDriverUnavailableError
+    updates = dict(changes)
+    next_mode = updates.get("TELEGRAM_BOT_MODE", snapshot["mode"])
+    next_token = (
+        bool(updates["TELEGRAM_BOT_TOKEN"])
+        if "TELEGRAM_BOT_TOKEN" in updates
+        else snapshot["tokenConfigured"]
+    )
+    # Disabling a bot must work even if the old URL is now absent.
+    if (
+        next_mode == "webhook"
+        and (next_token or "TELEGRAM_BOT_MODE" in updates)
+        and not (next_token and snapshot["webhookAvailable"])
+    ):
+        raise TelegramWebhookUnavailableError
     update_environment(version, changes)
     snapshot = load_telegram_settings()
     # A successful settings write always needs a restart, even inside the
@@ -866,6 +906,24 @@ def _validate_not_locked_out(candidate: str) -> None:
         )
 
 
+def _validate_single_webhook_candidate(root: dict[str, str | None]) -> None:
+    """The general env editor must not activate an unprovisioned single webhook."""
+    _, _, overlay = _environment_values(root)
+    mode, _ = _effective_value("TELEGRAM_BOT_MODE", root, overlay, "polling")
+    if mode != "webhook":
+        return
+    token, _ = _effective_value("TELEGRAM_BOT_TOKEN", root, overlay)
+    if not (token and token.strip()):
+        return  # An inactive single bot registers no webhook (including on disable).
+    legacy, _ = _effective_value("TELEGRAM_BOTS", root, overlay)
+    if legacy and not re.fullmatch(r"\s*\[\s*\]\s*", legacy):
+        return  # Arrays use their existing upstream configuration, not BOT_MODE.
+    url, _ = _effective_value("TELEGRAM_WEBHOOK_URL", root, overlay)
+    driver, _ = _effective_value("DRIVER", root, overlay, "~fastapi")
+    if not webhook_origin(url) or not all(_telegram_drivers(driver)):
+        raise EnvironmentValidationError("Webhook 需先在部署端配置 HTTPS 源站和驱动")
+
+
 def _copy_ownership(source: Path, temp_path: Path) -> None:
     """沿用原文件的权限位和属组，宿主部署用户才能继续读写面板改过的文件。"""
 
@@ -907,6 +965,14 @@ def update_environment(
     if any(key in LOCKOUT_KEYS for key, _ in changes):
         _validate_not_locked_out(candidate)
     parsed = dict(dotenv_values(stream=StringIO(candidate)))
+    activation_keys = {
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_MODE",
+        "TELEGRAM_BOTS",
+        "DRIVER",
+    }
+    if activation_keys.intersection(key for key, _ in changes):
+        _validate_single_webhook_candidate(parsed)
     for key, value in changes:
         if value is None:
             if key in parsed:

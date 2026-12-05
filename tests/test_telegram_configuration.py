@@ -262,3 +262,128 @@ async def test_connection_history_retains_latest_failure_without_affecting_polli
     assert adapter.last_connection_error == "transport_error"
     assert await adapter.request(poll) is success
     assert adapter.last_connection_error == "transport_error"
+
+
+@pytest.mark.parametrize("startup", ["native", "managed_docker"])
+def test_single_bot_webhook_uses_upstream_authenticated_route(
+    startup: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from http import HTTPStatus
+
+    from fastapi.testclient import TestClient
+
+    managed_docker = startup == "managed_docker"
+    monkeypatch.chdir(tmp_path)
+    cfg = {
+        "TELEGRAM_BOT_TOKEN": "123:synthetic",
+        "TELEGRAM_BOT_MODE": "webhook",
+        "TELEGRAM_BOTS": "[]",
+        "TELEGRAM_WEBHOOK_URL": "https://bot.example.com",
+    }
+    env_file = tmp_path / ".env"
+    env_file.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))
+    for key, value in cfg.items():
+        if managed_docker:
+            monkeypatch.setenv(key, value)
+        else:
+            monkeypatch.delenv(key, raising=False)
+
+    parsed = Config(_env_file=None if managed_docker else env_file)
+    driver = combine_driver(Driver, HttpxMixin)(Env(), parsed)
+    assert isinstance(driver, Driver)
+    monkeypatch.setattr(driver, "_adapters", {})
+    monkeypatch.setattr(nonebot, "_driver", driver)
+
+    seen: list[Bot] = []
+
+    def bind(adapter: Adapter, bot: Bot) -> None:
+        seen.append(bot)
+        # The live adapter registers the Bot after its Telegram handshake.
+        # Simulate that point without calling Telegram or running startup hooks.
+        adapter.bots[bot.self_id] = bot
+
+    monkeypatch.setattr(Adapter, "setup_webhook", bind)
+    monkeypatch.setattr(
+        Adapter, "setup_polling", lambda *_: pytest.fail("unexpected polling startup")
+    )
+    driver.register_adapter(QQAdapter)
+    driver.register_adapter(Adapter)
+    telegram = driver._adapters[Adapter.get_name()]
+    assert isinstance(telegram, Adapter)
+    assert telegram.adapter_config.telegram_webhook_url == cfg["TELEGRAM_WEBHOOK_URL"]
+    assert [bot.self_id for bot in seen] == ["123"]
+    assert seen[0].bot_config.is_webhook
+    assert seen[0].secret_token and seen[0].secret_token not in cfg.values()
+    assert "/onebot/v11/ws" in {route.path for route in driver.server_app.routes}
+
+    client = TestClient(driver.server_app)
+    assert client.post("/telegram").status_code == HTTPStatus.UNAUTHORIZED
+    header = "X-Telegram-Bot-Api-Secret-Token"
+    assert client.post("/telegram", headers={header: "wrong"}).status_code == (
+        HTTPStatus.UNAUTHORIZED
+    )
+    assert (
+        client.post("/telegram", headers={header: seen[0].secret_token}).status_code
+        == HTTPStatus.NO_CONTENT
+    )
+
+
+def test_disabled_single_bot_does_not_register_webhook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_MODE", "webhook")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setenv("TELEGRAM_BOTS", "[]")
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_URL", raising=False)
+    driver = combine_driver(Driver, HttpxMixin)(Env(), Config(_env_file=None))
+    assert isinstance(driver, Driver)
+    monkeypatch.setattr(driver, "_adapters", {})
+    driver.register_adapter(Adapter)
+    assert "/telegram" not in {route.path for route in driver.server_app.routes}
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "",
+        "http://hooks.example.com",
+        "https://user:synthetic-secret@hooks.example.com",
+        "https://127.0.0.1",
+        "https://hooks.example.com/private/path",
+        "https://hooks.example.com?key=synthetic-secret",
+    ],
+)
+def test_webhook_rejects_invalid_provisioned_origin_without_echo(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_MODE", "webhook")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:synthetic-token")
+    monkeypatch.setenv("TELEGRAM_BOTS", "[]")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_URL", base_url)
+    driver = combine_driver(Driver, HttpxMixin)(Env(), Config(_env_file=None))
+    monkeypatch.setattr(
+        Adapter, "setup_webhook", lambda *_: pytest.fail("invalid webhook startup")
+    )
+    with pytest.raises(ValueError) as error:
+        Adapter(driver)
+    assert "synthetic-secret" not in str(error.value)
+    assert "synthetic-token" not in str(error.value)
+
+
+def test_single_bot_webhook_mode_does_not_override_legacy_bot_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOTS", '[{"token":"234:legacy-synthetic"}]')
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:single-synthetic")
+    monkeypatch.setenv("TELEGRAM_BOT_MODE", "webhook")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_URL", "bad-ignored-value")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        Adapter, "setup_polling", lambda _, bot: seen.append(bot.self_id)
+    )
+    monkeypatch.setattr(
+        Adapter, "setup_webhook", lambda *_: pytest.fail("legacy array must win")
+    )
+    driver = combine_driver(Driver, HttpxMixin)(Env(), Config(_env_file=None))
+    Adapter(driver)
+    assert seen == ["234"]

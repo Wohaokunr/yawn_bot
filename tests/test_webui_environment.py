@@ -446,9 +446,11 @@ def telegram_editor(
     for key in (
         "DRIVER",
         "PROXY",
+        "TELEGRAM_BOT_MODE",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_BOTS",
         "TELEGRAM_PROXY",
+        "TELEGRAM_WEBHOOK_URL",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(auth.config, "webui_admin_token", SecretStr("x" * 40))
@@ -572,6 +574,8 @@ def test_telegram_editor_roundtrip(
     ("location", "key", "value", "reason"),
     [
         ("process", "TELEGRAM_BOT_TOKEN", "", "override"),
+        ("process", "TELEGRAM_BOT_MODE", "webhook", "override"),
+        ("overlay", "TELEGRAM_BOT_MODE", "polling", "override"),
         ("overlay", "TELEGRAM_PROXY", "http://fake-pass.invalid", "override"),
         ("root", "PROXY", "http://fake-pass.invalid", "override"),
         ("root", "PROXY", "", "override"),
@@ -618,6 +622,7 @@ def test_telegram_editor_refuses_shadowing(  # noqa: PLR0913,PLR0917
         {"token": "123:fake-pass", "disable": True},
         {"proxy": "http://fake-pass", "clearProxy": True},
         {"token": "bad fake-pass"},
+        {"mode": "bad fake-pass"},
         {"proxy": "http://fake-pass.invalid:65536"},
         {"proxy": "invalid://fake-pass.invalid"},
         {"proxy": "http://fake-pass.invalid/resource"},
@@ -658,3 +663,173 @@ def test_telegram_editor_handles_managed_keys_and_driver_precondition(
     )
     assert response.status_code == 422 and "+~httpx" in response.text  # noqa: PLR2004
     assert "new-fake" not in response.text and "new-fake" not in path.read_text()
+
+
+def test_webhook_mode_is_next_start_only_and_uses_provisioned_origin(
+    telegram_editor: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    origin = "https://unique-fixture.example.com:443/"
+    # Deployment-side origin need not be stored in the managed file.
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_URL", origin)
+    path.write_text("DRIVER=~fastapi+~httpx\nTELEGRAM_BOTS=[]\n")
+    snapshot = client.get(_TG_SETTINGS)
+    data = snapshot.json()["data"]
+    assert data["mode"] == "polling" and data["webhookAvailable"]
+    assert "unique-fixture" not in snapshot.text
+    current = path.read_bytes()
+    patch = {"version": data["version"], "mode": "webhook"}
+    assert client.patch(_TG_SETTINGS, json=patch).status_code == 403  # noqa: PLR2004
+    refused = client.patch(_TG_SETTINGS, headers=headers, json=patch)
+    assert refused.status_code == 422  # noqa: PLR2004
+    assert path.read_bytes() == current
+    success = client.patch(
+        _TG_SETTINGS, headers=headers, json={**patch, "token": "808:fixture"}
+    )
+    assert success.status_code == 200  # noqa: PLR2004
+    saved = success.json()["data"]
+    assert saved["mode"] == "webhook" and saved["pendingRestart"]
+    assert "unique-fixture" not in success.text and "808:fixture" not in success.text
+    assert (
+        origin not in path.read_text()
+        and 'TELEGRAM_BOT_MODE="webhook"' in path.read_text()
+    )
+    assert client.patch(_TG_SETTINGS, headers=headers, json=patch).status_code == 409  # noqa: PLR2004
+    # When the admin removes the external URL, replacing the token fails, but
+    # disabling and also recovering to polling require no usable webhook origin.
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_URL")
+    current = path.read_bytes()
+    replace = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": saved["version"], "token": "808:new"},
+    )
+    assert replace.status_code == 422 and path.read_bytes() == current  # noqa: PLR2004
+    disabled = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": saved["version"], "disable": True},
+    ).json()["data"]
+    assert disabled["mode"] == "webhook" and not disabled["tokenConfigured"]
+    restored = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": disabled["version"], "mode": "polling"},
+    ).json()["data"]
+    assert restored["mode"] == "polling" and not restored["webhookAvailable"]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://unique-fixture.example.com",
+        "https://user:do-not-echo@unique-fixture.example.com",
+        "https://unique-fixture.example.com:1234",
+        "https://unique-fixture.example.com/telegram",
+        "https://unique-fixture.example.com?do-not-echo",
+        "https://unique-fixture.example.com#fragment",
+        "https://127.0.0.1",
+        "https://localhost",
+        "https://host.local",
+    ],
+)
+def test_webhook_bad_origin_is_not_disclosed_or_activated(
+    telegram_editor: tuple[TestClient, Path], origin: str
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    path.write_text(path.read_text() + f"TELEGRAM_WEBHOOK_URL={origin}\n")
+    before = path.read_bytes()
+    response = client.get(_TG_SETTINGS)
+    data = response.json()["data"]
+    assert not data["webhookAvailable"] and data["mode"] == "polling"
+    failed = client.patch(
+        _TG_SETTINGS,
+        headers=headers,
+        json={"version": data["version"], "mode": "webhook"},
+    )
+    assert failed.status_code == 422  # noqa: PLR2004
+    env = client.get("/webui/api/v1/environment")
+    entry = next(
+        x for x in env.json()["data"]["entries"] if x["key"] == "TELEGRAM_WEBHOOK_URL"
+    )
+    assert entry["secret"] and entry["value"] is None and entry["defaultValue"] is None
+    assert all(origin not in r.text for r in (response, failed, env))
+    assert path.read_bytes() == before
+
+
+def test_webhook_general_editor_cannot_set_callback_or_bypass_mode_preflight(
+    telegram_editor: tuple[TestClient, Path],
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    version = client.get(_TG_SETTINGS).json()["data"]["version"]
+    before = path.read_bytes()
+    for key, value in [
+        ("TELEGRAM_WEBHOOK_URL", "https://unique-fixture.example.com"),
+        ("TELEGRAM_BOT_MODE", "webhook"),
+    ]:
+        response = client.patch(
+            "/webui/api/v1/environment",
+            headers=headers,
+            json={"version": version, "changes": [{"key": key, "value": value}]},
+        )
+        assert response.status_code == 422  # noqa: PLR2004
+        assert "unique-fixture" not in response.text
+    assert path.read_bytes() == before
+
+
+def test_generic_token_edit_respects_prospective_webhook_preflight(
+    telegram_editor: tuple[TestClient, Path],
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    path.write_text('TELEGRAM_BOT_TOKEN=""\nTELEGRAM_BOT_MODE=webhook\n')
+    before = path.read_bytes()
+    version = client.get(_TG_SETTINGS).json()["data"]["version"]
+
+    def write(value: str) -> int:
+        reply = client.patch(
+            "/webui/api/v1/environment",
+            headers=headers,
+            json={
+                "version": version,
+                "changes": [{"key": "TELEGRAM_BOT_TOKEN", "value": value}],
+            },
+        )
+        assert "fixture" not in reply.text
+        return reply.status_code
+
+    assert write("808:fixture") == 422  # noqa: PLR2004
+    assert path.read_bytes() == before
+    assert write("") == 200  # noqa: PLR2004
+
+
+def test_generic_editor_cannot_unmask_unprovisioned_single_bot(
+    telegram_editor: tuple[TestClient, Path],
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    base = (
+        "TELEGRAM_BOT_TOKEN=808:fixture\nTELEGRAM_BOT_MODE=webhook\n"
+        "DRIVER=~fastapi+~httpx\n"
+    )
+    path.write_text(base + 'TELEGRAM_BOTS=[{"token":"900:fixture"}]\n')
+    version = client.get(_TG_SETTINGS).json()["data"]["version"]
+    reply = client.patch(
+        "/webui/api/v1/environment",
+        headers=headers,
+        json={"version": version, "changes": [{"key": "TELEGRAM_BOTS", "value": "[]"}]},
+    )
+    assert reply.status_code == 422  # noqa: PLR2004
+    assert "900:fixture" in path.read_text() and "fixture" not in reply.text
+    path.write_text(base + "TELEGRAM_WEBHOOK_URL=https://hooks.example.com\n")
+    version = client.get(_TG_SETTINGS).json()["data"]["version"]
+    reply = client.patch(
+        "/webui/api/v1/environment",
+        headers=headers,
+        json={"version": version, "changes": [{"key": "DRIVER", "value": "~fastapi"}]},
+    )
+    assert reply.status_code == 422  # noqa: PLR2004
+    assert "+~httpx" in path.read_text()

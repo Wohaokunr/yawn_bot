@@ -61,17 +61,20 @@ TELEGRAM_BOT_TOKEN=
 
 | 变量 | 默认 | 用途 |
 | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | 留空 | 本机单 Bot 轮询简写；在本机填入 BotFather Token，不要提交或分享。 |
+| `TELEGRAM_BOT_TOKEN` | 留空 | 本机单 Bot 简写；在本机填入 BotFather Token，不要提交或分享。 |
+| `TELEGRAM_BOT_MODE` | `polling` | 单 Bot 的连接方式。设为 `webhook` 还需要 FastAPI 驱动和预配置 HTTPS origin，保存后重启生效。 |
+| `TELEGRAM_WEBHOOK_URL` | 留空 | Webhook 的部署端 HTTPS origin；页面不会显示或修改地址。 |
 | `TELEGRAM_BOTS` | `[]` | 兼容既有适配器配置；非空数组优先于单 Token，避免两处重复连接。 |
 
 首次测试用单独的 Telegram Bot。不要在其他实例复用同一个 Token：适配器启用
-轮询时会清除该测试 Bot 的旧 webhook。两个平台的 Bot 自己的数字 ID 也应不同。
+启动新连接时会上游清除旧 webhook，切换模式前先确认没有另一实例使用同一 Token。两个平台的 Bot 自己的数字 ID 也应不同。
 启动后发 `/yawn_ping` 验证 Telegram；QQ 仍通过原来的反向 WebSocket 收发。
 
 `SUPERUSERS` 示例：`["qq:123456789","telegram:987654321"]`。裸数字只代表 QQ，
 不会授权同号 Telegram 用户；平台前缀也不代表已为该账号开放尚未移植的功能。
 WebUI 仅显示 Token 和含 Token 的 JSON 列表是否已配置，不回显内容。停用
 Telegram 时清空单 Token 和兼容数组并重启即可，不需要更改 NapCat。
+[WebUI 单 Bot 连接设置](webui.md#telegram-单-bot-连接设置)仅管理单 Token 与其连接方式，不改写兼容数组。
 
 ## localstore / SQLite / ORM
 

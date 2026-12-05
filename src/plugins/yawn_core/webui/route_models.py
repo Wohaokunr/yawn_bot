@@ -84,6 +84,7 @@ class TelegramSettingsPatch(BaseModel):
     version: str = Field(pattern=r"^[0-9a-f]{64}$")
     token: SecretStr | None = Field(default=None, max_length=4096)
     proxy: SecretStr | None = Field(default=None, max_length=4096)
+    mode: Literal["polling", "webhook"] | None = None
     disable: bool = False
     clear_proxy: bool = Field(default=False, alias="clearProxy")
 
@@ -93,6 +94,7 @@ class TelegramSettingsPatch(BaseModel):
         # Do not reflect a caller-supplied key in validation error locations.
         if isinstance(data, dict) and data.keys() - {
             "version",
+            "mode",
             "token",
             "proxy",
             "disable",
