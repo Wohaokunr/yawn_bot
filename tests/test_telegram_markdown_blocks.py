@@ -64,3 +64,34 @@ def test_invalid_or_oversized_rich_text_falls_back_as_a_whole(
 def test_utf16_boundary_preserves_one_valid_html_message(render: Any) -> None:
     text = "🦊" * (_LIMIT // 2)
     assert render(text) == text
+
+
+def test_safe_explicit_https_links_in_blocks_are_escaped(render: Any) -> None:
+    text = (
+        "# [文档 & 帮助](https://docs.example.com/p?a=1&b=2)\n"
+        "> [FAQ](https://example.org:443/faq#first)"
+    )
+    assert render(text) == (
+        '<b><a href="https://docs.example.com/p?a=1&amp;b=2">文档 &amp; 帮助</a></b>\n'
+        '<blockquote><a href="https://example.org:443/faq#first">FAQ</a></blockquote>'
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[text](tg://user?id=42)",
+        "[text](http://example.com)",
+        "[text](https://account@example.com)",
+        "[text](https://example.com:8080)",
+        "[text](https:///example.com)",
+        "[text](https://example.com.e xample.net)",
+        "![image](https://example.com/pic)",
+        r"\[escaped](https://example.com)",
+        "`[code](https://example.com)`",
+        "```\n[code](https://example.com)\n```",
+    ],
+)
+def test_unsupported_links_remain_unlinked(render: Any, text: str) -> None:
+    html = render(text)
+    assert html is not None and "<a " not in html
