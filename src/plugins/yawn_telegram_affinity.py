@@ -416,6 +416,14 @@ async def _handle_panel(
 
 # 群回复是公开的：只显式注册群内指令，不沿用私聊的全局钱包、
 # 个人昵称、个人任务结算、私人回忆、来信和跨群榜单。
+# These commands operate on personal state. Group routing must never call
+# their private handlers or initiate a DM, even if the sender is identifiable.
+_PRIVATE_AFFINITY_HINTS = {
+    "背包": "背包是个人资料。请在与 Bot 的私聊发送 /背包。",
+    "使用道具": "道具只能在私聊使用。请在与 Bot 的私聊发送 /使用道具 道具名。",
+    "来信": "来信是私人内容。请在与 Bot 的私聊发送 /来信。",
+}
+
 _GROUP_SPECS = (
     CommandSpec(
         "叫我",
@@ -520,6 +528,17 @@ _GROUP_SPECS = (
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
+    ),
+    *(
+        CommandSpec(
+            name,
+            hint,
+            scope="group",
+            feature="checkin",
+            platforms=_PLATFORMS,
+            display_level="advanced",
+        )
+        for name, hint in _PRIVATE_AFFINITY_HINTS.items()
     ),
 )
 _GROUP_NAMES = {
@@ -760,6 +779,8 @@ async def _handle_group_affinity(
         return
     if not await check_feature_permission(user_id, group_id, "checkin", session):
         text = "当前会话未开启「签到」。"
+    elif name in _PRIVATE_AFFINITY_HINTS:
+        text = _PRIVATE_AFFINITY_HINTS[name]
     elif name == "送礼":
         request = GroupGiftRequest(
             group_id, user_id, event.message_id, datetime.now(CHECKIN_TIMEZONE)
