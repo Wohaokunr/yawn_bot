@@ -30,6 +30,7 @@ from .yawn_core.command_catalog import (
 from .yawn_core.command_identity import command_storage_ids, require_command_actor
 from .yawn_core.data_models.bot_user import BotUser
 from .yawn_core.data_models.user_group import UserGroup
+from .yawn_core.group_affinity_ranking import weekly_group_affinity
 from .yawn_core.group_bond import group_relationship_view
 from .yawn_core.group_gifts import GroupGiftRequest, group_gift
 from .yawn_core.permission import check_feature_permission, require_feature
@@ -478,7 +479,7 @@ _GROUP_SPECS = (
     CommandSpec(
         "好感",
         "查看自己的本群好感",
-        aliases=("好感度",),
+        aliases=("好感度", "我的好感"),
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -495,6 +496,13 @@ _GROUP_SPECS = (
         "羁绊徽章",
         "按自己的本群好感查看关系徽章进度，不领取个人奖励",
         aliases=("徽章",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "好感周榜",
+        "查看本群本周通过签到和群内送礼获得的好感排行",
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -762,8 +770,14 @@ async def _handle_group_affinity(
     elif name == "兑换":
         with store.user_files(user_id, incoming.sender):
             text = await _group_buy(session, user_id, group_id, argument)
-    elif name == "好感榜":
-        text = await _group_board(session, group_id)
+    elif name in {"好感榜", "好感周榜"}:
+        text = (
+            await _group_board(session, group_id)
+            if name == "好感榜"
+            else await weekly_group_affinity(
+                session, group_id, datetime.now(CHECKIN_TIMEZONE).date()
+            )
+        )
     else:
         member = await session.get(UserGroup, (group_id, user_id))
         text = await _member_affinity_action(session, member, (name, word, argument))
