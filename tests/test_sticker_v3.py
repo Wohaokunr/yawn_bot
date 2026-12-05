@@ -487,15 +487,21 @@ def test_stats_track_first_use_and_per_group_counts() -> None:
     assert len(log) == 3 and log[0]["stickerId"] == item.sticker_id and log[0]["groupId"] == GROUP
 
 
-def test_private_sends_count_usage_without_touching_group_quota() -> None:
+def test_private_sends_count_usage_without_touching_group_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(policy, "now_beijing", lambda: datetime(2026, 12, 5, 22, 42, 3))
     item = add("狗头")
     save(group_daily_limit=1, group_cooldown_seconds=0)
     policy.note_private_sent(USER, [item.sticker_id])
     usage = policy.usage_snapshot()
     assert usage["totals"]["private_sent"] == 1 and usage["totals"]["sent"] == 0
     row = policy.stats_snapshot()[item.sticker_id]
-    assert row["uses"] == 1 and row["groups"] == {policy.PRIVATE_STAT_KEY: 1}
-    assert str(USER) not in json.dumps(row)
+    assert row == {
+        "uses": 1,
+        "first_used": "2026-12-05 22:42:03",
+        "last_used": "2026-12-05 22:42:03",
+        "groups": {policy.PRIVATE_STAT_KEY: 1},
+    }
+    assert policy.send_log()[0]["groupId"] is None
     assert policy.exposure(GROUP).open
     assert policy.recent_sent(policy.private_scope(USER)) == (item.sticker_id,)
 
@@ -774,14 +780,21 @@ def test_health_does_not_treat_index_files_as_orphans() -> None:
 # ---- 导入导出 ----------------------------------------------------------------
 
 
-def test_archive_round_trip_keeps_labels_and_packs_but_not_private_origin() -> None:
+def test_archive_round_trip_keeps_labels_and_packs_but_not_private_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(archive, "now_beijing", lambda: datetime(2026, 12, 5, 22, 42, 4))
     pack = library.create_pack("猫猫", description="全是猫")
     add("猫猫拳", tags=["猫"], aliases=["喵喵拳"], packs=[pack.pack_id], description="挥拳", origin={"group_id": GROUP, "sender_id": USER})
     add("狗头", tags=["狗"])
     data, info = archive.export_archive()
     assert info["count"] == 2 and info["skipped"] == 0
     manifest = json.loads(zipfile.ZipFile(io.BytesIO(data)).read("manifest.json"))
-    assert manifest["format"] == archive.FORMAT and str(USER) not in json.dumps(manifest)
+    assert manifest["format"] == archive.FORMAT
+    assert manifest["exported_at"] == "2026-12-05 22:42:04"
+    assert manifest["include_private"] is False
+    assert set(manifest) == {"format", "version", "exported_at", "include_private", "packs", "stickers"}
+    assert manifest["packs"] == [{"name": "猫猫", "description": "全是猫"}]
+    for entry in manifest["stickers"]:
+        assert set(entry) == {"file", "name", "aliases", "tags", "description", "enabled", "status", "pinned", "weight", "packs", "sha256"}
     assert archive.inspect_archive(data) == {"count": 2, "existing": 2, "new": 0, "packs": ["猫猫"], "exportedAt": manifest["exported_at"], "includePrivate": False}
     for item in library.all_stickers():
         library.delete_sticker(item.sticker_id)
