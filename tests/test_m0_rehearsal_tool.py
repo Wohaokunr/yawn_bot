@@ -1,0 +1,130 @@
+"""Exercise the actual offline CLI with disposable, synthetic SQLite files only."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+TOOL = Path(__file__).resolve().parents[1] / "tools/check_m0_rehearsal.py"
+SENSITIVE = "private-example-749327"
+USER_ID = 876543210
+
+
+def _seed(db: Path, *, upgraded: bool) -> None:
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE alembic_version (version_num TEXT)")
+        conn.execute(
+            "INSERT INTO alembic_version VALUES (?)",
+            ("c4a1d3e5b7f9" if upgraded else "f6b8d0a2c4e6",),
+        )
+        for table, key in (("botuser", "user_id"), ("botgroup", "group_id")):
+            extra = ", platform TEXT, platform_id TEXT" if upgraded else ""
+            conn.execute(
+                f"CREATE TABLE yawn_core_{table} ({key} INTEGER PRIMARY KEY{extra})"
+            )
+            conn.execute(
+                f"INSERT INTO yawn_core_{table} ({key}) VALUES (?)", (USER_ID,)
+            )
+            if upgraded:
+                conn.execute(
+                    f"UPDATE yawn_core_{table} SET platform='qq',"
+                    f"platform_id=CAST({key} AS TEXT)"
+                )
+        for table in (
+            "checkinuser",
+            "checkinrecord",
+            "groupfeature",
+            "userfeature",
+            "scheduledreminder",
+        ):
+            conn.execute(f"CREATE TABLE yawn_core_{table} (note TEXT)")
+            conn.execute(f"INSERT INTO yawn_core_{table} VALUES (?)", (SENSITIVE,))
+        conn.execute(
+            "CREATE TABLE yawn_core_usergroup "
+            "(user_id INTEGER REFERENCES yawn_core_botuser(user_id))"
+        )
+        conn.commit()
+
+
+def _run(
+    phase: str, baseline: Path, candidate: Path
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        [sys.executable, str(TOOL), phase, str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert SENSITIVE not in output
+    assert str(USER_ID) not in output
+    assert str(baseline.parent) not in output
+    return result
+
+
+@pytest.mark.parametrize("phase", ["upgraded", "downgraded", "reupgraded"])
+def test_closed_snapshots_pass_unchanged(tmp_path: Path, phase: str) -> None:
+    # URI syntax in a real filename must never become connection parameters.
+    baseline = tmp_path / f"{SENSITIVE} #%25.db"
+    candidate = tmp_path / "phase.db"
+    _seed(baseline, upgraded=False)
+    _seed(candidate, upgraded=phase != "downgraded")
+    paths = (baseline, candidate)
+    before = [hashlib.sha256(path.read_bytes()).digest() for path in paths]
+    result = _run(phase, baseline, candidate)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"PASS: {phase} snapshot database checks only\n"
+    assert set(tmp_path.iterdir()) == set(paths)
+    assert before == [hashlib.sha256(path.read_bytes()).digest() for path in paths]
+
+
+@pytest.mark.parametrize(
+    ("sql", "check"),
+    [
+        ("UPDATE yawn_core_botuser SET platform_id=NULL", "QQ mapping"),
+        ("UPDATE yawn_core_botgroup SET platform='telegram'", "QQ mapping"),
+        (
+            "UPDATE yawn_core_botgroup SET group_id=12345, platform_id='12345'",
+            "preserved identity IDs",
+        ),
+        ("DELETE FROM yawn_core_scheduledreminder", "row count"),
+        ("INSERT INTO yawn_core_usergroup VALUES (99)", "foreign keys"),
+        ("DELETE FROM alembic_version", "revision"),
+        ("ALTER TABLE yawn_core_botgroup DROP COLUMN platform_id", "platform columns"),
+        ("DROP TABLE yawn_core_userfeature", "required tables"),
+    ],
+)
+def test_damaged_upgrade_fails(tmp_path: Path, sql: str, check: str) -> None:
+    baseline, candidate = tmp_path / "before", tmp_path / SENSITIVE
+    _seed(baseline, upgraded=False)
+    _seed(candidate, upgraded=True)
+    with closing(sqlite3.connect(candidate)) as conn:
+        conn.execute(sql)
+        conn.commit()
+    result = _run("upgraded", baseline, candidate)
+    assert result.returncode != 0
+    assert check in result.stderr
+
+
+def test_unsafe_inputs_fail_closed(tmp_path: Path) -> None:
+    baseline, candidate = tmp_path / SENSITIVE, tmp_path / "candidate"
+    _seed(baseline, upgraded=False)
+    assert _run(SENSITIVE, baseline, candidate).returncode != 0
+    assert _run("downgraded", baseline, baseline).returncode != 0
+    assert _run("upgraded", baseline, candidate).returncode != 0
+    assert not candidate.exists()
+    candidate.write_bytes(b"not a sqlite database: " + SENSITIVE.encode())
+    assert _run("upgraded", baseline, candidate).returncode != 0
+    candidate.unlink()
+    _seed(candidate, upgraded=True)
+    for suffix in ("-journal", "-wal", "-shm"):
+        marker = candidate.with_name(candidate.name + suffix)
+        marker.touch()
+        assert "sidecar" in _run("upgraded", baseline, candidate).stderr
+        marker.unlink()

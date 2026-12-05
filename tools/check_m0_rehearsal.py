@@ -1,0 +1,142 @@
+"""Read-only database checks for closed, isolated M0 rehearsal snapshots."""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import NoReturn
+
+IDENTITIES = (("yawn_core_botuser", "user_id"), ("yawn_core_botgroup", "group_id"))
+KEY_TABLES = (
+    *(table for table, _ in IDENTITIES),
+    "yawn_core_usergroup",
+    "yawn_core_checkinuser",
+    "yawn_core_checkinrecord",
+    "yawn_core_groupfeature",
+    "yawn_core_userfeature",
+    "yawn_core_scheduledreminder",
+)
+PARENT, M0 = "f6b8d0a2c4e6", "c4a1d3e5b7f9"
+
+
+class VerificationError(Exception):
+    """Only constant labels controlled by this program may be reported."""
+
+
+def _require(condition: bool, label: str) -> None:  # noqa: FBT001
+    if not condition:
+        raise VerificationError(label)
+
+
+def _uri(path: Path) -> str:
+    _require(path.is_file() and not path.is_symlink(), "not an isolated regular file")
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        _require(
+            not sidecar.exists() and not sidecar.is_symlink(),
+            "SQLite sidecar present; use a closed, consistent backup",
+        )
+    return path.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+
+
+def _check_copy(conn: sqlite3.Connection, db: str, *, upgraded: bool) -> None:
+    def require(ok: bool, check: str) -> None:  # noqa: FBT001
+        _require(ok, f"{db}: {check}")
+
+    require(
+        conn.execute(f"PRAGMA {db}.integrity_check(1)").fetchall() == [("ok",)],
+        "integrity",
+    )
+    require(
+        conn.execute(f"PRAGMA {db}.foreign_key_check").fetchone() is None,
+        "foreign keys (requires a clean baseline)",
+    )
+    tables = dict(conn.execute(f"SELECT name, type FROM {db}.sqlite_schema"))
+    require(
+        all(tables.get(t) == "table" for t in (*KEY_TABLES, "alembic_version")),
+        "required tables",
+    )
+    revisions = {
+        r[0] for r in conn.execute(f"SELECT version_num FROM {db}.alembic_version")
+    }
+    expected, obsolete = (M0, PARENT) if upgraded else (PARENT, M0)
+    require(expected in revisions and obsolete not in revisions, "M0 revision")
+    for table, key in IDENTITIES:
+        columns = {
+            row[1]: row for row in conn.execute(f"PRAGMA {db}.table_info({table})")
+        }
+        require(
+            [name for name, info in columns.items() if info[5]] == [key],
+            f"{table}: identity key",
+        )
+        fields = {"platform", "platform_id"}
+        require(
+            fields.intersection(columns) == (fields if upgraded else set()),
+            f"{table}: platform columns",
+        )
+        if upgraded:
+            bad = conn.execute(
+                f"SELECT 1 FROM {db}.{table} WHERE platform COLLATE BINARY IS NOT 'qq' "
+                f"OR typeof(platform_id) != 'text' "
+                f"OR platform_id COLLATE BINARY IS NOT CAST({key} AS TEXT) LIMIT 1"
+            )
+            require(bad.fetchone() is None, f"{table}: QQ mapping")
+
+
+def verify(baseline: Path, candidate: Path, *, upgraded: bool) -> None:
+    baseline_uri, candidate_uri = _uri(baseline), _uri(candidate)
+    _require(not baseline.samefile(candidate), "snapshots must be distinct files")
+    with closing(sqlite3.connect(":memory:", uri=True)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("ATTACH DATABASE ? AS baseline", (baseline_uri,))
+        conn.execute("ATTACH DATABASE ? AS candidate", (candidate_uri,))
+        conn.execute("PRAGMA query_only=ON")
+        _check_copy(conn, "baseline", upgraded=False)
+        _check_copy(conn, "candidate", upgraded=upgraded)
+        for table in KEY_TABLES:
+            counts = conn.execute(
+                f"SELECT (SELECT count(*) FROM baseline.{table}) "
+                f"= (SELECT count(*) FROM candidate.{table})"
+            ).fetchone()
+            _require(bool(counts[0]), f"{table}: row count")
+        for table, key in IDENTITIES:
+            # Counts agree and IDs are primary keys: containment implies equality.
+            missing = conn.execute(
+                f"SELECT 1 FROM baseline.{table} AS old WHERE NOT EXISTS "
+                f"(SELECT 1 FROM candidate.{table} AS new "
+                f"WHERE new.{key}=old.{key}) LIMIT 1"
+            )
+            _require(missing.fetchone() is None, f"{table}: preserved identity IDs")
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:  # noqa: ARG002
+        # argparse otherwise echoes unrecognised arguments (possibly private paths).
+        self.exit(2, "Invalid arguments; use --help for the expected syntax.\n")
+
+
+def main() -> int:
+    parser = _Parser(description=__doc__)
+    parser.add_argument("phase", choices=("upgraded", "downgraded", "reupgraded"))
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    try:
+        verify(args.baseline, args.candidate, upgraded=args.phase != "downgraded")
+    except VerificationError as exc:
+        sys.stderr.write(f"FAIL: {exc}\n")
+        return 1
+    except (OSError, sqlite3.Error):
+        # SQLite diagnostics and filenames may contain IDs or operator metadata.
+        sys.stderr.write("FAIL: could not read and check the SQLite snapshots\n")
+        return 1
+    sys.stdout.write(f"PASS: {args.phase} snapshot database checks only\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
