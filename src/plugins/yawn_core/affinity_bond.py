@@ -578,12 +578,7 @@ def fortune_weights(level_index: int, *, happy: bool = False) -> list[int]:
     return weights
 
 
-def roll_fortune(user_id: int, now: datetime, level_index: int, pol: AffinityPolicy) -> dict[str, Any]:
-    """纯函数：同一人同一天结果固定。"""
-
-    happy = pol.bot_mood_enabled and bot_mood(now).key == "happy"
-    weights = fortune_weights(level_index, happy=happy)
-    digest = _hash(f"fortune:{user_id}:{_day(now)}")
+def _fortune_reading(digest: bytes, weights: list[int]) -> tuple[str, str, str, str]:
     roll = int.from_bytes(digest[:4], "big") % sum(weights)
     tier = FORTUNE_TIERS[-1]
     for name, weight in zip(FORTUNE_TIERS, weights, strict=True):
@@ -591,11 +586,28 @@ def roll_fortune(user_id: int, now: datetime, level_index: int, pol: AffinityPol
             tier = name
             break
         roll -= weight
-    gifts = [g for g in pol.gifts if g.enabled]
-    gift = gifts[digest[4] % len(gifts)] if gifts else None
     advice = _ADVICE[tier][digest[5] % len(_ADVICE[tier])]
     yi = _YI[digest[6] % len(_YI)]
     ji = _JI[digest[7] % len(_JI)]
+    return tier, advice, yi, ji
+
+
+def group_fortune_text(group_id: int, user_id: int, today: date) -> str:
+    """本群每日只读签：仅由成员、群和北京时间的日期决定。"""
+    digest = _hash(f"telegram:group-fortune:{group_id}:{user_id}:{today.isoformat()}")
+    tier, advice, yi, ji = _fortune_reading(digest, fortune_weights(0))
+    return f"🔮 你的本群今日缘分：{tier}\n{advice}\n宜：{yi}　忌：{ji}\n本群签仅供娱乐，不加分，不影响私聊抽签。"
+
+
+def roll_fortune(user_id: int, now: datetime, level_index: int, pol: AffinityPolicy) -> dict[str, Any]:
+    """纯函数：同一人同一天结果固定。"""
+
+    happy = pol.bot_mood_enabled and bot_mood(now).key == "happy"
+    weights = fortune_weights(level_index, happy=happy)
+    digest = _hash(f"fortune:{user_id}:{_day(now)}")
+    tier, advice, yi, ji = _fortune_reading(digest, weights)
+    gifts = [g for g in pol.gifts if g.enabled]
+    gift = gifts[digest[4] % len(gifts)] if gifts else None
     return {"day": _day(now), "tier": tier, "lucky_gift": f"{gift.emoji}{gift.name}" if gift else "", "yi": yi, "ji": ji, "advice": advice}
 
 
@@ -1024,6 +1036,7 @@ __all__ = [
     "format_fortune",
     "fortune_weights",
     "gap_days",
+    "group_fortune_text",
     "is_anniversary",
     "letter_text",
     "live_streak",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -315,6 +315,7 @@ async def group_harness(
     )
     role = {"status": "member", "user_id": TELEGRAM_ID}
     sent: list[str] = []
+    expected_chat_id = GROUP_ID
     role_reads: list[tuple[str, str]] = []
 
     async def request(setup: Request) -> Response:
@@ -334,15 +335,26 @@ async def group_harness(
             )
         assert setup.url.path.endswith("/sendMessage")
         assert "parse_mode" not in setup.json
-        assert setup.json["chat_id"] == str(GROUP_ID)
+        assert setup.json["chat_id"] == str(expected_chat_id)
         sent.append(setup.json["text"])
         return Response(
             200, content=json.dumps({"result": _group_update("sent")["message"]})
         )
 
-    async def ask(text: str, *, anonymous: bool = False, topic: bool = False) -> str:
+    async def ask(
+        text: str,
+        *,
+        anonymous: bool = False,
+        topic: bool = False,
+        sender_id: int = TELEGRAM_ID,
+        group_id: int = GROUP_ID,
+    ) -> str:
+        nonlocal expected_chat_id
+        expected_chat_id = group_id
         sent.clear()
         update = _group_update(text, anonymous=anonymous)
+        update["message"]["chat"]["id"] = group_id
+        update["message"]["from"]["id"] = sender_id
         if topic:
             update["message"].update(is_topic_message=True, message_thread_id=91)
         await fake.handle_event(Event.parse_event(update))
@@ -640,6 +652,82 @@ async def test_group_bond_views_do_not_load_personal_records_or_award_rewards(
 
 
 @pytest.mark.asyncio
+async def test_group_daily_fortune_is_scoped_readonly_and_resets_at_beijing_midnight(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, factory, ask, _, _ = group_harness
+    plugin = importlib.import_module("src.plugins.yawn_telegram_affinity")
+    instant = datetime(2026, 12, 5, 15, 59, tzinfo=timezone.utc)
+
+    class Clock:
+        @classmethod
+        def now(cls, tz=None):  # noqa: ANN001, ANN206
+            assert tz == plugin.CHECKIN_TIMEZONE
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(plugin, "datetime", Clock)
+
+    def private_access(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("group fortune accessed private state or issued a reward")
+
+    for module, name in (
+        (plugin.store, "load"),
+        (plugin.store, "update"),
+        (plugin.store, "user_files"),
+        (plugin.bond, "draw_fortune"),
+        (plugin.affinity, "grant"),
+    ):
+        monkeypatch.setattr(module, name, private_access)
+    assert not await ask("/抽签@AnotherBot")
+    assert not await ask("/今日缘分", anonymous=True)
+    assert not await ask("/今日缘分", topic=True)
+    first = await ask("/抽签@YawnBot")
+    assert "你的本群今日缘分" in first and "宜：" in first and "忌：" in first
+    assert "不加分，不影响私聊抽签" in first
+    user, group, member = (models[k] for k in ("BotUser", "BotGroup", "UserGroup"))
+    async with factory() as db:
+        actor = await db.scalar(select(user).where(user.platform == "telegram"))
+        here = await db.scalar(select(group).where(group.platform == "telegram"))
+        uid, gid = actor.user_id, here.group_id
+        # Private profile and group balances must neither leak nor bias the draw.
+        points = 987
+        actor.nickname, actor.affinity = "私聊称呼", points
+        (await db.get(member, (gid, uid))).group_affinity = points
+        db.add(user(user_id=TELEGRAM_ID, nickname="同号 QQ", affinity=points))
+        await db.commit()
+    assert first == await ask("/今日缘分 @another_user")
+    other_user = await ask("/抽签", sender_id=TELEGRAM_ID + 1)
+    other_group = await ask("/今日缘分", group_id=GROUP_ID - 1)
+    instant += timedelta(minutes=1)
+    next_day = await ask("/抽签")
+    async with factory() as db:
+        uid2 = await db.scalar(
+            select(user.user_id).where(
+                user.platform == "telegram", user.platform_id == str(TELEGRAM_ID + 1)
+            )
+        )
+        gid2 = await db.scalar(
+            select(group.group_id).where(
+                group.platform == "telegram", group.platform_id == str(GROUP_ID - 1)
+            )
+        )
+        for reply, g, u, day in (
+            (first, gid, uid, 5),
+            (other_user, gid, uid2, 5),
+            (other_group, gid2, uid, 5),
+            (next_day, gid, uid, 6),
+        ):
+            assert reply == plugin.bond.group_fortune_text(g, u, date(2026, 12, day))
+        replies = (first, other_user, other_group, next_day)
+        assert len(set(replies)) == len(replies)
+        assert (await db.get(user, uid)).affinity == points
+        assert (await db.get(user, TELEGRAM_ID)).affinity == points
+        assert (await db.get(member, (gid, uid))).group_affinity == points
+        for name in ("CheckinUser", "AffinityEvent", "GroupQuestClaim"):
+            assert not (await db.scalars(select(models[name]))).all()
+
+
+@pytest.mark.asyncio
 async def test_group_bond_views_respect_feature_policy_and_membership(
     group_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,26 +735,29 @@ async def test_group_bond_views_respect_feature_policy_and_membership(
     plugin = importlib.import_module(PKG + "group_bond")
     role["status"] = "administrator"
     assert "已关闭" in await ask("/群管理 关闭 签到")
-    for name in ("羁绊徽章", "好感回忆"):
+    for name in ("羁绊徽章", "好感回忆", "今日缘分"):
         assert "未开启「签到」" in await ask(f"/{name}")
     assert "已开启" in await ask("/群管理 开启 签到")
     policy = plugin.load_policy().model_copy(deep=True)
     monkeypatch.setattr(plugin, "load_policy", lambda: policy)
     inactive = models["UserGroup"](group_id=-22, user_id=-33, is_active=False)
     db_guard = AsyncMock()
-    for name in ("羁绊徽章", "好感回忆"):
+    for name in ("羁绊徽章", "好感回忆", "今日缘分"):
         for candidate in (None, inactive):
             assert "成员记录" in await plugin.group_relationship_view(
                 db_guard, candidate, name, date(2026, 12, 5)
             )
     db_guard.execute.assert_not_awaited()
+    policy.fortune.enabled = False
+    assert "当前未开启" in await ask("/抽签")
+    policy.fortune.enabled = True
     policy.badges_enabled = False
     assert "当前未开启" in await ask("/徽章")
     assert "还没有签到回忆" in await ask("/我们的回忆")
     policy.moments.enabled = False
     assert "当前未开启" in await ask("/我们的回忆")
     policy.enabled, policy.badges_enabled, policy.moments.enabled = False, True, True
-    for name in ("羁绊徽章", "好感回忆"):
+    for name in ("羁绊徽章", "好感回忆", "今日缘分"):
         assert "当前未开启" in await ask(f"/{name}")
 
 
