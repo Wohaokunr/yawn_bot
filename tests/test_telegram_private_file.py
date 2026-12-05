@@ -9,13 +9,14 @@ from test_telegram_private_transport import _update
 __all__ = ["platform", "wire"]
 
 
-def _event(
+def _event(  # noqa: PLR0913 - independently vary synthetic event fields
     kind: str,
     *,
     size: int = 6,
     album: bool = False,
     group: bool = False,
     bot: bool = False,
+    file_name: str = "notes.txt",
 ) -> Any:
     from src.yawn_telegram_media_update import parse_media_update
 
@@ -35,7 +36,7 @@ def _event(
     elif kind == "voice":
         message["voice"] = dict(payload, duration=1)
     elif kind == "document":
-        message["document"] = dict(payload, file_name="notes.txt")
+        message["document"] = dict(payload, file_name=file_name)
     elif kind == "audio":
         message["audio"] = dict(payload, duration=1)
     else:
