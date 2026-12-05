@@ -2,8 +2,7 @@
 
 提醒配置持久化在 ORM 中，具体的触发由
 nonebot_plugin_apscheduler 提供的全局调度器负责。
-调度任务只保存提醒 ID；执行时重新读取数据库并通过 OneBot V11
-Bot API 发送消息，避免把数据库会话或事件对象放入长期任务。
+调度任务只保存提醒 ID；发送时读取群的平台身份，不向其它平台回退。
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
-from nonebot import get_driver, logger
+from nonebot import get_bots, get_driver, logger
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupMessageEvent,
@@ -27,6 +26,7 @@ from nonebot.adapters.onebot.v11 import (
     MessageEvent,
     MessageSegment,
 )
+from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.matcher import Matcher  # noqa: TC002
 from nonebot.params import Arg, CommandArg
 from nonebot.plugin import PluginMetadata, on_command
@@ -36,13 +36,17 @@ from sqlalchemy import func, select
 
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
 from .data_models.bot_group import BotGroup
+from .data_models.identity import group_identity
 from .data_models.scheduled_reminder import ScheduledReminder
 from .permission import (
     check_feature_permission,
     is_group_admin,
     require_feature,
 )
+from .platform.identity import ChatIdentity, Platform
+from .platform.message import OutboundText
 from .platform.qq_bots import get_qq_bot as get_bot
+from .platform.telegram import TelegramTextOutbound
 
 COMMAND_GROUP = register_command_group(
     PluginCommandGroup(
@@ -779,7 +783,9 @@ async def _list_known_groups(
     session: async_scoped_session,
 ) -> list[BotGroup]:
     result = await session.execute(
-        select(BotGroup).order_by(
+        select(BotGroup)
+        .where(BotGroup.platform == Platform.QQ.value)
+        .order_by(
             BotGroup.last_active_at.desc(),
             BotGroup.group_id.asc(),
         )
@@ -794,6 +800,9 @@ async def _ensure_group(
 ) -> BotGroup:
     group = await session.get(BotGroup, group_id)
     if group is not None:
+        if group.platform != Platform.QQ.value:
+            msg = "不是可管理的 QQ 群"
+            raise ValueError(msg)
         return group
 
     try:
@@ -867,6 +876,7 @@ async def _create_reminder(  # noqa: PLR0913
     target_type: str,
     target_user_id: int | None,
     message: Message,
+    telegram_bot_id: str | None = None,
 ) -> ScheduledReminder:
     _validate_schedule_spec(schedule)
     group_count = await session.scalar(
@@ -893,6 +903,11 @@ async def _create_reminder(  # noqa: PLR0913
         )
 
     payload = _message_to_payload(message)
+    if telegram_bot_id is not None:
+        if len(payload) != 1 or payload[0]["type"] != "text" or target_type != "group":
+            msg = "Telegram 只支持群内纯文本提醒"
+            raise ValueError(msg)
+        payload[0]["telegram_bot_id"] = telegram_bot_id
     reminder = ScheduledReminder(
         group_id=group_id,
         creator_user_id=creator_user_id,
@@ -982,6 +997,60 @@ async def _set_reminder_error(
         await session.commit()
 
 
+async def _send_telegram_reminder(
+    destination: ChatIdentity,
+    payload: list[dict[str, Any]],
+    run_at: datetime,
+) -> None:
+    # 只允许绑定于创建 Bot 的纯文本；绝不选择默认 Bot 或退到 QQ。
+    if len(payload) != 1 or payload[0].get("type") != "text":
+        msg = "无效的 Telegram 提醒"
+        raise ValueError(msg)
+    target_bot_id = payload[0].get("telegram_bot_id")
+    bot = get_bots().get(target_bot_id) if isinstance(target_bot_id, str) else None
+    data = payload[0].get("data")
+    text = data.get("text") if isinstance(data, dict) else None
+    if (
+        not isinstance(bot, TelegramBot)
+        or bot.self_id != target_bot_id
+        or not isinstance(text, str)
+    ):
+        msg = "Telegram 提醒未找到原 Bot 或有效文本"
+        raise TypeError(msg)
+    await TelegramTextOutbound(bot).send_text(
+        OutboundText(destination, _render_countdown(text, run_at))
+    )
+
+
+async def _send_to_saved_destination(
+    destination: ChatIdentity | None,
+    target_type: str,
+    target_user_id: int | None,
+    payload: list[dict[str, Any]],
+    run_at: datetime,
+) -> None:
+    if destination is None:
+        raise ValueError("提醒所属群不存在")
+    if destination.platform is Platform.TELEGRAM:
+        if target_type != "group":
+            msg = "不支持 Telegram 私聊提醒"
+            raise ValueError(msg)
+        await _send_telegram_reminder(destination, payload, run_at)
+    elif destination.platform is Platform.QQ:
+        message = _payload_to_message(payload, run_at)
+        bot = get_bot()
+        if target_type == "group":
+            await bot.send_group_msg(
+                group_id=int(destination.platform_id), message=message
+            )
+        elif target_type == "private" and target_user_id is not None:
+            await bot.send_private_msg(user_id=target_user_id, message=message)
+        else:
+            raise ValueError("提醒发送目标数据无效")
+    else:
+        raise ValueError("未知的提醒目标平台")
+
+
 async def _deliver_reminder(
     reminder_id: int,
     *,
@@ -1016,25 +1085,30 @@ async def _deliver_reminder(
         ):
             return "feature_disabled"
 
-        group_id = reminder.group_id
+        group = await session.get(BotGroup, reminder.group_id)
+        try:
+            destination = group_identity(group) if group is not None else None
+        except (TypeError, ValueError):
+            # 损坏/未知平台不得露出储存值或退到默认 Bot。
+            destination = None
         target_type = reminder.target_type
         target_user_id = reminder.target_user_id
         payload = list(reminder.message_segments)
 
     run_at = _now_bj()
     try:
-        message = _payload_to_message(payload, run_at)
-        bot = get_bot()
-        if target_type == "group":
-            await bot.send_group_msg(group_id=group_id, message=message)
-        elif target_type == "private" and target_user_id is not None:
-            await bot.send_private_msg(user_id=target_user_id, message=message)
-        else:
-            raise ValueError("提醒发送目标数据无效")  # noqa: TRY301
+        await _send_to_saved_destination(
+            destination, target_type, target_user_id, payload, run_at
+        )
     except Exception as exc:  # noqa: BLE001
-        error = str(exc) or repr(exc)
+        # Telegram 网络异常可能含带 Token 的 URL，不写入状态或日志。
+        error = (
+            "Telegram 提醒发送失败，请检查原 Bot 和目标群"
+            if destination is not None and destination.platform is Platform.TELEGRAM
+            else str(exc) or repr(exc)
+        )
         await _set_reminder_error(reminder_id, run_at=run_at, error=error)
-        logger.warning(f"定时提醒发送失败: reminder_id={reminder_id}, error={exc!r}")
+        logger.warning(f"定时提醒发送失败: reminder_id={reminder_id}, error={error}")
         return "error"
 
     await _set_reminder_error(reminder_id, run_at=run_at, error=None)
