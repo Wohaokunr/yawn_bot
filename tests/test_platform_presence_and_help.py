@@ -208,6 +208,7 @@ async def test_help_renders_text_for_telegram_and_for_qq_without_image(
         "好感榜",
         "好感回忆",
         "羁绊徽章",
+        "今日缘分",
         "好感权益",
         "好感商店",
         "兑换",

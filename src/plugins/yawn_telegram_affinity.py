@@ -415,6 +415,14 @@ async def _handle_panel(
 # 用户昵称、任务结算、私人回忆、来信和跨群榜单。
 _GROUP_SPECS = (
     CommandSpec(
+        "今日缘分",
+        "按北京时间每天查看一支自己的本群签，不加分",
+        aliases=("抽签",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
         "击掌",
         "按本群好感解锁互动，不加分，也不计入个人任务",
         aliases=("摸头", "抱抱", "贴贴", "举高高"),
