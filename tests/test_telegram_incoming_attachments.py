@@ -223,10 +223,93 @@ def test_unextended_sdk_events_remain_usable_without_metadata(
     assert mapper.incoming_from_telegram(event) is None
 
 
+def _private_media_update(kind: str, scope: str = "private") -> dict[str, Any]:
+    update = _update(text=None, chat_type=scope)
+    msg = update["message"]
+    del msg["photo"]
+    media: dict[str, Any] = {
+        "file_id": f"synthetic-{kind}",
+        "file_unique_id": "unique",
+        "file_size": 172,
+    }
+    if kind == "audio":
+        media.update(duration=1, file_name="song.ogg", mime_type="audio/ogg")
+    else:
+        media.update(
+            type="regular",
+            width=16,
+            height=16,
+            is_animated=False,
+            is_video=False,
+            emoji="🐈",
+        )
+    msg[kind] = media
+    return update
+
+
+@pytest.mark.parametrize("kind", ["audio", "sticker"])
+@pytest.mark.parametrize("scope", ["group", "supergroup"])
+def test_new_media_is_private_only(mapper: ModuleType, kind: str, scope: str) -> None:
+    from src.yawn_telegram_media_update import has_native_media
+
+    update = _private_media_update(kind, scope)
+    assert not has_native_media(update)
+    event = Event.parse_event(update)
+    assert mapper.incoming_with_attachments_from_telegram(event) is None
+    assert mapper.incoming_from_telegram(event) is None
+    assert mapper.command_actor(event) is None
+
+
+@pytest.mark.parametrize(
+    ("animated", "video", "expected"),
+    [
+        (False, False, "static"),
+        (True, False, "animated"),
+        (False, True, "video"),
+        (True, True, None),
+    ],
+)
+def test_sticker_format_comes_from_native_flags_not_the_id(
+    mapper: ModuleType, *, animated: bool, video: bool, expected: str | None
+) -> None:
+    update = _private_media_update("sticker")
+    media = update["message"]["sticker"]
+    media.update(is_animated=animated, is_video=video, emoji="👩‍💻")
+    del media["file_size"]
+    event = _parse_media_update(update)
+    (attachment,) = mapper.incoming_with_attachments_from_telegram(event).attachments
+    assert (attachment.sticker_format, attachment.sticker_emoji) == (expected, "👩‍💻")
+    assert (attachment.size_bytes, attachment.file_name, attachment.mime_type) == (
+        None,
+        None,
+        None,
+    )
+    assert mapper.command_actor(event) is None
+
+
+@pytest.mark.parametrize("kind", ["audio", "sticker"])
+def test_new_media_without_matching_native_metadata_stays_unknown(
+    mapper: ModuleType, kind: str
+) -> None:
+    update = _private_media_update(kind)
+    event = _parse_media_update(update)
+    getattr(event.telegram_model.message, kind).file_id = "not-this-file"
+    (attachment,) = mapper.incoming_with_attachments_from_telegram(event).attachments
+    assert (attachment.kind.value, attachment.file_id) == (kind, f"synthetic-{kind}")
+    assert (
+        attachment.size_bytes,
+        attachment.file_name,
+        attachment.mime_type,
+        attachment.sticker_format,
+        attachment.sticker_emoji,
+    ) == (None,) * 5
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["photo", "audio", "sticker"])
 @pytest.mark.parametrize("ingress", ["webhook", "polling"])
-async def test_bound_adapter_preserves_metadata_through_both_upstream_ingress_paths(
-    mapper: ModuleType, monkeypatch: pytest.MonkeyPatch, ingress: str
+async def test_bound_adapter_preserves_metadata_through_both_upstream_ingress_paths(  # noqa: PLR0915 - exercise both entrypoints with shared assertions
+    mapper: ModuleType, monkeypatch: pytest.MonkeyPatch, ingress: str, kind: str
 ) -> None:
     import asyncio
     import json
@@ -252,7 +335,11 @@ async def test_bound_adapter_preserves_metadata_through_both_upstream_ingress_pa
 
     monkeypatch.setattr(Bot, "handle_event", capture)
     update = _update(text=None)
-    update["message"]["photo"][0]["file_size"] = 172
+    if kind == "photo":
+        update["message"]["photo"][0]["file_size"] = 172
+    else:
+        update = _private_media_update(kind)
+
     if ingress == "webhook":
         response = await adapter.handle_http(
             Request(
@@ -286,7 +373,22 @@ async def test_bound_adapter_preserves_metadata_through_both_upstream_ingress_pa
         await asyncio.wait_for(delivered.wait(), timeout=3)
         (event,) = seen
         projected = mapper.incoming_with_attachments_from_telegram(event)
-        assert projected.attachments[0].size_bytes == 172  # noqa: PLR2004
+        (attachment,) = projected.attachments
+        assert attachment.kind.value == kind
+        assert attachment.file_id == f"synthetic-{kind}"
+        assert attachment.size_bytes == 172  # noqa: PLR2004
+        if kind == "audio":
+            assert (attachment.file_name, attachment.mime_type) == (
+                "song.ogg",
+                "audio/ogg",
+            )
+        elif kind == "sticker":
+            assert (attachment.sticker_format, attachment.sticker_emoji) == (
+                "static",
+                "🐈",
+            )
+            assert attachment.mime_type is None
+        assert mapper.command_actor(event) is None
         assert mapper.incoming_from_telegram(event) is None
     finally:
         if pending:

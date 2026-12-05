@@ -14,7 +14,7 @@ from nonebot.adapters.telegram.event import (
     GroupMessageEvent,
     PrivateMessageEvent,
 )
-from nonebot.adapters.telegram.model import LinkPreviewOptions, User
+from nonebot.adapters.telegram.model import LinkPreviewOptions, Sticker, User
 
 from .command import CommandActor, GroupRole
 from .event_access import command_actor
@@ -24,6 +24,7 @@ from .message import (
     AttachmentKind,
     IncomingMessage,
     OutboundText,
+    StickerFormat,
     TextOutbound,
 )
 from .presence import PresenceProfile, presence_profile
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.model import (
         Animation,
+        Audio,
         Document,
         Message,
         PhotoSize,
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
         Voice,
     )
 
-    _NativeMedia = Animation | Document | PhotoSize | Video | Voice
+    _NativeMedia = Animation | Audio | Document | PhotoSize | Sticker | Video | Voice
 
 _TelegramTextEvent = PrivateMessageEvent | GroupMessageEvent
 _ROLE_TIMEOUT = 5.0
@@ -83,6 +85,7 @@ _MEDIA_KINDS = {kind.value: kind for kind in AttachmentKind}
 _FILE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,63}/[A-Za-z0-9][A-Za-z0-9+._-]{0,63}")
 _MAX_FILE_NAME = 120
+_MAX_STICKER_EMOJI = 32
 
 
 def _safe_file_name(value: object) -> str | None:
@@ -108,11 +111,33 @@ def _native_media(
         )
     media = {
         AttachmentKind.VOICE: native.voice,
+        AttachmentKind.AUDIO: native.audio,
+        AttachmentKind.STICKER: native.sticker,
         AttachmentKind.DOCUMENT: native.document,
         AttachmentKind.VIDEO: native.video,
         AttachmentKind.ANIMATION: native.animation,
     }.get(kind)
     return media if media is not None and media.file_id == file_id else None
+
+
+def _sticker_format(media: Sticker) -> StickerFormat | None:
+    if media.is_animated and media.is_video:
+        return None
+    if media.is_animated:
+        return "animated"
+    return "video" if media.is_video else "static"
+
+
+def _sticker_emoji(media: Sticker) -> str | None:
+    # ZWJ is part of valid emoji sequences; never forward control characters.
+    value = media.emoji
+    if (
+        not value
+        or len(value) > _MAX_STICKER_EMOJI
+        or not value.replace("\u200d", "").isprintable()
+    ):
+        return None
+    return value
 
 
 def _media_metadata(
@@ -124,6 +149,10 @@ def _media_metadata(
         kind = _MEDIA_KINDS.get(segment.type)
         file_id = segment.data.get("file")
         if not kind or not isinstance(file_id, str) or not _FILE_ID.fullmatch(file_id):
+            continue
+        if kind in {AttachmentKind.AUDIO, AttachmentKind.STICKER} and not isinstance(
+            event, PrivateMessageEvent
+        ):
             continue
         media = _native_media(native, kind, file_id) if native is not None else None
         size = media.file_size if media is not None else None
@@ -137,6 +166,12 @@ def _media_metadata(
                 if isinstance(mime, str) and _MIME.fullmatch(mime)
                 else None,
                 file_name=_safe_file_name(getattr(media, "file_name", None)),
+                sticker_format=_sticker_format(media)
+                if isinstance(media, Sticker)
+                else None,
+                sticker_emoji=_sticker_emoji(media)
+                if isinstance(media, Sticker)
+                else None,
             )
         )
     return tuple(result)

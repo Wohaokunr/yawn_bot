@@ -9,7 +9,15 @@ from nonebot.adapters.telegram.event import (
     GroupMessageEvent,
     PrivateMessageEvent,
 )
-from nonebot.adapters.telegram.model import Animation, Document, PhotoSize, Video, Voice
+from nonebot.adapters.telegram.model import (
+    Animation,
+    Audio,
+    Document,
+    PhotoSize,
+    Sticker,
+    Video,
+    Voice,
+)
 from pydantic import TypeAdapter, ValidationError
 
 _MEDIA = {
@@ -20,10 +28,27 @@ _MEDIA = {
     "animation": TypeAdapter(Animation),
 }
 
+_PRIVATE_MEDIA = {
+    **_MEDIA,
+    "audio": TypeAdapter(Audio),
+    "sticker": TypeAdapter(Sticker),
+}
+
+
+def _validators(message: dict[str, Any]) -> dict[str, TypeAdapter[Any]]:
+    chat = message.get("chat")
+    return (
+        _PRIVATE_MEDIA
+        if isinstance(chat, dict) and chat.get("type") == "private"
+        else _MEDIA
+    )
+
 
 def has_native_media(update: dict[str, Any]) -> bool:
     message = update.get("message")
-    return isinstance(message, dict) and any(key in message for key in _MEDIA)
+    return isinstance(message, dict) and any(
+        key in message for key in _validators(message)
+    )
 
 
 def parse_media_update(update: dict[str, Any]) -> Event:
@@ -37,7 +62,7 @@ def parse_media_update(update: dict[str, Any]) -> Event:
     message = update.get("message")
     saved: dict[str, object] = {}
     if isinstance(message, dict):
-        for key, validator in _MEDIA.items():
+        for key, validator in _validators(message).items():
             if key in message:
                 try:
                     saved[key] = validator.validate_python(message[key], strict=True)
