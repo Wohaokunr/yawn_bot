@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -498,7 +498,7 @@ async def test_group_affinity_only_reads_current_active_telegram_members(
     assert not await ask("/好感@AnotherBot")
     assert not await ask("/好感", anonymous=True)
     assert not await ask("/来信")
-    assert not await ask("/好感回忆")
+    assert "还没有签到回忆" in await ask("/好感回忆")
 
     user, group, member = (models[k] for k in ("BotUser", "BotGroup", "UserGroup"))
     async with factory() as db:
@@ -563,6 +563,111 @@ async def test_group_affinity_only_reads_current_active_telegram_members(
     assert "本群已关闭" in await ask("/群管理 关闭 签到")
     assert "未开启" in await ask("/好感榜")
     assert "未开启" in await ask("/好感")
+
+
+@pytest.mark.asyncio
+async def test_group_bond_views_do_not_load_personal_records_or_award_rewards(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, factory, ask, _, _ = group_harness
+    plugin = importlib.import_module("src.plugins.yawn_telegram_affinity")
+
+    def private_access(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("group bond view accessed personal state")
+
+    for module, function in (
+        (plugin.store, "user_files"),
+        (plugin.store, "load"),
+        (plugin.store, "update"),
+        (plugin.bond, "settle_bond"),
+        (plugin.bond, "award_badges"),
+    ):
+        monkeypatch.setattr(module, function, private_access)
+
+    assert "还没有签到回忆" in await ask("/我们的回忆@YawnBot")
+    assert not await ask("/徽章@AnotherBot")
+    assert not await ask("/徽章", anonymous=True)
+    assert not await ask("/好感回忆", topic=True)
+    assert not await ask("/来信")
+    user, group, member, record = (
+        models[k] for k in ("BotUser", "BotGroup", "UserGroup", "CheckinRecord")
+    )
+    today = datetime.now(plugin.CHECKIN_TIMEZONE).date()
+    first, last = today - timedelta(days=5), today - timedelta(days=2)
+    global_points, local_points = 9999, 151
+    other_gid, other_uid = -444, -555
+    async with factory() as db:
+        tg = await db.scalar(select(user).where(user.platform == "telegram"))
+        here = await db.scalar(select(group).where(group.platform == "telegram"))
+        uid, gid = tg.user_id, here.group_id
+        tg.affinity = global_points
+        (await db.get(member, (gid, uid))).group_affinity = local_points
+        db.add_all(
+            [
+                user(user_id=TELEGRAM_ID),
+                group(group_id=GROUP_ID),
+                user(user_id=other_uid, platform="telegram", platform_id="22222"),
+                group(group_id=other_gid, platform="telegram", platform_id="-99991"),
+            ]
+        )
+        await db.flush()
+        for g, u in [(GROUP_ID, TELEGRAM_ID), (gid, other_uid), (other_gid, uid)]:
+            db.add(member(group_id=g, user_id=u, group_affinity=700))
+        await db.flush()
+        for g, u, day in [
+            (gid, uid, first),
+            (gid, uid, last),
+            (gid, uid, today + timedelta(days=1)),
+            (other_gid, uid, today),
+            (gid, other_uid, today - timedelta(days=20)),
+            (GROUP_ID, TELEGRAM_ID, today - timedelta(days=30)),
+        ]:
+            db.add(record(group_id=g, user_id=u, checkin_date=day, reward=12345))
+        await db.commit()
+
+    # Arguments never select an arbitrary member or become part of a public reply.
+    memory = await ask("/好感回忆 @other-user")
+    assert (
+        memory == f"你的本群签到回忆：共 2 天。\n首次签到：{first}；最近签到：{last}。"
+    )
+    badges = await ask("/羁绊徽章 @other-user")
+    assert "成为朋友：已达成" in badges and "挚友：151/600 点" in badges
+    assert badges == await ask("/徽章")
+    async with factory() as db:
+        assert (await db.get(user, uid)).affinity == global_points
+        assert (await db.get(member, (gid, uid))).group_affinity == local_points
+        assert not (await db.scalars(select(models["AffinityEvent"]))).all()
+
+
+@pytest.mark.asyncio
+async def test_group_bond_views_respect_feature_policy_and_membership(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, _, ask, role, _ = group_harness
+    plugin = importlib.import_module(PKG + "group_bond")
+    role["status"] = "administrator"
+    assert "已关闭" in await ask("/群管理 关闭 签到")
+    for name in ("羁绊徽章", "好感回忆"):
+        assert "未开启「签到」" in await ask(f"/{name}")
+    assert "已开启" in await ask("/群管理 开启 签到")
+    policy = plugin.load_policy().model_copy(deep=True)
+    monkeypatch.setattr(plugin, "load_policy", lambda: policy)
+    inactive = models["UserGroup"](group_id=-22, user_id=-33, is_active=False)
+    db_guard = AsyncMock()
+    for name in ("羁绊徽章", "好感回忆"):
+        for candidate in (None, inactive):
+            assert "成员记录" in await plugin.group_relationship_view(
+                db_guard, candidate, name, date(2026, 12, 5)
+            )
+    db_guard.execute.assert_not_awaited()
+    policy.badges_enabled = False
+    assert "当前未开启" in await ask("/徽章")
+    assert "还没有签到回忆" in await ask("/我们的回忆")
+    policy.moments.enabled = False
+    assert "当前未开启" in await ask("/我们的回忆")
+    policy.enabled, policy.badges_enabled, policy.moments.enabled = False, True, True
+    for name in ("羁绊徽章", "好感回忆"):
+        assert "当前未开启" in await ask(f"/{name}")
 
 
 @pytest.mark.asyncio
