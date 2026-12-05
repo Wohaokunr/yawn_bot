@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from nonebot import on_message, require
 from nonebot.adapters.telegram import Bot
@@ -28,6 +28,7 @@ from .yawn_core.command_catalog import (
 )
 from .yawn_core.command_identity import command_storage_ids, require_command_actor
 from .yawn_core.data_models.bot_user import BotUser
+from .yawn_core.data_models.checkin_record import CheckinRecord
 from .yawn_core.data_models.user_group import UserGroup
 from .yawn_core.permission import check_feature_permission, require_feature
 from .yawn_core.platform.identity import Platform
@@ -414,6 +415,29 @@ async def _handle_panel(
 # 用户昵称、任务结算、回忆、来信和跨群榜单。
 _GROUP_SPECS = (
     CommandSpec(
+        "击掌",
+        "按本群好感解锁互动，不加分，也不计入个人任务",
+        aliases=("摸头", "抱抱", "贴贴", "举高高"),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "好感任务",
+        "查看今天自己的本群签到记录；个人任务仅私聊可见",
+        aliases=("每日任务",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "周任务",
+        "查看本周自己的本群签到天数；个人周任务仅私聊可见",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
         "好感商店",
         "查看公共目录与基础价格",
         scope="group",
@@ -472,7 +496,7 @@ def _group_request(bot: Bot, event: GroupMessageEvent):
     parsed = parse_telegram_command(incoming.text, bot.username)
     if parsed is None or parsed[0] not in _GROUP_NAMES:
         return None
-    return incoming, _GROUP_NAMES[parsed[0]], parsed[1]
+    return incoming, _GROUP_NAMES[parsed[0]], parsed[0][1:], parsed[1]
 
 
 def _is_group_affinity(bot: Bot, event: GroupMessageEvent) -> bool:
@@ -567,6 +591,46 @@ async def _group_buy(
     return f"兑换成功：{result['item']}×{result['count']}，已从本群积分结算。"
 
 
+def _group_interact(member: UserGroup | None, word: str, now: datetime) -> str:
+    # 个人互动会读取昵称、发全局好感和礼包，并推进跨群任务。公开互动只读本群。
+    policy = load_policy()
+    if not policy.enabled:
+        return "好感互动当前未开启。"
+    if member is None or not member.is_active:
+        return "暂时找不到你在本群的成员记录。"
+    unlock = perks.INTERACT_COMMANDS[word]
+    if not perks.has_unlock(member.group_affinity, unlock, policy):
+        return "本群尚未解锁这个互动。/好感权益 可查看各等级说明。"
+    reply = perks.interact_reply(unlock, member.user_id, now, name="你")
+    return f"{reply}\n（群内互动不加分，不计入个人任务。）"
+
+
+async def _group_task_activity(
+    db: async_scoped_session, member: UserGroup | None, command: str, now: datetime
+) -> str:
+    policy = load_policy()
+    weekly = command == "周任务"
+    if not policy.enabled or not (policy.weekly if weekly else policy.quests).enabled:
+        return f"{command}当前未开启。"
+    if member is None or not member.is_active:
+        return "暂时找不到你在本群的成员记录。"
+    today = now.date()
+    start = today - timedelta(days=today.weekday()) if weekly else today
+    # 不读取个人任务存档，也不通过群命令发放个人奖励。
+    days = await db.scalar(
+        select(func.count(CheckinRecord.id)).where(
+            CheckinRecord.group_id == member.group_id,
+            CheckinRecord.user_id == member.user_id,
+            CheckinRecord.checkin_date.between(start, today),
+        )
+    )
+    if weekly:
+        activity = f"你本周在本群签到 {days} 天。"
+    else:
+        activity = "你今天已在本群签到。" if days else "你今天还未在本群签到。"
+    return f"{activity}\n个人任务进度和奖励请私聊 /{command} 查看。"
+
+
 @_group_affinity.handle()
 async def _handle_group_affinity(
     bot: Bot, event: GroupMessageEvent, session: async_scoped_session
@@ -574,12 +638,19 @@ async def _handle_group_affinity(
     req = _group_request(bot, event)
     if req is None:
         return
-    incoming, name, argument = req
+    incoming, name, word, argument = req
     user_id, group_id = await command_storage_ids(require_command_actor(event), session)
     if group_id is None:
         return
     if not await check_feature_permission(user_id, group_id, "checkin", session):
         text = "当前会话未开启「签到」。"
+    elif name in {"击掌", "好感任务", "周任务"}:
+        member = await session.get(UserGroup, (group_id, user_id))
+        now = datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None)
+        if name == "击掌":
+            text = _group_interact(member, word, now)
+        else:
+            text = await _group_task_activity(session, member, name, now)
     elif name == "好感商店":
         text = _group_shop()
     elif name == "兑换":
