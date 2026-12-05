@@ -1,4 +1,4 @@
-"""Telegram 私聊面板与好感玩法，以及仅公开本群数据的只读好感命令。"""
+"""Telegram 私聊面板与好感玩法，以及按本群积分结算的群聊玩法。"""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -410,9 +410,23 @@ async def _handle_panel(
     )
 
 
-# 群回复是公开的：只显式注册群内只读指令，不沿用私聊的全局钱包、
+# 群回复是公开的：只显式注册群内指令，不沿用私聊的全局钱包、
 # 用户昵称、任务结算、回忆、来信和跨群榜单。
 _GROUP_SPECS = (
+    CommandSpec(
+        "好感商店",
+        "查看公共目录与基础价格",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "兑换",
+        "用本群签到积分兑换道具到自己的 Telegram 背包",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
     CommandSpec(
         "好感",
         "查看自己的本群好感",
@@ -458,7 +472,7 @@ def _group_request(bot: Bot, event: GroupMessageEvent):
     parsed = parse_telegram_command(incoming.text, bot.username)
     if parsed is None or parsed[0] not in _GROUP_NAMES:
         return None
-    return incoming, _GROUP_NAMES[parsed[0]]
+    return incoming, _GROUP_NAMES[parsed[0]], parsed[1]
 
 
 def _is_group_affinity(bot: Bot, event: GroupMessageEvent) -> bool:
@@ -501,6 +515,58 @@ async def _group_board(session: async_scoped_session, group_id: int) -> str:
     )
 
 
+def _group_shop() -> str:
+    policy = load_policy()
+    if not policy.enabled:
+        return "好感玩法当前未开启。"
+    lines = [
+        f"· {item.name}：{item.price} 积分（基础价）"
+        for item in policy.shop
+        if item.enabled
+    ]
+    return "\n".join(
+        [
+            "本群好感商店",
+            *lines,
+            "/兑换 道具 [数量]：仅扣本群积分，道具进入你的 Telegram 背包。"
+            "个人折扣、持有量请私聊查看。",
+        ]
+    )
+
+
+async def _group_buy(
+    db: async_scoped_session, user_id: int, group_id: int, argument: str
+) -> str:
+    args = argument.split()
+    if not args or len(args) > _MAX_QUANTITY_ARGS:
+        return "用法：/兑换 道具 [数量]"
+    quantity = args[1] if len(args) == _MAX_QUANTITY_ARGS else "1"
+    if (
+        not quantity.isascii()
+        or not quantity.isdigit()
+        or len(quantity) > len(str(economy.MAX_COUNT))
+    ):
+        return "请输入有效的兑换数量。"
+    try:
+        result = await economy.buy_item(
+            db,
+            user_id,
+            args[0],
+            quantity,
+            pay_group_id=group_id,
+            eligible_groups=(group_id,),
+            now=datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None),
+        )
+        await db.commit()
+    except economy.EconomyError as exc:
+        await db.rollback()
+        # 领域层的报错可能包含个人等级、余额和持有量，不原样公开。
+        if exc.code == "points":
+            return "本群签到积分不足，未兑换。"
+        return "未兑换。请核对道具、数量，或私聊查看个人兑换条件。"
+    return f"兑换成功：{result['item']}×{result['count']}，已从本群积分结算。"
+
+
 @_group_affinity.handle()
 async def _handle_group_affinity(
     bot: Bot, event: GroupMessageEvent, session: async_scoped_session
@@ -508,12 +574,17 @@ async def _handle_group_affinity(
     req = _group_request(bot, event)
     if req is None:
         return
-    incoming, name = req
+    incoming, name, argument = req
     user_id, group_id = await command_storage_ids(require_command_actor(event), session)
     if group_id is None:
         return
     if not await check_feature_permission(user_id, group_id, "checkin", session):
         text = "当前会话未开启「签到」。"
+    elif name == "好感商店":
+        text = _group_shop()
+    elif name == "兑换":
+        with store.user_files(user_id, incoming.sender):
+            text = await _group_buy(session, user_id, group_id, argument)
     elif name == "好感榜":
         text = await _group_board(session, group_id)
     elif name == "好感权益":
