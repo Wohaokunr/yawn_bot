@@ -523,7 +523,7 @@ async def test_group_affinity_only_reads_current_active_telegram_members(
     assert "本群好感：0 点" in await ask("/好感度@YawnBot")
     assert not await ask("/好感@AnotherBot")
     assert not await ask("/好感", anonymous=True)
-    assert not await ask("/来信")
+    assert "私聊发送 /来信" in await ask("/来信")
     assert "还没有签到回忆" in await ask("/好感回忆")
 
     user, group, member = (models[k] for k in ("BotUser", "BotGroup", "UserGroup"))
@@ -614,7 +614,7 @@ async def test_group_bond_views_do_not_load_personal_records_or_award_rewards(
     assert not await ask("/徽章@AnotherBot")
     assert not await ask("/徽章", anonymous=True)
     assert not await ask("/好感回忆", topic=True)
-    assert not await ask("/来信")
+    assert "私聊发送 /来信" in await ask("/来信")
     user, group, member, record = (
         models[k] for k in ("BotUser", "BotGroup", "UserGroup", "CheckinRecord")
     )
@@ -992,3 +992,30 @@ async def test_group_task_view_counts_only_own_local_dates_without_settlement(
     monkeypatch.setattr(plugin, "load_policy", lambda: policy)
     for command in ("击掌", "好感任务", "周任务"):
         assert "未开启" in await ask("/" + command)
+
+
+@pytest.mark.asyncio
+async def test_group_personal_affinity_commands_only_offer_private_navigation(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, ask, role, _ = group_harness
+    plugin = importlib.import_module("src.plugins.yawn_telegram_affinity")
+
+    def deny_private_access(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("group navigation touched private affinity files or handlers")
+
+    private_commands = ("背包", "使用道具", "来信")
+    for attr in ("user_files", "load", "update"):
+        monkeypatch.setattr(plugin.store, attr, deny_private_access)
+    for command in private_commands:
+        monkeypatch.setitem(plugin._COMMANDS, f"/{command}", deny_private_access)
+        text = await ask(f"/{command}@YawnBot 不公开的参数")
+        assert f"私聊发送 /{command}" in text
+        assert "不公开的参数" not in text
+        assert not await ask(f"/{command}@OtherBot")
+        assert not await ask(f"/{command}", anonymous=True)
+
+    role["status"] = "administrator"
+    assert "已关闭" in await ask("/群管理 关闭 签到")
+    for command in private_commands:
+        assert await ask(f"/{command}") == "当前会话未开启「签到」。"
