@@ -11,8 +11,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nonebot.adapters.onebot.v11 import Adapter as QQAdapter
 from nonebot.adapters.onebot.v11 import Bot as QQBot
+from nonebot.adapters.telegram import Adapter as UpstreamTelegramAdapter
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.adapters.telegram.config import BotConfig
+from nonebot.drivers import Request, Response
 from nonebot.drivers.fastapi import FastAPIWebSocket
 from pydantic import SecretStr
 
@@ -162,3 +164,66 @@ def test_projects_connections_and_never_returns_secrets(
         },
         "meta": {},
     }
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("transport_error", "transport_error"),
+        ("credentials_rejected", "credentials_rejected"),
+        ("polling_conflict", "polling_conflict"),
+        ("upstream_error", "upstream_error"),
+        ("synthetic-private-token@example.invalid", None),
+        ({"unexpected": "synthetic-private-token"}, None),
+    ],
+)
+def test_projects_only_allowlisted_telegram_connection_errors(
+    client: TestClient,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: object,
+    expected: str | None,
+) -> None:
+    _admin(client)
+    _, tg = adapters
+    tg.adapter_config.telegram_bots = [BotConfig(token="1001:synthetic-private-token")]
+    monkeypatch.setattr(
+        TelegramAdapter, "last_connection_error", property(lambda _self: stored)
+    )
+    response = client.get(PATH)
+    assert response.status_code == HTTPStatus.OK
+    qq, telegram = response.json()["data"]["platforms"]
+    assert qq["lastError"] is None
+    assert telegram["lastError"] == expected
+    assert "synthetic-private-token" not in response.text
+    assert "example.invalid" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_observed_telegram_conflict_is_projected_without_upstream_detail(
+    client: TestClient,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _admin(client)
+    _, tg = adapters
+    tg.adapter_config.telegram_bots = [BotConfig(token="1001:synthetic-private-token")]
+    upstream_response = Response(
+        HTTPStatus.CONFLICT, content=b"unexpected-upstream-secret"
+    )
+
+    async def upstream(_adapter: UpstreamTelegramAdapter, _req: Request) -> Response:
+        return upstream_response
+
+    monkeypatch.setattr(UpstreamTelegramAdapter, "request", upstream)
+    req = Request(
+        "POST", "https://example.invalid/bot1001:synthetic-private-token/getUpdates"
+    )
+    assert await tg.request(req) is upstream_response
+    response = client.get(PATH)
+    assert response.status_code == HTTPStatus.OK
+    tg_status = response.json()["data"]["platforms"][1]
+    assert tg_status["lastError"] == "polling_conflict"
+    assert tg_status["online"] is False
+    assert "unexpected-upstream-secret" not in response.text
+    assert "synthetic-private-token" not in response.text

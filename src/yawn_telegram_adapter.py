@@ -2,6 +2,8 @@
 
 import os
 import re
+from http import HTTPStatus
+from typing import Literal
 
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram.config import BotConfig
@@ -17,7 +19,35 @@ class TelegramConfig(BaseModel):
 _TOKEN_FORMAT = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
 
 
+ConnectionErrorCode = Literal[
+    "transport_error", "credentials_rejected", "polling_conflict", "upstream_error"
+]
+_CONNECTION_APIS = frozenset({"getMe", "deleteWebhook", "setWebhook", "getUpdates"})
+
+
+def _connection_failure(method: str, response: Response) -> ConnectionErrorCode | None:
+    status = response.status_code
+    if status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+        return "credentials_rejected"
+    if status == HTTPStatus.CONFLICT and method == "getUpdates":
+        return "polling_conflict"
+    # Do not decode/store the body: getUpdates may contain private messages.
+    if (
+        not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES
+        or not response.content
+    ):
+        return "upstream_error"
+    return None
+
+
 class Adapter(TelegramAdapter):
+    _last_connection_error: ConnectionErrorCode | None = None
+
+    @property
+    def last_connection_error(self) -> ConnectionErrorCode | None:
+        """Last observed failure since startup, even after recovery."""
+        return self._last_connection_error
+
     def setup(self) -> None:
         # Docker Compose 的 env_file 只注入进程环境。NoneBot 没有本地
         # dotenv 文件时不会把非核心字段放入 driver.config；仅补取适配器的键。
@@ -76,4 +106,15 @@ class Adapter(TelegramAdapter):
                     read=max(30, seconds + 5),
                     close=DEFAULT_TIMEOUT.close,
                 )
-        return await super().request(setup)
+        method = setup.url.path.rsplit("/", 1)[-1]
+        if method not in _CONNECTION_APIS:
+            return await super().request(setup)
+        try:
+            response = await super().request(setup)
+        except Exception:
+            # Cancellation is a BaseException and must not change the diagnosis.
+            self._last_connection_error = "transport_error"
+            raise
+        if failure := _connection_failure(method, response):
+            self._last_connection_error = failure
+        return response

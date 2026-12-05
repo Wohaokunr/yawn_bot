@@ -31,6 +31,7 @@ describe("platform connection status", () => {
     const rows = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Telegram 用户名：example_bot · 连接方式：长轮询");
     expect(rows[1]).toHaveTextContent("Telegram 用户名：未知 · 连接方式：Webhook");
+    expect(screen.queryByText(/最近一次连接异常/)).not.toBeInTheDocument();
   });
 
   it("does not reveal request diagnostics; refreshing retries and handles an empty snapshot", async () => {
@@ -44,6 +45,32 @@ describe("platform connection status", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     expect(await screen.findByText("暂无平台状态")).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["transport_error", "网络连接失败"],
+    ["credentials_rejected", "Telegram 拒绝了连接凭据"],
+    ["polling_conflict", "长轮询请求发生冲突"],
+    ["upstream_error", "Telegram 服务返回异常"],
+  ])("describes %s as historical without marking the bot offline", async (lastError, label) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
+      { platform: "telegram", enabled: true, online: true,
+        bots: [{ account: "sample_bot", mode: "polling" }], lastError },
+    ])));
+    render(<PlatformStatusPage />);
+    expect(await screen.findByText(`最近一次连接异常：${label}`)).toBeInTheDocument();
+    expect(screen.getByText(/不代表连接现在仍有故障/)).toBeInTheDocument();
+    expect(screen.getByText("在线")).toBeInTheDocument();
+  });
+
+  it("never renders unrecognized Telegram diagnostics", async () => {
+    const lastError = "https://example.invalid/bot123:private-token/getUpdates";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
+      { platform: "telegram", enabled: true, online: false, bots: [], lastError },
+    ])));
+    render(<PlatformStatusPage />);
+    expect(await screen.findByText("最近一次连接异常：未识别的连接异常")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("private-token");
   });
 
   it("displays no raw adapter errors or invalid account identifiers", async () => {

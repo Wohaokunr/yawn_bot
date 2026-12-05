@@ -23,6 +23,17 @@ function accountLabel(platform: PlatformStatus["platform"], account: string): st
   return format.test(account) ? account : "未知";
 }
 
+// Enum values are a presentation contract. Never render a server-provided error string.
+function telegramErrorLabel(code: unknown): string {
+  switch (code) {
+    case "transport_error": return "网络连接失败";
+    case "credentials_rejected": return "Telegram 拒绝了连接凭据";
+    case "polling_conflict": return "长轮询请求发生冲突";
+    case "upstream_error": return "Telegram 服务返回异常";
+    default: return "未识别的连接异常";
+  }
+}
+
 function PlatformCard({ row }: { row: PlatformStatus }): React.JSX.Element {
   return (
     <Card title={platformNames[row.platform]} extra={<Tag color={row.online ? "success" : "default"}>{row.online ? "在线" : "离线"}</Tag>}>
@@ -37,7 +48,10 @@ function PlatformCard({ row }: { row: PlatformStatus }): React.JSX.Element {
             ))}
           </ul>
         ) : <Typography.Text type="secondary">当前没有已连接的 Bot。</Typography.Text>}
-        {row.lastError && <Alert type="warning" title="最近连接出现异常，请检查平台运行状态。" />}
+        {Boolean(row.lastError) && (row.platform === "telegram"
+          ? <Alert type="warning" title={`最近一次连接异常：${telegramErrorLabel(row.lastError)}`}
+            description="这是本次启动以来最近一次记录的异常，不代表连接现在仍有故障。" />
+          : <Alert type="warning" title="最近连接出现异常，请检查平台运行状态。" />)}
       </Flex>
     </Card>
   );
