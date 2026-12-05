@@ -430,7 +430,7 @@ async def test_group_core_commands_keep_qq_and_other_group_data_out(
     assert not await ask("/签到@AnotherBot")
     assert not await ask("/签到", anonymous=True)
     assert not await ask("/对话")
-    assert not await ask("/好感")
+    assert "你的本群好感" in await ask("/好感")
 
     assert "当前可做什么" in await ask("/操作")
     assert role_reads == [(str(GROUP_ID), str(TELEGRAM_ID))]
@@ -484,3 +484,79 @@ async def test_group_switches_require_fresh_role_and_filter_help(
         }
         assert len({f.group_id for f in features}) == 1
     assert set(role_reads) == {(str(GROUP_ID), str(TELEGRAM_ID))}
+
+
+@pytest.mark.asyncio
+async def test_group_affinity_only_reads_current_active_telegram_members(
+    group_harness: Any,
+) -> None:
+    models, factory, ask, role, _ = group_harness
+    assert "本群好感：0 点" in await ask("/好感度@YawnBot")
+    assert not await ask("/好感@AnotherBot")
+    assert not await ask("/好感", anonymous=True)
+    assert not await ask("/来信")
+    assert not await ask("/好感回忆")
+
+    user, group, member = (models[k] for k in ("BotUser", "BotGroup", "UserGroup"))
+    async with factory() as db:
+        tg = await db.scalar(select(user).where(user.platform == "telegram"))
+        here = await db.scalar(select(group).where(group.platform == "telegram"))
+        row = await db.get(member, (here.group_id, tg.user_id))
+        row.group_affinity = 12
+        row.group_nickname = "本群名字"
+        tg.nickname = "私聊昵称"
+        tg.affinity = 888
+        db.add_all(
+            [
+                group(group_id=-99, platform="telegram", platform_id="-100994"),
+                user(user_id=TELEGRAM_ID, nickname="同号 QQ"),
+                user(user_id=-77, platform="telegram", platform_id="771"),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                member(
+                    group_id=-99,
+                    user_id=tg.user_id,
+                    group_nickname="外群",
+                    group_affinity=50,
+                ),
+                member(
+                    group_id=here.group_id,
+                    user_id=TELEGRAM_ID,
+                    group_nickname="错配 QQ",
+                    group_affinity=70,
+                ),
+                member(
+                    group_id=here.group_id,
+                    user_id=-77,
+                    group_nickname="已退出",
+                    group_affinity=90,
+                    is_active=False,
+                ),
+            ]
+        )
+        await db.commit()
+    assert "本群好感：12 点" in await ask("/好感")
+    ranking = await ask("/好感榜")
+    # 当前用户的本群名可能被实时 presence 刷新，但不得回退至私聊昵称。
+    assert "本群好感榜" in ranking and "12 点" in ranking
+    assert all(
+        s not in ranking
+        for s in (
+            "私聊昵称",
+            "888",
+            "外群",
+            "错配 QQ",
+            "已退出",
+            "50 点",
+            "70 点",
+            "90 点",
+        )
+    )
+    assert await ask("/好感权益")
+    role["status"] = "administrator"
+    assert "本群已关闭" in await ask("/群管理 关闭 签到")
+    assert "未开启" in await ask("/好感榜")
+    assert "未开启" in await ask("/好感")

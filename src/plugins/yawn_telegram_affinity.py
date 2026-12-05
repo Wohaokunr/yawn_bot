@@ -1,4 +1,4 @@
-"""Telegram 私聊面板与好感玩法。复用好感领域服务，限制签到积分的群范围。"""
+"""Telegram 私聊面板与好感玩法，以及仅公开本群数据的只读好感命令。"""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ from datetime import datetime
 
 from nonebot import on_message, require
 from nonebot.adapters.telegram import Bot
-from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.adapters.telegram.event import GroupMessageEvent, PrivateMessageEvent
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import func, select
@@ -32,7 +32,12 @@ from .yawn_core.data_models.user_group import UserGroup
 from .yawn_core.permission import check_feature_permission, require_feature
 from .yawn_core.platform.identity import Platform
 from .yawn_core.platform.message import OutboundText
-from .yawn_core.platform.telegram import TelegramTextOutbound
+from .yawn_core.platform.telegram import (
+    TelegramTextOutbound,
+    incoming_from_telegram,
+    parse_telegram_command,
+)
+from .yawn_core.telegram_group import _GROUP_ROUTE_KEY
 from .yawn_core.telegram_private import _parse_private_command
 
 _MAX_QUANTITY_ARGS = 2
@@ -403,3 +408,118 @@ async def _handle_panel(
     await TelegramTextOutbound(bot).send_text(
         OutboundText(req.incoming.chat, "\n".join(lines))
     )
+
+
+# 群回复是公开的：只显式注册群内只读指令，不沿用私聊的全局钱包、
+# 用户昵称、任务结算、回忆、来信和跨群榜单。
+_GROUP_SPECS = (
+    CommandSpec(
+        "好感",
+        "查看自己的本群好感",
+        aliases=("好感度",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "好感榜",
+        "查看本群活跃成员的好感排行",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "好感权益",
+        "查看公开的好感等级说明",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+)
+_GROUP_NAMES = {
+    f"/{word}": spec.name
+    for spec in _GROUP_SPECS
+    for word in (spec.name, *spec.aliases)
+}
+register_command_group(
+    PluginCommandGroup(
+        plugin_id="yawn_telegram_group_affinity",
+        display_name="Telegram 本群好感",
+        entrypoint="好感",
+        commands=_GROUP_SPECS,
+    )
+)
+
+
+def _group_request(bot: Bot, event: GroupMessageEvent):
+    incoming = incoming_from_telegram(event)
+    if incoming is None or incoming.scope != "group":
+        return None
+    parsed = parse_telegram_command(incoming.text, bot.username)
+    if parsed is None or parsed[0] not in _GROUP_NAMES:
+        return None
+    return incoming, _GROUP_NAMES[parsed[0]]
+
+
+def _is_group_affinity(bot: Bot, event: GroupMessageEvent) -> bool:
+    return _group_request(bot, event) is not None
+
+
+_group_affinity = on_message(
+    rule=Rule(_is_group_affinity),
+    priority=3,
+    block=True,
+    state={_GROUP_ROUTE_KEY: True},
+)
+
+
+def _rank_name(nickname: str | None) -> str:
+    # 群名片按一行渲染，不能插入额外榜单行；限制总回复长度。
+    return " ".join((nickname or "").split())[:64] or "Telegram 成员"
+
+
+async def _group_board(session: async_scoped_session, group_id: int) -> str:
+    rows = (
+        await session.execute(
+            select(UserGroup.group_nickname, UserGroup.group_affinity)
+            .join(BotUser, UserGroup.user_id == BotUser.user_id)
+            .where(
+                UserGroup.group_id == group_id,
+                UserGroup.is_active.is_(True),
+                UserGroup.group_affinity > 0,
+                BotUser.platform == Platform.TELEGRAM.value,
+            )
+            .order_by(UserGroup.group_affinity.desc(), UserGroup.user_id)
+            .limit(10)
+        )
+    ).all()
+    if not rows:
+        return "本群还没有好感排行。"
+    return "本群好感榜\n" + "\n".join(
+        f"{rank}. {_rank_name(name)} · {points} 点"
+        for rank, (name, points) in enumerate(rows, 1)
+    )
+
+
+@_group_affinity.handle()
+async def _handle_group_affinity(
+    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
+) -> None:
+    req = _group_request(bot, event)
+    if req is None:
+        return
+    incoming, name = req
+    user_id, group_id = await command_storage_ids(require_command_actor(event), session)
+    if group_id is None:
+        return
+    if not await check_feature_permission(user_id, group_id, "checkin", session):
+        text = "当前会话未开启「签到」。"
+    elif name == "好感榜":
+        text = await _group_board(session, group_id)
+    elif name == "好感权益":
+        text = ui.format_perk_table()
+    else:
+        member = await session.get(UserGroup, (group_id, user_id))
+        points = member.group_affinity if member and member.is_active else 0
+        text = f"你的本群好感：{points} 点。"
+    await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))

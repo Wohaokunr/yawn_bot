@@ -204,6 +204,9 @@ async def test_help_renders_text_for_telegram_and_for_qq_without_image(
         "签到",
         "签到状态",
         "面板",
+        "好感",
+        "好感榜",
+        "好感权益",
     }
     assert visible[0].section.entrypoint == "面板"
 
