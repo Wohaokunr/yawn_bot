@@ -211,6 +211,7 @@ async def test_help_renders_text_for_telegram_and_for_qq_without_image(
         "今日缘分",
         "好感权益",
         "好感商店",
+        "送礼",
         "兑换",
         "击掌",
         "好感任务",
