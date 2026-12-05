@@ -87,26 +87,35 @@ class TelegramOutboundPacer:
             queue = self._queues[chat] = _Queue()
         return queue
 
-    async def _wait_turn(self, queue: _Queue, *, grouped: bool) -> None:
+    async def _wait_turn(self, queue: _Queue, *, grouped: bool, units: int) -> None:
         while True:
             now = self._clock()
             queue.trim(now)
             due = max(queue.next_attempt, queue.retry_at)
-            if grouped and len(queue.attempts) >= _GROUP_ATTEMPTS:
-                due = max(due, queue.attempts[0] + _GROUP_WINDOW)
+            excess = len(queue.attempts) + units - _GROUP_ATTEMPTS
+            if grouped and excess > 0:
+                due = max(due, queue.attempts[excess - 1] + _GROUP_WINDOW)
             if queue.retry_at - now > _AUTO_WAIT_MAX:
                 raise TelegramRateLimitError(ceil(queue.retry_at - now))
             if due <= now:
                 queue.next_attempt = now + _CHAT_INTERVAL
                 if grouped:
-                    queue.attempts.append(now)
+                    queue.attempts.extend([now] * units)
                 return
             await self._sleep(due - now)
 
     async def send(
-        self, chat: ChatIdentity, operation: Callable[[], Awaitable[_T]]
+        self,
+        chat: ChatIdentity,
+        operation: Callable[[], Awaitable[_T]],
+        *,
+        units: int = 1,
+        retry: bool = True,
     ) -> _T:
-        """Run a single outbound attempt (and at most one confirmed-429 retry)."""
+        """Run one request; native albums reserve one group slot per message."""
+        if type(units) is not int or not 1 <= units <= _GROUP_ATTEMPTS:
+            msg = "Invalid Telegram group rate-limit cost"
+            raise ValueError(msg)
         if chat.platform is not Platform.TELEGRAM:
             msg = "Telegram pacing cannot be applied to a different platform"
             raise ValueError(msg)
@@ -115,14 +124,14 @@ class TelegramOutboundPacer:
         queue.users += 1
         try:
             async with queue.lock:
-                await self._wait_turn(queue, grouped=grouped)
+                await self._wait_turn(queue, grouped=grouped, units=units)
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:
                     queue.retry_at = self._clock() + exc.retry_after
-                    if exc.retry_after > _AUTO_WAIT_MAX:
+                    if not retry or exc.retry_after > _AUTO_WAIT_MAX:
                         raise
-                await self._wait_turn(queue, grouped=grouped)
+                await self._wait_turn(queue, grouped=grouped, units=units)
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:

@@ -65,7 +65,7 @@ def _message_id(response: object, chat_id: int) -> str:
 
 
 class TelegramMediaOutbound:
-    """Send one plan on a bound Telegram bot. No retries or fallback commands."""
+    """Send on one Telegram bot, with pacing owned by the application adapter."""
 
     def __init__(self, bot: Bot) -> None:
         if not isinstance(bot, Bot):

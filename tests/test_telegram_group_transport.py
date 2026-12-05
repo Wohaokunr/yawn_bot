@@ -291,7 +291,7 @@ async def group_harness(
         instant += seconds
 
     # Exercise the production pacer without making command coverage wait on real time.
-    fake.adapter._text_pacers[fake.self_id] = pacing.TelegramOutboundPacer(
+    fake.adapter._outbound_pacers[fake.self_id] = pacing.TelegramOutboundPacer(
         clock=lambda: instant, sleep=advance
     )
     orm = importlib.import_module("nonebot_plugin_orm")

@@ -55,6 +55,18 @@ def _numeric_chat_id(value: object) -> str | None:
 ConnectionErrorCode = Literal[
     "transport_error", "credentials_rejected", "polling_conflict", "upstream_error"
 ]
+# Only methods implemented by the project's platform outbound transports.
+_MEDIA_FIELDS = {
+    "sendPhoto": "photo",
+    "sendVoice": "voice",
+    "sendDocument": "document",
+    "sendVideo": "video",
+    "sendAnimation": "animation",
+}
+_ALBUM_API = "sendMediaGroup"
+_TEXT_API = "sendMessage"
+_NAMED_UPLOAD_SIZE = 2
+_PACED_APIS = frozenset({_TEXT_API, _ALBUM_API, *_MEDIA_FIELDS})
 _CONNECTION_APIS = frozenset({"getMe", "deleteWebhook", "setWebhook", "getUpdates"})
 
 
@@ -73,7 +85,17 @@ def _connection_failure(method: str, response: Response) -> ConnectionErrorCode 
     return None
 
 
-def _raise_confirmed_text_rate_limit(response: Response) -> None:
+def _immutable_upload(value: object) -> bool:
+    # Never replay path-based uploads: the file could change between attempts.
+    return type(value) is bytes or (
+        type(value) is tuple
+        and len(value) == _NAMED_UPLOAD_SIZE
+        and type(value[0]) is str
+        and type(value[1]) is bytes
+    )
+
+
+def _raise_confirmed_rate_limit(response: Response) -> None:
     from src.plugins.yawn_core.platform.telegram_rate_limit import (
         TelegramRateLimitError,
     )
@@ -91,7 +113,7 @@ class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
 
     def __init__(self, driver: Driver, **kwargs: Any) -> None:
-        self._text_pacers: dict[str, TelegramOutboundPacer] = {}
+        self._outbound_pacers: dict[str, TelegramOutboundPacer] = {}
         self._startup_check_groups: tuple[int, ...] | None = ()
         self._startup_reports: dict[str, tuple[str, str]] = {}
         self._startup_check_tasks: dict[str, asyncio.Task[None]] = {}
@@ -235,10 +257,10 @@ class Adapter(TelegramAdapter):
         wire_method = api.split("_", maxsplit=1)[0] + "".join(
             part.capitalize() for part in api.split("_")[1:]
         )
-        if wire_method == "sendMessage" and (
+        if wire_method in _PACED_APIS and (
             chat_id := _numeric_chat_id(data.get("chat_id"))
         ):
-            return await self._send_paced_text(bot, api, chat_id, payload=data)
+            return await self._send_paced(bot, api, wire_method, chat_id, payload=data)
         if wire_method not in _CONNECTION_APIS:
             return await super()._call_api(bot, api, **data)
 
@@ -265,11 +287,17 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
-    async def _send_paced_text(
-        self, bot: Bot, api: str, chat_id: str, *, payload: dict[str, Any]
+    async def _send_paced(
+        self,
+        bot: Bot,
+        api: str,
+        wire_method: str,
+        chat_id: str,
+        *,
+        payload: dict[str, Any],
     ) -> Any:
         # Adapters are registered before NoneBot loads yawn_core. Import
-        # platform helpers only once a text operation is actually requested.
+        # platform helpers only once an outbound operation is requested.
         from src.plugins.yawn_core.platform.identity import (
             ChatIdentity,
             IdentityKind,
@@ -280,28 +308,66 @@ class Adapter(TelegramAdapter):
             TelegramRateLimitError,
         )
 
-        pacer = self._text_pacers.get(bot.self_id)
+        pacer = self._outbound_pacers.get(bot.self_id)
         if pacer is None:
-            pacer = self._text_pacers[bot.self_id] = TelegramOutboundPacer()
+            pacer = self._outbound_pacers[bot.self_id] = TelegramOutboundPacer()
         kind = IdentityKind.GROUP if chat_id.startswith("-") else IdentityKind.USER
         chat = ChatIdentity(Platform.TELEGRAM, kind, chat_id)
 
+        units = 1
+        album: tuple[BaseModel, ...] = ()
+        replay_safe = wire_method == _TEXT_API
+        if wire_method == _ALBUM_API:
+            from src.plugins.yawn_core.platform.capabilities import (
+                platform_capabilities,
+            )
+
+            items = payload.get("media")
+            item_range = platform_capabilities(Platform.TELEGRAM).album_item_range
+            if (
+                isinstance(items, (list, tuple))
+                and item_range is not None
+                and item_range[0] <= len(items) <= item_range[1]
+            ):
+                units = len(items)
+                if all(isinstance(item, BaseModel) for item in items):
+                    # The pinned SDK mutates InputMedia.media to attach://… .
+                    # Preserve originals and make fresh models for every attempt.
+                    album = tuple(item.model_copy(deep=True) for item in items)
+                    replay_safe = all(
+                        _immutable_upload(getattr(item, "media", None))
+                        and (
+                            getattr(item, "thumbnail", None) is None
+                            or _immutable_upload(getattr(item, "thumbnail", None))
+                        )
+                        for item in album
+                    )
+        elif field := _MEDIA_FIELDS.get(wire_method):
+            thumb = payload.get("thumbnail")
+            replay_safe = _immutable_upload(payload.get(field)) and (
+                thumb is None or _immutable_upload(thumb)
+            )
+
         async def attempt() -> Any:
             rate_limit: TelegramRateLimitError
+            attempt_payload = (
+                {**payload, "media": [item.model_copy(deep=True) for item in album]}
+                if album
+                else payload
+            )
             try:
-                return await super(Adapter, self)._call_api(bot, api, **payload)
+                return await super(Adapter, self)._call_api(bot, api, **attempt_payload)
             except NetworkError as exc:
-                # Upstream wraps transport errors. Only our typed, validated 429
-                # may retry; never retry a timeout of uncertain delivery.
+                # Upstream wraps transport errors. Never retry uncertain delivery.
                 if not isinstance(exc.__cause__, TelegramRateLimitError):
                     raise
                 rate_limit = exc.__cause__
             raise rate_limit from None
 
         try:
-            return await pacer.send(chat, attempt)
+            return await pacer.send(chat, attempt, units=units, retry=replay_safe)
         except TelegramRateLimitError as exc:
-            msg = "Telegram text sending is temporarily rate-limited"
+            msg = "Telegram sending is temporarily rate-limited"
             raise NetworkError(msg) from exc
 
     async def request(self, setup: Request) -> Response:
@@ -317,14 +383,15 @@ class Adapter(TelegramAdapter):
                     close=DEFAULT_TIMEOUT.close,
                 )
         method = setup.url.path.rsplit("/", 1)[-1]
-        if method == "sendMessage":
+        if method in _PACED_APIS:
             response = await super().request(setup)
+            payload = setup.json if isinstance(setup.json, dict) else setup.data
             if (
                 response.status_code == HTTPStatus.TOO_MANY_REQUESTS
-                and isinstance(setup.json, dict)
-                and _numeric_chat_id(setup.json.get("chat_id"))
+                and isinstance(payload, dict)
+                and _numeric_chat_id(payload.get("chat_id"))
             ):
-                _raise_confirmed_text_rate_limit(response)
+                _raise_confirmed_rate_limit(response)
             return response
         if method not in _CONNECTION_APIS:
             return await super().request(setup)

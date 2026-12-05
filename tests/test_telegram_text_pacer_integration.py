@@ -54,7 +54,7 @@ def runtime(platform: Any) -> tuple[Adapter, _Clock]:  # noqa: ARG001 - initiali
     adapter = object.__new__(Adapter)
     adapter.adapter_config = AdapterConfig()
     clock = _Clock()
-    adapter._text_pacers = {
+    adapter._outbound_pacers = {
         key: TelegramOutboundPacer(clock=clock.monotonic, sleep=clock.sleep)
         for key in ("12", "34")
     }
