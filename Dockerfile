@@ -86,7 +86,7 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin yawnbot \
 COPY --chown=10001:10001 --from=python-builder /app/.venv /app/.venv
 COPY --chown=10001:10001 --from=python-builder /app/third_party_sources /app/third_party_sources
 
-COPY --chown=10001:10001 pyproject.toml LICENSE THIRD_PARTY_NOTICES.md ./
+COPY --chown=10001:10001 bot.py pyproject.toml LICENSE THIRD_PARTY_NOTICES.md ./
 COPY --chown=10001:10001 third_party_licenses ./third_party_licenses
 
 # System license copies are tiny and intentionally happen before mutable app
