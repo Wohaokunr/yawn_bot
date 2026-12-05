@@ -42,6 +42,9 @@ class UserGroup(Model):
 
     # 群内扩展字段
     group_affinity: Mapped[int] = mapped_column(default=0)
+    group_affinity_nickname: Mapped[Optional[str]] = mapped_column(
+        String(12), nullable=True
+    )
     exp: Mapped[int] = mapped_column(default=0)
     coins: Mapped[int] = mapped_column(default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
