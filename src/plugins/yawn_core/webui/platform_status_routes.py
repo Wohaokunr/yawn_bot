@@ -59,17 +59,43 @@ def _qq_bots(adapter: QQAdapter) -> list[dict[str, str]]:
     ]
 
 
+def _startup_fields(check: object) -> dict[str, str]:
+    match check:
+        case (privacy, admin) if isinstance(check, tuple):
+            fields: dict[str, str] = {}
+            if isinstance(privacy, str) and privacy in (
+                "disabled",
+                "enabled",
+                "unknown",
+            ):
+                fields["privacyMode"] = privacy
+            if isinstance(admin, str) and admin in (
+                "not_configured",
+                "admin",
+                "not_admin",
+                "unknown",
+            ):
+                fields["groupAdmin"] = admin
+            return fields
+        case _:
+            return {}
+
+
 def _telegram_bots(adapter: TelegramAdapter) -> list[dict[str, str]]:
-    return [
-        {
+    bots: list[dict[str, str]] = []
+    for bot in adapter.bots.values():
+        if not isinstance(bot, TelegramBot) or bot.adapter is not adapter:
+            continue
+        row = {
             "account": bot.username
             if bot.username and _TG_USERNAME.fullmatch(bot.username)
             else "",
             "mode": "webhook" if bot.bot_config.is_webhook else "polling",
         }
-        for bot in adapter.bots.values()
-        if isinstance(bot, TelegramBot) and bot.adapter is adapter
-    ]
+        if isinstance(adapter, YawnTelegramAdapter):
+            row.update(_startup_fields(adapter.startup_self_check(bot.self_id)))
+        bots.append(row)
+    return bots
 
 
 def _allowlisted_connection_error(code: object) -> str | None:

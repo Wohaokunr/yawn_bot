@@ -7,11 +7,18 @@ import TelegramSettings from "./telegram-settings";
 const platformNames = { qq: "QQ", telegram: "Telegram" };
 const modeNames = { reverse_ws: "反向 WebSocket", polling: "长轮询", webhook: "Webhook", unknown: "未知" };
 
+interface PlatformBot {
+  account: string;
+  mode: keyof typeof modeNames;
+  privacyMode?: string;
+  groupAdmin?: string;
+}
+
 interface PlatformStatus {
   platform: keyof typeof platformNames;
   enabled: boolean;
   online: boolean;
-  bots: { account: string; mode: keyof typeof modeNames }[];
+  bots: PlatformBot[];
   lastError: string | null;
 }
 
@@ -34,6 +41,34 @@ function telegramErrorLabel(code: unknown): string {
   }
 }
 
+function privacyHint(code: unknown): string | undefined {
+  switch (code) {
+    case "disabled": return "隐私模式已关闭。";
+    case "enabled": return "隐私模式已开启，Bot 可能收不到普通群消息。如需接收，请在 BotFather 中关闭隐私模式。";
+    case "unknown": return "未能确认隐私模式，请在 BotFather 中查看。";
+  }
+}
+
+function groupAdminHint(code: unknown): string | undefined {
+  switch (code) {
+    case "admin": return "Bot 是目标群的管理员。";
+    case "not_admin": return "Bot 不是目标群的管理员。如需管理群组，请在群设置中授予所需权限。";
+    case "not_configured": return "未配置自检目标群，已跳过管理员检查。";
+    case "unknown": return "未能确认 Bot 在目标群中的管理员身份。";
+  }
+}
+
+function StartupCheck({ bot }: { bot: PlatformBot }): React.JSX.Element | null {
+  const privacy = privacyHint(bot.privacyMode);
+  const group = groupAdminHint(bot.groupAdmin);
+  if (!privacy && !group) return null;
+  return <div>
+    <Typography.Text type="secondary">启动自检（非实时）</Typography.Text>
+    {privacy && <div>{privacy}</div>}
+    {group && <div>{group}</div>}
+  </div>;
+}
+
 function PlatformCard({ row }: { row: PlatformStatus }): React.JSX.Element {
   return (
     <Card title={platformNames[row.platform]} extra={<Tag color={row.online ? "success" : "default"}>{row.online ? "在线" : "离线"}</Tag>}>
@@ -44,6 +79,7 @@ function PlatformCard({ row }: { row: PlatformStatus }): React.JSX.Element {
             {row.bots.map((bot, i) => (
               <li key={`${bot.account}:${i}`}>
                 {row.platform === "qq" ? "QQ 号" : "Telegram 用户名"}：{accountLabel(row.platform, bot.account)} · 连接方式：{modeNames[bot.mode] ?? "未知"}
+                {row.platform === "telegram" && <StartupCheck bot={bot} />}
               </li>
             ))}
           </ul>

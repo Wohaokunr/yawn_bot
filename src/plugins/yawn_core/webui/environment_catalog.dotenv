@@ -40,6 +40,8 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_BOT_MODE=polling
 # Webhook HTTPS 源站仅部署端预设；不在 WebUI 返回地址，默认不启用
 # TELEGRAM_WEBHOOK_URL=
+# 启动自检仅查询部署端明确配置的最多五个 Telegram 群；不会披露群 ID。
+# TELEGRAM_SELF_CHECK_GROUP_IDS=
 # 兼容上游的机器人 JSON 数组；非空时优先，列表内的 Token 同样为密钥
 TELEGRAM_BOTS=[]
 # 可选的 Telegram HTTP(S) 代理；可含凭据、不回显。变更连接配置后需重启

@@ -63,6 +63,41 @@ describe("platform connection status", () => {
     expect(screen.getByText("在线")).toBeInTheDocument();
   });
 
+  it("keeps startup hints with the matching bot and distinguishes failed, skipped and unknown checks", async () => {
+    const pairs = [
+      ["disabled", "admin"], ["enabled", "not_admin"], ["unknown", "not_configured"], ["unknown", "unknown"],
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
+      { platform: "telegram", enabled: true, online: true, bots: pairs.map(([privacyMode, groupAdmin], i) => (
+        { account: `sample_bot${i}`, mode: "polling", privacyMode, groupAdmin }
+      )), lastError: null },
+    ])));
+    render(<PlatformStatusPage />);
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("启动自检（非实时）");
+    expect(rows[0]).toHaveTextContent("隐私模式已关闭。");
+    expect(rows[0]).toHaveTextContent("Bot 是目标群的管理员。");
+    expect(rows[1]).toHaveTextContent("请在 BotFather 中关闭隐私模式");
+    expect(rows[1]).toHaveTextContent("Bot 不是目标群的管理员");
+    expect(rows[2]).toHaveTextContent("未能确认隐私模式");
+    expect(rows[2]).toHaveTextContent("已跳过管理员检查");
+    expect(rows[3]).toHaveTextContent("未能确认 Bot 在目标群中的管理员身份");
+  });
+
+  it("omits raw diagnostic values and never renders Telegram self-checks for QQ", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
+      { platform: "qq", enabled: true, online: true, bots: [
+        { account: "12345", mode: "unknown", privacyMode: "disabled", groupAdmin: "admin" },
+      ], lastError: null },
+      { platform: "telegram", enabled: true, online: true, bots: [
+        { account: "sample_bot", mode: "polling", privacyMode: "private-token", groupAdmin: "-12345678901" },
+      ], lastError: null },
+    ])));
+    render(<PlatformStatusPage />);
+    expect(await screen.findByText(/Telegram 用户名：sample_bot/)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/启动自检|private-token|-12345678901/);
+  });
+
   it("never renders unrecognized Telegram diagnostics", async () => {
     const lastError = "https://example.invalid/bot123:private-token/getUpdates";
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
