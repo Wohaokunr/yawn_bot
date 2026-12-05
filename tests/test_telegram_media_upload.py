@@ -1,7 +1,9 @@
 """The real adapter must encode exactly the checked bytes; only HTTP is faked."""
+# ruff: noqa: PLR2004
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -21,17 +23,39 @@ if TYPE_CHECKING:
 
 __all__ = ["platform"]
 
+_RATE_LIMIT = b'{"ok":false,"error_code":429,"parameters":{"retry_after":7}}'
+
+
+class _Clock:
+    now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, delay: float) -> None:
+        self.now += delay
+
+
+@pytest.fixture
+def clock() -> _Clock:
+    return _Clock()
+
 
 @pytest.fixture
 def wire(
     platform: Any,  # noqa: ARG001 - bootstrap NoneBot plugin
     monkeypatch: pytest.MonkeyPatch,
+    clock: _Clock,
 ) -> tuple[TelegramMediaOutbound, list[Request], list[Response]]:
     from src.plugins.yawn_core.platform.telegram_media import TelegramMediaOutbound
+    from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
     from src.yawn_telegram_adapter import Adapter
 
     adapter = object.__new__(Adapter)
     adapter.adapter_config = AdapterConfig()
+    adapter._outbound_pacers = {
+        "12": TelegramOutboundPacer(clock=clock.monotonic, sleep=clock.sleep)
+    }
     bot = Bot(
         adapter,
         "12",
@@ -204,7 +228,8 @@ async def test_oversized_second_album_attachment_measured_before_any_request(
     "response",
     [
         Response(
-            429, content=b'{"ok":false,"error_code":429,"parameters":{"retry_after":1}}'
+            429,
+            content=b'{"ok":false,"error_code":429,"parameters":{"retry_after":"1"}}',
         ),
         _success([_message(1)]),
         _success([_message(1), _message(0)]),
@@ -220,3 +245,103 @@ async def test_unconfirmed_album_is_not_retried_or_split(
     with pytest.raises((NetworkError, ValueError)):
         await outbound.send_media(plan, (b"a", b"b"))
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kinds", [("photo",), ("photo", "video")])
+async def test_media_retries_same_multipart_bytes_before_queued_text(
+    wire: Any,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    kinds: tuple[str, ...],
+) -> None:
+    outbound, _, _ = wire
+    first_started, release_first = asyncio.Event(), asyncio.Event()
+    calls: list[tuple[Request, float]] = []
+    expected_ids = tuple(str(i + 10) for i in range(len(kinds)))
+    messages = [_message(int(i)) for i in expected_ids]
+    plan = _plan([(kind, "same.bin", 1) for kind in kinds])
+    contents = tuple(bytes([i]) for i in range(len(kinds)))
+
+    async def request(_adapter: TelegramAdapter, setup: Request) -> Response:
+        calls.append((setup, clock.now))
+        if len(calls) == 1:
+            first_started.set()
+            await release_first.wait()
+            return Response(429, content=_RATE_LIMIT)
+        if len(calls) == 2:
+            return _success(messages[0] if len(kinds) == 1 else messages)
+        return _success(_message(99))
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    sending = asyncio.create_task(outbound.send_media(plan, contents))
+    await asyncio.wait_for(first_started.wait(), timeout=5)
+    queued = asyncio.create_task(outbound._bot.send_message(chat_id=-42, text="after"))
+    await asyncio.sleep(0)
+    release_first.set()
+    ids, text = await asyncio.gather(sending, queued)
+    assert ids == expected_ids
+    assert text.message_id == 99
+    [(first, t0), (second, t1), (last, t2)] = calls
+    assert (t0, t1, t2) == (100, 107, 108)
+    assert first.data == second.data
+    assert first.files and first.files == second.files
+    assert last.url.path.endswith("/sendMessage")
+
+
+@pytest.mark.asyncio
+async def test_group_album_reserves_one_quota_slot_per_message(
+    wire: Any, clock: _Clock
+) -> None:
+    outbound, calls, replies = wire
+    bot = outbound._bot
+    for _ in range(19):
+        replies.append(_success(_message(9)))
+        await bot.send_message(chat_id=-42, text="before album")
+    assert clock.now == 118
+    replies.append(_success([_message(10), _message(11)]))
+    plan = _plan([("document", "one", 1), ("document", "two", 1)])
+    assert await outbound.send_media(plan, (b"a", b"b")) == ("10", "11")
+    assert clock.now == 160
+    assert len(calls) == 20
+
+
+@pytest.mark.asyncio
+async def test_uncertain_media_timeout_does_not_replay(
+    wire: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outbound, calls, _ = wire
+
+    async def request(_adapter: TelegramAdapter, setup: Request) -> Response:
+        calls.append(setup)
+        raise TimeoutError
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    with pytest.raises(NetworkError):
+        await outbound.send_media(_plan([("photo", "file", 1)]), (b"x",))
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_confirmed_limit_is_never_retried_twice(wire: Any, clock: _Clock) -> None:
+    outbound, calls, replies = wire
+    replies.extend(Response(429, content=_RATE_LIMIT) for _ in range(2))
+    with pytest.raises(NetworkError, match="rate-limited"):
+        await outbound.send_media(_plan([("photo", "file", 1)]), (b"x",))
+    assert len(calls) == 2
+    assert clock.now == 107
+
+
+@pytest.mark.asyncio
+async def test_non_byte_path_does_not_replay_and_still_backs_off(
+    wire: Any, clock: _Clock
+) -> None:
+    outbound, calls, replies = wire
+    bot = outbound._bot
+    replies.append(Response(429, content=_RATE_LIMIT))
+    with pytest.raises(NetworkError, match="rate-limited"):
+        await bot.send_photo(chat_id=-42, photo="opaque-synthetic-file-id")
+    assert len(calls) == 1
+    replies.append(_success(_message(10)))
+    await bot.send_message(chat_id=-42, text="after")
+    assert clock.now == 107
