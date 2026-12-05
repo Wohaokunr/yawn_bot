@@ -296,6 +296,7 @@ async def group_harness(
             ("global_user_feature", "GlobalUserFeature"),
             ("checkin_record", "CheckinRecord"),
             ("checkin_user", "CheckinUser"),
+            ("group_quest_claim", "GroupQuestClaim"),
             ("affinity_event", "AffinityEvent"),
         )
     }
