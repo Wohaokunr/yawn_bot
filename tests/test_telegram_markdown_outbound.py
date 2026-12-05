@@ -1,0 +1,131 @@
+"""Run Markdown sends through the real Telegram adapter with stubbed HTTP."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from nonebot.adapters.telegram import Adapter as TelegramAdapter
+from nonebot.adapters.telegram.exception import NetworkError
+from nonebot.drivers import Response
+from test_telegram_text_pacer_integration import _bot, platform, runtime
+
+if TYPE_CHECKING:
+    from nonebot.drivers import Request
+    from test_telegram_text_pacer_integration import _Clock
+
+    from src.plugins.yawn_core.platform.message import OutboundText
+    from src.plugins.yawn_core.platform.telegram import TelegramTextOutbound
+    from src.yawn_telegram_adapter import Adapter
+
+__all__ = ["platform", "runtime"]
+
+_LIMIT = 4096
+_CHAT = 42
+
+
+@pytest.fixture
+def wire(
+    runtime: tuple[Adapter, _Clock], monkeypatch: pytest.MonkeyPatch
+) -> tuple[TelegramTextOutbound, list[dict[str, Any]]]:
+    from src.plugins.yawn_core.platform.telegram import TelegramTextOutbound
+
+    adapter, clock = runtime
+    seen: list[dict[str, Any]] = []
+
+    async def request(_adapter: TelegramAdapter, setup: Request) -> Response:
+        assert setup.url.path.endswith("/sendMessage")
+        assert isinstance(setup.json, dict)
+        assert setup.json["chat_id"] == str(_CHAT)
+        assert json.loads(setup.json["link_preview_options"]) == {"is_disabled": True}
+        seen.append({**setup.json, "time": clock.now})
+        message = {
+            "message_id": len(seen),
+            "date": 1,
+            "chat": {"id": _CHAT, "type": "private"},
+        }
+        return Response(200, content=json.dumps({"ok": True, "result": message}))
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    return TelegramTextOutbound(_bot(adapter, "12")), seen
+
+
+def _reply(
+    text: str, *, platform_name: str = "telegram", ident: int = _CHAT
+) -> OutboundText:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.platform.message import OutboundText
+
+    kind = IdentityKind.USER if ident > 0 else IdentityKind.GROUP
+    return OutboundText(ChatIdentity(Platform(platform_name), kind, str(ident)), text)
+
+
+@pytest.mark.asyncio
+async def test_html_mode_uses_escaped_blocks_without_affecting_plain_send(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+) -> None:
+    sender, seen = wire
+    source = "# 标题 <b>literal</b>\n> quote & text"
+    assert await sender.send_private_markdown(_reply(source)) == ("1",)
+    assert seen[0]["text"] == (
+        "<b>标题 &lt;b&gt;literal&lt;/b&gt;</b>\n"
+        "<blockquote>quote &amp; text</blockquote>"
+    )
+    assert seen[0]["parse_mode"] == "HTML"
+    assert await sender.send_text(_reply(source)) == "2"
+    assert seen[1]["text"] == source and "parse_mode" not in seen[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("```python\n不闭合 <code>",),
+        ("x" * _LIMIT, "🦊&"),
+    ],
+    ids=["incomplete-fence", "over-limit"],
+)
+async def test_local_format_fallback_uses_exact_paced_plain_chunks(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]], parts: tuple[str, ...]
+) -> None:
+    sender, seen = wire
+    actual = await sender.send_private_markdown(_reply("".join(parts)))
+    assert actual == tuple(str(i) for i in range(1, len(parts) + 1))
+    assert [p["text"] for p in seen] == list(parts)
+    assert all("parse_mode" not in p for p in seen)
+    assert [p["time"] for p in seen] == [seen[0]["time"] + i for i in range(len(parts))]
+
+
+@pytest.mark.asyncio
+async def test_wrong_target_never_reaches_http(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+) -> None:
+    sender, seen = wire
+    for out in (_reply("text", platform_name="qq"), _reply("text", ident=-_CHAT)):
+        with pytest.raises(ValueError):
+            await sender.send_private_markdown(out)
+    assert not seen
+
+
+@pytest.mark.asyncio
+async def test_unknown_html_delivery_does_not_trigger_plain_retry(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sender, _ = wire
+    attempts: list[Request] = []
+
+    async def fail(_adapter: TelegramAdapter, request: Request) -> Response:
+        attempts.append(request)
+        raise TimeoutError
+
+    monkeypatch.setattr(TelegramAdapter, "request", fail)
+    with pytest.raises(NetworkError):
+        await sender.send_private_markdown(_reply("# 私聊标题"))
+    (attempt,) = attempts
+    assert attempt.json is not None and attempt.json["parse_mode"] == "HTML"
