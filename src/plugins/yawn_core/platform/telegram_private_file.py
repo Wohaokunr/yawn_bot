@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.event import Event
 
+    from .message import Attachment
+
 
 _SUPPORTED = frozenset(
     {AttachmentKind.PHOTO, AttachmentKind.VOICE, AttachmentKind.DOCUMENT}
@@ -29,6 +31,19 @@ class TelegramPrivateFile:
     data: bytes
 
 
+def telegram_private_file_attachment(event: Event) -> Attachment | None:
+    """Project one supported non-album attachment; this does not grant access."""
+    if not isinstance(event, PrivateMessageEvent) or event.media_group_id is not None:
+        return None
+    incoming = incoming_with_attachments_from_telegram(event)
+    if incoming is None or len(incoming.attachments) != 1:
+        return None
+    (attachment,) = incoming.attachments
+    if attachment.kind not in _SUPPORTED:
+        return None
+    return attachment
+
+
 async def download_telegram_private_file(
     bot: Bot, event: Event
 ) -> TelegramPrivateFile | None:
@@ -38,13 +53,8 @@ async def download_telegram_private_file(
     Size-limit and transport errors stay distinct; no implicit decoding,
     persistence, response, retries or network fallback is added here.
     """
-    if not isinstance(event, PrivateMessageEvent) or event.media_group_id is not None:
-        return None
-    incoming = incoming_with_attachments_from_telegram(event)
-    if incoming is None or len(incoming.attachments) != 1:
-        return None
-    (attachment,) = incoming.attachments
-    if attachment.kind not in _SUPPORTED:
+    attachment = telegram_private_file_attachment(event)
+    if attachment is None:
         return None
     data = await TelegramFileDownload(bot).download(
         attachment.file_id,
