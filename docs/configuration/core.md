@@ -64,6 +64,7 @@ TELEGRAM_BOT_TOKEN=
 | `TELEGRAM_BOT_TOKEN` | 留空 | 本机单 Bot 简写；在本机填入 BotFather Token，不要提交或分享。 |
 | `TELEGRAM_BOT_MODE` | `polling` | 单 Bot 的连接方式。设为 `webhook` 还需要 FastAPI 驱动和预配置 HTTPS origin，保存后重启生效。 |
 | `TELEGRAM_WEBHOOK_URL` | 留空 | Webhook 的部署端 HTTPS origin；页面不会显示或修改地址。 |
+| `TELEGRAM_SELF_CHECK_GROUP_IDS` | 留空 | 可选，用英文逗号分隔最多五个负数群 ID。启动时仅检查 Bot 在指定群的管理员状态；留空不查询任何群。群 ID 不在 WebUI 回显。 |
 | `TELEGRAM_BOTS` | `[]` | 兼容既有适配器配置；非空数组优先于单 Token，避免两处重复连接。 |
 
 首次测试用单独的 Telegram Bot。不要在其他实例复用同一个 Token：适配器启用

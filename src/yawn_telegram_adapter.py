@@ -1,5 +1,6 @@
 """Telegram 单 Bot 配置与 Bot API 长轮询兼容。"""
 
+import asyncio
 import os
 import re
 from http import HTTPStatus
@@ -23,6 +24,11 @@ from nonebot.drivers import (
     Timeout,
 )
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
+from src.yawn_telegram_self_check import (
+    check_group_admin,
+    parse_self_check_groups,
+    privacy_state,
+)
 
 from src.yawn_telegram_webhook import webhook_origin
 
@@ -86,6 +92,9 @@ class Adapter(TelegramAdapter):
 
     def __init__(self, driver: Driver, **kwargs: Any) -> None:
         self._text_pacers: dict[str, TelegramOutboundPacer] = {}
+        self._startup_check_groups: tuple[int, ...] | None = ()
+        self._startup_reports: dict[str, tuple[str, str]] = {}
+        self._startup_check_tasks: dict[str, asyncio.Task[None]] = {}
         try:
             super().__init__(driver, **kwargs)
         except ValidationError:
@@ -102,6 +111,49 @@ class Adapter(TelegramAdapter):
     def last_connection_error(self) -> ConnectionErrorCode | None:
         """Last observed failure since startup, even after recovery."""
         return self._last_connection_error
+
+    def startup_self_check(self, bot_id: str) -> tuple[str, str] | None:
+        """Snapshot of fixed startup indicators; never initiates an API call."""
+        return self._startup_reports.get(bot_id)
+
+    def _observe_startup_identity(self, bot: Bot, result: object) -> None:
+        if not isinstance(result, dict) or bot.self_id in self._startup_reports:
+            return
+        result_id = result.get("id")
+        if (
+            type(result_id) is not int
+            or result_id <= 0
+            or str(result_id) != bot.self_id
+        ):
+            return
+        privacy = privacy_state(result.get("can_read_all_group_messages"))
+        groups = self._startup_check_groups
+        self._startup_reports[bot.self_id] = (
+            privacy,
+            "not_configured" if groups == () else "unknown",
+        )
+        if groups:
+            self._startup_check_tasks[bot.self_id] = asyncio.create_task(
+                self._record_startup_roles(bot, result_id, groups, privacy)
+            )
+
+    async def _record_startup_roles(
+        self, bot: Bot, bot_id: int, groups: tuple[int, ...], privacy: str
+    ) -> None:
+        async def get_role(group_id: int) -> object:
+            member = await bot.get_chat_member(chat_id=group_id, user_id=bot_id)
+            return member.status
+
+        admin = await check_group_admin(groups, get_role)
+        self._startup_reports[bot.self_id] = (privacy, admin)
+
+    async def _cancel_startup_checks(self) -> None:
+        for task in self._startup_check_tasks.values():
+            task.cancel()
+        await asyncio.gather(
+            *self._startup_check_tasks.values(), return_exceptions=True
+        )
+        self._startup_check_tasks.clear()
 
     def setup(self) -> None:
         # Docker Compose 的 env_file 只注入进程环境。NoneBot 没有本地
@@ -147,6 +199,14 @@ class Adapter(TelegramAdapter):
             and "proxy" not in configured
         ):
             self.adapter_config.proxy = os.getenv("TELEGRAM_PROXY") or None
+        self._startup_check_groups = parse_self_check_groups(
+            configured.get(
+                "telegram_self_check_group_ids",
+                os.getenv("TELEGRAM_SELF_CHECK_GROUP_IDS"),
+            )
+        )
+        if self._startup_check_groups and self.adapter_config.telegram_bots:
+            self.driver.on_shutdown(self._cancel_startup_checks)
         super().setup()
 
     def _set_single_bot(self, configured: dict[str, object], token: str) -> None:
@@ -187,7 +247,7 @@ class Adapter(TelegramAdapter):
         # exception chains, remote descriptions or response bodies there.
         safe_failure: Exception
         try:
-            return await super()._call_api(bot, api, **data)
+            result = await super()._call_api(bot, api, **data)
         except ActionFailed:
             safe_failure = ActionFailed("Telegram connection request rejected")
         except ApiNotAvailable:
@@ -197,6 +257,10 @@ class Adapter(TelegramAdapter):
         except (ValueError, KeyError, TypeError):
             self._last_connection_error = "upstream_error"
             safe_failure = NetworkError("Invalid Telegram connection response")
+        else:
+            if wire_method == "getMe":
+                self._observe_startup_identity(bot, result)
+            return result
         # Raise outside the handlers so there is no retained original context
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None

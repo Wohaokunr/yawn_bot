@@ -1,0 +1,83 @@
+"""Read-only startup checks: only configured groups and fixed diagnostic labels."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+_GROUP_LIMIT = 5
+_CONFIG_LENGTH_LIMIT = 256
+# Telegram chat IDs are integers with at most 52 significant bits.
+_MAX_CHAT_ID = (1 << 52) - 1
+_GROUP_ID = re.compile(r"-[1-9][0-9]{0,15}")
+_ROLE_TIMEOUT_SECONDS = 3.0
+
+AdminState = Literal["admin", "not_admin", "unknown"]
+
+
+def parse_self_check_groups(value: object) -> tuple[int, ...] | None:
+    """Parse a bounded, ordered allowlist; never partially accept invalid input."""
+    if value is None:
+        return ()
+    if not isinstance(value, str) or len(value) > _CONFIG_LENGTH_LIMIT:
+        return None
+    if not value.strip(" \t"):
+        return ()
+    groups: dict[int, None] = {}
+    for item in value.split(","):
+        raw_id = item.strip(" \t")
+        if not _GROUP_ID.fullmatch(raw_id) or int(raw_id) < -_MAX_CHAT_ID:
+            return None
+        groups[int(raw_id)] = None
+        if len(groups) > _GROUP_LIMIT:
+            return None
+    return tuple(groups)
+
+
+def privacy_state(value: object) -> Literal["disabled", "enabled", "unknown"]:
+    """Map getMe.can_read_all_group_messages, without guessing when absent."""
+    if value is True:
+        return "disabled"
+    if value is False:
+        return "enabled"
+    return "unknown"
+
+
+async def _read_role(
+    group: int, get_role: Callable[[int], Awaitable[object]]
+) -> AdminState:
+    try:
+        status = await asyncio.wait_for(get_role(group), _ROLE_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 -- SDK errors may embed tokens or chat IDs.
+        return "unknown"
+    if not isinstance(status, str):
+        return "unknown"
+    if status in ("administrator", "creator"):
+        return "admin"
+    if status in ("member", "restricted", "left", "kicked"):
+        return "not_admin"
+    return "unknown"
+
+
+async def check_group_admin(
+    groups: tuple[int, ...], get_role: Callable[[int], Awaitable[object]]
+) -> Literal["not_configured", "admin", "not_admin", "unknown"]:
+    """Aggregate bounded, concurrent lookups; never expose IDs or API responses."""
+    if not groups:
+        return "not_configured"
+    if len(groups) > _GROUP_LIMIT or not all(
+        type(group) is int and -_MAX_CHAT_ID <= group < 0 for group in groups
+    ):
+        return "unknown"
+    roles = await asyncio.gather(
+        *(_read_role(g, get_role) for g in dict.fromkeys(groups))
+    )
+    if "not_admin" in roles:
+        return "not_admin"
+    if "unknown" in roles:
+        return "unknown"
+    return "admin"

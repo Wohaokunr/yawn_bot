@@ -227,3 +227,54 @@ async def test_observed_telegram_conflict_is_projected_without_upstream_detail(
     assert tg_status["online"] is False
     assert "unexpected-upstream-secret" not in response.text
     assert "synthetic-private-token" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("check", "fields"),
+    [
+        (("disabled", "admin"), {"privacyMode": "disabled", "groupAdmin": "admin"}),
+        (
+            ("enabled", "not_admin"),
+            {"privacyMode": "enabled", "groupAdmin": "not_admin"},
+        ),
+        (("unknown", "unknown"), {"privacyMode": "unknown", "groupAdmin": "unknown"}),
+        (("private-token", "not_configured"), {"groupAdmin": "not_configured"}),
+        (("disabled", {"role": "private-token"}), {"privacyMode": "disabled"}),
+        (("private-token", "-12345678901"), {}),
+        (("private-token",), {}),
+        (None, {}),
+    ],
+)
+def test_only_projects_allowlisted_startup_checks_for_the_matching_bot(
+    client: TestClient,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+    check: object,
+    fields: dict[str, str],
+) -> None:
+    _admin(client)
+    qq, tg = adapters
+    qq.bots["1001"] = QQBot(qq, "1001")
+    for bot_id in ("1001", "1002"):
+        config = BotConfig(token=f"{bot_id}:private-token")
+        bot = TelegramBot(tg, bot_id, config=config)
+        bot.username = f"Bot{bot_id}"
+        tg.bots[bot_id] = bot
+
+    def cached(_self: object, bot_id: str) -> object:
+        return check if bot_id == "1001" else None
+
+    monkeypatch.setattr(TelegramAdapter, "startup_self_check", cached)
+    monkeypatch.setattr(
+        tg, "request", lambda *_: pytest.fail("unexpected upstream request")
+    )
+    response = client.get(PATH)
+    assert response.status_code == HTTPStatus.OK
+    qq_status, tg_status = response.json()["data"]["platforms"]
+    assert qq_status["bots"] == [{"account": "1001", "mode": "unknown"}]
+    assert tg_status["bots"] == [
+        {"account": "Bot1001", "mode": "polling", **fields},
+        {"account": "Bot1002", "mode": "polling"},
+    ]
+    assert "private-token" not in response.text
+    assert "-12345678901" not in response.text

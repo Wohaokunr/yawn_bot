@@ -174,6 +174,12 @@ async def patch_environment(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Webhook 源站只能在部署端配置"
         )
+    if any(
+        item.key.upper() == "TELEGRAM_SELF_CHECK_GROUP_IDS" for item in body.changes
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Telegram 自检群仅可在部署端配置"
+        )
     if any(item.key == "TELEGRAM_BOT_MODE" for item in body.changes):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "请通过平台连接页修改 Telegram 模式"

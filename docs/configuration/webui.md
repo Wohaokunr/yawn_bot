@@ -57,6 +57,11 @@ WEBUI_TRUSTED_PROXIES=
 
 配置接口为 `GET /webui/api/v1/telegram-settings` 和 `PATCH /webui/api/v1/telegram-settings`。保存需要管理员会话、CSRF 和当前配置版本；遇到版本冲突请刷新并重新填写。响应不返回 Token、代理或 Webhook 地址；操作审计记录请求结果，不记录请求正文。请用项目自带的 `uv run nb run` 入口（官方容器也使用它）。该入口在 NoneBot 初始化前就保护默认输出，不打印完整配置、Telegram 适配器原始调试载荷或附带的异常，也过滤 HTTPX 里带 Bot Token 的请求摘要。正常连接提示仍可看到。Telegram 握手和轮询相关 Bot API 的异常只保留固定描述，不把远端响应或传输异常链传播到默认运行日志。自定义日志收集、包含栈局部变量的外部上报以及绕过项目入口不在此保护范围内。
 
+平台页的 Telegram 启动自检只展示状态。隐私模式使用启动时已有的 Bot 信息；
+只有部署端显式配置 `TELEGRAM_SELF_CHECK_GROUP_IDS` 才会查询指定群里的 Bot 管理员身份。
+未提供隐私标志、群角色查询失败等情况标为未知，不视为通过。自检不会发送消息、
+更改任何权限或读取群消息；需要重启才会重新执行。
+
 ## Cookie 与反向代理
 
 `WEBUI_SESSION_TTL_HOURS` 范围为 1–168 小时。公网 HTTPS 部署必须设置：

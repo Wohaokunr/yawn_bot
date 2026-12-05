@@ -64,7 +64,13 @@ _SECRET_SUFFIXES = {
 }
 _SECRET_PARTS = {"SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"}
 # JSON Bot 列表内含 token，代理字符串也可能内嵌用户名与密码。
-_SECRET_FIELDS = {"TELEGRAM_BOTS", "TELEGRAM_PROXY", "PROXY", "TELEGRAM_WEBHOOK_URL"}
+_SECRET_FIELDS = {
+    "PROXY",
+    "TELEGRAM_BOTS",
+    "TELEGRAM_PROXY",
+    "TELEGRAM_SELF_CHECK_GROUP_IDS",
+    "TELEGRAM_WEBHOOK_URL",
+}
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\d*\.\d+)$")
 _GLOBAL_THINKING_KEYS = {
