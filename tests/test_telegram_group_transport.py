@@ -296,6 +296,7 @@ async def group_harness(
             ("global_user_feature", "GlobalUserFeature"),
             ("checkin_record", "CheckinRecord"),
             ("checkin_user", "CheckinUser"),
+            ("group_gift_receipt", "GroupGiftReceipt"),
             ("group_quest_claim", "GroupQuestClaim"),
             ("affinity_event", "AffinityEvent"),
         )
@@ -341,13 +342,14 @@ async def group_harness(
             200, content=json.dumps({"result": _group_update("sent")["message"]})
         )
 
-    async def ask(
+    async def ask(  # noqa: PLR0913 - independently vary Telegram event fields
         text: str,
         *,
         anonymous: bool = False,
         topic: bool = False,
         sender_id: int = TELEGRAM_ID,
         group_id: int = GROUP_ID,
+        message_id: int = 11,
     ) -> str:
         nonlocal expected_chat_id
         expected_chat_id = group_id
@@ -355,6 +357,7 @@ async def group_harness(
         update = _group_update(text, anonymous=anonymous)
         update["message"]["chat"]["id"] = group_id
         update["message"]["from"]["id"] = sender_id
+        update["message"]["message_id"] = message_id
         if topic:
             update["message"].update(is_topic_message=True, message_thread_id=91)
         await fake.handle_event(Event.parse_event(update))

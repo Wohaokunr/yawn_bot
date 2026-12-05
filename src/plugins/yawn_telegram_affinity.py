@@ -10,6 +10,7 @@ from nonebot.adapters.telegram.event import GroupMessageEvent, PrivateMessageEve
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 require("yawn_core")
 
@@ -30,6 +31,7 @@ from .yawn_core.command_identity import command_storage_ids, require_command_act
 from .yawn_core.data_models.bot_user import BotUser
 from .yawn_core.data_models.user_group import UserGroup
 from .yawn_core.group_bond import group_relationship_view
+from .yawn_core.group_gifts import GroupGiftRequest, group_gift
 from .yawn_core.permission import check_feature_permission, require_feature
 from .yawn_core.platform.identity import Platform
 from .yawn_core.platform.message import OutboundText
@@ -446,6 +448,13 @@ _GROUP_SPECS = (
         platforms=_PLATFORMS,
     ),
     CommandSpec(
+        "送礼",
+        "用本群签到积分送礼，只增加本群好感",
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
         "好感商店",
         "查看公共目录与基础价格",
         scope="group",
@@ -615,6 +624,22 @@ async def _group_buy(
     return f"兑换成功：{result['item']}×{result['count']}，已从本群积分结算。"
 
 
+_PUBLIC_GROUP_VIEWS = {"好感商店": _group_shop, "好感权益": ui.format_perk_table}
+
+
+async def _send_group_gift(
+    db: async_scoped_session, req: GroupGiftRequest, argument: str
+) -> str:
+    try:
+        reply = await group_gift(db, req, argument, load_policy())
+        if argument.strip():
+            await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        raise
+    return reply
+
+
 def _group_interact(member: UserGroup | None, word: str, now: datetime) -> str:
     # 个人互动会读取昵称、发全局好感和礼包，并推进跨群任务。公开互动只读本群。
     policy = load_policy()
@@ -678,15 +703,18 @@ async def _handle_group_affinity(
             text = _group_interact(member, word, now)
         else:
             text = await _group_task_activity(session, member, name, now, argument)
-    elif name == "好感商店":
-        text = _group_shop()
+    elif name == "送礼":
+        request = GroupGiftRequest(
+            group_id, user_id, event.message_id, datetime.now(CHECKIN_TIMEZONE)
+        )
+        text = await _send_group_gift(session, request, argument)
+    elif name in _PUBLIC_GROUP_VIEWS:
+        text = _PUBLIC_GROUP_VIEWS[name]()
     elif name == "兑换":
         with store.user_files(user_id, incoming.sender):
             text = await _group_buy(session, user_id, group_id, argument)
     elif name == "好感榜":
         text = await _group_board(session, group_id)
-    elif name == "好感权益":
-        text = ui.format_perk_table()
     else:
         member = await session.get(UserGroup, (group_id, user_id))
         text = await group_relationship_view(
