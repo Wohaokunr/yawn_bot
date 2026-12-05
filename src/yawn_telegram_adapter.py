@@ -25,6 +25,7 @@ from nonebot.drivers import (
 )
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
 
+from .yawn_telegram_media_update import has_native_media, parse_media_update
 from .yawn_telegram_self_check import (
     check_group_admin,
     parse_self_check_groups,
@@ -251,6 +252,22 @@ class Adapter(TelegramAdapter):
         self.adapter_config.telegram_bots = [
             BotConfig(token=token, is_webhook=mode == "webhook")
         ]
+
+    async def _Adapter__handle_update(  # noqa: N802 - pinned upstream hook name
+        self, bot: Bot, update: dict[str, Any]
+    ) -> None:
+        # The pinned upstream adapter calls this mangled hook for both polling
+        # and webhook before its parser strips media metadata. Leave non-media
+        # traffic to the upstream implementation. Offline ingress tests pin it.
+        if not has_native_media(update):
+            await getattr(super(), "_Adapter__handle_update")(bot, update)  # noqa: B009
+            return
+        try:
+            event = parse_media_update(update)
+        except Exception:  # noqa: BLE001 - same parse boundary as upstream
+            # Invalid inbound payloads can contain user data; never log them.
+            return
+        await bot.handle_event(event)
 
     async def _call_api(self, bot: Bot, api: str, **data: Any) -> Any:
         # The upstream adapter converts snake_case before calling the wire API.
