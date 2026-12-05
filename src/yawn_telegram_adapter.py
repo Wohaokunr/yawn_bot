@@ -24,13 +24,13 @@ from nonebot.drivers import (
     Timeout,
 )
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
-from src.yawn_telegram_self_check import (
+
+from .yawn_telegram_self_check import (
     check_group_admin,
     parse_self_check_groups,
     privacy_state,
 )
-
-from src.yawn_telegram_webhook import webhook_origin
+from .yawn_telegram_webhook import webhook_origin
 
 if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
