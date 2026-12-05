@@ -15,12 +15,12 @@ from .qq import qq_outbound_call
 if TYPE_CHECKING:
     from nonebot.adapters.onebot.v11 import Bot
 
+    from .capabilities import PlatformCapabilities
     from .message import OutboundText
 
 
 _MAX_DISPLAY_NAME = 120
 _MIB = 1024 * 1024
-_TELEGRAM_VISUAL_ALBUM = frozenset({MediaKind.PHOTO, MediaKind.VIDEO})
 
 
 def _display_name(value: str | None) -> str:
@@ -104,7 +104,7 @@ class OutboundMediaPlan:
             raise ValueError(msg)
         capabilities = platform_capabilities(self.target.platform)
         if len(self.items) > 1:
-            self._validate_album(capabilities.album_item_range)
+            self._validate_album(capabilities)
         for item in self.items:
             limit = capabilities.max_upload_bytes(item.kind)
             if limit is not None and item.size_bytes > limit:
@@ -115,21 +115,20 @@ class OutboundMediaPlan:
                     direction="upload",
                 )
 
-    def _validate_album(self, item_range: tuple[int, int] | None) -> None:
-        if item_range is None:
+    def _validate_album(self, capabilities: PlatformCapabilities) -> None:
+        if capabilities.album_item_range is None:
             msg = "当前平台未声明原生相册发送"
             raise ValueError(msg)
-        low, high = item_range
+        low, high = capabilities.album_item_range
         if not low <= len(self.items) <= high:
             msg = f"相册应包含 {low} 到 {high} 个附件"
             raise ValueError(msg)
-        kinds = {item.kind for item in self.items}
-        if (
-            self.target.platform is Platform.TELEGRAM
-            and not kinds <= _TELEGRAM_VISUAL_ALBUM
-            and kinds != {MediaKind.DOCUMENT}
-        ):
-            msg = "Telegram 相册可混发照片和视频，或只发文档"
+        if not capabilities.supports_album(tuple(item.kind for item in self.items)):
+            msg = (
+                "Telegram 相册可混发照片和视频，或只发文档"
+                if self.target.platform is Platform.TELEGRAM
+                else "当前平台不支持此相册附件组合"
+            )
             raise ValueError(msg)
 
 
