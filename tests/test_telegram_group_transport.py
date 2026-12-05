@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -338,11 +339,12 @@ async def group_harness(
             200, content=json.dumps({"result": _group_update("sent")["message"]})
         )
 
-    async def ask(text: str, *, anonymous: bool = False) -> str:
+    async def ask(text: str, *, anonymous: bool = False, topic: bool = False) -> str:
         sent.clear()
-        await fake.handle_event(
-            Event.parse_event(_group_update(text, anonymous=anonymous))
-        )
+        update = _group_update(text, anonymous=anonymous)
+        if topic:
+            update["message"].update(is_topic_message=True, message_thread_id=91)
+        await fake.handle_event(Event.parse_event(update))
         assert len(sent) <= 1
         return sent[0] if sent else ""
 
@@ -623,3 +625,159 @@ async def test_group_shop_spends_only_here_and_keeps_inventory_private(
     with store.user_files(uid, actor):
         assert store.load(uid)["inventory"]["repair_card"] == 1
     assert not store.load(TELEGRAM_ID)["inventory"].get("repair_card")
+
+
+def _json_files(path: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in path.rglob("*.json")}
+
+
+@pytest.mark.asyncio
+async def test_group_social_actions_use_local_unlocks_not_personal_rewards(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    models, factory, ask, role, _ = group_harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    user, group, member = (models[k] for k in ("BotUser", "BotGroup", "UserGroup"))
+    tg_points, qq_points = 9999, 800
+    assert "群内互动不加分" in await ask("/击掌@YawnBot")
+    assert not await ask("/举高高@AnotherBot")
+    assert not await ask("/摸头", anonymous=True)
+    assert not await ask("/摸头", topic=True)
+    async with factory() as db:
+        uid = await db.scalar(select(user.user_id).where(user.platform == "telegram"))
+        gid = await db.scalar(
+            select(group.group_id).where(group.platform == "telegram")
+        )
+        tg = await db.get(user, uid)
+        tg.affinity = tg_points
+        db.add_all(
+            [user(user_id=TELEGRAM_ID, affinity=qq_points), group(group_id=GROUP_ID)]
+        )
+        await db.flush()
+        db.add(member(group_id=GROUP_ID, user_id=TELEGRAM_ID, group_affinity=qq_points))
+        await db.commit()
+    # Global or same-number QQ friendship must never unlock this group's actions.
+    assert "尚未解锁" in await ask("/摸头")
+    store = importlib.import_module(PKG + "affinity_store")
+    identity = importlib.import_module(PKG + "platform.identity")
+    actor = identity.ChatIdentity(
+        identity.Platform.TELEGRAM, identity.IdentityKind.USER, str(TELEGRAM_ID)
+    )
+    with store.user_files(uid, actor):
+        store.update(
+            uid, lambda data: data.update(nickname="不许公开", inventory={"shield": 3})
+        )
+    files = _json_files(tmp_path)
+    async with factory() as db:
+        (await db.get(member, (gid, uid))).group_affinity = tg_points
+        await db.commit()
+    for alias in ("击掌", "摸头", "抱抱", "贴贴", "举高高"):
+        reply = await ask("/" + alias)
+        assert "群内互动不加分" in reply
+        assert all(
+            value not in reply for value in ("不许公开", "9999", "800", "shield")
+        )
+    role["status"] = "administrator"
+    assert "已关闭" in await ask("/群管理 关闭 签到")
+    assert "未开启" in await ask("/击掌")
+    async with factory() as db:
+        assert (await db.get(user, uid)).affinity == tg_points
+        assert (await db.get(member, (gid, uid))).group_affinity == tg_points
+        assert (await db.get(user, TELEGRAM_ID)).affinity == qq_points
+        assert (
+            await db.get(member, (GROUP_ID, TELEGRAM_ID))
+        ).group_affinity == qq_points
+        assert not (await db.scalars(select(models["AffinityEvent"]))).all()
+    assert files == _json_files(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_group_task_view_counts_only_own_local_dates_without_settlement(
+    group_harness: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    models, factory, ask, role, _ = group_harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    plugin = importlib.import_module("src.plugins.yawn_telegram_affinity")
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # noqa: ANN001, ANN206
+            return cls(2026, 12, 3, 12, tzinfo=tz)  # Thursday
+
+    monkeypatch.setattr(plugin, "datetime", FixedTime)
+    today = FixedTime.now().date()
+    assert "今天还未在本群签到" in await ask("/每日任务@YawnBot")
+    assert not await ask("/周任务@AnotherBot")
+    assert not await ask("/好感任务", anonymous=True)
+    assert not await ask("/好感任务", topic=True)
+    user, group, member, record = (
+        models[k] for k in ("BotUser", "BotGroup", "UserGroup", "CheckinRecord")
+    )
+    other_gid = -999
+    async with factory() as db:
+        uid = await db.scalar(select(user.user_id).where(user.platform == "telegram"))
+        gid = await db.scalar(
+            select(group.group_id).where(group.platform == "telegram")
+        )
+        db.add_all(
+            [
+                user(user_id=TELEGRAM_ID),
+                group(group_id=GROUP_ID),
+                group(group_id=other_gid, platform="telegram", platform_id="-444"),
+                user(user_id=-99, platform="telegram", platform_id="111"),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                member(group_id=GROUP_ID, user_id=TELEGRAM_ID),
+                member(group_id=other_gid, user_id=uid),
+                member(group_id=gid, user_id=-99),
+            ]
+        )
+        await db.flush()
+        for g, u, ago in (
+            (gid, uid, 0),
+            (gid, uid, 3),
+            (gid, uid, 4),
+            (gid, uid, -1),
+            (gid, -99, 1),
+            (other_gid, uid, 1),
+            (GROUP_ID, TELEGRAM_ID, 1),
+        ):
+            db.add(
+                record(
+                    group_id=g,
+                    user_id=u,
+                    checkin_date=today - timedelta(days=ago),
+                    reward=987,
+                )
+            )
+        await db.commit()
+
+    for command, fact, private in (
+        ("每日任务", "今天已在本群签到", "好感任务"),
+        ("周任务", "本周在本群签到 2 天", "周任务"),
+    ):
+        text = await ask("/" + command)
+        assert fact in text and "私聊 /" + private in text
+        assert "987" not in text
+    role["status"] = "administrator"
+    assert "已关闭" in await ask("/群管理 关闭 签到")
+    assert "未开启" in await ask("/周任务")
+    assert "未开启" in await ask("/每日任务")
+    assert not _json_files(tmp_path / "users")
+
+    # Global policy and local membership are independent of the group's feature flag.
+    assert "已开启" in await ask("/群管理 开启 签到")
+    inactive = member(group_id=gid, user_id=uid, is_active=False)
+    assert "成员记录" in plugin._group_interact(inactive, "击掌", FixedTime.now())
+    untouched_db = AsyncMock()
+    assert "成员记录" in await plugin._group_task_activity(
+        untouched_db, inactive, "周任务", FixedTime.now()
+    )
+    untouched_db.scalar.assert_not_awaited()
+    policy = plugin.load_policy().model_copy(update={"enabled": False})
+    monkeypatch.setattr(plugin, "load_policy", lambda: policy)
+    for command in ("击掌", "好感任务", "周任务"):
+        assert "未开启" in await ask("/" + command)
