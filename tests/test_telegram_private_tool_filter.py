@@ -121,3 +121,52 @@ def test_malformed_or_ambiguous_definition_denies_all(catalog: Any) -> None:
         [replace(base, properties={"op": {"type": "string", "enum": ["calc", True]}})],
     ):
         assert gate.telegram_private_toolbox_ops(chat, pool) == ()
+
+
+def test_model_schema_has_only_audited_operations_and_is_detached(catalog: Any) -> None:
+    gate, tools, chat = catalog
+    toolbox = tools.TOOLS_BY_NAME["toolbox"]
+    original = toolbox.properties["options"]["items"].copy()
+    schema = gate.telegram_private_toolbox_schema(
+        chat, tools.available_tools(computer=False)
+    )
+    assert schema is not None
+    function = schema["function"]
+    assert function["name"] == "toolbox"
+    assert (
+        "fortune" not in function["description"]
+        and "虚拟电脑" not in function["description"]
+    )
+    params = function["parameters"]
+    assert params["additionalProperties"] is False and params["required"] == ["op"]
+    assert params["properties"]["op"]["enum"] == list(
+        gate.telegram_private_toolbox_ops(chat, [toolbox])
+    )
+    params["properties"]["options"]["items"]["type"] = "integer"
+    params["properties"]["op"]["enum"].append("fortune")
+    assert toolbox.properties["options"]["items"] == original
+    assert gate.telegram_private_toolbox_schema(chat, [toolbox]) == (
+        gate.telegram_private_toolbox_schema(
+            chat, tools.available_tools(computer=False)
+        )
+    )
+
+
+def test_schema_never_advertises_missing_or_unrelated_parameters(catalog: Any) -> None:
+    gate, tools, chat = catalog
+    tool = replace(
+        tools.TOOLS_BY_NAME["toolbox"],
+        description="QQ-only secret",
+        properties={
+            "op": {"type": "string", "enum": ["calc", "coin", "fortune"]},
+            "place": {"type": "string"},
+            "private_field": {"type": "string"},
+        },
+    )
+    fn = gate.telegram_private_toolbox_schema(chat, [tool])["function"]
+    assert fn["parameters"]["properties"] == {
+        "op": {"type": "string", "enum": ["coin"]}
+    }
+    assert fn["description"] == "Telegram 私聊文字小工具：coin 硬币"
+    assert gate.telegram_private_toolbox_schema(chat, []) is None
+    assert gate.telegram_private_toolbox_schema(chat, [tool, tool]) is None
