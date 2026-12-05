@@ -29,6 +29,7 @@ from .yawn_core.command_catalog import (
 from .yawn_core.command_identity import command_storage_ids, require_command_actor
 from .yawn_core.data_models.bot_user import BotUser
 from .yawn_core.data_models.user_group import UserGroup
+from .yawn_core.group_bond import group_relationship_view
 from .yawn_core.permission import check_feature_permission, require_feature
 from .yawn_core.platform.identity import Platform
 from .yawn_core.platform.message import OutboundText
@@ -411,7 +412,7 @@ async def _handle_panel(
 
 
 # 群回复是公开的：只显式注册群内指令，不沿用私聊的全局钱包、
-# 用户昵称、任务结算、回忆、来信和跨群榜单。
+# 用户昵称、任务结算、私人回忆、来信和跨群榜单。
 _GROUP_SPECS = (
     CommandSpec(
         "击掌",
@@ -454,6 +455,22 @@ _GROUP_SPECS = (
         "好感",
         "查看自己的本群好感",
         aliases=("好感度",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "好感回忆",
+        "查看自己在本群的首次、最近签到日期和签到天数",
+        aliases=("我们的回忆",),
+        scope="group",
+        feature="checkin",
+        platforms=_PLATFORMS,
+    ),
+    CommandSpec(
+        "羁绊徽章",
+        "按自己的本群好感查看关系徽章进度，不领取个人奖励",
+        aliases=("徽章",),
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -664,6 +681,7 @@ async def _handle_group_affinity(
         text = ui.format_perk_table()
     else:
         member = await session.get(UserGroup, (group_id, user_id))
-        points = member.group_affinity if member and member.is_active else 0
-        text = f"你的本群好感：{points} 点。"
+        text = await group_relationship_view(
+            session, member, name, datetime.now(CHECKIN_TIMEZONE).date()
+        )
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))
