@@ -243,3 +243,44 @@ def test_qq_outbound_rejects_non_canonical_qq_ids(platform: Any) -> None:
         platform.qq_outbound_call(platform.OutboundText(padded, "不去"))
     with pytest.raises(ValueError):
         platform.qq_outbound_call(platform.OutboundText(negative, "不去"))
+
+
+def test_message_metadata_defaults_are_backward_compatible(platform: Any) -> None:
+    message = platform.incoming_from_qq(user_id=100, message_id=1, text="text")
+    assert message.attachments == ()
+    assert message.reply_to_message_id is None
+    assert message.forwarded is False
+    assert message.mention_user_ids == ()
+
+
+def test_attachment_and_message_metadata_use_immutable_values(platform: Any) -> None:
+    attachment = platform.Attachment(
+        platform.AttachmentKind.DOCUMENT,
+        "opaque_document_id",
+        size_bytes=0,
+        mime_type="application/pdf",
+        file_name="样例.pdf",
+    )
+    sender = platform.qq_user(100)
+    message = platform.IncomingMessage(
+        sender,
+        sender,
+        "42",
+        "",
+        attachments=(attachment,),
+        reply_to_message_id="41",
+        forwarded=True,
+        mention_user_ids=("99",),
+    )
+    assert message.attachments[0].file_name == "样例.pdf"
+    assert message.reply_to_message_id == "41"
+    assert message.forwarded
+    assert message.mention_user_ids == ("99",)
+    with pytest.raises(ValueError, match="非负字节数"):
+        platform.Attachment(platform.AttachmentKind.PHOTO, "opaque_id", size_bytes=-1)
+    with pytest.raises(ValueError, match="附件 ID"):
+        platform.Attachment(platform.AttachmentKind.PHOTO, "foo bar")
+    with pytest.raises(TypeError, match="附件"):
+        platform.IncomingMessage(sender, sender, "42", "", attachments=[attachment])
+    with pytest.raises(ValueError, match="消息 ID"):
+        platform.IncomingMessage(sender, sender, "42", "", reply_to_message_id=" ")
