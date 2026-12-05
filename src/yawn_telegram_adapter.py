@@ -16,6 +16,7 @@ from nonebot.adapters.telegram.exception import (
 from nonebot.drivers import (
     DEFAULT_TIMEOUT,
     ASGIMixin,
+    Driver,
     HTTPClientMixin,
     Request,
     Response,
@@ -57,6 +58,19 @@ def _connection_failure(method: str, response: Response) -> ConnectionErrorCode 
 
 class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
+
+    def __init__(self, driver: Driver, **kwargs: Any) -> None:
+        try:
+            super().__init__(driver, **kwargs)
+        except ValidationError:
+            # The upstream adapter validates native dotenv before setup() and
+            # pydantic's error may include the full invalid input (Bot array
+            # or proxy). Do not keep that exception in the traceback chain.
+            pass
+        else:
+            return
+        msg = "Telegram 启动配置无效，请检查本机 TELEGRAM_BOTS 和 TELEGRAM_PROXY"
+        raise ValueError(msg) from None
 
     @property
     def last_connection_error(self) -> ConnectionErrorCode | None:
