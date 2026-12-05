@@ -560,3 +560,66 @@ async def test_group_affinity_only_reads_current_active_telegram_members(
     assert "本群已关闭" in await ask("/群管理 关闭 签到")
     assert "未开启" in await ask("/好感榜")
     assert "未开启" in await ask("/好感")
+
+
+@pytest.mark.asyncio
+async def test_group_shop_spends_only_here_and_keeps_inventory_private(
+    group_harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models, factory, ask, role, _ = group_harness
+    monkeypatch.setenv("AFFINITY_DATA_DIR", str(tmp_path))
+    menu = await ask("/好感商店@YawnBot")
+    assert "补签卡" in menu and "基础价" in menu and "已有" not in menu
+    assert not await ask("/兑换@AnotherBot 补签卡")
+    assert not await ask("/兑换 补签卡", anonymous=True)
+    other_gid = -999
+    starting_points, other_points, qq_points, price = 90, 777, 888, 80
+    user, group, points = (models[k] for k in ("BotUser", "BotGroup", "CheckinUser"))
+    async with factory() as db:
+        tg = await db.scalar(select(user).where(user.platform == "telegram"))
+        here = await db.scalar(select(group).where(group.platform == "telegram"))
+        uid, gid = tg.user_id, here.group_id
+        db.add_all(
+            [
+                user(user_id=TELEGRAM_ID),
+                group(group_id=GROUP_ID),
+                group(group_id=other_gid, platform="telegram", platform_id="-444"),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                points(user_id=uid, group_id=gid, points=starting_points),
+                points(user_id=uid, group_id=other_gid, points=other_points),
+                points(user_id=TELEGRAM_ID, group_id=GROUP_ID, points=qq_points),
+            ]
+        )
+        await db.commit()
+
+    assert "输入有效" in await ask("/兑换 补签卡 abc")
+    assert "本群签到积分不足" in await ask("/兑换 补签卡 2")
+    role["status"] = "administrator"
+    assert "已关闭" in await ask("/群管理 关闭 签到")
+    assert "未开启" in await ask("/兑换 补签卡")
+    assert "已开启" in await ask("/群管理 开启 签到")
+    reply = await ask("/兑换 补签卡")
+    assert "兑换成功：补签卡×1" in reply
+    assert all(word not in reply for word in ("余额", "已有", "777", "888"))
+    async with factory() as db:
+
+        async def balance(u: int, g: int) -> int:
+            return await db.scalar(
+                select(points.points).where(points.user_id == u, points.group_id == g)
+            )
+
+        assert await balance(uid, gid) == starting_points - price
+        assert await balance(uid, other_gid) == other_points
+        assert await balance(TELEGRAM_ID, GROUP_ID) == qq_points
+    identity = importlib.import_module(PKG + "platform.identity")
+    store = importlib.import_module(PKG + "affinity_store")
+    actor = identity.ChatIdentity(
+        identity.Platform.TELEGRAM, identity.IdentityKind.USER, str(TELEGRAM_ID)
+    )
+    with store.user_files(uid, actor):
+        assert store.load(uid)["inventory"]["repair_card"] == 1
+    assert not store.load(TELEGRAM_ID)["inventory"].get("repair_card")
