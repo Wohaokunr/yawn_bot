@@ -312,7 +312,7 @@ async def test_private_panel_and_affinity_dispatch(
     assert "Telegram 私聊" in panel and "可签到群：1 个" in panel
     assert "好感：陌生 · 0 点" in panel and "QQ" not in panel
     assert not await ask("/好感@AnotherBot")
-    assert not await ask("/好感", chat="supergroup")
+    assert not await ask("/来信", chat="supergroup")
     assert "/好感" in await ask("/help 1")
 
     for command in (
