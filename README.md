@@ -53,7 +53,7 @@ YawnBot 不把 QQ 客户端实现打进自身镜像，也不要求某个固定 O
 - Git
 - Docker Engine / Docker Desktop
 - Docker Compose v2
-- 一个可用的 OneBot V11 实现
+- 使用 QQ 时需要一个可用的 OneBot V11 实现；仅使用 Telegram 时不需要。
 
 ### 2. Clone 与最小配置
 
@@ -79,6 +79,17 @@ ONEBOT_V11_ACCESS_TOKEN=换成随机且独立的Token
 ```
 
 首次部署不要求 AI Key；最小模板已默认关闭 RPG/狼人杀 AI。
+
+### 可选：Compose 启用 Telegram（不需要 NapCat）
+
+即使不接 QQ，也应设置独立随机的 OneBot token；不需要超管时用 `SUPERUSERS=[]`。
+在本机的 `.env` 中设 `DRIVER=~fastapi+~httpx`，填入测试 Bot 的
+`TELEGRAM_BOT_TOKEN`，并保持 `TELEGRAM_BOTS=[]`。若已有非空的旧版
+`TELEGRAM_BOTS` 列表，该列表优先。不要提交、打印或分享真实 Token；
+首次构建后，更改配置用 `docker compose up -d yawnbot` 重新创建服务，再私聊
+`/yawn_ping` 验证。只运行根目录的 Compose 即可，不要启动 NapCat 的
+独立 Compose 文件。Telegram 保持可选：令牌和列表都留空便不会启动轮询。
+生产库应先在隔离副本完成迁移演练；测试 Bot 不要与其他轮询实例共用。
 
 ### 3. 一条命令构建
 
