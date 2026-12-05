@@ -46,9 +46,11 @@ def _relocate_affinity(*, forward: bool) -> None:
 
 
 def _assert_qq_only(table: str) -> None:
-    count = op.get_bind().execute(
-        sa.text(f"SELECT COUNT(*) FROM {table} WHERE platform != 'qq'")
-    ).scalar_one()
+    count = (
+        op.get_bind()
+        .execute(sa.text(f"SELECT COUNT(*) FROM {table} WHERE platform != 'qq'"))
+        .scalar_one()
+    )
     if count:
         msg = f"{table} 含有非 QQ 身份，不能回退这条迁移"
         raise RuntimeError(msg)
@@ -92,11 +94,15 @@ def upgrade(name: str = "") -> None:
 def downgrade(name: str = "") -> None:
     if name:
         return
-    for table, _id_column, constraint in _TABLES:
-        columns = _columns(table)
-        if "platform" not in columns:
-            continue
+    # SQLite 批量改表会创建临时表。先检查所有身份，避免在拒绝回退前留下 DDL。
+    platform_tables = [
+        (table, constraint)
+        for table, _id_column, constraint in _TABLES
+        if "platform" in _columns(table)
+    ]
+    for table, _constraint in platform_tables:
         _assert_qq_only(table)
+    for table, constraint in platform_tables:
         with op.batch_alter_table(table) as batch:
             batch.drop_constraint(constraint, type_="unique")
             batch.drop_column("platform_id")
