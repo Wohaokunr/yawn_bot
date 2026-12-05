@@ -1,0 +1,66 @@
+"""Detached Telegram block formatting; no Bot or network is involved."""
+
+from typing import Any
+
+import pytest
+from test_platform_identity import platform
+
+__all__ = ["platform"]
+
+_LIMIT = 4096
+
+
+@pytest.fixture
+def render(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
+    from src.plugins.yawn_core.platform.telegram_markdown import (
+        telegram_markdown_blocks_html,
+    )
+
+    return telegram_markdown_blocks_html
+
+
+def test_simple_markdown_blocks_render_as_telegram_tags(render: Any) -> None:
+    text = (
+        "# 标题\n- <条目> & 文字\n2. 次序\n> 第一行\n> 第二行\n\n"
+        "```py\nif x < y:\n    f()\n```"
+    )
+    assert render(text) == (
+        "<b>标题</b>\n• &lt;条目&gt; &amp; 文字\n2. 次序\n"
+        "<blockquote>第一行\n第二行</blockquote>\n\n<pre>if x &lt; y:\n    f()</pre>"
+    )
+
+
+def test_untrusted_inline_markup_is_always_literal(render: Any) -> None:
+    text = '<a href="tg://user?id=42">text</a> [example](https://example.invalid) &lt;'
+    assert render(text) == (
+        '&lt;a href="tg://user?id=42"&gt;text&lt;/a&gt; '
+        "[example](https://example.invalid) &amp;lt;"
+    )
+
+
+def test_code_fence_only_closes_on_matching_marker_and_length(render: Any) -> None:
+    assert render("~~~~\n~~~\n## 不处理\n~&<>\n~~~~~") == (
+        "<pre>~~~\n## 不处理\n~&amp;&lt;&gt;</pre>"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    ",
+        "```py\nunfinished",
+        "```\n \n```",
+        "text\x00",
+        "text\ud800",
+        "🌙" * (_LIMIT // 2 + 1),
+    ],
+)
+def test_invalid_or_oversized_rich_text_falls_back_as_a_whole(
+    render: Any, text: str
+) -> None:
+    assert render(text) is None
+
+
+def test_utf16_boundary_preserves_one_valid_html_message(render: Any) -> None:
+    text = "🦊" * (_LIMIT // 2)
+    assert render(text) == text
