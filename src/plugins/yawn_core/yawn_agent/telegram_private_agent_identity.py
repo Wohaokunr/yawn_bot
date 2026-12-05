@@ -1,0 +1,56 @@
+"""Read-only identity and existing AI permission checks for Telegram private text."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.exception import SkippedException
+
+from src.plugins.yawn_core.command_identity import command_storage_ids
+from src.plugins.yawn_core.permission import check_feature_permission
+from src.plugins.yawn_core.platform.event_access import command_actor
+from src.plugins.yawn_core.platform.identity import Platform
+
+if TYPE_CHECKING:
+    from nonebot_plugin_orm import async_scoped_session
+
+    from src.plugins.yawn_core.platform.identity import ChatIdentity
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TelegramPrivateAgentIdentity:
+    """Bind the Telegram user identity to its canonical, non-platform DB key."""
+
+    user: ChatIdentity
+    storage_user_id: int
+
+
+async def resolve_telegram_private_agent_identity(
+    event: object, session: async_scoped_session
+) -> TelegramPrivateAgentIdentity | None:
+    """Resolve for the current turn, without creating or changing any records.
+
+    A match is not authorization to enable the Agent, run tools, or send
+    content to a model. Agent-specific switch and guest policy are separate.
+    Never fall back to a bare Telegram ID or to QQ when a row is missing.
+    """
+    if not isinstance(event, PrivateMessageEvent):
+        return None
+    actor = command_actor(event)
+    if (
+        actor is None
+        or actor.sender.platform is not Platform.TELEGRAM
+        or actor.scope != "private"
+    ):
+        return None
+    try:
+        user_id, group_id = await command_storage_ids(actor, session)
+    except SkippedException:
+        return None
+    if group_id is not None or not await check_feature_permission(
+        user_id, None, "ai_chat", session
+    ):
+        return None
+    return TelegramPrivateAgentIdentity(actor.sender, user_id)
