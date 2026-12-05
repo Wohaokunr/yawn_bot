@@ -16,6 +16,7 @@ from nonebot.adapters.telegram.event import (
 )
 from nonebot.adapters.telegram.model import LinkPreviewOptions, Sticker, User
 
+from .capabilities import platform_capabilities
 from .command import CommandActor, GroupRole
 from .event_access import command_actor
 from .identity import ChatIdentity, IdentityKind, Platform
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 
 _TelegramTextEvent = PrivateMessageEvent | GroupMessageEvent
 _ROLE_TIMEOUT = 5.0
+_LAST_BASIC_MULTILINGUAL_CODE_POINT = 0xFFFF
 _ROLE_MAP = {"creator": GroupRole.OWNER, "administrator": GroupRole.ADMIN}
 
 
@@ -284,6 +286,35 @@ async def resolve_telegram_group_actor(
     return replace(actor, group_role=_ROLE_MAP.get(member.status, GroupRole.MEMBER))
 
 
+def _plain_text_chunks(text: str) -> tuple[str, ...]:
+    """Plan lossless plain-text chunks, before the first call to Telegram."""
+    limit = platform_capabilities(Platform.TELEGRAM).max_text_utf16_units
+    if limit is None:
+        msg = "Telegram 未声明出站文字上限"
+        raise RuntimeError(msg)
+    # Validate every code point before a partial send can occur.
+    text.encode("utf-16-le")
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = start
+        units = 0
+        line_end = start
+        while end < len(text):
+            width = 2 if ord(text[end]) > _LAST_BASIC_MULTILINGUAL_CODE_POINT else 1
+            if units + width > limit:
+                break
+            units += width
+            end += 1
+            if text[end - 1] == "\n" and units >= limit // 2:
+                line_end = end
+        if end < len(text) and start < line_end < end and text[start:line_end].strip():
+            end = line_end
+        chunks.append(text[start:end])
+        start = end
+    return tuple(chunks)
+
+
 class TelegramTextOutbound(TextOutbound):
     def __init__(self, bot: Bot) -> None:
         self._bot = bot
@@ -304,3 +335,14 @@ class TelegramTextOutbound(TextOutbound):
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return str(sent.message_id)
+
+    async def send_plain_text_chunks(self, message: OutboundText) -> tuple[str, ...]:
+        """Send one opt-in plain reply in order, using normal per-chat pacing.
+
+        No parse mode or replay of already-sent parts; an error stops the
+        remaining parts. Existing single-message callers keep their contract.
+        """
+        parts = tuple(
+            replace(message, text=part) for part in _plain_text_chunks(message.text)
+        )
+        return tuple([await self.send_text(part) for part in parts])
