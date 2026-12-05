@@ -192,3 +192,73 @@ def test_saved_single_bot_settings_are_used_at_next_start_only(
     assert seen == ["123", "123"]
     assert not disabled.adapter_config.telegram_bots
     assert disabled.adapter_config.proxy is None
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "expected"),
+    [
+        ("getMe", 401, "credentials_rejected"),
+        ("setWebhook", 403, "credentials_rejected"),
+        ("deleteWebhook", 409, "upstream_error"),
+        ("getUpdates", 409, "polling_conflict"),
+        ("getUpdates", 429, "upstream_error"),
+        ("getMe", 503, "upstream_error"),
+        ("sendMessage", 401, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_connection_responses_update_safe_history(
+    monkeypatch: pytest.MonkeyPatch, method: str, status: int, expected: str | None
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.telegram import Adapter as TelegramAdapter
+    from nonebot.drivers import Request, Response
+
+    # No startup/network; exercise the real project adapter wrapper.
+    adapter = object.__new__(Adapter)
+    other = object.__new__(Adapter)
+    req = Request("POST", f"https://example.invalid/bot123:synthetic/{method}")
+    original = Response(status, content=b"synthetic-credential-and-user-content")
+    transport = AsyncMock(return_value=original)
+    monkeypatch.setattr(TelegramAdapter, "request", transport)
+    assert await adapter.request(req) is original
+    transport.assert_awaited_once_with(req)
+    assert adapter.last_connection_error == expected
+    assert other.last_connection_error is None
+
+
+@pytest.mark.asyncio
+async def test_connection_history_retains_latest_failure_without_affecting_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.telegram import Adapter as TelegramAdapter
+    from nonebot.drivers import Request, Response, Timeout
+
+    adapter = object.__new__(Adapter)
+    poll = Request(
+        "POST",
+        "https://example.invalid/bot123:synthetic/getUpdates",
+        json={"timeout": "30"},
+    )
+    empty, success = Response(200, content=b""), Response(200, content=b'{"result":[]}')
+    error = OSError("synthetic-credential-in-error")
+    transport = AsyncMock(side_effect=[empty, asyncio.CancelledError(), error, success])
+    monkeypatch.setattr(TelegramAdapter, "request", transport)
+
+    assert await adapter.request(poll) is empty
+    assert adapter.last_connection_error == "upstream_error"
+    assert isinstance(poll.timeout, Timeout)
+    assert poll.timeout.read == 35  # noqa: PLR2004 - wait 30 seconds plus transport grace
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.request(poll)
+    assert adapter.last_connection_error == "upstream_error"
+    with pytest.raises(OSError) as failed:
+        await adapter.request(poll)
+    assert failed.value is error
+    assert adapter.last_connection_error == "transport_error"
+    assert await adapter.request(poll) is success
+    assert adapter.last_connection_error == "transport_error"

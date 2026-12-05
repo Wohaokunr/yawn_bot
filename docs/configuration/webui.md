@@ -46,7 +46,7 @@ WEBUI_TRUSTED_PROXIES=
 
 - 两个平台始终都列出。`enabled` 表示**当前进程**已加载 QQ 适配器，或 Telegram 适配器已加载至少一条 Bot 配置，不代表刚保存的配置已生效。
 - `online` 表示适配器当前登记了连接；这不是实时网络探测。`bots` 只含这些连接的 QQ 数字账号或 Telegram 用户名（不带 `@`，不可用时为空串）。QQ 能确认是 FastAPI 反向 WebSocket 时为 `reverse_ws`，否则为 `unknown`；Telegram 为 `polling` 或 `webhook`。
-- `lastError: null` 表示没有可安全展示的历史错误，不等于“从未出错”。接口不返回 Token、代理、URL 或原始异常。
+- Telegram 的 `lastError` 只显示此进程启动后最近观察到的一次连接失败类型：传输失败（`transport_error`）、凭据被拒（`credentials_rejected`）、轮询冲突（`polling_conflict`）或其他上游异常（`upstream_error`）。仅记录身份查询、设置/清除 Webhook 或拉取更新时的传输失败和可识别的异常响应；不记录普通消息发送错误。这是一条历史提示；连接恢复后仍可看到，重启后清空。QQ 的错误历史和未观察到的 Telegram 错误均为 `null`，不等于“从未出错”。接口不返回 Token、代理、URL、正文或原始异常。
 
 ## Telegram 单 Bot 轮询设置
 

@@ -13,6 +13,8 @@ from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.drivers.fastapi import FastAPIWebSocket
 
+from src.yawn_telegram_adapter import Adapter as YawnTelegramAdapter
+
 from .config import API_PATH
 from .deps import AdminReadSession, ok
 
@@ -22,13 +24,24 @@ _QQ_ID = re.compile(r"[1-9][0-9]{0,19}")
 _TG_USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{4,31}")
 
 
-def _row(platform: str, *, enabled: bool, bots: list[dict[str, str]]) -> dict[str, Any]:
+_TELEGRAM_CONNECTION_ERRORS = frozenset(
+    {"transport_error", "credentials_rejected", "polling_conflict", "upstream_error"}
+)
+
+
+def _row(
+    platform: str,
+    *,
+    enabled: bool,
+    bots: list[dict[str, str]],
+    last_error: str | None = None,
+) -> dict[str, Any]:
     return {
         "platform": platform,
         "enabled": enabled,
         "online": bool(bots),
         "bots": sorted(bots, key=lambda b: (b["account"], b["mode"])),
-        "lastError": None,  # Adapters do not retain an allowlisted error history.
+        "lastError": last_error,
     }
 
 
@@ -59,6 +72,18 @@ def _telegram_bots(adapter: TelegramAdapter) -> list[dict[str, str]]:
     ]
 
 
+def _allowlisted_connection_error(code: object) -> str | None:
+    if isinstance(code, str) and code in _TELEGRAM_CONNECTION_ERRORS:
+        return code
+    return None
+
+
+def _telegram_last_error(adapter: object) -> str | None:
+    if not isinstance(adapter, YawnTelegramAdapter):
+        return None
+    return _allowlisted_connection_error(adapter.last_connection_error)
+
+
 @router.get("/platform-status")
 async def get_platform_status(_session: AdminReadSession) -> dict[str, Any]:
     """Report registered connections without probing either platform."""
@@ -75,6 +100,7 @@ async def get_platform_status(_session: AdminReadSession) -> dict[str, Any]:
                     "telegram",
                     enabled=tg_loaded and bool(telegram.adapter_config.telegram_bots),
                     bots=_telegram_bots(telegram) if tg_loaded else [],
+                    last_error=_telegram_last_error(telegram),
                 ),
             ]
         }
