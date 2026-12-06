@@ -42,7 +42,7 @@ class TelegramPrivateTextPilot:
         self,
         *,
         authorize: Callable[
-            [PrivateMessageEvent], Awaitable[TelegramPrivateAgentIdentity | None]
+            [Bot, PrivateMessageEvent], Awaitable[TelegramPrivateAgentIdentity | None]
         ],
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
@@ -86,7 +86,7 @@ class TelegramPrivateTextPilot:
         incoming: IncomingMessage,
         now: datetime,
     ) -> tuple[str, ...] | None:
-        actor = await self._authorize(event)
+        actor = await self._authorize(bot, event)
         if actor is None or actor.user != incoming.sender:
             return None
         key = TelegramTextHistoryKey(int(bot.self_id), actor)
@@ -99,7 +99,7 @@ class TelegramPrivateTextPilot:
             complete=self._complete,
         )
         # Discard a result if a fresh check finds revocation or identity change.
-        if await self._authorize(event) != actor:
+        if await self._authorize(bot, event) != actor:
             self._history.clear(key)
             return None
         outbound = TelegramTextOutbound(bot)

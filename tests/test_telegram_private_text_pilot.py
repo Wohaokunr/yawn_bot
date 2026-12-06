@@ -22,8 +22,9 @@ _STORAGE_ID = -170
 @pytest.fixture
 def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     from src.plugins.yawn_core.yawn_agent.private_tools import available_tools
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        resolve_telegram_private_agent_identity,
+    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+        TelegramPrivatePilotSettings,
+        authorize_telegram_private_pilot,
     )
     from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
         TelegramPrivateTextPilot,
@@ -46,9 +47,8 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(type(adapter), "request", request)
 
-    async def authorize(event: Any) -> Any:
-        async with chat.factory() as db:
-            return await resolve_telegram_private_agent_identity(event, db)
+    async def allow_guest(_actor: Any) -> bool:
+        return True
 
     async def enable() -> None:
         async with chat.factory() as db:
@@ -61,7 +61,22 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             )
             await db.commit()
 
-    def build(complete: Any) -> Any:
+    def build(complete: Any, *, guest_allowed: Any = allow_guest) -> Any:
+        async def authorize(receiving_bot: Any, event: Any) -> Any:
+            async with chat.factory() as db:
+                return await authorize_telegram_private_pilot(
+                    receiving_bot,
+                    event,
+                    db,
+                    settings=TelegramPrivatePilotSettings(
+                        pilot_enabled=True,
+                        private_agent_enabled=True,
+                        private_agent_auto_reply=True,
+                        allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
+                    ),
+                    guest_allowed=guest_allowed,
+                )
+
         return TelegramPrivateTextPilot(
             authorize=authorize,
             complete=complete,
@@ -83,23 +98,25 @@ async def test_mapped_private_turn_calls_tool_then_sends_and_remembers(
         assert tool_choice == "auto"
         if len(calls) == 1:
             assert messages == [{"role": "user", "content": "计算 2+3"}]
-            return ChatCompletionMessage(
-                role="assistant",
-                tool_calls=[
-                    {
-                        "id": "calc",
-                        "type": "function",
-                        "function": {
-                            "name": "use_tool",
-                            "arguments": json.dumps(
-                                {
-                                    "tool": "toolbox",
-                                    "args": {"op": "calc", "expression": "2+3"},
-                                }
-                            ),
-                        },
-                    }
-                ],
+            return ChatCompletionMessage.model_validate(
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "calc",
+                            "type": "function",
+                            "function": {
+                                "name": "use_tool",
+                                "arguments": json.dumps(
+                                    {
+                                        "tool": "toolbox",
+                                        "args": {"op": "calc", "expression": "2+3"},
+                                    }
+                                ),
+                            },
+                        }
+                    ],
+                }
             )
         if messages[-1]["role"] == "tool":
             assert json.loads(messages[-1]["content"])["result"] == 5  # noqa: PLR2004
@@ -157,4 +174,27 @@ async def test_revocation_mid_turn_prevents_sending(pilot: Any, chat: Any) -> No
         await build(complete).handle(bot, Event.parse_event(_update("hi")), now=_NOW)
         is None
     )
+    assert not sent
+
+
+@pytest.mark.asyncio
+async def test_guest_revocation_during_turn_prevents_dispatch(pilot: Any) -> None:
+    build, enable, sent, bot = pilot
+    await enable()
+    guest_enabled = True
+    decisions: list[bool] = []
+
+    async def guest_allowed(_actor: Any) -> bool:
+        decisions.append(guest_enabled)
+        return guest_enabled
+
+    async def complete(_messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        nonlocal guest_enabled
+        assert tool_choice == "auto"
+        guest_enabled = False
+        return ChatCompletionMessage(role="assistant", content="不应送达")
+
+    runner = build(complete, guest_allowed=guest_allowed)
+    assert await runner.handle(bot, Event.parse_event(_update("hi")), now=_NOW) is None
+    assert decisions == [True, False]
     assert not sent
