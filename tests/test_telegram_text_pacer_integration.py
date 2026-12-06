@@ -150,3 +150,97 @@ async def test_group_window_applies_to_negative_chat_only_and_is_scoped_to_bot(
     for _ in range(21):
         await adapter._call_api(first, "send_message", chat_id=42, text="private")
     assert times == [*range(100, 120), 119, 160, *range(160, 181)]
+
+
+@pytest.mark.asyncio
+async def test_guarded_private_text_rechecks_at_wire_boundary(
+    runtime: tuple[Adapter, _Clock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.platform.message import OutboundText
+    from src.plugins.yawn_core.platform.telegram import TelegramTextOutbound
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramOutboundAuthorizationError,
+    )
+
+    adapter, clock = runtime
+    bot = _bot(adapter, "12")
+    outbound = TelegramTextOutbound(bot)
+    chat = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, "42")
+    message = OutboundText(chat, "private reminder")
+    checks: list[float] = []
+    requests: list[tuple[float, str, str]] = []
+    allowed = True
+
+    async def check() -> bool:
+        checks.append(clock.now)
+        return allowed
+
+    async def request(_adapter: TelegramAdapter, setup: Request) -> Response:
+        nonlocal allowed
+        assert setup.url.path.endswith("/sendMessage")
+        assert "parse_mode" not in setup.json
+        requests.append((clock.now, setup.json["chat_id"], setup.json["text"]))
+        if len(requests) == 1:
+            allowed = False
+            return Response(429, content=_LIMIT)
+        return Response(
+            200,
+            content=b'{"ok":true,"result":{"message_id":7,"chat":{"type":"private","id":42}}}',
+        )
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    with pytest.raises(TelegramOutboundAuthorizationError):
+        await outbound.send_guarded_private_text(message, before_attempt=check)
+    assert checks == [100, 107]
+    assert requests == [(100, "42", "private reminder")]
+    allowed = True
+    assert (
+        await outbound.send_guarded_private_text(message, before_attempt=check) == "7"
+    )
+    assert requests == [
+        (100, "42", "private reminder"),
+        (107, "42", "private reminder"),
+    ]
+    group = ChatIdentity(Platform.TELEGRAM, IdentityKind.GROUP, "-42")
+    with pytest.raises(ValueError, match="one private text"):
+        await outbound.send_guarded_private_text(
+            OutboundText(group, "never to a group"), before_attempt=check
+        )
+    assert checks == [100, 107, 107]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timed_out", [True, False], ids=["timeout", "wrong-recipient"])
+async def test_guarded_private_delivery_never_replays_unknown_outcome(
+    runtime: tuple[Adapter, _Clock],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    timed_out: bool,
+) -> None:
+    adapter, _ = runtime
+    calls = 0
+
+    async def check() -> bool:
+        return True
+
+    async def request(_adapter: TelegramAdapter, _setup: Request) -> Response:
+        nonlocal calls
+        calls += 1
+        if timed_out:
+            raise TimeoutError
+        return Response(
+            200,
+            content=b'{"ok":true,"result":{"message_id":7,"chat":{"type":"private","id":43}}}',
+        )
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    with pytest.raises(NetworkError):
+        await adapter.send_guarded_private_text(
+            _bot(adapter, "12"), chat_id=42, text="reminder", before_attempt=check
+        )
+    assert calls == 1

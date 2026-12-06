@@ -33,6 +33,8 @@ from .telegram_cq import telegram_cq_plain_text
 from .telegram_markdown import telegram_markdown_html_chunks
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from nonebot.adapters.onebot.v11 import Message as OneBotMessage
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.model import (
@@ -341,6 +343,29 @@ class TelegramTextOutbound(TextOutbound):
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return str(sent.message_id)
+
+    async def send_guarded_private_text(
+        self,
+        message: OutboundText,
+        *,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> str:
+        """Send one private plain-text message without fallback or partial chunks."""
+        from src.yawn_telegram_adapter import Adapter
+
+        if (
+            message.target.kind is not IdentityKind.USER
+            or not isinstance(self._bot.adapter, Adapter)
+            or len(_plain_text_chunks(message.text)) != 1
+        ):
+            msg = "Guarded delivery requires one private text and the paced adapter"
+            raise ValueError(msg)
+        return await self._bot.adapter.send_guarded_private_text(
+            self._bot,
+            chat_id=_outbound_chat_id(message.target),
+            text=message.text,
+            before_attempt=before_attempt,
+        )
 
     async def send_plain_text_chunks(self, message: OutboundText) -> tuple[str, ...]:
         """Send one opt-in plain reply in order, using normal per-chat pacing.
