@@ -86,10 +86,12 @@ class TelegramPrivateTextPilot:
         incoming: IncomingMessage,
         now: datetime,
     ) -> tuple[str, ...] | None:
+        bot_id = int(bot.self_id)
         actor = await self._authorize(bot, event)
         if actor is None or actor.user != incoming.sender:
+            self._history.clear_scope(bot_id, incoming.sender)
             return None
-        key = TelegramTextHistoryKey(int(bot.self_id), actor)
+        key = TelegramTextHistoryKey(bot_id, actor)
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -100,7 +102,7 @@ class TelegramPrivateTextPilot:
         )
         # Discard a result if a fresh check finds revocation or identity change.
         if await self._authorize(bot, event) != actor:
-            self._history.clear(key)
+            self._history.clear_scope(bot_id, incoming.sender)
             return None
         outbound = TelegramTextOutbound(bot)
         if result.text:

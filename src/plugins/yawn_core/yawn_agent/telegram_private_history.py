@@ -12,6 +12,8 @@ from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from src.plugins.yawn_core.platform.identity import ChatIdentity
+
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
 
 _MAX_SESSIONS = 64
@@ -102,3 +104,9 @@ class TelegramPrivateTextHistory:
 
     def clear(self, key: TelegramTextHistoryKey) -> None:
         self._items.pop(key, None)
+
+    def clear_scope(self, bot_id: int, user: ChatIdentity) -> None:
+        """Forget only this bot/private user, including superseded storage IDs."""
+        for key in tuple(self._items):
+            if key.bot_id == bot_id and key.actor.user == user:
+                self.clear(key)
