@@ -35,6 +35,27 @@ class TelegramPrivatePilotSettings:
     private_agent_auto_reply: bool = False
     allowed_bot_users: frozenset[tuple[str, str]] = frozenset()
 
+    @classmethod
+    def from_private_agent(
+        cls,
+        *,
+        pilot_enabled: bool = False,
+        allowed_bot_users: frozenset[tuple[str, str]] = frozenset(),
+    ) -> TelegramPrivatePilotSettings:
+        """Read the shared switches without inheriting QQ or WebUI enrollment.
+
+        Call afresh for each authorization. A Telegram pilot remains inactive
+        unless its own explicit switch and exact bot/user enrollment are set.
+        """
+        from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+
+        return cls(
+            pilot_enabled=pilot_enabled,
+            private_agent_enabled=private_agent_config.private_agent_enabled,
+            private_agent_auto_reply=private_agent_config.private_agent_auto_reply,
+            allowed_bot_users=allowed_bot_users,
+        )
+
     @property
     def active(self) -> bool:
         return (
