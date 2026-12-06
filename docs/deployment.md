@@ -486,3 +486,14 @@ docker compose ps
 ```
 
 发布前必须在 CI 或目标主机执行一次完整 image build 与 `/healthz` 启动 smoke；仅做 Compose YAML 静态解析不足以证明 clean deploy 可用。
+
+### 可选：本地验证 Telegram 媒体编码
+
+```bash
+docker compose build yawnbot
+docker build --file deploy/docker/telegram-media.Dockerfile --tag yawnbot:telegram-media-smoke .
+```
+
+该衍生镜像仅用于本地或 CI 验证。构建以 Bot 运行用户在无网络的构建步骤里
+使用合成素材验证 Opus 音频和两帧无声 H.264；缺少编码器会令构建失败。
+默认 Compose、沙箱及发布镜像不变，构建通过不代表线上已经启用。

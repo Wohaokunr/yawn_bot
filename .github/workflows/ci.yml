@@ -567,6 +567,8 @@ jobs:
         run: docker compose config
       - name: Build runtime image
         run: docker compose build
+      - name: Verify opt-in Telegram codecs in the Bot image
+        run: docker build --file deploy/docker/telegram-media.Dockerfile --tag yawnbot:telegram-media-smoke .
       - name: Start and wait for health
         shell: bash
         run: |
