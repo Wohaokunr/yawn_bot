@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from nonebot import require
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.matcher import Matcher
 from nonebot.plugin import on_message
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
@@ -28,6 +29,7 @@ from .yawn_core.private_chat_bridge import user_turn_lock
 from .yawn_core.telegram_private import _parse_private_command
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from .yawn_core.yawn_agent.telegram_private_text_pilot import (
@@ -83,7 +85,7 @@ async def try_private_text_pilot(
     pilot: "TelegramPrivateTextPilot | None" = None,
     now: "datetime",
 ) -> tuple[str, ...] | None:
-    """Explicit handoff seam, not registered with the Telegram matcher.
+    """Explicit handoff seam shared by the optional pilot matcher.
 
     Legacy owns its commands and any active legacy conversation. A discarded
     pilot turn never starts a second model request or a legacy session.
@@ -154,3 +156,34 @@ async def _handle(
             send_segment,
             platform="Telegram",
         )
+
+
+def register_private_text_pilot(
+    pilot: "TelegramPrivateTextPilot", *, clock: "Callable[[], datetime]"
+) -> type[Matcher]:
+    """Register one explicitly composed pilot in an isolated runtime.
+
+    Startup never calls this function. The caller supplies the scoped,
+    default-off gate and owns matcher registration and teardown. Legacy
+    commands and conversations stay on their original, higher-priority route.
+    """
+
+    def eligible(bot: Bot, event: PrivateMessageEvent) -> bool:
+        incoming = incoming_from_telegram(event)
+        return (
+            incoming is not None
+            and not incoming.text.lstrip().startswith("/")
+            and not _matches(bot, event)
+        )
+
+    matcher = on_message(rule=Rule(eligible), priority=4, block=False)
+
+    @matcher.handle()
+    async def dispatch(bot: Bot, event: PrivateMessageEvent, matcher: Matcher) -> None:
+        if (
+            await try_private_text_pilot(bot, event, pilot=pilot, now=clock())
+            is not None
+        ):
+            matcher.stop_propagation()
+
+    return matcher
