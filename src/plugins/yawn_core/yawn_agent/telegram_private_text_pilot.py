@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.plugins.yawn_core.platform.message import OutboundText
 from src.plugins.yawn_core.platform.telegram import (
@@ -14,16 +15,21 @@ from src.plugins.yawn_core.platform.telegram import (
 )
 
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
+from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_text_turn import run_telegram_private_text_with_history
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
+    from contextlib import AbstractAsyncContextManager
     from datetime import datetime
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.plugins.yawn_core.platform.message import IncomingMessage
 
     from .private_tools import PrivateTool
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
+    from .telegram_private_pilot_gate import TelegramPrivatePilotSettings
     from .telegram_private_text_turn import TelegramCompletion
 
 _MAX_ACTIVE = 64
@@ -123,3 +129,39 @@ class TelegramPrivateTextPilot:
                 await outbound.send_text(OutboundText(incoming.chat, result.notice)),
             )
         return None
+
+
+def build_telegram_private_text_pilot(
+    *,
+    settings: Callable[[], TelegramPrivatePilotSettings],
+    session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    guest_allowed: Callable[[TelegramPrivateAgentIdentity], Awaitable[bool]],
+    complete: TelegramCompletion | None,
+    tools: Iterable[PrivateTool],
+) -> TelegramPrivateTextPilot:
+    """Compose the explicit pilot with fresh settings and a short-lived read session.
+
+    The caller chooses the guest policy and supplies the completion; this
+    function doesn't register a matcher or enable the pilot. Session lifetime
+    is one check, never a model call, tool round, or outbound send.
+    """
+
+    async def authorize(
+        bot: Bot, event: PrivateMessageEvent
+    ) -> TelegramPrivateAgentIdentity | None:
+        snapshot = settings()
+        if not snapshot.active:
+            return None
+        try:
+            async with session() as db:
+                return await authorize_telegram_private_pilot(
+                    bot,
+                    event,
+                    db,
+                    settings=snapshot,
+                    guest_allowed=guest_allowed,
+                )
+        except SQLAlchemyError:
+            return None
+
+    return TelegramPrivateTextPilot(authorize=authorize, complete=complete, tools=tools)
