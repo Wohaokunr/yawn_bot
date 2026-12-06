@@ -51,6 +51,7 @@ async def test_weekly_rank_uses_only_public_gains_from_this_telegram_group(
         )
         own_member = await db.get(member, (gid, uid))
         own_member.group_nickname = "本群\n名片"
+        own_member.group_affinity = 8
         db.add_all(
             [
                 user(user_id=TELEGRAM_ID),
@@ -62,7 +63,18 @@ async def test_weekly_rank_uses_only_public_gains_from_this_telegram_group(
         await db.flush()
         db.add_all(
             [
-                member(group_id=other, user_id=uid, group_nickname="跨群"),
+                member(
+                    group_id=other,
+                    user_id=uid,
+                    group_nickname="跨群",
+                    group_affinity=90,
+                ),
+                member(
+                    group_id=GROUP_ID,
+                    user_id=uid,
+                    group_nickname="QQ 群",
+                    group_affinity=91,
+                ),
                 member(group_id=gid, user_id=inactive, is_active=False),
                 member(group_id=gid, user_id=TELEGRAM_ID, group_nickname="伪造 QQ"),
             ]
@@ -121,6 +133,12 @@ async def test_weekly_rank_uses_only_public_gains_from_this_telegram_group(
             "1. 本群 名片 · +14 点",
         ]
         assert "还没有" in await plugin.weekly_group_affinity(db, GROUP_ID, today)
+        assert (await plugin.total_group_affinity(db, gid)).splitlines() == [
+            "本群好感榜",
+            "1. 本群 名片 · 8 点",
+        ]
+        assert "还没有" in await plugin.total_group_affinity(db, GROUP_ID)
+    assert (await ask("/好感榜")).splitlines() == ["本群好感榜", "1. Alice · 8 点"]
     # Presence refreshes the sender's group card from this update before replying.
     assert (await ask("/好感周榜 另一群")).splitlines() == [
         "本群好感周榜（北京时间，签到及群内送礼）",
@@ -129,3 +147,4 @@ async def test_weekly_rank_uses_only_public_gains_from_this_telegram_group(
     role["status"] = "administrator"
     assert "已关闭" in await ask("/群管理 关闭 签到")
     assert "未开启" in await ask("/好感周榜")
+    assert "未开启" in await ask("/好感榜")

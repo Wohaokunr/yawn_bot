@@ -1,9 +1,9 @@
-"""Read-only Telegram weekly ranking of public, group-local affinity gains."""
+"""Read-only Telegram rankings of public, group-local affinity."""
 
 from datetime import date, timedelta
 
 from nonebot_plugin_orm import async_scoped_session
-from sqlalchemy import func, select, union_all
+from sqlalchemy import SQLColumnExpression, func, select, union_all
 
 from .data_models.affinity_event import AffinityEvent
 from .data_models.bot_group import BotGroup
@@ -11,6 +11,43 @@ from .data_models.bot_user import BotUser
 from .data_models.group_gift_receipt import GroupGiftReceipt
 from .data_models.user_group import UserGroup
 from .platform.identity import Platform
+
+
+def _active_group_members(group_id: int, points: SQLColumnExpression[int]):
+    return (
+        select(UserGroup.group_nickname, points)
+        .select_from(UserGroup)
+        .join(BotUser, BotUser.user_id == UserGroup.user_id)
+        .join(BotGroup, BotGroup.group_id == UserGroup.group_id)
+        .where(
+            UserGroup.group_id == group_id,
+            UserGroup.is_active.is_(True),
+            BotUser.platform == Platform.TELEGRAM.value,
+            BotGroup.platform == Platform.TELEGRAM.value,
+        )
+        .order_by(points.desc(), UserGroup.user_id)
+        .limit(10)
+    )
+
+
+def _rank_name(nickname: str | None) -> str:
+    return " ".join((nickname or "").split())[:64] or "Telegram 成员"
+
+
+async def total_group_affinity(session: async_scoped_session, group_id: int) -> str:
+    rows = (
+        await session.execute(
+            _active_group_members(group_id, UserGroup.group_affinity).where(
+                UserGroup.group_affinity > 0
+            )
+        )
+    ).all()
+    if not rows:
+        return "本群还没有好感排行。"
+    return "本群好感榜\n" + "\n".join(
+        f"{rank}. {_rank_name(name)} · {points} 点"
+        for rank, (name, points) in enumerate(rows, 1)
+    )
 
 
 async def weekly_group_affinity(
@@ -38,24 +75,14 @@ async def weekly_group_affinity(
     )
     rows = (
         await session.execute(
-            select(UserGroup.group_nickname, totals.c.points)
-            .join(totals, totals.c.user_id == UserGroup.user_id)
-            .join(BotUser, BotUser.user_id == UserGroup.user_id)
-            .join(BotGroup, BotGroup.group_id == UserGroup.group_id)
-            .where(
-                UserGroup.group_id == group_id,
-                UserGroup.is_active.is_(True),
-                BotUser.platform == Platform.TELEGRAM.value,
-                BotGroup.platform == Platform.TELEGRAM.value,
+            _active_group_members(group_id, totals.c.points).join(
+                totals, totals.c.user_id == UserGroup.user_id
             )
-            .order_by(totals.c.points.desc(), UserGroup.user_id)
-            .limit(10)
         )
     ).all()
     if not rows:
         return "本群本周还没有好感排行。"
     lines = ["本群好感周榜（北京时间，签到及群内送礼）"]
     for rank, (nickname, points) in enumerate(rows, 1):
-        name = " ".join((nickname or "").split())[:64] or "Telegram 成员"
-        lines.append(f"{rank}. {name} · +{points} 点")
+        lines.append(f"{rank}. {_rank_name(nickname)} · +{points} 点")
     return "\n".join(lines)

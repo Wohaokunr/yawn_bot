@@ -30,7 +30,10 @@ from .yawn_core.command_catalog import (
 from .yawn_core.command_identity import command_storage_ids, require_command_actor
 from .yawn_core.data_models.bot_user import BotUser
 from .yawn_core.data_models.user_group import UserGroup
-from .yawn_core.group_affinity_ranking import weekly_group_affinity
+from .yawn_core.group_affinity_ranking import (
+    total_group_affinity,
+    weekly_group_affinity,
+)
 from .yawn_core.group_bond import group_relationship_view
 from .yawn_core.group_gifts import GroupGiftRequest, group_gift
 from .yawn_core.permission import check_feature_permission, require_feature
@@ -578,34 +581,6 @@ _group_affinity = on_message(
 )
 
 
-def _rank_name(nickname: str | None) -> str:
-    # 群名片按一行渲染，不能插入额外榜单行；限制总回复长度。
-    return " ".join((nickname or "").split())[:64] or "Telegram 成员"
-
-
-async def _group_board(session: async_scoped_session, group_id: int) -> str:
-    rows = (
-        await session.execute(
-            select(UserGroup.group_nickname, UserGroup.group_affinity)
-            .join(BotUser, UserGroup.user_id == BotUser.user_id)
-            .where(
-                UserGroup.group_id == group_id,
-                UserGroup.is_active.is_(True),
-                UserGroup.group_affinity > 0,
-                BotUser.platform == Platform.TELEGRAM.value,
-            )
-            .order_by(UserGroup.group_affinity.desc(), UserGroup.user_id)
-            .limit(10)
-        )
-    ).all()
-    if not rows:
-        return "本群还没有好感排行。"
-    return "本群好感榜\n" + "\n".join(
-        f"{rank}. {_rank_name(name)} · {points} 点"
-        for rank, (name, points) in enumerate(rows, 1)
-    )
-
-
 def _group_shop() -> str:
     policy = load_policy()
     if not policy.enabled:
@@ -801,7 +776,7 @@ async def _handle_group_affinity(
             text = await _group_buy(session, user_id, group_id, argument)
     elif name in {"好感榜", "好感周榜"}:
         text = (
-            await _group_board(session, group_id)
+            await total_group_affinity(session, group_id)
             if name == "好感榜"
             else await weekly_group_affinity(
                 session, group_id, datetime.now(CHECKIN_TIMEZONE).date()
