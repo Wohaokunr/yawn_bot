@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from openai import APIError, APITimeoutError
+
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
@@ -113,9 +115,9 @@ async def _run_text_turn(  # noqa: PLR0913
             _turn(chat, _messages(text, prior), tuple(available), now, complete),
             timeout=_TIMEOUT,
         )
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, APITimeoutError):
         return TelegramTextTurnResult(notice="私聊 Agent 回复超时，请稍后再试。")
-    except OSError:
+    except (OSError, APIError):
         return TelegramTextTurnResult(notice=_UNAVAILABLE)
 
 
