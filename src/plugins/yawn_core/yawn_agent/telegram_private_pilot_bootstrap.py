@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nonebot_plugin_orm import get_session
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT"
 _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
+_AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _MAX_ENROLLMENT_CHARS = 4096
 _ROW = re.compile(r"([1-9][0-9]{0,15}):([1-9][0-9]{0,15}):(-?[1-9][0-9]{0,18})")
 
@@ -59,6 +61,19 @@ def _settings(environ: Mapping[str, str]) -> TelegramPrivatePilotSettings:
     return TelegramPrivatePilotSettings.from_enrollment(
         frozenset(entries), pilot_enabled=True
     )
+
+
+def _agenda_root(environ: Mapping[str, str]) -> Path | None:
+    raw = environ.get(_AGENDA_ROOT)
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        if path.is_absolute() and path.resolve(strict=True) == path and path.is_dir():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
 
 
 async def _complete(
@@ -97,7 +112,7 @@ def install_configured_telegram_private_pilot(
 
     Reads local operator settings for each check. This list is the local
     guest-admission source; WebUI credentials and QQ matches never grant access.
-    No scheduler, profile or agenda paths are enabled by this bootstrap.
+    A separately configured local agenda is read-only. No scheduler is installed.
     """
     if not _settings(environ).pilot_enabled:
         return None
@@ -121,5 +136,6 @@ def install_configured_telegram_private_pilot(
         guest_allowed=guest_allowed,
         complete=complete,
         tools=available_tools(),
+        agenda_root=_agenda_root(environ),
     )
     return register(pilot, clock=_utc_now)

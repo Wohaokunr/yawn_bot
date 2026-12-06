@@ -1,6 +1,6 @@
 """Test explicit service activation without a live Telegram or AI account."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
 import nonebot
@@ -9,6 +9,9 @@ from nonebot.adapters.telegram.event import Event
 from openai.types.chat import ChatCompletionMessage
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import _update
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 __all__ = ["chat", "pilot", "platform", "runtime"]
 
@@ -77,5 +80,85 @@ async def test_opt_in_registers_scoped_handler_and_respects_revocation(
         assert len(calls) == len(sent) == 1
         await bot.handle_event(Event.parse_event(_update("/对话")))
         assert "已进入" in sent[-1]["text"]
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_configured_agenda_is_local_and_no_model_degrades(
+    pilot: Any, chat: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    no_client = Mock(return_value=None)
+    monkeypatch.setattr(boot.llm, "get_client", no_client)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+
+    event = Event.parse_event(_update("/我的日程"))
+    user_id = event.get_user_id()
+    user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, user_id)
+    scope = TelegramTextHistoryKey(
+        int(bot.self_id), TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    )
+    other = TelegramTextHistoryKey(99, scope.actor)
+    assert provision_telegram_private_agenda(
+        tmp_path,
+        scope,
+        (TelegramAgendaItem(1, "task", "我的测试日程", None, done=False),),
+    )
+    assert provision_telegram_private_agenda(
+        tmp_path, other, (TelegramAgendaItem(1, "task", "其他 Bot", None, done=False),)
+    )
+
+    config = {_FLAG: "1", _ENROLLMENT: f"12:{user_id}:{_STORAGE_ID}"}
+    default_matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config
+    )
+    assert default_matcher is not None
+    try:
+        await bot.handle_event(event)
+        assert not sent
+    finally:
+        default_matcher.destroy()
+
+    config["YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"] = str(tmp_path)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config
+    )
+    assert matcher is not None
+    try:
+        await bot.handle_event(event)
+        assert "我的测试日程" in sent[-1]["text"]
+        assert "其他 Bot" not in sent[-1]["text"]
+        assert "parse_mode" not in sent[-1]
+        no_client.assert_not_called()
+
+        await bot.handle_event(Event.parse_event(_update("缺少模型时也要回应")))
+        assert "暂时不可用" in sent[-1]["text"]
+        no_client.assert_called_once()
     finally:
         matcher.destroy()
