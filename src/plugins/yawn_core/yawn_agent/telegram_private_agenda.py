@@ -1,14 +1,15 @@
-"""Read the current Telegram private agenda without scheduling or dispatching."""
+"""Manage scoped agenda records without scheduling or dispatching."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Literal
 
 from .telegram_private_profile import (
     TelegramPrivateRecord,
+    provision_telegram_private_record,
     read_telegram_private_record,
 )
 
@@ -62,18 +63,7 @@ def _parse_item(raw: object) -> TelegramAgendaItem | None:
     return TelegramAgendaItem(item_id, kind, title, due_at, done)
 
 
-def load_telegram_private_agenda(
-    root: Path, scope: TelegramTextHistoryKey
-) -> tuple[TelegramAgendaItem, ...] | None:
-    """Read version 1 agenda items for a scope the caller already authorized.
-
-    Missing and malformed records return None; an empty valid agenda returns ().
-    Never scans identities, reads QQ or profile records, or schedules a send.
-    """
-    data = read_telegram_private_record(root, scope, TelegramPrivateRecord.AGENDA)
-    if data is None:
-        return None
-    raw = data.get("items")
+def _parse_items(raw: object) -> tuple[TelegramAgendaItem, ...] | None:
     if not isinstance(raw, list) or len(raw) > _MAX_ITEMS:
         return None
     before: set[int] = set()
@@ -85,6 +75,59 @@ def load_telegram_private_agenda(
         before.add(item.item_id)
         items.append(item)
     return tuple(items)
+
+
+def load_telegram_private_agenda(
+    root: Path, scope: TelegramTextHistoryKey
+) -> tuple[TelegramAgendaItem, ...] | None:
+    """Read version 1 agenda items for a scope the caller already authorized.
+
+    Missing and malformed records return None; an empty valid agenda returns ().
+    Never scans identities, reads QQ or profile records, or schedules a send.
+    """
+    data = read_telegram_private_record(root, scope, TelegramPrivateRecord.AGENDA)
+    if data is None:
+        return None
+    return _parse_items(data.get("items"))
+
+
+def _agenda_row(item: TelegramAgendaItem) -> dict[str, object]:
+    due = item.due_at
+    due_at = None
+    if due is not None:
+        if due.utcoffset() is None or due.microsecond:
+            msg = "agenda deadlines require a timezone and whole seconds"
+            raise ValueError(msg)
+        due_at = due.astimezone(timezone.utc).isoformat(timespec="seconds")
+        due_at = due_at.removesuffix("+00:00") + "Z"
+    return {
+        "id": item.item_id,
+        "kind": item.kind,
+        "title": item.title,
+        "due_at": due_at,
+        "done": item.done,
+    }
+
+
+def provision_telegram_private_agenda(
+    root: Path, scope: TelegramTextHistoryKey, items: tuple[TelegramAgendaItem, ...]
+) -> bool:
+    """Seed an explicitly authorized agenda once, never replacing an existing one.
+
+    The caller must authorize the scope and supply the entire record. No
+    message handler, scheduler, legacy store or production path calls this.
+    """
+    if len(items) > _MAX_ITEMS:
+        return False
+    try:
+        rows = [_agenda_row(item) for item in items]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if _parse_items(rows) is None:
+        return False
+    return provision_telegram_private_record(
+        root, scope, TelegramPrivateRecord.AGENDA, {"items": rows}
+    )
 
 
 def format_telegram_private_agenda(root: Path, scope: TelegramTextHistoryKey) -> str:

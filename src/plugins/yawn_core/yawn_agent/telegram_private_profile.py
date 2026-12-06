@@ -137,17 +137,9 @@ def load_telegram_private_profile(
     return TelegramPrivateProfile(persona=persona, preferences=preferences)
 
 
-def _encode_profile(profile: TelegramPrivateProfile) -> bytes | None:
-    if not isinstance(profile.persona, dict) or not isinstance(
-        profile.preferences, dict
-    ):
-        return None
+def _encode_record(fields: dict[str, Any]) -> bytes | None:
     payload = json.dumps(
-        {
-            "version": 1,
-            "persona": profile.persona,
-            "preferences": profile.preferences,
-        },
+        {**fields, "version": 1},
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
@@ -155,7 +147,7 @@ def _encode_profile(profile: TelegramPrivateProfile) -> bytes | None:
     return payload if len(payload) <= _MAX_PRIVATE_RECORD_BYTES else None
 
 
-def _install_new_profile(path: Path, payload: bytes) -> bool:
+def _install_new_record(path: Path, payload: bytes) -> bool:
     temporary: Path | None = None
     try:
         with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -172,6 +164,27 @@ def _install_new_profile(path: Path, payload: bytes) -> bool:
     return True
 
 
+def provision_telegram_private_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    record: TelegramPrivateRecord,
+    fields: dict[str, Any],
+) -> bool:
+    """Install one versioned document, only if absent, in an authorized scope."""
+    try:
+        payload = _encode_record(fields)
+        if payload is None:
+            return False
+        directory = _record_directory(root, scope, record, create=True)
+        if directory is None:
+            return False
+        return _install_new_record(
+            directory / f"{scope.actor.storage_user_id}.json", payload
+        )
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return False
+
+
 def provision_telegram_private_profile(
     root: Path, scope: TelegramTextHistoryKey, profile: TelegramPrivateProfile
 ) -> bool:
@@ -181,17 +194,13 @@ def provision_telegram_private_profile(
     supporting hard links. Nothing invokes this operation on the message path,
     imports a QQ profile, replaces an existing record, or feeds data to models.
     """
-    try:
-        payload = _encode_profile(profile)
-        if payload is None:
-            return False
-        directory = _record_directory(
-            root, scope, TelegramPrivateRecord.PROFILE, create=True
-        )
-        if directory is None:
-            return False
-        return _install_new_profile(
-            directory / f"{scope.actor.storage_user_id}.json", payload
-        )
-    except (OSError, TypeError, ValueError, RuntimeError):
+    if not isinstance(profile.persona, dict) or not isinstance(
+        profile.preferences, dict
+    ):
         return False
+    return provision_telegram_private_record(
+        root,
+        scope,
+        TelegramPrivateRecord.PROFILE,
+        {"persona": profile.persona, "preferences": profile.preferences},
+    )
