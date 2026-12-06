@@ -10,15 +10,16 @@ from pathlib import Path
 from typing import NoReturn
 
 IDENTITIES = (("yawn_core_botuser", "user_id"), ("yawn_core_botgroup", "group_id"))
-KEY_TABLES = (
-    *(table for table, _ in IDENTITIES),
-    "yawn_core_usergroup",
-    "yawn_core_checkinuser",
-    "yawn_core_checkinrecord",
-    "yawn_core_groupfeature",
-    "yawn_core_userfeature",
-    "yawn_core_scheduledreminder",
-)
+KEYS_BY_TABLE = {
+    **{table: (key,) for table, key in IDENTITIES},
+    "yawn_core_usergroup": ("group_id", "user_id"),
+    "yawn_core_checkinuser": ("group_id", "user_id"),
+    "yawn_core_checkinrecord": ("id",),
+    "yawn_core_groupfeature": ("group_id", "feature"),
+    "yawn_core_userfeature": ("group_id", "user_id", "feature"),
+    "yawn_core_scheduledreminder": ("id",),
+}
+_IDENTITY_TABLES = frozenset(table for table, _ in IDENTITIES)
 PARENT, M0 = "f6b8d0a2c4e6", "c4a1d3e5b7f9"
 
 
@@ -56,7 +57,7 @@ def _check_copy(conn: sqlite3.Connection, db: str, *, upgraded: bool) -> None:
     )
     tables = dict(conn.execute(f"SELECT name, type FROM {db}.sqlite_schema"))
     require(
-        all(tables.get(t) == "table" for t in (*KEY_TABLES, "alembic_version")),
+        all(tables.get(t) == "table" for t in (*KEYS_BY_TABLE, "alembic_version")),
         "required tables",
     )
     revisions = {
@@ -64,14 +65,18 @@ def _check_copy(conn: sqlite3.Connection, db: str, *, upgraded: bool) -> None:
     }
     expected, obsolete = (M0, PARENT) if upgraded else (PARENT, M0)
     require(expected in revisions and obsolete not in revisions, "M0 revision")
-    for table, key in IDENTITIES:
+    for table, keys in KEYS_BY_TABLE.items():
         columns = {
             row[1]: row for row in conn.execute(f"PRAGMA {db}.table_info({table})")
         }
         require(
-            [name for name, info in columns.items() if info[5]] == [key],
-            f"{table}: identity key",
+            {name: info[5] for name, info in columns.items() if info[5]}
+            == {name: i for i, name in enumerate(keys, 1)},
+            f"{table}: primary key",
         )
+        if table not in _IDENTITY_TABLES:
+            continue
+        (key,) = keys
         fields = {"platform", "platform_id"}
         require(
             fields.intersection(columns) == (fields if upgraded else set()),
@@ -97,20 +102,29 @@ def verify(baseline: Path, candidate: Path, *, upgraded: bool) -> None:
         conn.execute("PRAGMA query_only=ON")
         _check_copy(conn, "baseline", upgraded=False)
         _check_copy(conn, "candidate", upgraded=upgraded)
-        for table in KEY_TABLES:
+        for table, keys in KEYS_BY_TABLE.items():
             counts = conn.execute(
                 f"SELECT (SELECT count(*) FROM baseline.{table}) "
                 f"= (SELECT count(*) FROM candidate.{table})"
             ).fetchone()
             _require(bool(counts[0]), f"{table}: row count")
-        for table, key in IDENTITIES:
-            # Counts agree and IDs are primary keys: containment implies equality.
+            # With unique keys and matching counts, containment proves both
+            # snapshots retain the same rows by key, even for composite keys.
+            match = " AND ".join(
+                f'new."{key}" COLLATE BINARY = old."{key}" '
+                f'AND typeof(new."{key}") = typeof(old."{key}")'
+                for key in keys
+            )
             missing = conn.execute(
                 f"SELECT 1 FROM baseline.{table} AS old WHERE NOT EXISTS "
-                f"(SELECT 1 FROM candidate.{table} AS new "
-                f"WHERE new.{key}=old.{key}) LIMIT 1"
+                f"(SELECT 1 FROM candidate.{table} AS new WHERE {match}) LIMIT 1"
             )
-            _require(missing.fetchone() is None, f"{table}: preserved identity IDs")
+            label = (
+                "preserved identity IDs"
+                if table in _IDENTITY_TABLES
+                else "preserved row keys"
+            )
+            _require(missing.fetchone() is None, f"{table}: {label}")
 
 
 class _Parser(argparse.ArgumentParser):
