@@ -85,3 +85,22 @@ def load_telegram_private_agenda(
         before.add(item.item_id)
         items.append(item)
     return tuple(items)
+
+
+def format_telegram_private_agenda(root: Path, scope: TelegramTextHistoryKey) -> str:
+    """Return a bounded unformatted reply for the same authorized private chat."""
+    items = load_telegram_private_agenda(root, scope)
+    if items is None:
+        return "暂时无法读取你的 Telegram 日程。"
+    pending = [item for item in items if not item.done]
+    if not pending:
+        return "你没有待办任务或提醒。"
+    limit = 8
+    lines = ["你的 Telegram 待办与提醒："]
+    for item in pending[:limit]:
+        label = "提醒" if item.kind == "reminder" else "任务"
+        due = f"（{item.due_at:%Y-%m-%d %H:%M} UTC）" if item.due_at else ""
+        lines.append(f"• {label}：{item.title}{due}")
+    if len(pending) > limit:
+        lines.append(f"还有 {len(pending) - limit} 项未显示。")
+    return "\n".join(lines)
