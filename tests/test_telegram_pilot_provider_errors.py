@@ -1,6 +1,7 @@
 """Typical provider SDK failures become safe notices, not dropped turns."""
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ from test_telegram_private_text_pilot import chat, pilot, platform, runtime
 from test_telegram_private_transport import _update
 
 __all__ = ["chat", "pilot", "platform", "runtime"]
+_NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio
@@ -44,8 +46,7 @@ async def test_provider_sdk_failures_send_only_a_plain_notice(
         raise errors[failure]
 
     event = Event.parse_event(_update("一条消息"))
-    now = event.date
-    assert await build(complete).handle(bot, event, now=now) == ("1",)
+    assert await build(complete).handle(bot, event, now=_NOW) == ("1",)
     assert len(sent) == 1
     assert sent[0]["text"] == notice and "parse_mode" not in sent[0]
 
@@ -61,5 +62,5 @@ async def test_provider_cancellation_is_not_turned_into_a_reply(pilot: Any) -> N
 
     event = Event.parse_event(_update("取消该轮"))
     with pytest.raises(asyncio.CancelledError):
-        await build(complete).handle(bot, event, now=event.date)
+        await build(complete).handle(bot, event, now=_NOW)
     assert not sent
