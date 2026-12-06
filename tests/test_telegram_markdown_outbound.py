@@ -129,3 +129,64 @@ async def test_unknown_html_delivery_does_not_trigger_plain_retry(
         await sender.send_private_markdown(_reply("# 私聊标题"))
     (attempt,) = attempts
     assert attempt.json is not None and attempt.json["parse_mode"] == "HTML"
+
+
+def _long_reply() -> tuple[str, tuple[str, ...]]:
+    first = "🦊" * 1800
+    code = "<payload>\nreturn result"
+    last = "尾" * 3500 + " [reference](https://example.com/?a=1&b=2)"
+    source = f"# {first}\n```python\n{code}\n```\n{last}"
+    expected = (
+        f"<b>{first}</b>\n<pre>&lt;payload&gt;\nreturn result</pre>\n",
+        "尾" * 3500 + ' <a href="https://example.com/?a=1&amp;b=2">reference</a>',
+    )
+    return source, expected
+
+
+@pytest.mark.asyncio
+async def test_long_markdown_keeps_blocks_and_links_intact_and_paced(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+) -> None:
+    sender, seen = wire
+    source, expected = _long_reply()
+    assert await sender.send_private_markdown(_reply(source)) == ("1", "2")
+    assert tuple(item["text"] for item in seen) == expected
+    assert all(item["parse_mode"] == "HTML" for item in seen)
+    assert all(len(item["text"].encode("utf-16-le")) // 2 <= _LIMIT for item in seen)
+    assert seen[1]["time"] == seen[0]["time"] + 1
+
+
+@pytest.mark.asyncio
+async def test_late_unclosed_fence_selects_plain_before_the_first_send(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+) -> None:
+    sender, seen = wire
+    source, _ = _long_reply()
+    source += "\n```python\nnot closed"
+    assert len(await sender.send_private_markdown(_reply(source))) > 1
+    assert "".join(item["text"] for item in seen) == source
+    assert all("parse_mode" not in item for item in seen)
+
+
+@pytest.mark.asyncio
+async def test_second_html_send_uncertain_never_replays_first_chunk(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sender, seen = wire
+    original = TelegramAdapter.request
+    attempted: list[str] = []
+
+    async def second_times_out(adapter: TelegramAdapter, request: Request) -> Response:
+        assert request.json and request.json["parse_mode"] == "HTML"
+        attempted.append(request.json["text"])
+        if len(attempted) > 1:
+            raise TimeoutError
+        return await original(adapter, request)
+
+    monkeypatch.setattr(TelegramAdapter, "request", second_times_out)
+    source, expected = _long_reply()
+    with pytest.raises(NetworkError):
+        await sender.send_private_markdown(_reply(source + "\n" + "x" * 3500))
+    assert tuple(attempted) == (*expected[:-1], expected[-1] + "\n")
+    assert len(seen) == 1
