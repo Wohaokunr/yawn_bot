@@ -27,6 +27,11 @@ if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.identity import ChatIdentity
 
     from .private_tools import PrivateTool
+    from .telegram_private_history import (
+        DeliveredTextPair,
+        TelegramPrivateTextHistory,
+        TelegramTextHistoryKey,
+    )
 
 _MAX_INPUT = 4096
 _MAX_REPLY = 12_000
@@ -68,6 +73,33 @@ async def run_telegram_private_text_turn(
     No default client, history, storage, prompts from other scopes or message
     delivery. A failed turn returns a notice and does not consume the input.
     """
+    return await _run_text_turn(chat, text, available, now, complete, prior=())
+
+
+async def run_telegram_private_text_with_history(  # noqa: PLR0913
+    key: TelegramTextHistoryKey,
+    history: TelegramPrivateTextHistory,
+    text: str,
+    available: Iterable[PrivateTool],
+    *,
+    now: datetime,
+    complete: TelegramCompletion | None,
+) -> TelegramTextTurnResult:
+    """Opt in to one scoped history. The caller records only verified delivery."""
+    return await _run_text_turn(
+        key.actor.user, text, available, now, complete, prior=history.prior(key)
+    )
+
+
+async def _run_text_turn(  # noqa: PLR0913
+    chat: ChatIdentity,
+    text: str,
+    available: Iterable[PrivateTool],
+    now: datetime,
+    complete: TelegramCompletion | None,
+    *,
+    prior: tuple[DeliveredTextPair, ...],
+) -> TelegramTextTurnResult:
     if (
         chat.platform is not Platform.TELEGRAM
         or chat.kind is not IdentityKind.USER
@@ -78,7 +110,8 @@ async def run_telegram_private_text_turn(
         return TelegramTextTurnResult(notice=_UNAVAILABLE)
     try:
         return await asyncio.wait_for(
-            _turn(chat, text, tuple(available), now, complete), timeout=_TIMEOUT
+            _turn(chat, _messages(text, prior), tuple(available), now, complete),
+            timeout=_TIMEOUT,
         )
     except asyncio.TimeoutError:
         return TelegramTextTurnResult(notice="私聊 Agent 回复超时，请稍后再试。")
@@ -86,14 +119,24 @@ async def run_telegram_private_text_turn(
         return TelegramTextTurnResult(notice=_UNAVAILABLE)
 
 
+def _messages(
+    current: str, prior: tuple[DeliveredTextPair, ...]
+) -> list[ChatCompletionMessageParam]:
+    messages: list[ChatCompletionMessageParam] = []
+    for pair in prior:
+        messages.append({"role": "user", "content": pair.user})
+        messages.append({"role": "assistant", "content": pair.assistant})
+    messages.append({"role": "user", "content": current})
+    return messages
+
+
 async def _turn(
     chat: ChatIdentity,
-    text: str,
+    messages: list[ChatCompletionMessageParam],
     pool: tuple[PrivateTool, ...],
     now: datetime,
     complete: TelegramCompletion,
 ) -> TelegramTextTurnResult:
-    messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": text}]
     allowed = telegram_private_toolbox_schema(chat, pool) is not None
     seen: set[str] = set()
 
