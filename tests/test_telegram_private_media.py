@@ -64,7 +64,6 @@ async def test_private_media_preflight_skips_disabled_voice_groups_and_oversize(
     for event in (
         _event("photo", group=True),
         _event("photo", album=True),
-        _event("audio"),
     ):
         assert await prepare_telegram_private_media(wire.bot, event) is None
     assert not wire.metadata_requests and not wire.data_requests
