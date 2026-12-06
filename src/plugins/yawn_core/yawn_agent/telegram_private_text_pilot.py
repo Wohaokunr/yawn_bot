@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram import Bot
@@ -16,12 +17,14 @@ from src.plugins.yawn_core.platform.telegram import (
 
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
+from .telegram_private_profile import load_telegram_reply_length
 from .telegram_private_text_turn import run_telegram_private_text_with_history
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
     from datetime import datetime
+    from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,10 +55,12 @@ class TelegramPrivateTextPilot:
         ],
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
+        profile_root: Path | None = None,
     ) -> None:
         self._authorize = authorize
         self._complete = complete
         self._tools = tuple(tools)
+        self._profile_root = profile_root
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
 
@@ -117,6 +122,15 @@ class TelegramPrivateTextPilot:
         async def same_authorized_actor() -> bool:
             return await authorize() == actor
 
+        reply_length = None
+        if self._profile_root is not None and self._complete is not None:
+            reply_length = await asyncio.to_thread(
+                load_telegram_reply_length, self._profile_root, key
+            )
+            if not await same_authorized_actor():
+                self._history.clear_scope(bot_id, incoming.sender)
+                return None
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -125,6 +139,7 @@ class TelegramPrivateTextPilot:
             now=now,
             complete=self._complete,
             may_use_tools=same_authorized_actor,
+            reply_length=reply_length,
         )
         # Discard a result if a fresh check finds revocation or identity change.
         if result.authorization_lost or not await same_authorized_actor():
@@ -145,18 +160,20 @@ class TelegramPrivateTextPilot:
         return None
 
 
-def build_telegram_private_text_pilot(
+def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilot dependencies
     *,
     settings: Callable[[], TelegramPrivatePilotSettings],
     session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
     guest_allowed: Callable[[TelegramPrivateAgentIdentity], Awaitable[bool]],
     complete: TelegramCompletion | None,
     tools: Iterable[PrivateTool],
+    profile_root: Path | None = None,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
     The caller chooses the guest policy and supplies the completion; this
-    function doesn't register a matcher or enable the pilot. Session lifetime
+    function doesn't register a matcher or enable the pilot. An optional
+    trusted profile root supplies only a fixed reply-length preference. Session lifetime
     is one check, never a model call, tool round, or outbound send.
     """
 
@@ -178,4 +195,6 @@ def build_telegram_private_text_pilot(
         except SQLAlchemyError:
             return None
 
-    return TelegramPrivateTextPilot(authorize=authorize, complete=complete, tools=tools)
+    return TelegramPrivateTextPilot(
+        authorize=authorize, complete=complete, tools=tools, profile_root=profile_root
+    )

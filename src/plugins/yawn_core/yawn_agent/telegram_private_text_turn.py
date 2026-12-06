@@ -12,6 +12,7 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
+from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
 
@@ -88,6 +89,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     now: datetime,
     complete: TelegramCompletion | None,
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
+    reply_length: TelegramReplyLength | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -98,6 +100,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         complete,
         prior=history.prior(key),
         may_use_tools=may_use_tools,
+        reply_length=reply_length,
     )
 
 
@@ -110,6 +113,7 @@ async def _run_text_turn(  # noqa: PLR0913
     *,
     prior: tuple[DeliveredTextPair, ...],
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
+    reply_length: TelegramReplyLength | None = None,
 ) -> TelegramTextTurnResult:
     if (
         chat.platform is not Platform.TELEGRAM
@@ -123,7 +127,7 @@ async def _run_text_turn(  # noqa: PLR0913
         return await asyncio.wait_for(
             _turn(
                 chat,
-                _messages(text, prior),
+                _messages(text, prior, reply_length),
                 tuple(available),
                 now,
                 complete,
@@ -138,9 +142,17 @@ async def _run_text_turn(  # noqa: PLR0913
 
 
 def _messages(
-    current: str, prior: tuple[DeliveredTextPair, ...]
+    current: str,
+    prior: tuple[DeliveredTextPair, ...],
+    reply_length: TelegramReplyLength | None,
 ) -> list[ChatCompletionMessageParam]:
     messages: list[ChatCompletionMessageParam] = []
+    if reply_length is TelegramReplyLength.BRIEF:
+        messages.append({"role": "system", "content": "尽量简洁地回答，保留关键信息。"})
+    elif reply_length is TelegramReplyLength.DETAILED:
+        messages.append(
+            {"role": "system", "content": "适当展开说明，并保留必要的上下文。"}
+        )
     for pair in prior:
         messages.append({"role": "user", "content": pair.user})
         messages.append({"role": "assistant", "content": pair.assistant})

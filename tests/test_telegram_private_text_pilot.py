@@ -5,7 +5,7 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
@@ -16,6 +16,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from test_telegram_ai_chat import chat
 from test_telegram_private_transport import TELEGRAM_ID, _update
 from test_telegram_text_pacer_integration import _bot, platform, runtime
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 __all__ = ["chat", "platform", "runtime"]
 
@@ -77,6 +80,7 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         guest_allowed: Any = allow_guest,
         settings: Any = None,
         session: Any = None,
+        profile_root: "Path | None" = None,
     ) -> Any:
         return build_telegram_private_text_pilot(
             settings=settings if settings is not None else lambda: enabled,
@@ -84,6 +88,7 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             guest_allowed=guest_allowed,
             complete=complete,
             tools=available_tools(computer=False),
+            profile_root=profile_root,
         )
 
     return build, enable, sent, bot
@@ -335,3 +340,89 @@ async def test_composed_pilot_rechecks_switch_and_releases_each_read_session(
     assert not sent
     assert await runner.handle(bot, event, now=_NOW) is None
     assert boundaries == ["open", "close"]
+
+
+@pytest.mark.asyncio
+async def test_profile_can_only_add_fixed_reply_length_for_the_active_mapping(
+    pilot: Any, tmp_path: "Path"
+) -> None:
+    build, enable, _, bot = pilot
+    root = tmp_path.resolve()
+    signals = []
+    event = Event.parse_event(_update("你好"))
+
+    async def complete(messages: Any, _tools: Any, **_kwargs: Any) -> Any:
+        signals.append([entry for entry in messages if entry["role"] == "system"])
+        assert "待保密" not in json.dumps(messages, ensure_ascii=False)
+        return ChatCompletionMessage(role="assistant", content="你好呀")
+
+    def record(bot_id: str, owner: int, mapping: int, reply_length: object) -> None:
+        folder = root / "telegram" / "private_profiles" / bot_id / str(owner)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{mapping}.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "persona": {"name": "待保密"},
+                    "preferences": {"reply_length": reply_length, "other": "待保密"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    record("99", TELEGRAM_ID, _STORAGE_ID, "brief")
+    record(bot.self_id, TELEGRAM_ID + 1, _STORAGE_ID, "brief")
+    record(bot.self_id, TELEGRAM_ID, _STORAGE_ID - 1, "brief")
+    runner = build(complete, profile_root=root)
+    assert await runner.handle(bot, event, now=_NOW) is None
+    assert signals == []
+    await enable()
+    assert await runner.handle(bot, event, now=_NOW) == ("1",)
+
+    record(bot.self_id, TELEGRAM_ID, _STORAGE_ID, "待保密")
+    assert await runner.handle(bot, event, now=_NOW) == ("2",)
+    record(bot.self_id, TELEGRAM_ID, _STORAGE_ID, "brief")
+    assert await runner.handle(bot, event, now=_NOW) == ("3",)
+    assert await build(complete).handle(bot, event, now=_NOW) == ("4",)
+    record(bot.self_id, TELEGRAM_ID, _STORAGE_ID, "detailed")
+    assert await runner.handle(bot, event, now=_NOW) == ("5",)
+    assert signals == [
+        [],
+        [],
+        [{"role": "system", "content": "尽量简洁地回答，保留关键信息。"}],
+        [],
+        [{"role": "system", "content": "适当展开说明，并保留必要的上下文。"}],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_revocation_during_profile_read_stops_before_model(
+    pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_private_text_pilot as module
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramReplyLength,
+    )
+
+    build, enable, sent, bot = pilot
+    await enable()
+    access = True
+    decisions = []
+
+    async def authorize(_actor: Any) -> bool:
+        decisions.append(access)
+        return access
+
+    async def complete(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("profile access was revoked before completion")
+
+    def read(_root: Any, _scope: Any) -> TelegramReplyLength:
+        nonlocal access
+        access = False
+        return TelegramReplyLength.BRIEF
+
+    monkeypatch.setattr(module, "load_telegram_reply_length", read)
+    runner = build(complete, guest_allowed=authorize, profile_root=tmp_path.resolve())
+    event = Event.parse_event(_update("你好"))
+    assert await runner.handle(bot, event, now=_NOW) is None
+    assert decisions == [True, False] and not sent
