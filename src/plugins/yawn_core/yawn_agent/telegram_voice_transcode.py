@@ -23,6 +23,7 @@ class TelegramVoiceConversion:
         "ok", "unsupported", "unavailable", "timed_out", "failed", "too_large"
     ]
     audio: bytes | None = None
+    size_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -43,7 +44,7 @@ async def transcode_telegram_pcm_voice(wav: bytes) -> TelegramVoiceConversion:
         return TelegramVoiceConversion("unsupported")
     limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(MediaKind.VOICE)
     if limit is None or len(wav) > limit:
-        return TelegramVoiceConversion("too_large")
+        return TelegramVoiceConversion("too_large", size_bytes=len(wav))
     source = _read_pcm(wav)
     if source is None:
         return TelegramVoiceConversion("unsupported")
@@ -124,5 +125,5 @@ async def _encode(source: _PCM, limit: int) -> TelegramVoiceConversion:
     if proc.returncode != 0 or not output.startswith(b"OggS"):
         return TelegramVoiceConversion("failed")
     if len(output) > limit:
-        return TelegramVoiceConversion("too_large")
+        return TelegramVoiceConversion("too_large", size_bytes=len(output))
     return TelegramVoiceConversion("ok", output)
