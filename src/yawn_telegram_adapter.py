@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -14,6 +15,7 @@ from nonebot.adapters.telegram.exception import (
     ApiNotAvailable,
     NetworkError,
 )
+from nonebot.adapters.telegram.model import LinkPreviewOptions
 from nonebot.drivers import (
     DEFAULT_TIMEOUT,
     ASGIMixin,
@@ -304,7 +306,53 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
-    async def _send_paced(
+    async def send_guarded_private_text(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        text: str,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> str:
+        """Send only to the specified private chat; never use an unguarded fallback."""
+        key = _numeric_chat_id(chat_id)
+        if (
+            type(chat_id) is not int
+            or chat_id <= 0
+            or key is None
+            or bot.adapter is not self
+            or not callable(before_attempt)
+            or not text.strip()
+        ):
+            msg = "Invalid guarded Telegram private text target or authorization"
+            raise ValueError(msg)
+        result = await self._send_paced(
+            bot,
+            "send_message",
+            _TEXT_API,
+            key,
+            payload={
+                "chat_id": chat_id,
+                "text": text,
+                "link_preview_options": LinkPreviewOptions(is_disabled=True),
+            },
+            before_attempt=before_attempt,
+        )
+        chat = result.get("chat") if isinstance(result, dict) else None
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if not (
+            isinstance(chat, dict)
+            and chat.get("type") == "private"
+            and type(chat.get("id")) is int
+            and chat.get("id") == chat_id
+            and type(message_id) is int
+            and message_id > 0
+        ):
+            msg = "Telegram private delivery could not be verified"
+            raise NetworkError(msg)
+        return str(message_id)
+
+    async def _send_paced(  # noqa: PLR0913 - shared transport and explicit guard
         self,
         bot: Bot,
         api: str,
@@ -312,6 +360,7 @@ class Adapter(TelegramAdapter):
         chat_id: str,
         *,
         payload: dict[str, Any],
+        before_attempt: Callable[[], Awaitable[bool]] | None = None,
     ) -> Any:
         # Adapters are registered before NoneBot loads yawn_core. Import
         # platform helpers only once an outbound operation is requested.
@@ -382,7 +431,13 @@ class Adapter(TelegramAdapter):
             raise rate_limit from None
 
         try:
-            return await pacer.send(chat, attempt, units=units, retry=replay_safe)
+            return await pacer.send(
+                chat,
+                attempt,
+                units=units,
+                retry=replay_safe,
+                before_attempt=before_attempt,
+            )
         except TelegramRateLimitError as exc:
             msg = "Telegram sending is temporarily rate-limited"
             raise NetworkError(msg) from exc
