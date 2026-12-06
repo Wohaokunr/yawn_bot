@@ -120,3 +120,13 @@ The verified Playwright 1.62.0 payload includes, among other notices:
 
 See `third_party_licenses/README.md` for the redistribution layout and source
 traceability notes.
+
+## Optional local Telegram media image
+
+The optional `deploy/docker/telegram-media.Dockerfile` installs the [Debian
+FFmpeg package](https://packages.debian.org/trixie/ffmpeg) and its Debian
+runtime dependencies, including the libopus and libx264 codecs. Debian's
+per-package notices remain under `/usr/share/doc/<package>/copyright`.
+This local derivative is not the published YawnBot image and is not used
+by the sandbox service. Do not publish it without validating the notices
+and corresponding-source obligations for the exact packaged versions.
