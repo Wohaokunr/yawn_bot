@@ -104,3 +104,105 @@ def test_profile_rejects_a_link_in_place_of_the_expected_file(
     except OSError:
         pytest.skip("test environment cannot create symbolic links")
     assert load_telegram_private_profile(root, own) is None
+
+
+def test_provision_profile_round_trips_without_overwriting(
+    setup: Any, tmp_path: "Path"
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        load_telegram_private_profile,
+        provision_telegram_private_profile,
+    )
+
+    _, key, _ = setup
+    root = tmp_path.resolve()
+    own = key()
+    original = TelegramPrivateProfile({"name": "栗子"}, {"language": "中文"})
+    successor = TelegramPrivateProfile({"name": "别的名字"}, {})
+    assert provision_telegram_private_profile(root, own, original)
+    assert not provision_telegram_private_profile(root, own, successor)
+    assert load_telegram_private_profile(root, own) == original
+    assert load_telegram_private_profile(root, key(bot_id=99)) is None
+    assert load_telegram_private_profile(root, key(native_id="24")) is None
+    assert load_telegram_private_profile(root, key(storage_id=-5)) is None
+    assert len(list(root.rglob("*.*"))) == 1
+
+
+def test_provision_rejects_invalid_input_before_it_creates_directories(
+    setup: Any, tmp_path: "Path"
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        provision_telegram_private_profile,
+    )
+
+    _, key, _ = setup
+    root = tmp_path.resolve()
+    valid = TelegramPrivateProfile({}, {})
+    for profile in (
+        TelegramPrivateProfile({"name": "猫" * 12_000}, {}),
+        TelegramPrivateProfile({}, {"value": float("nan")}),
+        TelegramPrivateProfile({"value": object()}, {}),
+    ):
+        assert not provision_telegram_private_profile(root, key(), profile)
+    assert not provision_telegram_private_profile(root, key(native_id="../23"), valid)
+    assert list(root.iterdir()) == []
+
+
+def test_provision_never_follows_a_link_to_another_bot(
+    setup: Any, tmp_path: "Path"
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        provision_telegram_private_profile,
+    )
+
+    _, key, _ = setup
+    root = tmp_path.resolve()
+    other = _write(root, key(bot_id=99), "另一 Bot")
+    before = other.read_bytes()
+    bot = root / "telegram" / "private_profiles" / str(key().bot_id)
+    try:
+        bot.symlink_to(other.parent.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("test environment cannot create symbolic links")
+    assert not provision_telegram_private_profile(
+        root, key(), TelegramPrivateProfile({"name": "不能写过去"}, {})
+    )
+    assert other.read_bytes() == before
+    assert list(other.parent.iterdir()) == [other]
+
+
+def test_concurrent_provision_exposes_only_the_complete_winner(
+    setup: Any, tmp_path: "Path"
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        load_telegram_private_profile,
+        provision_telegram_private_profile,
+    )
+
+    _, key, _ = setup
+    root = tmp_path.resolve()
+    own = key()
+    profiles = [
+        TelegramPrivateProfile({"name": name}, {"language": "中文"})
+        for name in ("甲", "乙")
+    ]
+    ready = Barrier(2, timeout=5)
+
+    def provision(profile: TelegramPrivateProfile) -> bool:
+        ready.wait()
+        return provision_telegram_private_profile(root, own, profile)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(provision, profiles))
+    assert results.count(True) == 1
+    assert load_telegram_private_profile(root, own) == profiles[results.index(True)]
+    files = [path for path in root.rglob("*") if path.is_file()]
+    assert len(files) == 1
+    assert files[0].suffix == ".json"

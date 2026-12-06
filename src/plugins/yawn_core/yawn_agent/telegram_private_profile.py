@@ -1,15 +1,16 @@
-"""Read an explicitly provisioned Telegram private profile; no legacy fallback."""
+"""Read or explicitly provision a scoped Telegram private profile."""
 
 from __future__ import annotations
 
 import json
+import os
 import stat
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from .telegram_private_history import TelegramTextHistoryKey
 
 _MAX_NATIVE_DIGITS = 16
@@ -32,17 +33,33 @@ def _valid_native_id(value: str) -> bool:
     )
 
 
-def _profile_bytes(
-    root: Path, bot_id: str, native_id: str, storage_id: int
-) -> bytes | None:
-    if root.resolve(strict=True) != root:
+def _profile_directory(
+    root: Path, scope: TelegramTextHistoryKey, *, create: bool
+) -> Path | None:
+    native_id = scope.actor.user.platform_id
+    storage_id = scope.actor.storage_user_id
+    if (
+        not root.is_absolute()
+        or not _valid_native_id(str(scope.bot_id))
+        or not _valid_native_id(native_id)
+        or type(storage_id) is not int
+        or storage_id == 0
+        or not -_MAX_CANONICAL_ID - 1 <= storage_id <= _MAX_CANONICAL_ID
+        or root.resolve(strict=True) != root
+    ):
         return None
+
     directory = root
-    for component in ("telegram", "private_profiles", bot_id, native_id):
+    for component in ("telegram", "private_profiles", str(scope.bot_id), native_id):
         directory /= component
+        if create:
+            directory.mkdir(mode=0o700, exist_ok=True)
         if not stat.S_ISDIR(directory.lstat().st_mode):
             return None
-    path = directory / f"{storage_id}.json"
+    return directory
+
+
+def _profile_bytes(path: Path) -> bytes | None:
     metadata = path.lstat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _MAX_PROFILE_BYTES:
         return None
@@ -60,21 +77,13 @@ def load_telegram_private_profile(
     store, and this helper does not write profiles or feed content to prompts.
     Directory names are internal; no paths or contents are logged on errors.
     """
-    native_id = scope.actor.user.platform_id
-    storage_id = scope.actor.storage_user_id
-    if (
-        not root.is_absolute()
-        or not _valid_native_id(str(scope.bot_id))
-        or not _valid_native_id(native_id)
-        or type(storage_id) is not int
-        or storage_id == 0
-        or not -_MAX_CANONICAL_ID - 1 <= storage_id <= _MAX_CANONICAL_ID
-    ):
-        return None
     try:
-        raw = _profile_bytes(root, str(scope.bot_id), native_id, storage_id)
+        directory = _profile_directory(root, scope, create=False)
+        if directory is None:
+            return None
+        raw = _profile_bytes(directory / f"{scope.actor.storage_user_id}.json")
         data = json.loads(raw) if raw is not None else None
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RuntimeError):
         return None
 
     if not isinstance(data, dict) or type(data.get("version")) is not int:
@@ -87,3 +96,61 @@ def load_telegram_private_profile(
     ):
         return None
     return TelegramPrivateProfile(persona=persona, preferences=preferences)
+
+
+def _encode_profile(profile: TelegramPrivateProfile) -> bytes | None:
+    if not isinstance(profile.persona, dict) or not isinstance(
+        profile.preferences, dict
+    ):
+        return None
+    payload = json.dumps(
+        {
+            "version": 1,
+            "persona": profile.persona,
+            "preferences": profile.preferences,
+        },
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return payload if len(payload) <= _MAX_PROFILE_BYTES else None
+
+
+def _install_new_profile(path: Path, payload: bytes) -> bool:
+    temporary: Path | None = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(payload)
+        # Publish only a complete file and never overwrite a winning writer,
+        # a pre-existing record, or a symlink at the target name.
+        os.link(temporary, path)
+    except OSError:
+        return False
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return True
+
+
+def provision_telegram_private_profile(
+    root: Path, scope: TelegramTextHistoryKey, profile: TelegramPrivateProfile
+) -> bool:
+    """Create a profile once for an already authorized private scope.
+
+    The caller supplies an existing trusted service-owned root on a filesystem
+    supporting hard links. Nothing invokes this operation on the message path,
+    imports a QQ profile, replaces an existing record, or feeds data to models.
+    """
+    try:
+        payload = _encode_profile(profile)
+        if payload is None:
+            return False
+        directory = _profile_directory(root, scope, create=True)
+        if directory is None:
+            return False
+        return _install_new_profile(
+            directory / f"{scope.actor.storage_user_id}.json", payload
+        )
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return False
