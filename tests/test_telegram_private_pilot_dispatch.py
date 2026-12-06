@@ -78,3 +78,73 @@ async def test_explicit_pilot_handles_real_dispatch_and_keeps_legacy_routes(
         assert len(calls) == 2  # noqa: PLR2004
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+        TelegramPrivatePilotSettings,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    build, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(chat.core, "_get_client", lambda *_args: None)
+    event = Event.parse_event(_update("试点消息"))
+    known = frozenset({(bot.self_id, event.get_user_id())})
+    pilot_enabled = False
+    admitted = False
+    completions = []
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        completions.append(messages)
+        return ChatCompletionMessage(role="assistant", content="仅同一 Telegram 私聊")
+
+    async def guest_allowed(_actor: Any) -> bool:
+        return admitted
+
+    def snapshot() -> TelegramPrivatePilotSettings:
+        return TelegramPrivatePilotSettings.from_private_agent(
+            pilot_enabled=pilot_enabled, allowed_bot_users=known
+        )
+
+    matcher = register_private_text_pilot(
+        build(complete, guest_allowed=guest_allowed, settings=snapshot),
+        clock=lambda: _NOW,
+    )
+    try:
+        monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+        monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+        await bot.handle_event(event)
+        assert not sent and not completions
+
+        pilot_enabled = True
+        await bot.handle_event(event)
+        assert not sent and not completions
+
+        admitted = True
+        monkeypatch.setattr(private_agent_config, "private_agent_enabled", False)
+        await bot.handle_event(event)
+        assert not sent and not completions
+
+        monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+        monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", False)
+        await bot.handle_event(event)
+        assert not sent and not completions
+
+        monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+        await bot.handle_event(event)
+        assert sent[-1]["text"] == "仅同一 Telegram 私聊"
+        assert len(completions) == 1
+
+        admitted = False
+        await bot.handle_event(event)
+        assert len(completions) == len(sent) == 1
+        await bot.handle_event(Event.parse_event(_update("/对话")))
+        assert "已进入" in sent[-1]["text"]
+    finally:
+        matcher.destroy()
