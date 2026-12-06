@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,27 @@ _MAX_PROFILE_BYTES = 32_768
 class TelegramPrivateProfile:
     persona: dict[str, Any]
     preferences: dict[str, Any]
+
+
+class TelegramReplyLength(Enum):
+    BRIEF = "brief"
+    DETAILED = "detailed"
+
+
+def load_telegram_reply_length(
+    root: Path, scope: TelegramTextHistoryKey
+) -> TelegramReplyLength | None:
+    """Project only the known reply length; never export free-text profiles."""
+    profile = load_telegram_private_profile(root, scope)
+    if profile is None:
+        return None
+    value = profile.preferences.get("reply_length")
+    if type(value) is not str:
+        return None
+    try:
+        return TelegramReplyLength(value)
+    except ValueError:
+        return None
 
 
 def _valid_native_id(value: str) -> bool:
