@@ -39,6 +39,7 @@ _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT"
 _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
 _AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _PROFILE_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"
+_MEMORY_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"
 _MAX_ENROLLMENT_CHARS = 4096
 _ROW = re.compile(r"([1-9][0-9]{0,15}):([1-9][0-9]{0,15}):(-?[1-9][0-9]{0,18})")
 
@@ -113,7 +114,8 @@ def install_configured_telegram_private_pilot(
 
     Reads local operator settings for each check. This list is the local
     guest-admission source; WebUI credentials and QQ matches never grant access.
-    The optional local agenda and profile are read-only. No scheduler is installed.
+    Agenda and profile are read-only; an optional private note is user-managed.
+    No scheduler is installed.
     """
     if not _settings(environ).pilot_enabled:
         return None
@@ -139,5 +141,6 @@ def install_configured_telegram_private_pilot(
         tools=available_tools(),
         agenda_root=_configured_private_root(environ, _AGENDA_ROOT),
         profile_root=_configured_private_root(environ, _PROFILE_ROOT),
+        memory_root=_configured_private_root(environ, _MEMORY_ROOT),
     )
     return register(pilot, clock=_utc_now)

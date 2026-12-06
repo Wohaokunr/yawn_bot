@@ -21,7 +21,12 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 from .telegram_private_agenda import format_telegram_private_agenda
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
-from .telegram_private_profile import load_telegram_reply_length
+from .telegram_private_profile import (
+    load_telegram_private_note,
+    load_telegram_reply_length,
+    valid_telegram_private_note,
+    write_telegram_private_note,
+)
 from .telegram_private_text_turn import run_telegram_private_text_with_history
 
 if TYPE_CHECKING:
@@ -42,6 +47,35 @@ if TYPE_CHECKING:
 _MAX_ACTIVE = 64
 _MAX_BOT_ID_DIGITS = 16
 _AGENDA_COMMAND = "/我的日程"
+_READ_NOTE = "/我的记忆"
+_SAVE_NOTE = "/记住"
+_CLEAR_NOTE = "/忘记"
+
+
+def _memory_command(text: str) -> tuple[str, str] | None:
+    words = text.split(maxsplit=1)
+    if words in ([_READ_NOTE], [_CLEAR_NOTE]):
+        return words[0], ""
+    if words and words[0] == _SAVE_NOTE:
+        return _SAVE_NOTE, "".join(words[1:])
+    return None
+
+
+def _memory_notice(
+    root: Path, scope: TelegramTextHistoryKey, command: str, text: str
+) -> str:
+    if command == _READ_NOTE:
+        note = load_telegram_private_note(root, scope)
+        return f"你的私聊记忆：{note}" if note is not None else "没有可读取的私聊记忆。"
+    if command == _CLEAR_NOTE:
+        if write_telegram_private_note(root, scope, None):
+            return "私聊记忆已清除。"
+        return "暂时无法清除私聊记忆，请稍后重试。"
+    if not valid_telegram_private_note(text):
+        return "用法：/记住 一行文字（最多 240 字）。"
+    if write_telegram_private_note(root, scope, text):
+        return "已保存这条私聊记忆；它替换之前保存的那一条。"
+    return "暂时无法保存私聊记忆，请稍后重试。"
 
 
 class TelegramPrivateTextPilot:
@@ -49,10 +83,11 @@ class TelegramPrivateTextPilot:
 
     Authorization must be reevaluated using current platform mapping, private
     switch, guest policy and any pilot gates on each call. No default model,
-    global instance, persistent writes, or matcher registration is provided.
+    global instance, or matcher registration is provided. Only a separately
+    configured memory command may persist a user-supplied note.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - independent optional stores
         self,
         *,
         authorize: Callable[
@@ -62,20 +97,24 @@ class TelegramPrivateTextPilot:
         tools: Iterable[PrivateTool],
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
+        memory_root: Path | None = None,
     ) -> None:
         self._authorize = authorize
         self._complete = complete
         self._tools = tuple(tools)
         self._profile_root = profile_root
         self._agenda_root = agenda_root
+        self._memory_root = memory_root
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
 
     def accepts_text(self, text: str) -> bool:
-        """Only ordinary text and the expressly configured local agenda command."""
+        """Accept ordinary text or expressly configured local commands."""
         stripped = text.strip()
-        return not stripped.startswith("/") or (
-            stripped == _AGENDA_COMMAND and self._agenda_root is not None
+        return (
+            not stripped.startswith("/")
+            or (self._agenda_root is not None and stripped == _AGENDA_COMMAND)
+            or (self._memory_root is not None and _memory_command(stripped) is not None)
         )
 
     async def handle(
@@ -136,8 +175,11 @@ class TelegramPrivateTextPilot:
         async def same_authorized_actor() -> bool:
             return await authorize() == actor
 
-        if incoming.text.strip() == _AGENDA_COMMAND and self._agenda_root is not None:
-            return await self._reply_agenda(bot, incoming, key, same_authorized_actor)
+        local_text = incoming.text.strip()
+        if local_text.startswith("/"):
+            return await self._handle_local(
+                bot, incoming, key, same_authorized_actor, local_text
+            )
 
         reply_length = None
         if self._profile_root is not None and self._complete is not None:
@@ -166,18 +208,37 @@ class TelegramPrivateTextPilot:
             bot, incoming, key, result, same_authorized_actor
         )
 
-    async def _reply_agenda(
+    async def _handle_local(
         self,
         bot: Bot,
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         still_allowed: Callable[[], Awaitable[bool]],
+        text: str,
     ) -> tuple[str, ...] | None:
-        if self._agenda_root is None:
+        if text == _AGENDA_COMMAND and self._agenda_root is not None:
+            notice = await asyncio.to_thread(
+                format_telegram_private_agenda, self._agenda_root, key
+            )
+        elif self._memory_root is not None and (command := _memory_command(text)):
+            if not await still_allowed():
+                self._history.clear_scope(key.bot_id, key.actor.user)
+                return None
+            notice = await asyncio.to_thread(
+                _memory_notice, self._memory_root, key, *command
+            )
+        else:
             return None
-        notice = await asyncio.to_thread(
-            format_telegram_private_agenda, self._agenda_root, key
-        )
+        return await self._reply_local(bot, incoming, key, still_allowed, notice)
+
+    async def _reply_local(
+        self,
+        bot: Bot,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        still_allowed: Callable[[], Awaitable[bool]],
+        notice: str,
+    ) -> tuple[str, ...] | None:
         if not await still_allowed():
             self._history.clear_scope(key.bot_id, key.actor.user)
             return None
@@ -230,13 +291,15 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     tools: Iterable[PrivateTool],
     profile_root: Path | None = None,
     agenda_root: Path | None = None,
+    memory_root: Path | None = None,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
     The caller chooses the guest policy and supplies the completion; this
     function doesn't register a matcher or enable the pilot. An optional
     trusted profile root supplies only a fixed reply-length preference. A separate
-    agenda root enables local agenda reads without a model. Sessions last one check.
+    agenda root enables local agenda reads. An optional memory root enables an
+    explicit private note without a model. Sessions last one check.
     A runtime caller can build each settings snapshot with
     TelegramPrivatePilotSettings.from_enrollment; no WebUI guest credential
     or QQ state is used to authorize a Telegram actor.
@@ -267,4 +330,5 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         tools=tools,
         profile_root=profile_root,
         agenda_root=agenda_root,
+        memory_root=memory_root,
     )
