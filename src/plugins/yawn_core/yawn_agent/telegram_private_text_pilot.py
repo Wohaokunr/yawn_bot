@@ -238,7 +238,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     trusted profile root supplies only a fixed reply-length preference. A separate
     agenda root enables local agenda reads without a model. Sessions last one check.
     A runtime caller can build each settings snapshot with
-    TelegramPrivatePilotSettings.from_private_agent; no WebUI guest credential
+    TelegramPrivatePilotSettings.from_enrollment; no WebUI guest credential
     or QQ state is used to authorize a Telegram actor.
     """
 

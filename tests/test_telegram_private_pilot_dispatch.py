@@ -6,7 +6,14 @@ import nonebot
 import pytest
 from nonebot.adapters.telegram.event import Event
 from openai.types.chat import ChatCompletionMessage
-from test_telegram_private_text_pilot import _NOW, chat, pilot, platform, runtime
+from test_telegram_private_text_pilot import (
+    _NOW,
+    _STORAGE_ID,
+    chat,
+    pilot,
+    platform,
+    runtime,
+)
 from test_telegram_private_transport import _update
 
 __all__ = ["chat", "pilot", "platform", "runtime"]
@@ -86,6 +93,7 @@ async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+        TelegramPrivatePilotEnrollment,
         TelegramPrivatePilotSettings,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -95,7 +103,9 @@ async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
     await enable()
     monkeypatch.setattr(chat.core, "_get_client", lambda *_args: None)
     event = Event.parse_event(_update("试点消息"))
-    known = frozenset({(bot.self_id, event.get_user_id())})
+    known = frozenset(
+        {TelegramPrivatePilotEnrollment(bot.self_id, event.get_user_id(), _STORAGE_ID)}
+    )
     pilot_enabled = False
     admitted = False
     completions = []
@@ -108,8 +118,8 @@ async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
         return admitted
 
     def snapshot() -> TelegramPrivatePilotSettings:
-        return TelegramPrivatePilotSettings.from_private_agent(
-            pilot_enabled=pilot_enabled, allowed_bot_users=known
+        return TelegramPrivatePilotSettings.from_enrollment(
+            known, pilot_enabled=pilot_enabled
         )
 
     matcher = register_private_text_pilot(
