@@ -137,6 +137,34 @@ async def test_only_known_429_retries_and_long_cooldown_is_not_skipped(
 
 
 @pytest.mark.asyncio
+async def test_blocked_lookups_do_not_extend_an_existing_cooldown(
+    platform: Any, pacer: Any
+) -> None:
+    limiter, limited, clock = pacer
+    chat = _chat(platform, "8")
+    attempts: list[float] = []
+    retry_delay = 120
+
+    async def send() -> None:
+        attempts.append(clock.now)
+        if len(attempts) == 1:
+            raise limited(retry_delay)
+
+    with pytest.raises(limited):
+        await limiter.send(chat, send)
+    for stamp in (100.25, 100.75):
+        clock.now = stamp
+        with pytest.raises(limited) as blocked:
+            await limiter.send(chat, send)
+        assert blocked.value.retry_after == retry_delay
+        assert attempts == [100]
+
+    clock.now = 220.0
+    await limiter.send(chat, send)
+    assert attempts == [100, 220]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_waiter_does_not_send_or_block_another_chat(
     platform: Any, pacer: Any
 ) -> None:
@@ -166,3 +194,92 @@ async def test_cancelled_waiter_does_not_send_or_block_another_chat(
     await limiter.send(chat, other)
     assert names == ["first", "other", "other"]
     assert clock.now == 101  # noqa: PLR2004 - deterministic synthetic clock
+
+
+@pytest.mark.asyncio
+async def test_guard_rechecks_after_queue_and_stops_wire_attempt(
+    platform: Any, pacer: Any
+) -> None:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramOutboundAuthorizationError,
+    )
+
+    limiter, _, clock = pacer
+    held = asyncio.Event()
+    first_started = asyncio.Event()
+    allowed = True
+    checks: list[float] = []
+
+    async def first() -> None:
+        first_started.set()
+        await held.wait()
+
+    async def check() -> bool:
+        checks.append(clock.now)
+        return allowed
+
+    async def guarded() -> None:
+        pytest.fail("A revoked message must never reach the wire")
+
+    chat = _chat(platform, "8")
+    running = asyncio.create_task(limiter.send(chat, first))
+    await asyncio.wait_for(first_started.wait(), 2)
+    queued = asyncio.create_task(limiter.send(chat, guarded, before_attempt=check))
+    await asyncio.sleep(0)
+    assert checks == []
+    allowed = False
+    held.set()
+    await running
+    with pytest.raises(TelegramOutboundAuthorizationError):
+        await queued
+    assert checks == [101]
+
+
+@pytest.mark.asyncio
+async def test_guard_rechecks_before_confirmed_429_retry(
+    platform: Any, pacer: Any
+) -> None:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramOutboundAuthorizationError,
+    )
+
+    limiter, limited, clock = pacer
+    chat = _chat(platform, "8")
+    checks: list[float] = []
+    attempts: list[float] = []
+    allowed = True
+
+    async def check() -> bool:
+        checks.append(clock.now)
+        return allowed
+
+    async def send() -> None:
+        nonlocal allowed
+        attempts.append(clock.now)
+        allowed = False
+        raise limited(7)
+
+    with pytest.raises(TelegramOutboundAuthorizationError):
+        await limiter.send(chat, send, before_attempt=check)
+    assert checks == [100, 107]
+    assert attempts == [100]
+
+
+@pytest.mark.asyncio
+async def test_pacing_starts_from_actual_attempt_after_slow_guard(
+    platform: Any, pacer: Any
+) -> None:
+    limiter, _, clock = pacer
+    chat = _chat(platform, "8")
+    attempts: list[float] = []
+
+    async def check() -> bool:
+        await clock.sleep(3)
+        return True
+
+    async def send() -> None:
+        attempts.append(clock.now)
+
+    await limiter.send(chat, send, before_attempt=check)
+    await limiter.send(chat, send)
+    assert attempts == [103, 104]

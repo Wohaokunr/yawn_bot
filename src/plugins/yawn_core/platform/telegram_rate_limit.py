@@ -35,6 +35,10 @@ class TelegramRateLimitError(Exception):
         super().__init__("Telegram has temporarily rate-limited this chat")
 
 
+class TelegramOutboundAuthorizationError(Exception):
+    """A private operation lost authorization before a queued wire attempt."""
+
+
 @dataclass(slots=True)
 class _Queue:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -98,9 +102,6 @@ class TelegramOutboundPacer:
             if queue.retry_at - now > _AUTO_WAIT_MAX:
                 raise TelegramRateLimitError(ceil(queue.retry_at - now))
             if due <= now:
-                queue.next_attempt = now + _CHAT_INTERVAL
-                if grouped:
-                    queue.attempts.extend([now] * units)
                 return
             await self._sleep(due - now)
 
@@ -111,27 +112,45 @@ class TelegramOutboundPacer:
         *,
         units: int = 1,
         retry: bool = True,
+        before_attempt: Callable[[], Awaitable[bool]] | None = None,
     ) -> _T:
-        """Run one request; native albums reserve one group slot per message."""
+        """Run after pacing; an optional guard is checked before every wire attempt.
+
+        The guard must not call this pacer for the same chat. It runs after
+        waiting and once more before any known-safe 429 retry.
+        """
         if type(units) is not int or not 1 <= units <= _GROUP_ATTEMPTS:
             msg = "Invalid Telegram group rate-limit cost"
             raise ValueError(msg)
         if chat.platform is not Platform.TELEGRAM:
             msg = "Telegram pacing cannot be applied to a different platform"
             raise ValueError(msg)
+
         grouped = chat.kind is IdentityKind.GROUP
         queue = self._get_queue(chat)
+
+        async def prepare_attempt() -> None:
+            await self._wait_turn(queue, grouped=grouped, units=units)
+            if before_attempt is not None and await before_attempt() is not True:
+                msg = "Telegram outbound authorization changed"
+                raise TelegramOutboundAuthorizationError(msg)
+            now = self._clock()
+            queue.next_attempt = now + _CHAT_INTERVAL
+            if grouped:
+                queue.trim(now)
+                queue.attempts.extend([now] * units)
+
         queue.users += 1
         try:
             async with queue.lock:
-                await self._wait_turn(queue, grouped=grouped, units=units)
+                await prepare_attempt()
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:
                     queue.retry_at = self._clock() + exc.retry_after
                     if not retry or exc.retry_after > _AUTO_WAIT_MAX:
                         raise
-                await self._wait_turn(queue, grouped=grouped, units=units)
+                await prepare_attempt()
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:
