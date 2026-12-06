@@ -250,13 +250,14 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
             return None
         try:
             async with session() as db:
-                return await authorize_telegram_private_pilot(
+                actor = await authorize_telegram_private_pilot(
                     bot,
                     event,
                     db,
                     settings=snapshot,
                     guest_allowed=guest_allowed,
                 )
+            return actor if snapshot == settings() else None
         except SQLAlchemyError:
             return None
 
