@@ -428,3 +428,43 @@ async def test_revocation_during_profile_read_stops_before_model(
     event = Event.parse_event(_update("你好"))
     assert await runner.handle(bot, event, now=_NOW) is None
     assert decisions == [True, False] and not sent
+
+
+@pytest.mark.asyncio
+async def test_pilot_does_not_send_or_remember_when_revoked_while_waiting(
+    pilot: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build, enable, sent, bot = pilot
+    await enable()
+    allowed = True
+    calls: list[Any] = []
+
+    async def guest(_actor: Any) -> bool:
+        return allowed
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        calls.append(messages)
+        return ChatCompletionMessage(role="assistant", content="# 私聊回复")
+
+    runner = build(complete, guest_allowed=guest)
+    await bot.send_message(chat_id=TELEGRAM_ID, text="先占一个发送时间")
+    pacer = bot.adapter._outbound_pacers[bot.self_id]
+    previous_sleep = pacer._sleep
+
+    async def revoke_before_next_attempt(seconds: float) -> None:
+        nonlocal allowed
+        allowed = False
+        await previous_sleep(seconds)
+
+    event = Event.parse_event(_update("不可复用的问题"))
+    monkeypatch.setattr(pacer, "_sleep", revoke_before_next_attempt)
+    assert await runner.handle(bot, event, now=_NOW) is None
+    assert [row["text"] for row in sent] == ["先占一个发送时间"]
+    assert len(calls) == 1
+
+    allowed = True
+    monkeypatch.setattr(pacer, "_sleep", previous_sleep)
+    followup = Event.parse_event(_update("下一轮"))
+    assert await runner.handle(bot, followup, now=_NOW) == ("2",)
+    assert calls[-1] == [{"role": "user", "content": "下一轮"}]
+    assert sent[-1]["text"] == "<b>私聊回复</b>"

@@ -14,6 +14,9 @@ from src.plugins.yawn_core.platform.telegram import (
     TelegramTextOutbound,
     incoming_from_telegram,
 )
+from src.plugins.yawn_core.platform.telegram_rate_limit import (
+    TelegramOutboundAuthorizationError,
+)
 
 from .telegram_private_agenda import format_telegram_private_agenda
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
@@ -159,7 +162,9 @@ class TelegramPrivateTextPilot:
         if result.authorization_lost or not await same_authorized_actor():
             self._history.clear_scope(bot_id, incoming.sender)
             return None
-        return await self._deliver_result(bot, incoming, key, result)
+        return await self._deliver_result(
+            bot, incoming, key, result, same_authorized_actor
+        )
 
     async def _reply_agenda(
         self,
@@ -177,7 +182,14 @@ class TelegramPrivateTextPilot:
             self._history.clear_scope(key.bot_id, key.actor.user)
             return None
         outbound = TelegramTextOutbound(bot)
-        return (await outbound.send_text(OutboundText(incoming.chat, notice)),)
+        try:
+            sent = await outbound.send_guarded_private_text(
+                OutboundText(incoming.chat, notice), before_attempt=still_allowed
+            )
+        except TelegramOutboundAuthorizationError:
+            self._history.clear_scope(key.bot_id, key.actor.user)
+            return None
+        return (sent,)
 
     async def _deliver_result(
         self,
@@ -185,19 +197,27 @@ class TelegramPrivateTextPilot:
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         result: TelegramTextTurnResult,
+        still_allowed: Callable[[], Awaitable[bool]],
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
-        if result.text:
-            sent = await outbound.send_private_markdown(
-                OutboundText(incoming.chat, result.text)
-            )
-            if sent:
-                self._history.record_delivered(key, incoming.text, result.text)
-            return sent
-        if result.notice:
-            return (
-                await outbound.send_text(OutboundText(incoming.chat, result.notice)),
-            )
+        try:
+            if result.text:
+                sent = await outbound.send_private_markdown(
+                    OutboundText(incoming.chat, result.text),
+                    before_attempt=still_allowed,
+                )
+                if sent:
+                    self._history.record_delivered(key, incoming.text, result.text)
+                return sent
+            if result.notice:
+                notice = await outbound.send_guarded_private_text(
+                    OutboundText(incoming.chat, result.notice),
+                    before_attempt=still_allowed,
+                )
+                return (notice,)
+        except TelegramOutboundAuthorizationError:
+            # Partial text is not a completed turn and never enters history.
+            self._history.clear_scope(key.bot_id, key.actor.user)
         return None
 
 
