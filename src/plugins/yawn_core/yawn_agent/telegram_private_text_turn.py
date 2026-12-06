@@ -1,0 +1,213 @@
+"""One bounded Telegram text turn with an explicitly supplied completion."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
+
+from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
+
+from .telegram_private_tool_filter import telegram_private_toolbox_schema
+from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from datetime import datetime
+
+    from openai.types.chat import (
+        ChatCompletionMessage,
+        ChatCompletionMessageFunctionToolCallParam,
+        ChatCompletionMessageParam,
+        ChatCompletionToolParam,
+    )
+
+    from src.plugins.yawn_core.platform.identity import ChatIdentity
+
+    from .private_tools import PrivateTool
+
+_MAX_INPUT = 4096
+_MAX_REPLY = 12_000
+_MAX_ARGUMENTS = 4096
+_MAX_CALLS = 4
+_TOOL_ROUNDS = 2
+_TIMEOUT = 20.0
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
+_UNAVAILABLE = "私聊 Agent 暂时不可用。"
+_EMPTY = "这次没有收到完整回复，请稍后再试。"
+
+
+class TelegramCompletion(Protocol):
+    async def __call__(
+        self,
+        messages: list[ChatCompletionMessageParam],
+        tools: list[ChatCompletionToolParam],
+        *,
+        tool_choice: str,
+    ) -> ChatCompletionMessage | None: ...
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TelegramTextTurnResult:
+    text: str | None = None
+    notice: str | None = None
+
+
+async def run_telegram_private_text_turn(
+    chat: ChatIdentity,
+    text: str,
+    available: Iterable[PrivateTool],
+    *,
+    now: datetime,
+    complete: TelegramCompletion | None,
+) -> TelegramTextTurnResult:
+    """Caller must authorize the Telegram turn and provider before injecting it.
+
+    No default client, history, storage, prompts from other scopes or message
+    delivery. A failed turn returns a notice and does not consume the input.
+    """
+    if (
+        chat.platform is not Platform.TELEGRAM
+        or chat.kind is not IdentityKind.USER
+        or complete is None
+        or not text.strip()
+        or len(text) > _MAX_INPUT
+    ):
+        return TelegramTextTurnResult(notice=_UNAVAILABLE)
+    try:
+        return await asyncio.wait_for(
+            _turn(chat, text, tuple(available), now, complete), timeout=_TIMEOUT
+        )
+    except asyncio.TimeoutError:
+        return TelegramTextTurnResult(notice="私聊 Agent 回复超时，请稍后再试。")
+    except OSError:
+        return TelegramTextTurnResult(notice=_UNAVAILABLE)
+
+
+async def _turn(
+    chat: ChatIdentity,
+    text: str,
+    pool: tuple[PrivateTool, ...],
+    now: datetime,
+    complete: TelegramCompletion,
+) -> TelegramTextTurnResult:
+    messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": text}]
+    allowed = telegram_private_toolbox_schema(chat, pool) is not None
+    seen: set[str] = set()
+
+    def execute(name: str, args: object) -> dict[str, Any]:
+        return run_telegram_private_tool_wrapper(chat, pool, name, args, now=now)
+
+    for step in range(_TOOL_ROUNDS + 1):
+        tools_on = allowed and step < _TOOL_ROUNDS
+        result = await complete(
+            messages.copy(),
+            _tool_schemas() if tools_on else [],
+            tool_choice="auto" if tools_on else "none",
+        )
+        if result is None:
+            break
+        calls = result.tool_calls or []
+        if not calls:
+            reply = (result.content or "").strip()
+            if reply and len(reply) <= _MAX_REPLY:
+                return TelegramTextTurnResult(text=reply)
+            break
+        if not tools_on or not _append_round(messages, execute, result, seen):
+            break
+    return TelegramTextTurnResult(notice=_EMPTY)
+
+
+def _tool_schemas() -> list[ChatCompletionToolParam]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "open_tools",
+                "description": "查看当前 Telegram 私聊文字工具箱。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"family": {"type": "string", "enum": ["toolbox"]}},
+                    "required": ["family"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "use_tool",
+                "description": "调用 Telegram 私聊文字工具箱中列出的操作。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tool": {"type": "string", "enum": ["toolbox"]},
+                        "args": {"type": "object"},
+                    },
+                    "required": ["tool", "args"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    ]
+
+
+def _append_round(
+    messages: list[ChatCompletionMessageParam],
+    execute: Callable[[str, object], dict[str, Any]],
+    result: ChatCompletionMessage,
+    seen: set[str],
+) -> bool:
+    calls = result.tool_calls or []
+    if len(calls) > _MAX_CALLS:
+        return False
+    request_calls: list[ChatCompletionMessageFunctionToolCallParam] = []
+    answers: list[ChatCompletionMessageParam] = []
+    ids = set(seen)
+    for call in calls:
+        if call.type != "function" or not _CALL_ID.fullmatch(call.id) or call.id in ids:
+            return False
+        function = call.function
+        name, raw = function.name, function.arguments
+        if name not in {"use_tool", "open_tools"} or len(raw) > _MAX_ARGUMENTS:
+            return False
+        ids.add(call.id)
+        request_calls.append(
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": name, "arguments": raw},
+            }
+        )
+    for item in request_calls:
+        function = item["function"]
+        args = _decode_args(function["arguments"])
+        answer = execute(function["name"], args)
+        answers.append(
+            {
+                "role": "tool",
+                "tool_call_id": item["id"],
+                "content": json.dumps(answer, ensure_ascii=True, allow_nan=False),
+            }
+        )
+    seen.update(ids)
+    messages.append({"role": "assistant", "content": None, "tool_calls": request_calls})
+    messages.extend(answers)
+    return True
+
+
+def _decode_args(raw: str) -> object:
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        msg = "工具参数含重复字段"
+        raise ValueError(msg)
+    return result
