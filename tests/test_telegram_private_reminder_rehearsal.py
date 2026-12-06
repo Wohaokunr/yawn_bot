@@ -76,9 +76,12 @@ async def test_sweep_does_not_repeat_a_claimed_reminder(
     rehearsal = TelegramPrivateReminderRehearsal(
         _bot(adapter, "12"), own, root=tmp_path, authorize=authorize
     )
+    parallel = TelegramPrivateReminderRehearsal(
+        _bot(adapter, "12"), own, root=tmp_path, authorize=authorize
+    )
     first, repeat = await asyncio.gather(
         rehearsal.sweep(after=_START, through=_END),
-        rehearsal.sweep(after=_START, through=_END),
+        parallel.sweep(after=_START, through=_END),
     )
     expected = (
         TelegramReminderSweep(0, "unconfirmed")
@@ -86,9 +89,17 @@ async def test_sweep_does_not_repeat_a_claimed_reminder(
         else TelegramReminderSweep(1, "finished")
     )
     assert first == expected
-    assert repeat == TelegramReminderSweep(0, expected.status)
+    assert not repeat.sent
+    assert repeat.status in {expected.status, "unconfirmed"}
     assert calls == [("23", "提醒：本人的提醒")]
-    assert _snapshot(tmp_path) == original
+    restarted = TelegramPrivateReminderRehearsal(
+        _bot(adapter, "12"), own, root=tmp_path, authorize=authorize
+    )
+    assert await restarted.sweep(after=_START, through=_END) == TelegramReminderSweep(
+        0, expected.status
+    )
+    assert calls == [("23", "提醒：本人的提醒")]
+    assert all(path.read_bytes() == data for path, data in original.items())
 
 
 @pytest.mark.asyncio

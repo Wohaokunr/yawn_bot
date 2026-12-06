@@ -20,6 +20,11 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 )
 
 from .telegram_private_due import select_telegram_private_due
+from .telegram_private_profile import (
+    TelegramPrivateRecord,
+    provision_telegram_private_record,
+    read_telegram_private_record,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -30,23 +35,22 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
 
 
-_MAX_CLAIMS = 32
 _AUTHORIZATION_TIMEOUT = 2.0
 
 
 @dataclass(frozen=True, slots=True)
 class TelegramReminderSweep:
     sent: int
-    status: Literal["finished", "denied", "unavailable", "unconfirmed", "full"]
+    status: Literal["finished", "denied", "unavailable", "unconfirmed"]
 
 
 class TelegramPrivateReminderRehearsal:
-    """No scheduler, identity discovery, agenda updates, or durable claims.
+    """No scheduler, identity discovery, agenda updates, or automatic recovery.
 
-    A single instance suppresses a second attempt for any item that reached
-    the send boundary, even after cancellation or an unconfirmed outcome.
-    It is not a production scheduler: deduplication is not cross-process
-    or restart-safe. The caller supplies a trusted, fresh policy check.
+    Immutable claims prevent replay after restart or concurrent invocation
+    on the same trusted local filesystem. Unconfirmed attempts remain blocked
+    for manual reconciliation. Never reuse item IDs within a private scope.
+    The caller supplies a trusted, fresh policy check.
     """
 
     def __init__(
@@ -64,7 +68,6 @@ class TelegramPrivateReminderRehearsal:
         self._root = root
         self._authorize = authorize
         self._outbound = TelegramTextOutbound(bot)
-        self._claims: dict[int, bool] = {}
         self._lock = asyncio.Lock()
 
     async def _allowed(self) -> bool:
@@ -96,12 +99,10 @@ class TelegramPrivateReminderRehearsal:
 
         sent = 0
         for item in due:
-            if item.item_id in self._claims:
-                if not self._claims[item.item_id]:
-                    return TelegramReminderSweep(sent, "unconfirmed")
+            if self._has_record(TelegramPrivateRecord.REMINDER_RECEIPT, item.item_id):
                 continue
-            if len(self._claims) >= _MAX_CLAIMS:
-                return TelegramReminderSweep(sent, "full")
+            if self._has_record(TelegramPrivateRecord.REMINDER_CLAIM, item.item_id):
+                return TelegramReminderSweep(sent, "unconfirmed")
 
             outcome = await self._send_one(item)
             if outcome != "finished":
@@ -109,14 +110,32 @@ class TelegramPrivateReminderRehearsal:
             sent += 1
         return TelegramReminderSweep(sent, "finished")
 
+    def _has_record(self, kind: TelegramPrivateRecord, item_id: int) -> bool:
+        return read_telegram_private_record(
+            self._root, self._scope, kind, reminder_item_id=item_id
+        ) == {"version": 1}
+
+    def _install(self, kind: TelegramPrivateRecord, item_id: int) -> bool:
+        return provision_telegram_private_record(
+            self._root, self._scope, kind, {}, reminder_item_id=item_id
+        )
+
     async def _send_one(
         self, item: TelegramDueReminder
     ) -> Literal["finished", "denied", "unconfirmed"]:
+        claimed = False
+        unable_to_claim = False
+
         async def guard() -> bool:
+            nonlocal claimed, unable_to_claim
             if not await self._allowed():
                 return False
-            self._claims[item.item_id] = False
-            return True
+            if not claimed:
+                claimed = self._install(
+                    TelegramPrivateRecord.REMINDER_CLAIM, item.item_id
+                )
+                unable_to_claim = not claimed
+            return claimed
 
         try:
             await self._outbound.send_guarded_private_text(
@@ -124,8 +143,9 @@ class TelegramPrivateReminderRehearsal:
                 before_attempt=guard,
             )
         except TelegramOutboundAuthorizationError:
-            return "denied"
+            return "unconfirmed" if unable_to_claim else "denied"
         except (ActionFailed, ApiNotAvailable, NetworkError):
             return "unconfirmed"
-        self._claims[item.item_id] = True
+        if not self._install(TelegramPrivateRecord.REMINDER_RECEIPT, item.item_id):
+            return "unconfirmed"
         return "finished"

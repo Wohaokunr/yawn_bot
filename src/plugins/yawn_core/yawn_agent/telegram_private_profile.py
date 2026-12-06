@@ -49,6 +49,8 @@ def load_telegram_reply_length(
 class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
+    REMINDER_CLAIM = "private_reminder_claims"
+    REMINDER_RECEIPT = "private_reminder_receipts"
 
 
 def _valid_native_id(value: str) -> bool:
@@ -102,15 +104,39 @@ def _record_bytes(path: Path) -> bytes | None:
     return raw if len(raw) <= _MAX_PRIVATE_RECORD_BYTES else None
 
 
+def _record_filename(
+    scope: TelegramTextHistoryKey,
+    record: TelegramPrivateRecord,
+    reminder_item_id: int | None,
+) -> str:
+    if record in (
+        TelegramPrivateRecord.REMINDER_CLAIM,
+        TelegramPrivateRecord.REMINDER_RECEIPT,
+    ):
+        if type(reminder_item_id) is not int or not 0 < reminder_item_id < 2**31:
+            msg = "Missing or invalid reminder item ID"
+            raise ValueError(msg)
+        return f"{scope.actor.storage_user_id}-{reminder_item_id}.json"
+    if reminder_item_id is not None:
+        msg = "Reminder item ID is only valid for reminder records"
+        raise ValueError(msg)
+    return f"{scope.actor.storage_user_id}.json"
+
+
 def read_telegram_private_record(
-    root: Path, scope: TelegramTextHistoryKey, record: TelegramPrivateRecord
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    record: TelegramPrivateRecord,
+    *,
+    reminder_item_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Read one versioned document for a scope already authorized by the caller."""
     try:
+        filename = _record_filename(scope, record, reminder_item_id)
         directory = _record_directory(root, scope, record, create=False)
         if directory is None:
             return None
-        raw = _record_bytes(directory / f"{scope.actor.storage_user_id}.json")
+        raw = _record_bytes(directory / filename)
         data = json.loads(raw) if raw is not None else None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -169,18 +195,19 @@ def provision_telegram_private_record(
     scope: TelegramTextHistoryKey,
     record: TelegramPrivateRecord,
     fields: dict[str, Any],
+    *,
+    reminder_item_id: int | None = None,
 ) -> bool:
     """Install one versioned document, only if absent, in an authorized scope."""
     try:
+        filename = _record_filename(scope, record, reminder_item_id)
         payload = _encode_record(fields)
         if payload is None:
             return False
         directory = _record_directory(root, scope, record, create=True)
         if directory is None:
             return False
-        return _install_new_record(
-            directory / f"{scope.actor.storage_user_id}.json", payload
-        )
+        return _install_new_record(directory / filename, payload)
     except (OSError, TypeError, ValueError, RuntimeError):
         return False
 
