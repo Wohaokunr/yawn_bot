@@ -45,6 +45,10 @@ _DOCUMENT_NOTICE = {
     "too_large_for_excerpt": "文件超过 5 MiB，无法提取文字摘录。",
     "unreadable": "这份文档没有提取到文字。",
 }
+_UNSUPPORTED_PLAYBACK_NOTICE = {
+    AttachmentKind.AUDIO: "暂不支持读取音频文件；可改发语音消息或文字。",
+    AttachmentKind.VIDEO: "暂不支持理解视频内容；可改发截图或文字。",
+}
 _VOICE_UNAVAILABLE = "语音转写暂不可用。"
 _VOICE_NOTICE = {
     "too_large_for_asr": "语音超过转写服务的 8 MiB 上限，未转写。",
@@ -75,7 +79,7 @@ async def prepare_telegram_private_media(
     """
     attachment = telegram_private_file_attachment(event)
     if attachment is None:
-        return _unresolved_visual(event)
+        return _prepare_without_download(event)
     kind = attachment.kind
     try:
         if attachment.size_bytes is not None:
@@ -91,17 +95,20 @@ async def prepare_telegram_private_media(
         return TelegramPreparedMedia(kind, notice="暂时无法下载这份 Telegram 附件。")
 
 
-def _unresolved_visual(event: Event) -> TelegramPreparedMedia | None:
+def _prepare_without_download(event: Event) -> TelegramPreparedMedia | None:
     if not isinstance(event, PrivateMessageEvent) or event.media_group_id is not None:
         return None
     incoming = incoming_with_attachments_from_telegram(event)
     if incoming is None or len(incoming.attachments) != 1:
         return None
     (attachment,) = incoming.attachments
-    if attachment.kind not in {AttachmentKind.STICKER, AttachmentKind.ANIMATION}:
+    notice = _UNSUPPORTED_PLAYBACK_NOTICE.get(attachment.kind)
+    if notice is None and attachment.kind not in {
+        AttachmentKind.STICKER,
+        AttachmentKind.ANIMATION,
+    }:
         return None
-    # Without a visual decoder in this route, preserve the safe placeholder.
-    # Report known transport limits separately and never attempt a download.
+    # Keep the size notice separate, without fetching unsupported content.
     try:
         if attachment.size_bytes is not None:
             check_media_download(
@@ -111,10 +118,11 @@ def _unresolved_visual(event: Event) -> TelegramPreparedMedia | None:
             )
     except MediaSizeLimitError as error:
         return TelegramPreparedMedia(attachment.kind, notice=str(error))
-    (placeholder,) = telegram_private_visual_fallbacks(
-        incoming, unresolved_positions=frozenset({0})
-    )
-    return TelegramPreparedMedia(attachment.kind, notice=placeholder)
+    if notice is None:
+        (notice,) = telegram_private_visual_fallbacks(
+            incoming, unresolved_positions=frozenset({0})
+        )
+    return TelegramPreparedMedia(attachment.kind, notice=notice)
 
 
 async def _prepare(
@@ -156,7 +164,7 @@ def _prepare_image(
         return (
             TelegramPreparedMedia(file.kind, image=image)
             if image is not None
-            else _unresolved_visual(event)
+            else _prepare_without_download(event)
         )
     image = telegram_private_photo_input(file)
     return TelegramPreparedMedia(
