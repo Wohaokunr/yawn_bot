@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
+from sqlalchemy.exc import SQLAlchemyError
 
 from .telegram_private_agent_identity import (
     resolve_telegram_private_agent_identity,
@@ -18,6 +20,9 @@ if TYPE_CHECKING:
     from nonebot_plugin_orm import async_scoped_session
 
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
+
+
+_GUEST_POLICY_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -61,7 +66,15 @@ async def authorize_telegram_private_pilot(
         or (bot.self_id, sid) not in settings.allowed_bot_users
     ):
         return None
-    actor = await resolve_telegram_private_agent_identity(event, session)
-    if actor is None or await guest_allowed(actor) is not True:
+    try:
+        actor = await resolve_telegram_private_agent_identity(event, session)
+        if actor is None:
+            return None
+        allowed = await asyncio.wait_for(
+            guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
+        )
+    except (asyncio.TimeoutError, SQLAlchemyError):
+        # Unavailable policy is not permission. Returning a denial also lets
+        # the pilot discard the temporary history for this exact scope.
         return None
-    return actor
+    return actor if allowed is True else None

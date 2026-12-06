@@ -1,5 +1,6 @@
 """No registered matcher, settings, or live Bot; run only synthetic authorization."""
 
+import asyncio
 from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -112,3 +113,46 @@ async def test_guest_decision_is_required_and_not_cached(
             is None
         )
     assert [args.args for args in guest.await_args_list] == [(actor,), (actor,)]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_gate_does_not_intercept_the_legacy_chat(
+    chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_private_pilot_gate as gate
+
+    adapter, _ = runtime
+    bot = _bot(adapter, "12")
+    status = await chat.ask("/对话")
+    assert "已进入" in status[0]
+    event = Event.parse_event(_update("仍然走显式对话"))
+    settings = gate.TelegramPrivatePilotSettings(
+        pilot_enabled=True,
+        private_agent_enabled=True,
+        private_agent_auto_reply=True,
+        allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
+    )
+    monkeypatch.setattr(gate, "_GUEST_POLICY_TIMEOUT_SECONDS", 0.01)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def stalled_policy(_actor: Any) -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        raise AssertionError("unreachable")
+
+    async with chat.factory() as db:
+        assert (
+            await gate.authorize_telegram_private_pilot(
+                bot, event, db, settings=settings, guest_allowed=stalled_policy
+            )
+            is None
+        )
+    assert started.is_set() and cancelled.is_set()
+    monkeypatch.setattr(chat.core, "_client", None)
+    monkeypatch.setattr(chat.core, "_get_client", lambda *_args: None)
+    assert "AI 服务尚未配置" in (await chat.ask("仍然走显式对话"))[0]
+    assert "已退出" in (await chat.ask("/退出"))[0]

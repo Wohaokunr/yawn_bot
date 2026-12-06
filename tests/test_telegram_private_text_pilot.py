@@ -1,5 +1,6 @@
 """Offline pilot integration using SDK events, SQLite and synthetic HTTP."""
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any
@@ -9,6 +10,7 @@ from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram.event import Event
 from nonebot.drivers import Request, Response
 from openai.types.chat import ChatCompletionMessage
+from sqlalchemy.exc import SQLAlchemyError
 from test_telegram_ai_chat import chat
 from test_telegram_private_transport import TELEGRAM_ID, _update
 from test_telegram_text_pacer_integration import _bot, platform, runtime
@@ -222,9 +224,10 @@ async def test_observed_denial_discards_history_before_reauthorization(
         bot, Event.parse_event(_update("此前的内容")), now=_NOW
     ) == ("1",)
     guest_enabled = False
-    assert await runner.handle(
-        bot, Event.parse_event(_update("被拒绝的内容")), now=_NOW
-    ) is None
+    assert (
+        await runner.handle(bot, Event.parse_event(_update("被拒绝的内容")), now=_NOW)
+        is None
+    )
     assert len(calls) == len(sent) == 1
 
     guest_enabled = True
@@ -235,3 +238,51 @@ async def test_observed_denial_discards_history_before_reauthorization(
         [{"role": "user", "content": "此前的内容"}],
         [{"role": "user", "content": "恢复后的新消息"}],
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [asyncio.TimeoutError, SQLAlchemyError])
+async def test_unavailable_guest_policy_discards_result_and_temporary_history(
+    pilot: Any,
+    error: type[Exception],
+) -> None:
+    build, enable, sent, bot = pilot
+    await enable()
+    policy_available = True
+    interrupted_input = "审核中断"
+    calls: list[Any] = []
+
+    async def guest_allowed(_actor: Any) -> bool:
+        if not policy_available:
+            raise error
+        return True
+
+    async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        nonlocal policy_available
+        assert tool_choice == "auto"
+        calls.append(messages)
+        if messages[-1]["content"] == interrupted_input:
+            policy_available = False
+        return ChatCompletionMessage(role="assistant", content="收到。")
+
+    runner = build(complete, guest_allowed=guest_allowed)
+    assert await runner.handle(
+        bot, Event.parse_event(_update("此前的内容")), now=_NOW
+    ) == ("1",)
+    assert (
+        await runner.handle(
+            bot, Event.parse_event(_update(interrupted_input)), now=_NOW
+        )
+        is None
+    )
+    assert (
+        await runner.handle(bot, Event.parse_event(_update("策略仍不可用")), now=_NOW)
+        is None
+    )
+    assert [call[-1]["content"] for call in calls] == ["此前的内容", interrupted_input]
+    assert len(sent) == 1
+    policy_available = True
+    assert await runner.handle(
+        bot, Event.parse_event(_update("恢复后的新消息")), now=_NOW
+    ) == ("2",)
+    assert calls[-1] == [{"role": "user", "content": "恢复后的新消息"}]
