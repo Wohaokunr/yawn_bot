@@ -29,7 +29,7 @@ from .message import (
     TextOutbound,
 )
 from .presence import PresenceProfile, presence_profile
-from .telegram_markdown import telegram_markdown_blocks_html
+from .telegram_markdown import telegram_markdown_html_chunks
 
 if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
@@ -362,13 +362,16 @@ class TelegramTextOutbound(TextOutbound):
         if message.target.kind is not IdentityKind.USER:
             msg = "Telegram Markdown 出站仅支持私聊"
             raise ValueError(msg)
-        rendered = telegram_markdown_blocks_html(message.text)
-        if rendered is None:
+        chunks = telegram_markdown_html_chunks(message.text)
+        if chunks is None:
             return await self.send_plain_text_chunks(message)
-        sent = await self._bot.send_message(
-            chat_id=chat_id,
-            text=rendered,
-            parse_mode="HTML",
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
-        return (str(sent.message_id),)
+        ids: list[str] = []
+        for chunk in chunks:
+            sent = await self._bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            ids.append(str(sent.message_id))
+        return tuple(ids)

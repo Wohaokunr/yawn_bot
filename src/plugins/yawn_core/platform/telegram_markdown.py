@@ -10,6 +10,7 @@ from .capabilities import platform_capabilities
 from .identity import Platform
 
 _FIRST_PRINTABLE_ASCII = 0x20
+_MAX_RICH_INPUT_MULTIPLIER = 16
 _HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$")
 _BULLET = re.compile(r"^[-+*][ \t]+(.+)$")
 _QUOTE = re.compile(r"^>[ \t]?(.*)$")
@@ -34,20 +35,69 @@ def telegram_markdown_blocks_html(text: str) -> str | None:
     effects. The function does not turn on HTML parsing in existing sends.
     """
     limit = platform_capabilities(Platform.TELEGRAM).max_text_utf16_units
-    if limit is None or not text.strip() or len(text) > limit:
+    if limit is None or not _fits_markdown_input(text, limit):
         return None
+    blocks = _render_blocks(text)
+    return None if blocks is None else "\n".join(blocks)
+
+
+def telegram_markdown_html_chunks(text: str) -> tuple[str, ...] | None:
+    """Prepare a whole reply; split only between complete formatted blocks.
+
+    Count the entire encoded HTML conservatively on the multipart path, so
+    escaping cannot push a chunk over the limit. If a block cannot fit, use
+    the existing plain-text path for the entire reply before anything is sent.
+    """
+    single = telegram_markdown_blocks_html(text)
+    if single is not None:
+        return (single,)
+    limit = platform_capabilities(Platform.TELEGRAM).max_text_utf16_units
+    # Bound markup preparation separately from the existing plain fallback.
+    if limit is None or not _fits_markdown_input(
+        text, limit * _MAX_RICH_INPUT_MULTIPLIER
+    ):
+        return None
+    blocks = _render_blocks(text)
+    return None if blocks is None else _pack_html_blocks(blocks, limit)
+
+
+def _pack_html_blocks(blocks: list[str], limit: int) -> tuple[str, ...] | None:
+    chunks: list[str] = []
+    pending: list[str] = []
+    size = 0
+    for index, block in enumerate(blocks):
+        part = block + ("\n" if index + 1 < len(blocks) else "")
+        units = len(part.encode("utf-16-le")) // 2
+        if units > limit:
+            return None
+        if size + units > limit:
+            chunk = "".join(pending)
+            if not chunk.strip():
+                return None
+            chunks.append(chunk)
+            pending.clear()
+            size = 0
+        pending.append(part)
+        size += units
+    tail = "".join(pending)
+    if not tail.strip():
+        return None
+    return (*chunks, tail)
+
+
+def _fits_markdown_input(text: str, limit: int) -> bool:
+    if len(text) > limit or not text.strip():
+        return False
     try:
         units = len(text.encode("utf-16-le")) // 2
     except UnicodeEncodeError:
-        return None
-    if units > limit or any(
+        return False
+    return units <= limit and not any(
         ord(c) < _FIRST_PRINTABLE_ASCII and c not in "\r\n\t" for c in text
-    ):
-        return None
-    return _render_blocks(text)
+    )
 
 
-def _render_blocks(text: str) -> str | None:
+def _render_blocks(text: str) -> list[str] | None:
     output: list[str] = []
     fence = ""
     code: list[str] = []
@@ -84,7 +134,7 @@ def _render_blocks(text: str) -> str | None:
     if fence:
         return None
     _flush_quote(quote, output)
-    return "\n".join(output)
+    return output
 
 
 def _flush_quote(quote: list[str], output: list[str]) -> None:
