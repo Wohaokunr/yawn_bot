@@ -410,6 +410,24 @@ def _columns(db: Path, table: str) -> list[str]:
         con.close()
 
 
+def _assert_user_only_refusal(db: Path, affinity: Path) -> None:
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO yawn_core_botuser "
+        "(user_id, nickname, affinity, platform, platform_id) "
+        "VALUES (-1, 'tg', 0, 'telegram', '100')"
+    )
+    con.commit()
+    con.close()
+    refused = _nb(db, affinity, "downgrade", PARENT)
+    assert "不能回退这条迁移" in refused.stderr
+    assert "platform" in _columns(db, "yawn_core_botuser")
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM yawn_core_botuser WHERE platform != 'qq'")
+    con.commit()
+    con.close()
+
+
 def _assert_group_only_refusal(db: Path, affinity: Path) -> None:
     """只有群包含 Telegram 身份时也必须在任何 DDL 之前拒绝回退。"""
     with closing(sqlite3.connect(db)) as con:
@@ -449,6 +467,44 @@ def _qq_names(affinity: Path) -> list[str]:
     return sorted(path.name for path in qq_dir.glob("*.json"))
 
 
+def _offline_snapshot(db: Path, affinity: Path, directory: Path) -> tuple[Path, Path]:
+    """Copy the synthetic DB using SQLite backup, plus independent affinity files."""
+    directory.mkdir()
+    snapshot = directory / "snapshot.db"
+    users = directory / "users"
+    with (
+        closing(sqlite3.connect(db)) as source,
+        closing(sqlite3.connect(snapshot)) as destination,
+    ):
+        source.backup(destination)
+    shutil.copytree(affinity / "users", users)
+    return snapshot, users
+
+
+def _assert_offline_report(
+    phase: str, before: tuple[Path, Path], after: tuple[Path, Path]
+) -> None:
+    baseline, original_users = before
+    candidate, phase_users = after
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "tools" / "check_m0_rehearsal.py"),
+            phase,
+            str(baseline),
+            str(candidate),
+            "--affinity",
+            str(original_users),
+            str(phase_users),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    _require_ok(result)
+    assert result.stdout == f"PASS: {phase} snapshot database and affinity checks\n"
+
+
 def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> None:
     db = tmp_path / "rehearsal.sqlite3"
     affinity = tmp_path / "affinity"
@@ -460,6 +516,7 @@ def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> N
 
     _require_ok(_nb(db, affinity, "upgrade", "heads", before_identity=True))
     _seed(db, affinity)
+    baseline = _offline_snapshot(db, affinity, tmp_path / "before")
     before = _counts(db)
     assert before["yawn_core_botuser"] == 5
     assert before["yawn_core_botgroup"] == 4
@@ -480,22 +537,11 @@ def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> N
     assert all(row[1] == "qq" and row[2] == str(row[0]) for row in groups)
     assert _legacy_names(affinity) == ["notes.json"]
     assert _qq_names(affinity) == sorted(ID_FILES)
-
-    con = sqlite3.connect(db)
-    con.execute(
-        "INSERT INTO yawn_core_botuser "
-        "(user_id, nickname, affinity, platform, platform_id) "
-        "VALUES (-1, 'tg', 0, 'telegram', '100')"
+    _assert_offline_report(
+        "upgraded", baseline, _offline_snapshot(db, affinity, tmp_path / "upgraded")
     )
-    con.commit()
-    con.close()
-    refused = _nb(db, affinity, "downgrade", PARENT)
-    assert "不能回退这条迁移" in refused.stderr
-    assert "platform" in _columns(db, "yawn_core_botuser")
-    con = sqlite3.connect(db)
-    con.execute("DELETE FROM yawn_core_botuser WHERE platform != 'qq'")
-    con.commit()
-    con.close()
+
+    _assert_user_only_refusal(db, affinity)
     assert _counts(db) == before
 
     _assert_group_only_refusal(db, affinity)
@@ -507,8 +553,14 @@ def test_identity_migration_round_trip_preserves_row_counts(tmp_path: Path) -> N
     assert "platform" not in _columns(db, "yawn_core_botgroup")
     assert _legacy_names(affinity) == sorted([*ID_FILES, "notes.json"])
     assert _qq_names(affinity) == []
+    _assert_offline_report(
+        "downgraded", baseline, _offline_snapshot(db, affinity, tmp_path / "downgraded")
+    )
 
     _require_ok(_nb(db, affinity, "upgrade", IDENTITY_REVISION))
     assert _counts(db) == before
     assert _identities(db, "yawn_core_botuser", "user_id") == users
     assert _qq_names(affinity) == sorted(ID_FILES)
+    _assert_offline_report(
+        "reupgraded", baseline, _offline_snapshot(db, affinity, tmp_path / "reupgraded")
+    )
