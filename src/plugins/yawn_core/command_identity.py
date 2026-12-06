@@ -12,6 +12,7 @@ from .platform.identity import Platform
 
 if TYPE_CHECKING:
     from nonebot_plugin_orm import async_scoped_session
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from .platform.command import CommandActor
 
@@ -24,7 +25,7 @@ def require_command_actor(event: object) -> "CommandActor":
 
 
 async def command_storage_ids(
-    actor: "CommandActor", session: "async_scoped_session"
+    actor: "CommandActor", session: "AsyncSession | async_scoped_session"
 ) -> tuple[int, int | None]:
     """QQ 保留旧号；其他平台找不到映射就停止，不以裸 ID 查权限。"""
     if actor.sender.platform is Platform.QQ:

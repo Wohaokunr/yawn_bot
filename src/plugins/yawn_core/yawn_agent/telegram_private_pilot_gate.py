@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from nonebot_plugin_orm import async_scoped_session
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
 
@@ -34,11 +35,19 @@ class TelegramPrivatePilotSettings:
     private_agent_auto_reply: bool = False
     allowed_bot_users: frozenset[tuple[str, str]] = frozenset()
 
+    @property
+    def active(self) -> bool:
+        return (
+            self.pilot_enabled is True
+            and self.private_agent_enabled is True
+            and self.private_agent_auto_reply is True
+        )
+
 
 async def authorize_telegram_private_pilot(
     bot: Bot,
     event: object,
-    session: async_scoped_session,
+    session: AsyncSession | async_scoped_session,
     *,
     settings: TelegramPrivatePilotSettings = TelegramPrivatePilotSettings(),
     guest_allowed: Callable[[TelegramPrivateAgentIdentity], Awaitable[bool]]
@@ -52,9 +61,7 @@ async def authorize_telegram_private_pilot(
     native IDs are enrolled, and existing Telegram or QQ routes are untouched.
     """
     if not (
-        settings.pilot_enabled is True
-        and settings.private_agent_enabled is True
-        and settings.private_agent_auto_reply is True
+        settings.active
         and guest_allowed is not None
         and isinstance(bot, Bot)
         and isinstance(event, PrivateMessageEvent)

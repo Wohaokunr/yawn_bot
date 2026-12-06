@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -26,10 +28,9 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     from src.plugins.yawn_core.yawn_agent.private_tools import available_tools
     from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
         TelegramPrivatePilotSettings,
-        authorize_telegram_private_pilot,
     )
     from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
-        TelegramPrivateTextPilot,
+        build_telegram_private_text_pilot,
     )
 
     adapter, clock = runtime
@@ -63,24 +64,24 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             )
             await db.commit()
 
-    def build(complete: Any, *, guest_allowed: Any = allow_guest) -> Any:
-        async def authorize(receiving_bot: Any, event: Any) -> Any:
-            async with chat.factory() as db:
-                return await authorize_telegram_private_pilot(
-                    receiving_bot,
-                    event,
-                    db,
-                    settings=TelegramPrivatePilotSettings(
-                        pilot_enabled=True,
-                        private_agent_enabled=True,
-                        private_agent_auto_reply=True,
-                        allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
-                    ),
-                    guest_allowed=guest_allowed,
-                )
+    enabled = TelegramPrivatePilotSettings(
+        pilot_enabled=True,
+        private_agent_enabled=True,
+        private_agent_auto_reply=True,
+        allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
+    )
 
-        return TelegramPrivateTextPilot(
-            authorize=authorize,
+    def build(
+        complete: Any,
+        *,
+        guest_allowed: Any = allow_guest,
+        settings: Any = None,
+        session: Any = None,
+    ) -> Any:
+        return build_telegram_private_text_pilot(
+            settings=settings if settings is not None else lambda: enabled,
+            session=session if session is not None else chat.factory,
+            guest_allowed=guest_allowed,
             complete=complete,
             tools=available_tools(computer=False),
         )
@@ -286,3 +287,51 @@ async def test_unavailable_guest_policy_discards_result_and_temporary_history(
         bot, Event.parse_event(_update("恢复后的新消息")), now=_NOW
     ) == ("2",)
     assert calls[-1] == [{"role": "user", "content": "恢复后的新消息"}]
+
+
+@pytest.mark.asyncio
+async def test_composed_pilot_rechecks_switch_and_releases_each_read_session(
+    pilot: Any, chat: Any
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+        TelegramPrivatePilotSettings,
+    )
+
+    build, enable, sent, bot = pilot
+    await enable()
+    settings = TelegramPrivatePilotSettings(
+        pilot_enabled=True,
+        private_agent_enabled=True,
+        private_agent_auto_reply=True,
+        allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
+    )
+    session_open = False
+    boundaries: list[str] = []
+
+    @asynccontextmanager
+    async def session():
+        nonlocal session_open
+        assert not session_open
+        async with chat.factory() as db:
+            session_open = True
+            boundaries.append("open")
+            try:
+                yield db
+            finally:
+                session_open = False
+                boundaries.append("close")
+
+    async def complete(_messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        nonlocal settings
+        assert tool_choice == "auto"
+        assert not session_open
+        settings = replace(settings, private_agent_enabled=False)
+        return ChatCompletionMessage(role="assistant", content="不应发送")
+
+    runner = build(complete, settings=lambda: settings, session=session)
+    event = Event.parse_event(_update("测试读取开关"))
+    assert await runner.handle(bot, event, now=_NOW) is None
+    assert boundaries == ["open", "close"]
+    assert not sent
+    assert await runner.handle(bot, event, now=_NOW) is None
+    assert boundaries == ["open", "close"]

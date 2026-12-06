@@ -15,6 +15,7 @@ from src.plugins.yawn_core.platform.identity import Platform
 
 if TYPE_CHECKING:
     from nonebot_plugin_orm import async_scoped_session
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.plugins.yawn_core.platform.identity import ChatIdentity
 
@@ -28,7 +29,7 @@ class TelegramPrivateAgentIdentity:
 
 
 async def resolve_telegram_private_agent_identity(
-    event: object, session: async_scoped_session
+    event: object, session: AsyncSession | async_scoped_session
 ) -> TelegramPrivateAgentIdentity | None:
     """Resolve for the current turn, without creating or changing any records.
 
