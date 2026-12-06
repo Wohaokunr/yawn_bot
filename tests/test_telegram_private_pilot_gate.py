@@ -156,3 +156,50 @@ async def test_unavailable_gate_does_not_intercept_the_legacy_chat(
     monkeypatch.setattr(chat.core, "_get_client", lambda *_args: None)
     assert "AI 服务尚未配置" in (await chat.ask("仍然走显式对话"))[0]
     assert "已退出" in (await chat.ask("/退出"))[0]
+
+
+@pytest.mark.asyncio
+async def test_explicit_enrollment_rejects_changed_database_identity(
+    chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import telegram_private_pilot_gate as gate
+
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    adapter, _ = runtime
+    bot = _bot(adapter, "12")
+    event = Event.parse_event(_update())
+    guest = AsyncMock(return_value=True)
+    user_id = str(TELEGRAM_ID)
+    old = gate.TelegramPrivatePilotEnrollment("12", user_id, _STORAGE_ID - 1)
+    current = gate.TelegramPrivatePilotEnrollment("12", user_id, _STORAGE_ID)
+    settings = gate.TelegramPrivatePilotSettings.from_enrollment
+    assert not settings(frozenset({current})).active
+    assert not settings(frozenset({old, current}), pilot_enabled=True).active
+    with pytest.raises(ValueError, match="Invalid Telegram"):
+        gate.TelegramPrivatePilotEnrollment("12", "0009", _STORAGE_ID)
+
+    async with chat.factory() as db:
+        db.add(chat.user(user_id=_STORAGE_ID, platform="telegram", platform_id=user_id))
+        await db.commit()
+        assert (
+            await gate.authorize_telegram_private_pilot(
+                bot,
+                event,
+                db,
+                settings=settings(frozenset({old}), pilot_enabled=True),
+                guest_allowed=guest,
+            )
+            is None
+        )
+        guest.assert_not_awaited()
+        actor = await gate.authorize_telegram_private_pilot(
+            bot,
+            event,
+            db,
+            settings=settings(frozenset({current}), pilot_enabled=True),
+            guest_allowed=guest,
+        )
+        assert actor is not None and actor.storage_user_id == _STORAGE_ID
+        guest.assert_awaited_once_with(actor)
