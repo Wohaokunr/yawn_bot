@@ -39,6 +39,8 @@ def telegram_private_file_attachment(event: Event) -> Attachment | None:
     if incoming is None or len(incoming.attachments) != 1:
         return None
     (attachment,) = incoming.attachments
+    if attachment.kind is AttachmentKind.STICKER:
+        return attachment if attachment.sticker_format == "static" else None
     if attachment.kind not in _SUPPORTED:
         return None
     return attachment
