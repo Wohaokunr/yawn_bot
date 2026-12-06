@@ -198,3 +198,40 @@ async def test_guest_revocation_during_turn_prevents_dispatch(pilot: Any) -> Non
     assert await runner.handle(bot, Event.parse_event(_update("hi")), now=_NOW) is None
     assert decisions == [True, False]
     assert not sent
+
+
+@pytest.mark.asyncio
+async def test_observed_denial_discards_history_before_reauthorization(
+    pilot: Any,
+) -> None:
+    build, enable, sent, bot = pilot
+    await enable()
+    guest_enabled = True
+    calls: list[Any] = []
+
+    async def guest_allowed(_actor: Any) -> bool:
+        return guest_enabled
+
+    async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        assert tool_choice == "auto"
+        calls.append(messages)
+        return ChatCompletionMessage(role="assistant", content="收到。")
+
+    runner = build(complete, guest_allowed=guest_allowed)
+    assert await runner.handle(
+        bot, Event.parse_event(_update("此前的内容")), now=_NOW
+    ) == ("1",)
+    guest_enabled = False
+    assert await runner.handle(
+        bot, Event.parse_event(_update("被拒绝的内容")), now=_NOW
+    ) is None
+    assert len(calls) == len(sent) == 1
+
+    guest_enabled = True
+    assert await runner.handle(
+        bot, Event.parse_event(_update("恢复后的新消息")), now=_NOW
+    ) == ("2",)
+    assert calls == [
+        [{"role": "user", "content": "此前的内容"}],
+        [{"role": "user", "content": "恢复后的新消息"}],
+    ]

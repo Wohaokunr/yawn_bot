@@ -107,3 +107,17 @@ def test_global_bound_evicts_oldest_without_mixing_private_chats(setup: Any) -> 
     assert [p.user for p in history.prior(key(native_id="65", storage_id=-65))] == [
         "65"
     ]
+
+
+def test_clear_scope_drops_old_mappings_but_preserves_other_scopes(setup: Any) -> None:
+    history, key, _ = setup
+    current = key()
+    outdated = key(storage_id=-5)
+    other_bot, other_user = key(bot_id=99), key(native_id="24")
+    for entry in (current, outdated, other_bot, other_user):
+        assert history.record_delivered(entry, "问题", "回答")
+
+    history.clear_scope(current.bot_id, current.actor.user)
+
+    assert not history.prior(current) and not history.prior(outdated)
+    assert history.prior(other_bot) and history.prior(other_user)
