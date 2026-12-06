@@ -29,9 +29,11 @@ from .message import (
     TextOutbound,
 )
 from .presence import PresenceProfile, presence_profile
+from .telegram_cq import telegram_cq_plain_text
 from .telegram_markdown import telegram_markdown_html_chunks
 
 if TYPE_CHECKING:
+    from nonebot.adapters.onebot.v11 import Message as OneBotMessage
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.model import (
         Animation,
@@ -350,6 +352,19 @@ class TelegramTextOutbound(TextOutbound):
             replace(message, text=part) for part in _plain_text_chunks(message.text)
         )
         return tuple([await self.send_text(part) for part in parts])
+
+    async def send_private_cq_text(
+        self, target: ChatIdentity, source: str | OneBotMessage
+    ) -> tuple[str, ...]:
+        """Render an explicit legacy reply as text, never as a Telegram mention."""
+        _outbound_chat_id(target)
+        if target.kind is not IdentityKind.USER:
+            msg = "Telegram CQ 文本出站仅支持私聊"
+            raise ValueError(msg)
+        text = telegram_cq_plain_text(source)
+        if not text.strip():
+            return ()
+        return await self.send_plain_text_chunks(OutboundText(target, text))
 
     async def send_private_markdown(self, message: OutboundText) -> tuple[str, ...]:
         """Send a private reply with the supported Markdown block formatting.
