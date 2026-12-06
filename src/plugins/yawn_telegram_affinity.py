@@ -472,7 +472,7 @@ _GROUP_SPECS = (
     ),
     CommandSpec(
         "好感商店",
-        "查看公共目录与基础价格",
+        "查看基础价格；兑换门槛和折扣按本群好感",
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -620,7 +620,7 @@ def _group_shop() -> str:
             "本群好感商店",
             *lines,
             "/兑换 道具 [数量]：仅扣本群积分，道具进入你的 Telegram 背包。"
-            "个人折扣、持有量请私聊查看。",
+            "兑换门槛和折扣按本群好感；持有量请私聊查看。",
         ]
     )
 
@@ -638,6 +638,9 @@ async def _group_buy(
         or len(quantity) > len(str(economy.MAX_COUNT))
     ):
         return "请输入有效的兑换数量。"
+    member = await db.get(UserGroup, (group_id, user_id))
+    if member is None or not member.is_active:
+        return "暂时找不到你在本群的成员记录。"
     try:
         result = await economy.buy_item(
             db,
@@ -645,6 +648,7 @@ async def _group_buy(
             args[0],
             quantity,
             pay_group_id=group_id,
+            group_affinity_points=member.group_affinity,
             eligible_groups=(group_id,),
             now=datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None),
         )
@@ -652,9 +656,10 @@ async def _group_buy(
     except economy.EconomyError as exc:
         await db.rollback()
         # 领域层的报错可能包含个人等级、余额和持有量，不原样公开。
-        if exc.code == "points":
-            return "本群签到积分不足，未兑换。"
-        return "未兑换。请核对道具、数量，或私聊查看个人兑换条件。"
+        return {
+            "points": "本群签到积分不足，未兑换。",
+            "level": "本群好感尚未达到该道具的兑换门槛，未兑换。",
+        }.get(exc.code, "未兑换。请核对道具和数量；个人持有量请私聊查看。")
     return f"兑换成功：{result['item']}×{result['count']}，已从本群积分结算。"
 
 

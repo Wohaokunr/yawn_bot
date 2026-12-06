@@ -339,7 +339,10 @@ def shop_view(points: int | None, record: dict[str, Any], pol: AffinityPolicy | 
     return rows
 
 
-async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *, pay_group_id: int | None = None, eligible_groups: tuple[int, ...] | None = None, now: datetime) -> dict[str, Any]:
+async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *, pay_group_id: int | None = None, eligible_groups: tuple[int, ...] | None = None, now: datetime, group_affinity_points: int | None = None) -> dict[str, Any]:
+    """By default use private affinity; group checkout supplies verified local points."""
+    if group_affinity_points is not None and pay_group_id is None:
+        raise ValueError("group affinity requires an explicit checkout group")
     pol = load_policy()
     _enabled(pol)
     item = pol.item(item_name)
@@ -347,7 +350,11 @@ async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *
         names = "、".join(row.name for row in pol.shop if row.enabled)
         raise EconomyError(f"商店里没有这个；现在有：{names}", code="not_found")
     amount = _count(count)
-    points = await load_points(session, user_id)
+    points = (
+        await load_points(session, user_id)
+        if group_affinity_points is None
+        else group_affinity_points
+    )
     level = level_for(points)
     need_index = next((i for i, row in enumerate(pol.levels) if row.level == item.min_level), 0)
     if level.index < need_index:
