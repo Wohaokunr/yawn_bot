@@ -121,3 +121,18 @@ def test_clear_scope_drops_old_mappings_but_preserves_other_scopes(setup: Any) -
 
     assert not history.prior(current) and not history.prior(outdated)
     assert history.prior(other_bot) and history.prior(other_user)
+
+
+def test_retaining_new_mapping_leaves_current_and_other_scopes(setup: Any) -> None:
+    history, key, _ = setup
+    current, replaced = key(), key(storage_id=-8)
+    other_bot = key(bot_id=99, storage_id=-8)
+    other_user = key(native_id="24", storage_id=-8)
+    for entry in (current, replaced, other_bot, other_user):
+        assert history.record_delivered(entry, "问题", "回答")
+
+    history.retain_authorized_mapping(current)
+
+    assert not history.prior(replaced)
+    assert history.prior(current) and history.prior(other_bot)
+    assert history.prior(other_user)
