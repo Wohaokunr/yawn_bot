@@ -1,6 +1,7 @@
 """Telegram 私聊的显式纯文本对话。未进入模式时不接管普通消息。"""
 
 import asyncio
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -163,8 +164,8 @@ def register_private_text_pilot(
 ) -> type[Matcher]:
     """Register one explicitly composed pilot in an isolated runtime.
 
-    Startup never calls this function. The caller supplies the scoped,
-    default-off gate and owns matcher registration and teardown. Legacy
+    Startup calls this only for explicitly configured enrollment. The caller
+    supplies the scoped gate and owns matcher registration and teardown. Legacy
     commands and conversations stay on their original, higher-priority route.
     """
 
@@ -187,3 +188,11 @@ def register_private_text_pilot(
             matcher.stop_propagation()
 
     return matcher
+
+
+if os.getenv("YAWN_TELEGRAM_PRIVATE_PILOT") == "1":
+    from .yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
+        install_configured_telegram_private_pilot,
+    )
+
+    install_configured_telegram_private_pilot(register_private_text_pilot)
