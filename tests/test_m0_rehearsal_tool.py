@@ -71,10 +71,10 @@ def _seed(db: Path, *, upgraded: bool) -> None:
 
 
 def _run(
-    phase: str, baseline: Path, candidate: Path
+    phase: str, baseline: Path, candidate: Path, *options: str
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        [sys.executable, str(TOOL), phase, str(baseline), str(candidate)],
+        [sys.executable, str(TOOL), phase, str(baseline), str(candidate), *options],
         capture_output=True,
         text=True,
         check=False,
@@ -158,3 +158,55 @@ def test_unsafe_inputs_fail_closed(tmp_path: Path) -> None:
         marker.touch()
         assert "sidecar" in _run("upgraded", baseline, candidate).stderr
         marker.unlink()
+
+
+@pytest.mark.parametrize("phase", ["upgraded", "downgraded", "reupgraded"])
+def test_affinity_phase_preserves_independent_files(tmp_path: Path, phase: str) -> None:
+    baseline, candidate = tmp_path / "before.db", tmp_path / "after.db"
+    before, after = tmp_path / "before" / "users", tmp_path / "after" / "users"
+    product = after if phase == "downgraded" else after / "qq"
+    _seed(baseline, upgraded=False)
+    _seed(candidate, upgraded=phase != "downgraded")
+    before.mkdir(parents=True)
+    product.mkdir(parents=True)
+    file_name = f"{USER_ID}.json"
+    original, observed = before / file_name, product / file_name
+    original.write_text(SENSITIVE)
+    observed.write_text(SENSITIVE)
+    options = ("--affinity", str(before), str(after))
+    result = _run(phase, baseline, candidate, *options)
+    assert result.returncode == 0, result.stderr
+    assert "database and affinity checks" in result.stdout
+    assert original.read_text() == observed.read_text() == SENSITIVE
+
+
+@pytest.mark.parametrize(
+    "problem", ["changed", "missing", "leftover", "link", "hardlink"]
+)
+def test_affinity_verifier_rejects_unsafe_or_incomplete_snapshot(
+    tmp_path: Path, problem: str
+) -> None:
+    baseline, candidate = tmp_path / "before.db", tmp_path / "after.db"
+    before, after = tmp_path / "before" / "users", tmp_path / "after" / "users"
+    product = after / "qq"
+    _seed(baseline, upgraded=False)
+    _seed(candidate, upgraded=True)
+    before.mkdir(parents=True)
+    product.mkdir(parents=True)
+    file_name = f"{USER_ID}.json"
+    original, observed = before / file_name, product / file_name
+    original.write_text(SENSITIVE)
+    if problem == "link":
+        observed.symlink_to(original)
+    elif problem == "hardlink":
+        observed.hardlink_to(original)
+    elif problem != "missing":
+        observed.write_text("changed" if problem == "changed" else SENSITIVE)
+    if problem == "leftover":
+        (after / file_name).write_text(SENSITIVE)
+    result = _run(
+        "upgraded", baseline, candidate, "--affinity", str(before), str(after)
+    )
+    assert result.returncode == 1
+    assert "affinity:" in result.stderr
+    assert original.read_text() == SENSITIVE
