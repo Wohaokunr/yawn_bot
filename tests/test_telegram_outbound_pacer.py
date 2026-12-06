@@ -137,6 +137,34 @@ async def test_only_known_429_retries_and_long_cooldown_is_not_skipped(
 
 
 @pytest.mark.asyncio
+async def test_blocked_lookups_do_not_extend_an_existing_cooldown(
+    platform: Any, pacer: Any
+) -> None:
+    limiter, limited, clock = pacer
+    chat = _chat(platform, "8")
+    attempts: list[float] = []
+    retry_delay = 120
+
+    async def send() -> None:
+        attempts.append(clock.now)
+        if len(attempts) == 1:
+            raise limited(retry_delay)
+
+    with pytest.raises(limited):
+        await limiter.send(chat, send)
+    for stamp in (100.25, 100.75):
+        clock.now = stamp
+        with pytest.raises(limited) as blocked:
+            await limiter.send(chat, send)
+        assert blocked.value.retry_after == retry_delay
+        assert attempts == [100]
+
+    clock.now = 220.0
+    await limiter.send(chat, send)
+    assert attempts == [100, 220]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_waiter_does_not_send_or_block_another_chat(
     platform: Any, pacer: Any
 ) -> None:

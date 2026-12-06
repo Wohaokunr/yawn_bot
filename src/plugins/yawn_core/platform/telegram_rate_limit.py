@@ -129,7 +129,7 @@ class TelegramOutboundPacer:
         grouped = chat.kind is IdentityKind.GROUP
         queue = self._get_queue(chat)
 
-        async def run_attempt() -> _T:
+        async def prepare_attempt() -> None:
             await self._wait_turn(queue, grouped=grouped, units=units)
             if before_attempt is not None and await before_attempt() is not True:
                 msg = "Telegram outbound authorization changed"
@@ -139,19 +139,20 @@ class TelegramOutboundPacer:
             if grouped:
                 queue.trim(now)
                 queue.attempts.extend([now] * units)
-            return await operation()
 
         queue.users += 1
         try:
             async with queue.lock:
+                await prepare_attempt()
                 try:
-                    return await run_attempt()
+                    return await operation()
                 except TelegramRateLimitError as exc:
                     queue.retry_at = self._clock() + exc.retry_after
                     if not retry or exc.retry_after > _AUTO_WAIT_MAX:
                         raise
+                await prepare_attempt()
                 try:
-                    return await run_attempt()
+                    return await operation()
                 except TelegramRateLimitError as exc:
                     queue.retry_at = self._clock() + exc.retry_after
                     raise
