@@ -1,8 +1,9 @@
-"""Read-only database checks for closed, isolated M0 rehearsal snapshots."""
+"""Read-only checks for closed, isolated M0 rehearsal snapshots."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sqlite3
 import sys
 from contextlib import closing
@@ -127,6 +128,73 @@ def verify(baseline: Path, candidate: Path, *, upgraded: bool) -> None:
             _require(missing.fetchone() is None, f"{table}: {label}")
 
 
+def _isolated_dir(path: Path) -> Path:
+    absolute = path.absolute()
+    _require(
+        absolute.is_dir() and absolute.resolve(strict=True) == absolute,
+        "affinity: expected a real directory without symlinks",
+    )
+    return absolute
+
+
+def _affinity_files(path: Path) -> dict[str, Path]:
+    files = {}
+    for item in path.iterdir():
+        if item.suffix != ".json" or not item.stem.removeprefix("-").isdigit():
+            continue
+        _require(
+            item.is_file() and not item.is_symlink(),
+            "affinity: expected regular ID files without symlinks",
+        )
+        files[item.name] = item
+    return files
+
+
+def _affinity_digest(path: Path) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(64 * 1024), b""):
+            digest.update(block)
+    return digest.digest()
+
+
+def _affinity_layout(root: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+    legacy = _affinity_files(root)
+    qq = root / "qq"
+    if not qq.exists() and not qq.is_symlink():
+        return legacy, {}
+    return legacy, _affinity_files(_isolated_dir(qq))
+
+
+def verify_affinity(baseline: Path, candidate: Path, *, upgraded: bool) -> None:
+    """Compare only the numeric QQ JSON files touched by M0; do not parse them."""
+    before, after = _isolated_dir(baseline), _isolated_dir(candidate)
+    _require(
+        not before.samefile(after)
+        and before not in after.parents
+        and after not in before.parents,
+        "affinity: snapshots must be separate directories",
+    )
+    baseline_legacy, baseline_qq = _affinity_layout(before)
+    _require(not baseline_qq, "affinity: baseline has already moved QQ files")
+    phase_legacy, phase_qq = _affinity_layout(after)
+    expected, unexpected = (
+        (phase_qq, phase_legacy) if upgraded else (phase_legacy, phase_qq)
+    )
+    _require(not unexpected, "affinity: QQ files remain in the wrong directory")
+    _require(baseline_legacy.keys() == expected.keys(), "affinity: file set differs")
+    for name, original in baseline_legacy.items():
+        proposed = expected[name]
+        _require(
+            not original.samefile(proposed),
+            "affinity: files must be independent copies",
+        )
+        _require(
+            _affinity_digest(original) == _affinity_digest(proposed),
+            "affinity: file contents differ",
+        )
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:  # noqa: ARG002
         # argparse otherwise echoes unrecognised arguments (possibly private paths).
@@ -138,9 +206,23 @@ def main() -> int:
     parser.add_argument("phase", choices=("upgraded", "downgraded", "reupgraded"))
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument(
+        "--affinity",
+        nargs=2,
+        type=Path,
+        metavar=("BEFORE_USERS", "PHASE_USERS"),
+        help="also compare matching isolated affinity users directories",
+    )
     args = parser.parse_args()
+    upgraded = args.phase != "downgraded"
     try:
-        verify(args.baseline, args.candidate, upgraded=args.phase != "downgraded")
+        verify(args.baseline, args.candidate, upgraded=upgraded)
+        if args.affinity is not None:
+            try:
+                verify_affinity(*args.affinity, upgraded=upgraded)
+            except OSError:
+                sys.stderr.write("FAIL: could not read the affinity snapshots\n")
+                return 1
     except VerificationError as exc:
         sys.stderr.write(f"FAIL: {exc}\n")
         return 1
@@ -148,7 +230,8 @@ def main() -> int:
         # SQLite diagnostics and filenames may contain IDs or operator metadata.
         sys.stderr.write("FAIL: could not read and check the SQLite snapshots\n")
         return 1
-    sys.stdout.write(f"PASS: {args.phase} snapshot database checks only\n")
+    scope = "database and affinity checks" if args.affinity else "database checks only"
+    sys.stdout.write(f"PASS: {args.phase} snapshot {scope}\n")
     return 0
 
 

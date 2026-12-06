@@ -212,8 +212,17 @@ python tools/check_m0_rehearsal.py reupgraded before.db after-reupgrade.db
 检查只读，不打印文件路径、原始 ID 或内容。检查项包括 M0 修订与平台列、SQLite 完整性、
 零外键异常、升级后 QQ 映射，以及用户、群、成员、签到、权限、提醒
 共八张关键表的行数与主键集合（包括联合主键）。若基线本已有外键异常，脚本会停止，需本地人工比对，不能当作通过。
-退出码 0 只表示所给两份库通过这些检查；脚本不认证备份来源，也不校验历史记录正文、
-好感文件或旧版程序读取行为，不能代替完整的生产副本演练。
+如还要核对同一备份点的好感文件，加 `--affinity` 并传入两份相互独立的
+`affinity/users/` 目录（不要传 `qq/` 子目录）。升级和再升级检查 `users/qq/`，
+回退检查 `users/`。脚本逐文件核对内容和正确位置，不输出文件名、QQ 号或校验值。
+
+```bash
+python tools/check_m0_rehearsal.py upgraded before.db after-upgrade.db \
+  --affinity before-affinity/users after-upgrade-affinity/users
+```
+
+退出码 0 只表示所给快照通过所选检查；脚本不认证备份来源，也不校验历史记录正文
+或旧版程序读取行为，不能代替完整的生产副本演练。
 
 ## 6. 标准升级流程
 
