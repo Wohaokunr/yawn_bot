@@ -27,6 +27,12 @@ _STATELESS_OPERATIONS = {
 }
 
 
+def telegram_private_toolbox_parameter_names(op: str) -> tuple[str, ...]:
+    """Return only the parameter names for an audited operation."""
+    entry = _STATELESS_OPERATIONS.get(op)
+    return () if entry is None else entry[1]
+
+
 def telegram_private_toolbox_ops(
     chat: ChatIdentity, available: Iterable[PrivateTool]
 ) -> tuple[str, ...]:
@@ -88,7 +94,8 @@ def telegram_private_toolbox_schema(
     selected: list[str] = []
     properties: dict[str, Any] = {}
     for op in operations:
-        label, keys = _STATELESS_OPERATIONS[op]
+        label, _ = _STATELESS_OPERATIONS[op]
+        keys = telegram_private_toolbox_parameter_names(op)
         if not all(isinstance(tool.properties.get(key), dict) for key in keys):
             continue
         selected.append(op)
