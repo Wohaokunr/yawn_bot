@@ -1,6 +1,5 @@
 """The opt-in agenda route is local, private, and does not invoke a model."""
 
-import json
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -27,7 +26,22 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
     pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
     from src.plugins.yawn_core.yawn_agent import telegram_private_text_pilot as module
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -41,19 +55,20 @@ async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
         return access
 
     def put(bot_id: str, mapping: int, title: str) -> None:
-        folder = root / "telegram" / "private_agendas" / bot_id / str(TELEGRAM_ID)
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{mapping}.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "items": [
-                        {"id": 1, "kind": "task", "title": title, "done": False},
-                        {"id": 2, "kind": "task", "title": "完成的任务", "done": True},
-                    ],
-                }
+        scope = TelegramTextHistoryKey(
+            int(bot_id),
+            TelegramPrivateAgentIdentity(
+                ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID)),
+                mapping,
             ),
-            encoding="utf-8",
+        )
+        assert provision_telegram_private_agenda(
+            root,
+            scope,
+            (
+                TelegramAgendaItem(1, "task", title, None, done=False),
+                TelegramAgendaItem(2, "task", "完成的任务", None, done=True),
+            ),
         )
 
     put(bot.self_id, _STORAGE_ID, "我的 <b>原样任务</b>")
