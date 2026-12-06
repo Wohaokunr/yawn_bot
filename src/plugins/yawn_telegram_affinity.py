@@ -472,7 +472,7 @@ _GROUP_SPECS = (
     ),
     CommandSpec(
         "好感商店",
-        "查看基础价格；兑换门槛和折扣按本群好感",
+        "查看基础价格和兑换门槛；折扣按本群好感",
         scope="group",
         feature="checkin",
         platforms=_PLATFORMS,
@@ -611,10 +611,12 @@ def _group_shop() -> str:
     if not policy.enabled:
         return "好感玩法当前未开启。"
     lines = [
-        f"· {item.name}：{item.price} 积分（基础价）"
+        f"· {item.name}：{item.price} 积分（基础价）｜本群好感需达「{item.min_level}」"
         for item in policy.shop
         if item.enabled
     ]
+    if not lines:
+        return "本群好感商店暂无可兑换道具。"
     return "\n".join(
         [
             "本群好感商店",
@@ -657,6 +659,7 @@ async def _group_buy(
         await db.rollback()
         # 领域层的报错可能包含个人等级、余额和持有量，不原样公开。
         return {
+            "disabled": "好感玩法当前未开启，未兑换。",
             "points": "本群签到积分不足，未兑换。",
             "level": "本群好感尚未达到该道具的兑换门槛，未兑换。",
         }.get(exc.code, "未兑换。请核对道具和数量；个人持有量请私聊查看。")
