@@ -36,18 +36,36 @@ def _seed(db: Path, *, upgraded: bool) -> None:
                     f"UPDATE yawn_core_{table} SET platform='qq',"
                     f"platform_id=CAST({key} AS TEXT)"
                 )
-        for table in (
-            "checkinuser",
-            "checkinrecord",
-            "groupfeature",
-            "userfeature",
-            "scheduledreminder",
+        for table, columns in (
+            (
+                "checkinuser",
+                "group_id INTEGER, user_id INTEGER, PRIMARY KEY(group_id, user_id)",
+            ),
+            ("checkinrecord", "id INTEGER PRIMARY KEY"),
+            (
+                "groupfeature",
+                "group_id INTEGER, feature TEXT, PRIMARY KEY(group_id, feature)",
+            ),
+            (
+                "userfeature",
+                "group_id INTEGER, user_id INTEGER, feature TEXT, "
+                "PRIMARY KEY(group_id, user_id, feature)",
+            ),
+            ("scheduledreminder", "id INTEGER PRIMARY KEY"),
         ):
-            conn.execute(f"CREATE TABLE yawn_core_{table} (note TEXT)")
-            conn.execute(f"INSERT INTO yawn_core_{table} VALUES (?)", (SENSITIVE,))
+            conn.execute(f"CREATE TABLE yawn_core_{table} ({columns})")
+        conn.execute("INSERT INTO yawn_core_checkinuser VALUES (1, 2)")
+        conn.execute("INSERT INTO yawn_core_checkinrecord VALUES (1)")
+        conn.execute("INSERT INTO yawn_core_groupfeature VALUES (1, ?)", (SENSITIVE,))
+        conn.execute("INSERT INTO yawn_core_userfeature VALUES (1, 2, ?)", (SENSITIVE,))
+        conn.execute("INSERT INTO yawn_core_scheduledreminder VALUES (1)")
         conn.execute(
             "CREATE TABLE yawn_core_usergroup "
-            "(user_id INTEGER REFERENCES yawn_core_botuser(user_id))"
+            "(group_id INTEGER, user_id INTEGER REFERENCES yawn_core_botuser(user_id), "
+            "PRIMARY KEY(group_id, user_id))"
+        )
+        conn.execute(
+            "INSERT INTO yawn_core_usergroup VALUES (?, ?)", (USER_ID, USER_ID)
         )
         conn.commit()
 
@@ -94,7 +112,19 @@ def test_closed_snapshots_pass_unchanged(tmp_path: Path, phase: str) -> None:
             "preserved identity IDs",
         ),
         ("DELETE FROM yawn_core_scheduledreminder", "row count"),
-        ("INSERT INTO yawn_core_usergroup VALUES (99)", "foreign keys"),
+        ("INSERT INTO yawn_core_usergroup VALUES (1, 99)", "foreign keys"),
+        ("UPDATE yawn_core_usergroup SET group_id=42", "preserved row keys"),
+        ("UPDATE yawn_core_checkinuser SET user_id=42", "preserved row keys"),
+        (
+            "UPDATE yawn_core_userfeature SET feature=upper(feature)",
+            "preserved row keys",
+        ),
+        ("UPDATE yawn_core_scheduledreminder SET id=42", "preserved row keys"),
+        (
+            "DROP TABLE yawn_core_checkinuser; "
+            "CREATE TABLE yawn_core_checkinuser (group_id INTEGER, user_id INTEGER)",
+            "primary key",
+        ),
         ("DELETE FROM alembic_version", "revision"),
         ("ALTER TABLE yawn_core_botgroup DROP COLUMN platform_id", "platform columns"),
         ("DROP TABLE yawn_core_userfeature", "required tables"),
@@ -105,7 +135,7 @@ def test_damaged_upgrade_fails(tmp_path: Path, sql: str, check: str) -> None:
     _seed(baseline, upgraded=False)
     _seed(candidate, upgraded=True)
     with closing(sqlite3.connect(candidate)) as conn:
-        conn.execute(sql)
+        conn.executescript(sql)
         conn.commit()
     result = _run("upgraded", baseline, candidate)
     assert result.returncode != 0
