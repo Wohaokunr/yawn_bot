@@ -102,7 +102,13 @@ async def chat(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             qq = await core._get_or_create_session(db, TELEGRAM_ID)
             await core.store_user_input(db, qq, "QQ secret", "QQ secret")
         yield SimpleNamespace(
-            core=core, ask=ask, factory=factory, feature=feature, sent=sent, user=user
+            core=core,
+            ask=ask,
+            bot=bot,
+            factory=factory,
+            feature=feature,
+            sent=sent,
+            user=user,
         )
     finally:
         await scoped.remove()

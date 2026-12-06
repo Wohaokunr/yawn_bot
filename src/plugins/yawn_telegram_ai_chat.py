@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from typing import TYPE_CHECKING
 
 from nonebot import require
 from nonebot.adapters.telegram import Bot
@@ -25,6 +26,13 @@ from .yawn_core.platform.message import OutboundText
 from .yawn_core.platform.telegram import TelegramTextOutbound, incoming_from_telegram
 from .yawn_core.private_chat_bridge import user_turn_lock
 from .yawn_core.telegram_private import _parse_private_command
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from .yawn_core.yawn_agent.telegram_private_text_pilot import (
+        TelegramPrivateTextPilot,
+    )
 
 _TELEGRAM = frozenset({Platform.TELEGRAM})
 _OPEN = "/对话"
@@ -66,6 +74,25 @@ def _matches(bot: Bot, event: PrivateMessageEvent) -> bool:
         cmd = _parse_private_command(event, bot)
         return cmd is not None and cmd.name in {_OPEN, _CLOSE}
     return (bot.self_id, incoming.sender) in _active
+
+
+async def try_private_text_pilot(
+    bot: Bot,
+    event: object,
+    *,
+    pilot: "TelegramPrivateTextPilot | None" = None,
+    now: "datetime",
+) -> tuple[str, ...] | None:
+    """Explicit handoff seam, not registered with the Telegram matcher.
+
+    Legacy owns its commands and any active legacy conversation. A discarded
+    pilot turn never starts a second model request or a legacy session.
+    """
+    if pilot is None or not isinstance(event, PrivateMessageEvent):
+        return None
+    return await pilot.handle(
+        bot, event, now=now, reserved_for_legacy=lambda: _matches(bot, event)
+    )
 
 
 _dialog = on_message(rule=Rule(_matches), priority=3, block=True)

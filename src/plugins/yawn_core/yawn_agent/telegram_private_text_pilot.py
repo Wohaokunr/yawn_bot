@@ -60,7 +60,12 @@ class TelegramPrivateTextPilot:
         self._active: set[tuple[int, int]] = set()
 
     async def handle(
-        self, bot: Bot, event: object, *, now: datetime
+        self,
+        bot: Bot,
+        event: object,
+        *,
+        now: datetime,
+        reserved_for_legacy: Callable[[], bool] | None = None,
     ) -> tuple[str, ...] | None:
         """Handle private plain text; leave all commands to their current routes."""
         if not isinstance(bot, Bot) or not isinstance(event, PrivateMessageEvent):
@@ -79,21 +84,30 @@ class TelegramPrivateTextPilot:
         scope = (int(bot_id), event.chat.id)
         if scope in self._active or len(self._active) >= _MAX_ACTIVE:
             return None
+
+        async def authorize() -> TelegramPrivateAgentIdentity | None:
+            if reserved_for_legacy is not None and reserved_for_legacy():
+                return None
+            actor = await self._authorize(bot, event)
+            if reserved_for_legacy is not None and reserved_for_legacy():
+                return None
+            return actor
+
         self._active.add(scope)
         try:
-            return await self._reply(bot, event, incoming, now)
+            return await self._reply(bot, incoming, now, authorize)
         finally:
             self._active.discard(scope)
 
     async def _reply(
         self,
         bot: Bot,
-        event: PrivateMessageEvent,
         incoming: IncomingMessage,
         now: datetime,
+        authorize: Callable[[], Awaitable[TelegramPrivateAgentIdentity | None]],
     ) -> tuple[str, ...] | None:
         bot_id = int(bot.self_id)
-        actor = await self._authorize(bot, event)
+        actor = await authorize()
         if actor is None or actor.user != incoming.sender:
             self._history.clear_scope(bot_id, incoming.sender)
             return None
@@ -101,7 +115,7 @@ class TelegramPrivateTextPilot:
         self._history.retain_authorized_mapping(key)
 
         async def same_authorized_actor() -> bool:
-            return await self._authorize(bot, event) == actor
+            return await authorize() == actor
 
         result = await run_telegram_private_text_with_history(
             key,
