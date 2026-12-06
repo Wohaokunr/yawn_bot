@@ -162,3 +162,105 @@ async def test_configured_agenda_is_local_and_no_model_degrades(
         no_client.assert_called_once()
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
+    pilot: Any, chat: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        provision_telegram_private_profile,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    event = Event.parse_event(_update("测试回复偏好"))
+    user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, event.get_user_id())
+    actor = TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    root = tmp_path / "profiles"
+    root.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    file_root = tmp_path / "not-directory"
+    file_root.touch()
+    for scope, length in (
+        (TelegramTextHistoryKey(int(bot.self_id), actor), "brief"),
+        (TelegramTextHistoryKey(99, actor), "detailed"),
+        (
+            TelegramTextHistoryKey(
+                int(bot.self_id), TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1)
+            ),
+            "detailed",
+        ),
+    ):
+        assert provision_telegram_private_profile(
+            root,
+            scope,
+            TelegramPrivateProfile(
+                persona={"name": "未发送的人设"},
+                preferences={"reply_length": length, "notes": "未发送的偏好"},
+            ),
+        )
+
+    prompts = []
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        prompts.append(messages)
+        return ChatCompletionMessage(role="assistant", content="收到")
+
+    def config_for(profile_root: str | None) -> dict[str, str]:
+        config = {
+            _FLAG: "1",
+            _ENROLLMENT: f"{bot.self_id}:{user.platform_id}:{_STORAGE_ID}",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT": str(tmp_path / "missing-agenda"),
+        }
+        if profile_root is not None:
+            config["YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"] = profile_root
+        return config
+
+    for setting in (
+        None,
+        "relative",
+        str(alias),
+        str(file_root),
+        str(tmp_path / "missing"),
+        str(root),
+    ):
+        matcher = boot.install_configured_telegram_private_pilot(
+            register_private_text_pilot, environ=config_for(setting), complete=complete
+        )
+        assert matcher is not None
+        try:
+            await bot.handle_event(event)
+        finally:
+            matcher.destroy()
+
+    fallback = [{"role": "user", "content": "测试回复偏好"}]
+    assert prompts == [fallback] * 5 + [
+        [
+            {"role": "system", "content": "尽量简洁地回答，保留关键信息。"},
+            *fallback,
+        ]
+    ]
+    assert [message["text"] for message in sent] == ["收到"] * 6
