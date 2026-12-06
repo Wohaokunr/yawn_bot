@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 _MAX_NATIVE_DIGITS = 16
 _MAX_CANONICAL_ID = 2**63 - 1
-_MAX_PROFILE_BYTES = 32_768
+_MAX_PRIVATE_RECORD_BYTES = 32_768
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -46,6 +46,11 @@ def load_telegram_reply_length(
         return None
 
 
+class TelegramPrivateRecord(Enum):
+    PROFILE = "private_profiles"
+    AGENDA = "private_agendas"
+
+
 def _valid_native_id(value: str) -> bool:
     return (
         0 < len(value) <= _MAX_NATIVE_DIGITS
@@ -55,8 +60,12 @@ def _valid_native_id(value: str) -> bool:
     )
 
 
-def _profile_directory(
-    root: Path, scope: TelegramTextHistoryKey, *, create: bool
+def _record_directory(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    record: TelegramPrivateRecord,
+    *,
+    create: bool,
 ) -> Path | None:
     native_id = scope.actor.user.platform_id
     storage_id = scope.actor.storage_user_id
@@ -72,7 +81,7 @@ def _profile_directory(
         return None
 
     directory = root
-    for component in ("telegram", "private_profiles", str(scope.bot_id), native_id):
+    for component in ("telegram", record.value, str(scope.bot_id), native_id):
         directory /= component
         if create:
             directory.mkdir(mode=0o700, exist_ok=True)
@@ -81,13 +90,33 @@ def _profile_directory(
     return directory
 
 
-def _profile_bytes(path: Path) -> bytes | None:
+def _record_bytes(path: Path) -> bytes | None:
     metadata = path.lstat()
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _MAX_PROFILE_BYTES:
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_size > _MAX_PRIVATE_RECORD_BYTES
+    ):
         return None
     with path.open("rb") as stream:
-        raw = stream.read(_MAX_PROFILE_BYTES + 1)
-    return raw if len(raw) <= _MAX_PROFILE_BYTES else None
+        raw = stream.read(_MAX_PRIVATE_RECORD_BYTES + 1)
+    return raw if len(raw) <= _MAX_PRIVATE_RECORD_BYTES else None
+
+
+def read_telegram_private_record(
+    root: Path, scope: TelegramTextHistoryKey, record: TelegramPrivateRecord
+) -> dict[str, Any] | None:
+    """Read one versioned document for a scope already authorized by the caller."""
+    try:
+        directory = _record_directory(root, scope, record, create=False)
+        if directory is None:
+            return None
+        raw = _record_bytes(directory / f"{scope.actor.storage_user_id}.json")
+        data = json.loads(raw) if raw is not None else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not isinstance(data, dict) or type(data.get("version")) is not int:
+        return None
+    return data if data["version"] == 1 else None
 
 
 def load_telegram_private_profile(
@@ -99,23 +128,11 @@ def load_telegram_private_profile(
     store, and this helper does not write profiles or feed content to prompts.
     Directory names are internal; no paths or contents are logged on errors.
     """
-    try:
-        directory = _profile_directory(root, scope, create=False)
-        if directory is None:
-            return None
-        raw = _profile_bytes(directory / f"{scope.actor.storage_user_id}.json")
-        data = json.loads(raw) if raw is not None else None
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-    if not isinstance(data, dict) or type(data.get("version")) is not int:
+    data = read_telegram_private_record(root, scope, TelegramPrivateRecord.PROFILE)
+    if data is None:
         return None
     persona, preferences = data.get("persona"), data.get("preferences")
-    if (
-        data["version"] != 1
-        or not isinstance(persona, dict)
-        or not isinstance(preferences, dict)
-    ):
+    if not isinstance(persona, dict) or not isinstance(preferences, dict):
         return None
     return TelegramPrivateProfile(persona=persona, preferences=preferences)
 
@@ -135,7 +152,7 @@ def _encode_profile(profile: TelegramPrivateProfile) -> bytes | None:
         allow_nan=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    return payload if len(payload) <= _MAX_PROFILE_BYTES else None
+    return payload if len(payload) <= _MAX_PRIVATE_RECORD_BYTES else None
 
 
 def _install_new_profile(path: Path, payload: bytes) -> bool:
@@ -168,7 +185,9 @@ def provision_telegram_private_profile(
         payload = _encode_profile(profile)
         if payload is None:
             return False
-        directory = _profile_directory(root, scope, create=True)
+        directory = _record_directory(
+            root, scope, TelegramPrivateRecord.PROFILE, create=True
+        )
         if directory is None:
             return False
         return _install_new_profile(
