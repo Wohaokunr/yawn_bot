@@ -16,7 +16,7 @@ from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from datetime import datetime
 
     from openai.types.chat import (
@@ -60,6 +60,7 @@ class TelegramCompletion(Protocol):
 class TelegramTextTurnResult:
     text: str | None = None
     notice: str | None = None
+    authorization_lost: bool = False
 
 
 async def run_telegram_private_text_turn(
@@ -86,10 +87,17 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     *,
     now: datetime,
     complete: TelegramCompletion | None,
+    may_use_tools: Callable[[], Awaitable[bool]] | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
-        key.actor.user, text, available, now, complete, prior=history.prior(key)
+        key.actor.user,
+        text,
+        available,
+        now,
+        complete,
+        prior=history.prior(key),
+        may_use_tools=may_use_tools,
     )
 
 
@@ -101,6 +109,7 @@ async def _run_text_turn(  # noqa: PLR0913
     complete: TelegramCompletion | None,
     *,
     prior: tuple[DeliveredTextPair, ...],
+    may_use_tools: Callable[[], Awaitable[bool]] | None = None,
 ) -> TelegramTextTurnResult:
     if (
         chat.platform is not Platform.TELEGRAM
@@ -112,7 +121,14 @@ async def _run_text_turn(  # noqa: PLR0913
         return TelegramTextTurnResult(notice=_UNAVAILABLE)
     try:
         return await asyncio.wait_for(
-            _turn(chat, _messages(text, prior), tuple(available), now, complete),
+            _turn(
+                chat,
+                _messages(text, prior),
+                tuple(available),
+                now,
+                complete,
+                may_use_tools=may_use_tools,
+            ),
             timeout=_TIMEOUT,
         )
     except (asyncio.TimeoutError, APITimeoutError):
@@ -132,12 +148,14 @@ def _messages(
     return messages
 
 
-async def _turn(
+async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     chat: ChatIdentity,
     messages: list[ChatCompletionMessageParam],
     pool: tuple[PrivateTool, ...],
     now: datetime,
     complete: TelegramCompletion,
+    *,
+    may_use_tools: Callable[[], Awaitable[bool]] | None,
 ) -> TelegramTextTurnResult:
     allowed = telegram_private_toolbox_schema(chat, pool) is not None
     seen: set[str] = set()
@@ -160,7 +178,11 @@ async def _turn(
             if reply and len(reply) <= _MAX_REPLY:
                 return TelegramTextTurnResult(text=reply)
             break
-        if not tools_on or not _append_round(messages, execute, result, seen):
+        if not tools_on:
+            break
+        if may_use_tools is not None and await may_use_tools() is not True:
+            return TelegramTextTurnResult(authorization_lost=True)
+        if not _append_round(messages, execute, result, seen):
             break
     return TelegramTextTurnResult(notice=_EMPTY)
 
