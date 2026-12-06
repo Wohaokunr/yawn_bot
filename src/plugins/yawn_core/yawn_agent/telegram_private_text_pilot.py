@@ -92,6 +92,7 @@ class TelegramPrivateTextPilot:
             self._history.clear_scope(bot_id, incoming.sender)
             return None
         key = TelegramTextHistoryKey(bot_id, actor)
+        self._history.retain_authorized_mapping(key)
 
         async def same_authorized_actor() -> bool:
             return await self._authorize(bot, event) == actor

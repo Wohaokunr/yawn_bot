@@ -105,8 +105,21 @@ class TelegramPrivateTextHistory:
     def clear(self, key: TelegramTextHistoryKey) -> None:
         self._items.pop(key, None)
 
+    def retain_authorized_mapping(self, current: TelegramTextHistoryKey) -> None:
+        """Drop history for superseded mappings of this exact bot/private user."""
+        self._clear_scope(current.bot_id, current.actor.user, keep=current)
+
     def clear_scope(self, bot_id: int, user: ChatIdentity) -> None:
         """Forget only this bot/private user, including superseded storage IDs."""
+        self._clear_scope(bot_id, user)
+
+    def _clear_scope(
+        self,
+        bot_id: int,
+        user: ChatIdentity,
+        *,
+        keep: TelegramTextHistoryKey | None = None,
+    ) -> None:
         for key in tuple(self._items):
-            if key.bot_id == bot_id and key.actor.user == user:
+            if key != keep and key.bot_id == bot_id and key.actor.user == user:
                 self.clear(key)
