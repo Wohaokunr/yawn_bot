@@ -34,6 +34,7 @@ from .telegram_markdown import telegram_markdown_html_chunks
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from typing import Literal
 
     from nonebot.adapters.onebot.v11 import Message as OneBotMessage
     from nonebot.adapters.telegram import Bot
@@ -351,20 +352,34 @@ class TelegramTextOutbound(TextOutbound):
         before_attempt: Callable[[], Awaitable[bool]],
     ) -> str:
         """Send one private plain-text message without fallback or partial chunks."""
+        if len(_plain_text_chunks(message.text)) != 1:
+            msg = "Guarded delivery requires one private text"
+            raise ValueError(msg)
+        return await self._send_guarded_private_chunk(
+            message.target, message.text, before_attempt=before_attempt
+        )
+
+    async def _send_guarded_private_chunk(
+        self,
+        target: ChatIdentity,
+        text: str,
+        *,
+        before_attempt: Callable[[], Awaitable[bool]],
+        parse_mode: Literal["HTML"] | None = None,
+    ) -> str:
         from src.yawn_telegram_adapter import Adapter
 
-        if (
-            message.target.kind is not IdentityKind.USER
-            or not isinstance(self._bot.adapter, Adapter)
-            or len(_plain_text_chunks(message.text)) != 1
+        if target.kind is not IdentityKind.USER or not isinstance(
+            self._bot.adapter, Adapter
         ):
             msg = "Guarded delivery requires one private text and the paced adapter"
             raise ValueError(msg)
         return await self._bot.adapter.send_guarded_private_text(
             self._bot,
-            chat_id=_outbound_chat_id(message.target),
-            text=message.text,
+            chat_id=_outbound_chat_id(target),
+            text=text,
             before_attempt=before_attempt,
+            parse_mode=parse_mode,
         )
 
     async def send_plain_text_chunks(self, message: OutboundText) -> tuple[str, ...]:
@@ -391,7 +406,12 @@ class TelegramTextOutbound(TextOutbound):
             return ()
         return await self.send_plain_text_chunks(OutboundText(target, text))
 
-    async def send_private_markdown(self, message: OutboundText) -> tuple[str, ...]:
+    async def send_private_markdown(
+        self,
+        message: OutboundText,
+        *,
+        before_attempt: Callable[[], Awaitable[bool]] | None = None,
+    ) -> tuple[str, ...]:
         """Send a private reply with the supported Markdown block formatting.
 
         Fall back to plain chunks only before attempting delivery. Exceptions
@@ -403,6 +423,20 @@ class TelegramTextOutbound(TextOutbound):
             msg = "Telegram Markdown 出站仅支持私聊"
             raise ValueError(msg)
         chunks = telegram_markdown_html_chunks(message.text)
+        if before_attempt is not None:
+            parse_mode = None if chunks is None else "HTML"
+            parts = _plain_text_chunks(message.text) if chunks is None else chunks
+            return tuple(
+                [
+                    await self._send_guarded_private_chunk(
+                        message.target,
+                        chunk,
+                        before_attempt=before_attempt,
+                        parse_mode=parse_mode,
+                    )
+                    for chunk in parts
+                ]
+            )
         if chunks is None:
             return await self.send_plain_text_chunks(message)
         ids: list[str] = []

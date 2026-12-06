@@ -313,6 +313,7 @@ class Adapter(TelegramAdapter):
         chat_id: int,
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
+        parse_mode: Literal["HTML"] | None = None,
     ) -> str:
         """Send only to the specified private chat; never use an unguarded fallback."""
         key = _numeric_chat_id(chat_id)
@@ -323,6 +324,7 @@ class Adapter(TelegramAdapter):
             or bot.adapter is not self
             or not callable(before_attempt)
             or not text.strip()
+            or parse_mode not in (None, "HTML")
         ):
             msg = "Invalid guarded Telegram private text target or authorization"
             raise ValueError(msg)
@@ -334,6 +336,7 @@ class Adapter(TelegramAdapter):
             payload={
                 "chat_id": chat_id,
                 "text": text,
+                "parse_mode": parse_mode,
                 "link_preview_options": LinkPreviewOptions(is_disabled=True),
             },
             before_attempt=before_attempt,
