@@ -172,7 +172,7 @@ def register_private_text_pilot(
         incoming = incoming_from_telegram(event)
         return (
             incoming is not None
-            and not incoming.text.lstrip().startswith("/")
+            and pilot.accepts_text(incoming.text)
             and not _matches(bot, event)
         )
 

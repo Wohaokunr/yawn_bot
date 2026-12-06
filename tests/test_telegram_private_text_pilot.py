@@ -74,13 +74,14 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         allowed_bot_users=frozenset({("12", str(TELEGRAM_ID))}),
     )
 
-    def build(
+    def build(  # noqa: PLR0913 - explicit offline fixtures
         complete: Any,
         *,
         guest_allowed: Any = allow_guest,
         settings: Any = None,
         session: Any = None,
         profile_root: "Path | None" = None,
+        agenda_root: "Path | None" = None,
     ) -> Any:
         return build_telegram_private_text_pilot(
             settings=settings if settings is not None else lambda: enabled,
@@ -89,6 +90,7 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             complete=complete,
             tools=available_tools(computer=False),
             profile_root=profile_root,
+            agenda_root=agenda_root,
         )
 
     return build, enable, sent, bot

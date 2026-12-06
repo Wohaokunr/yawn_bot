@@ -15,6 +15,7 @@ from src.plugins.yawn_core.platform.telegram import (
     incoming_from_telegram,
 )
 
+from .telegram_private_agenda import format_telegram_private_agenda
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import load_telegram_reply_length
@@ -33,10 +34,11 @@ if TYPE_CHECKING:
     from .private_tools import PrivateTool
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
     from .telegram_private_pilot_gate import TelegramPrivatePilotSettings
-    from .telegram_private_text_turn import TelegramCompletion
+    from .telegram_private_text_turn import TelegramCompletion, TelegramTextTurnResult
 
 _MAX_ACTIVE = 64
 _MAX_BOT_ID_DIGITS = 16
+_AGENDA_COMMAND = "/我的日程"
 
 
 class TelegramPrivateTextPilot:
@@ -56,13 +58,22 @@ class TelegramPrivateTextPilot:
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
         profile_root: Path | None = None,
+        agenda_root: Path | None = None,
     ) -> None:
         self._authorize = authorize
         self._complete = complete
         self._tools = tuple(tools)
         self._profile_root = profile_root
+        self._agenda_root = agenda_root
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
+
+    def accepts_text(self, text: str) -> bool:
+        """Only ordinary text and the expressly configured local agenda command."""
+        stripped = text.strip()
+        return not stripped.startswith("/") or (
+            stripped == _AGENDA_COMMAND and self._agenda_root is not None
+        )
 
     async def handle(
         self,
@@ -72,11 +83,11 @@ class TelegramPrivateTextPilot:
         now: datetime,
         reserved_for_legacy: Callable[[], bool] | None = None,
     ) -> tuple[str, ...] | None:
-        """Handle private plain text; leave all commands to their current routes."""
+        """Handle private text, leaving unrelated commands to their current routes."""
         if not isinstance(bot, Bot) or not isinstance(event, PrivateMessageEvent):
             return None
         incoming = incoming_from_telegram(event)
-        if incoming is None or incoming.text.lstrip().startswith("/"):
+        if incoming is None or not self.accepts_text(incoming.text):
             return None
         bot_id = bot.self_id
         if not (
@@ -122,6 +133,9 @@ class TelegramPrivateTextPilot:
         async def same_authorized_actor() -> bool:
             return await authorize() == actor
 
+        if incoming.text.strip() == _AGENDA_COMMAND and self._agenda_root is not None:
+            return await self._reply_agenda(bot, incoming, key, same_authorized_actor)
+
         reply_length = None
         if self._profile_root is not None and self._complete is not None:
             reply_length = await asyncio.to_thread(
@@ -145,6 +159,33 @@ class TelegramPrivateTextPilot:
         if result.authorization_lost or not await same_authorized_actor():
             self._history.clear_scope(bot_id, incoming.sender)
             return None
+        return await self._deliver_result(bot, incoming, key, result)
+
+    async def _reply_agenda(
+        self,
+        bot: Bot,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        still_allowed: Callable[[], Awaitable[bool]],
+    ) -> tuple[str, ...] | None:
+        if self._agenda_root is None:
+            return None
+        notice = await asyncio.to_thread(
+            format_telegram_private_agenda, self._agenda_root, key
+        )
+        if not await still_allowed():
+            self._history.clear_scope(key.bot_id, key.actor.user)
+            return None
+        outbound = TelegramTextOutbound(bot)
+        return (await outbound.send_text(OutboundText(incoming.chat, notice)),)
+
+    async def _deliver_result(
+        self,
+        bot: Bot,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        result: TelegramTextTurnResult,
+    ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
         if result.text:
             sent = await outbound.send_private_markdown(
@@ -168,13 +209,14 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     complete: TelegramCompletion | None,
     tools: Iterable[PrivateTool],
     profile_root: Path | None = None,
+    agenda_root: Path | None = None,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
     The caller chooses the guest policy and supplies the completion; this
     function doesn't register a matcher or enable the pilot. An optional
-    trusted profile root supplies only a fixed reply-length preference. Session lifetime
-    is one check, never a model call, tool round, or outbound send.
+    trusted profile root supplies only a fixed reply-length preference. A separate
+    agenda root enables local agenda reads without a model. Sessions last one check.
     """
 
     async def authorize(
@@ -196,5 +238,9 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
             return None
 
     return TelegramPrivateTextPilot(
-        authorize=authorize, complete=complete, tools=tools, profile_root=profile_root
+        authorize=authorize,
+        complete=complete,
+        tools=tools,
+        profile_root=profile_root,
+        agenda_root=agenda_root,
     )
