@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 _MAX_NATIVE_DIGITS = 16
 _MAX_CANONICAL_ID = 2**63 - 1
 _MAX_PRIVATE_RECORD_BYTES = 32_768
+_MAX_PRIVATE_NOTE_CHARS = 240
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -49,6 +50,7 @@ def load_telegram_reply_length(
 class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
+    NOTE = "private_notes"
     REMINDER_CLAIM = "private_reminder_claims"
     REMINDER_RECEIPT = "private_reminder_receipts"
 
@@ -231,3 +233,72 @@ def provision_telegram_private_profile(
         TelegramPrivateRecord.PROFILE,
         {"persona": profile.persona, "preferences": profile.preferences},
     )
+
+
+def valid_telegram_private_note(note: object) -> bool:
+    """Keep one bounded plain-text line; never save automatic chat history."""
+    return (
+        isinstance(note, str)
+        and 0 < len(note) <= _MAX_PRIVATE_NOTE_CHARS
+        and note.isprintable()
+        and bool(note.strip())
+    )
+
+
+def load_telegram_private_note(root: Path, scope: TelegramTextHistoryKey) -> str | None:
+    """Read one note from the caller's already-authorized Telegram scope."""
+    data = read_telegram_private_record(root, scope, TelegramPrivateRecord.NOTE)
+    note = data.get("note") if data is not None else None
+    return note if isinstance(note, str) and valid_telegram_private_note(note) else None
+
+
+def _valid_note_root(root: Path) -> bool:
+    return root.is_absolute() and root.resolve(strict=True) == root and root.is_dir()
+
+
+def _replace_note(path: Path, payload: bytes) -> None:
+    temporary: Path | None = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(payload)
+        temporary.replace(path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def write_telegram_private_note(
+    root: Path, scope: TelegramTextHistoryKey, note: str | None
+) -> bool:
+    """Atomically replace or delete just this note under a trusted service root.
+
+    Never follows a target symlink, indexes other scopes, or updates other
+    records. Authorization must be checked by the caller for each request.
+    """
+    try:
+        if (
+            note is not None and not valid_telegram_private_note(note)
+        ) or not _valid_note_root(root):
+            return False
+        try:
+            directory = _record_directory(
+                root, scope, TelegramPrivateRecord.NOTE, create=note is not None
+            )
+        except FileNotFoundError:
+            return note is None and _valid_note_root(root)
+        if directory is None:
+            return False
+        destination = directory / _record_filename(
+            scope, TelegramPrivateRecord.NOTE, None
+        )
+        if note is None:
+            destination.unlink(missing_ok=True)
+        elif (payload := _encode_record({"note": note})) is not None:
+            _replace_note(destination, payload)
+        else:
+            return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True

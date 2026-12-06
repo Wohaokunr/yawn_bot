@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.config import BotConfig
+from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 from nonebot.adapters.telegram.exception import (
     ActionFailed,
     ApiNotAvailable,
@@ -37,6 +38,23 @@ from .yawn_telegram_webhook import webhook_origin
 
 if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
+
+
+def _private_note_description() -> str:
+    return "Telegram private note command (content omitted)"
+
+
+def _is_private_note_input(update: dict[str, Any]) -> bool:
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return False
+    chat, text = message.get("chat"), message.get("text")
+    return (
+        isinstance(chat, dict)
+        and chat.get("type") == "private"
+        and isinstance(text, str)
+        and text.split(maxsplit=1)[:1] == ["/记住"]
+    )
 
 
 class TelegramConfig(BaseModel):
@@ -261,6 +279,22 @@ class Adapter(TelegramAdapter):
         # The pinned upstream adapter calls this mangled hook for both polling
         # and webhook before its parser strips media metadata. Leave non-media
         # traffic to the upstream implementation. Offline ingress tests pin it.
+        if _is_private_note_input(update):
+            try:
+                event = Event.parse_event(update)
+                if not isinstance(event, PrivateMessageEvent):
+                    return
+                # Registering a subclass would affect the SDK's global event
+                # parser; replace the display function only on this instance.
+                object.__setattr__(
+                    event, "get_event_description", _private_note_description
+                )
+            except Exception:  # noqa: BLE001 - don't log input or validation exceptions
+                return
+            # Bypass the SDK's raw event dump and suppress the standard
+            # event description while preserving the typed message for routing.
+            await bot.handle_event(event)
+            return
         if not has_native_media(update):
             await getattr(super(), "_Adapter__handle_update")(bot, update)  # noqa: B009
             return

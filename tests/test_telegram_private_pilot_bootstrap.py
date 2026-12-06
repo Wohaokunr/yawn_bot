@@ -1,11 +1,12 @@
 """Test explicit service activation without a live Telegram or AI account."""
 
+import json
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
 import nonebot
 import pytest
-from nonebot.adapters.telegram.event import Event
+from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 from openai.types.chat import ChatCompletionMessage
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import _update
@@ -264,3 +265,124 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
         ]
     ]
     assert [message["text"] for message in sent] == ["收到"] * 6
+
+
+@pytest.mark.asyncio
+async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 - one ordered lifecycle
+    pilot: Any, chat: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        load_telegram_private_note,
+        write_telegram_private_note,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    event = Event.parse_event(_update("/我的记忆"))
+    user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, event.get_user_id())
+    actor = TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    scope = TelegramTextHistoryKey(int(bot.self_id), actor)
+    other_bot = TelegramTextHistoryKey(99, actor)
+    assert write_telegram_private_note(tmp_path, other_bot, "其他 Bot 的数据")
+    config = {
+        _FLAG: "1",
+        _ENROLLMENT: f"{bot.self_id}:{user.platform_id}:{_STORAGE_ID}",
+    }
+
+    prompts = []
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        prompts.append(messages)
+        return ChatCompletionMessage(role="assistant", content="普通对话")
+
+    def register() -> Any:
+        matcher = boot.install_configured_telegram_private_pilot(
+            register_private_text_pilot, environ=config, complete=complete
+        )
+        assert matcher is not None
+        return matcher
+
+    handle_event = bot.handle_event
+
+    async def check_ingress(event: Any) -> None:
+        words = event.get_plaintext().split(maxsplit=1)
+        if isinstance(event, PrivateMessageEvent) and words[:1] == ["/记住"]:
+            assert event.get_event_description() == (
+                "Telegram private note command (content omitted)"
+            )
+        await handle_event(event)
+
+    monkeypatch.setattr(bot, "handle_event", check_ingress)
+
+    async def dispatch(text: str, *, kind: str = "private") -> None:
+        await bot.adapter._Adapter__handle_update(bot, _update(text, chat_type=kind))
+
+    matcher = register()
+    try:
+        await dispatch("/记住 不应写入")
+        assert not sent
+        assert load_telegram_private_note(tmp_path, scope) is None
+    finally:
+        matcher.destroy()
+
+    config["YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"] = str(tmp_path)
+    matcher = register()
+    try:
+        await dispatch("/记住 群消息不保存", kind="group")
+        assert not sent
+        await bot.handle_event(event)
+        assert "没有可读取" in sent[-1]["text"]
+        await dispatch("/记住 当前账户的内容")
+        assert "已保存" in sent[-1]["text"]
+        await dispatch("/记住 " + "长" * 241)
+        assert "用法" in sent[-1]["text"]
+        assert load_telegram_private_note(tmp_path, scope) == "当前账户的内容"
+        await dispatch("/记住 新内容")
+        assert load_telegram_private_note(tmp_path, scope) == "新内容"
+        assert not prompts
+    finally:
+        matcher.destroy()
+
+    matcher = register()
+    try:
+        await bot.handle_event(event)
+        assert sent[-1]["text"] == "你的私聊记忆：新内容"
+        assert "parse_mode" not in sent[-1]
+        assert json.loads(sent[-1]["link_preview_options"])["is_disabled"]
+        await dispatch("普通消息")
+        assert prompts == [[{"role": "user", "content": "普通消息"}]]
+        sent_before = len(sent)
+        config[_ENROLLMENT] = f"{bot.self_id}:{user.platform_id}:{_STORAGE_ID - 1}"
+        await bot.handle_event(event)
+        await dispatch("/忘记")
+        assert len(sent) == sent_before
+        assert load_telegram_private_note(tmp_path, scope) == "新内容"
+        config[_ENROLLMENT] = f"{bot.self_id}:{user.platform_id}:{_STORAGE_ID}"
+        await dispatch("/忘记")
+        assert "已清除" in sent[-1]["text"]
+        assert load_telegram_private_note(tmp_path, scope) is None
+        await bot.handle_event(event)
+        assert "没有可读取" in sent[-1]["text"]
+        assert load_telegram_private_note(tmp_path, other_bot) == "其他 Bot 的数据"
+    finally:
+        matcher.destroy()
