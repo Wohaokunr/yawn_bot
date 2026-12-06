@@ -24,6 +24,7 @@ from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
     load_telegram_reply_length,
+    private_note_content,
     valid_telegram_private_note,
     write_telegram_private_note,
 )
@@ -71,9 +72,17 @@ def _memory_notice(
         if write_telegram_private_note(root, scope, None):
             return "私聊记忆已清除。"
         return "暂时无法清除私聊记忆，请稍后重试。"
+    return _save_note_notice(root, scope, text)
+
+
+def _save_note_notice(root: Path, scope: TelegramTextHistoryKey, text: str) -> str:
     if not valid_telegram_private_note(text):
         return "用法：/记住 一行文字（最多 240 字）。"
-    if write_telegram_private_note(root, scope, text):
+    if (safe_note := private_note_content(text)) is None:
+        return "这条内容不适合保存为记忆；原有记忆未更改。"
+    if write_telegram_private_note(root, scope, safe_note):
+        if text.strip() != safe_note:
+            return "已保存脱敏后的私聊记忆；它替换之前保存的那一条。"
         return "已保存这条私聊记忆；它替换之前保存的那一条。"
     return "暂时无法保存私聊记忆，请稍后重试。"
 
@@ -184,7 +193,9 @@ class TelegramPrivateTextPilot:
         reply_length = None
         if self._profile_root is not None and self._complete is not None:
             reply_length = await asyncio.to_thread(
-                load_telegram_reply_length, self._profile_root, key
+                load_telegram_reply_length,
+                self._profile_root,
+                key,
             )
             if not await same_authorized_actor():
                 self._history.clear_scope(bot_id, incoming.sender)
