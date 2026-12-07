@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -30,6 +30,9 @@ from . import affinity_store as store
 from .affinity import level_for
 from .affinity_perks import load_points, remember_points
 from .affinity_policy import AffinityPolicy, Gift, load_policy
+
+if TYPE_CHECKING:
+    from .affinity_policy import ShopItem
 
 # 一次最多送/买几个
 MAX_COUNT = 10
@@ -212,6 +215,33 @@ def gift_reaction(gift: Gift, level_index: int, *, favorite: bool, capped: bool)
     return text
 
 
+@dataclass(frozen=True, slots=True)
+class GiftQuote:
+    unlocked: bool
+    daily_limit: int
+    level_name: str
+    cost: int
+    base_gain: int
+    favorite: bool
+
+
+def quote_gift(
+    gift: Gift, points: int, count: int, now: datetime, policy: AffinityPolicy
+) -> GiftQuote:
+    """Use the same gift pricing, unlock and base reward on either platform."""
+    level = level_for(points)
+    benefits = policy.perks(level.name)
+    favorite = (daily := favorite_gift(now, policy)) is not None and daily.key == gift.key
+    return GiftQuote(
+        unlocked=level.index >= policy.level_index(gift.min_level),
+        daily_limit=benefits.gift_daily,
+        level_name=benefits.level,
+        cost=price_after_discount(gift.price * count, benefits.shop_discount_pct),
+        base_gain=gift.affinity * count * (policy.favorite_multiplier if favorite else 1),
+        favorite=favorite,
+    )
+
+
 async def send_gift(
     session: Any,
     user_id: int,
@@ -231,20 +261,20 @@ async def send_gift(
         raise EconomyError(f"没有这种礼物；可以送：{names}", code="not_found")
     amount = _count(count)
     points = await load_points(session, user_id)
-    perks = pol.perks(level_for(points).name)
-    if level_for(points).index < pol.level_index(gift.min_level):
+    quote = quote_gift(gift, points, amount, now, pol)
+    if not quote.unlocked:
         raise EconomyError(f"{gift.emoji}{gift.name}太贵重啦，等我们熟到「{gift.min_level}」再送吧", code="level")
     record = store.load(user_id)
     used = gifts_used_today(record, now)
-    if perks.gift_daily <= 0 or used + amount > perks.gift_daily:
+    if quote.daily_limit <= 0 or used + amount > quote.daily_limit:
         raise EconomyError(
-            f"今天已经送了 {used} 次礼物，「{perks.level}」每天最多送 {perks.gift_daily} 次",
+            f"今天已经送了 {used} 次礼物，「{quote.level_name}」每天最多送 {quote.daily_limit} 次",
             code="quota",
         )
-    cost = price_after_discount(gift.price * amount, perks.shop_discount_pct)
+    cost = quote.cost
     await spend(session, user_id, cost, group_id=pay_group_id, eligible_groups=eligible_groups)
-    favorite = (fav := favorite_gift(now, pol)) is not None and fav.key == gift.key
-    gain = gift.affinity * amount * (pol.favorite_multiplier if favorite else 1)
+    favorite = quote.favorite
+    gain = quote.base_gain
     from .affinity_bond import FOOD_GIFTS, maybe_return_gift, mood_for
 
     mood = mood_for(record, now) if pol.bot_mood_enabled else None
@@ -302,7 +332,7 @@ async def send_gift(
         capped=change.capped,
         level=level_after.name,
         leveled_up_to=level_after.name if change.leveled_up else None,
-        left_today=max(perks.gift_daily - used - amount, 0),
+        left_today=max(quote.daily_limit - used - amount, 0),
         reaction=gift_reaction(gift, level_after.index, favorite=favorite, capped=change.capped and change.applied < gain)
         + ("（今天有点馋，这个正好～）" if snack_bonus else "")
         + (f" 这是给你的回礼：{returned[0]}，收好哦～" if returned else ""),
@@ -313,25 +343,46 @@ async def send_gift(
 # ── 商店 ────────────────────────────────────────────────────────────
 
 
+def enabled_shop_items(policy: AffinityPolicy) -> tuple[ShopItem, ...]:
+    """The public catalogue, without personal balance, stock or discount."""
+    return tuple(item for item in policy.shop if item.enabled)
+
+
+@dataclass(frozen=True, slots=True)
+class _ShopQuote:
+    unlocked: bool
+    level_name: str
+    discount_pct: int
+    cost: int
+
+
+def _shop_quote(
+    item: ShopItem, points: int | None, policy: AffinityPolicy, *, count: int
+) -> _ShopQuote:
+    level = level_for(points)
+    discount = policy.perks(level.name).shop_discount_pct
+    return _ShopQuote(
+        unlocked=level.index >= policy.level_index(item.min_level),
+        level_name=level.name,
+        discount_pct=discount,
+        cost=price_after_discount(item.price * count, discount),
+    )
+
+
 def shop_view(points: int | None, record: dict[str, Any], pol: AffinityPolicy | None = None) -> list[dict[str, Any]]:
     pol = pol or load_policy()
-    level = level_for(points)
-    perks = pol.perks(level.name)
-    names = list(pol.levels)
     rows = []
-    for item in pol.shop:
-        if not item.enabled:
-            continue
-        need_index = next((i for i, row in enumerate(names) if row.level == item.min_level), 0)
+    for item in enabled_shop_items(pol):
+        quote = _shop_quote(item, points, pol, count=1)
         rows.append(
             {
                 "key": item.key,
                 "name": item.name,
                 "description": item.description,
                 "price": item.price,
-                "final_price": price_after_discount(item.price, perks.shop_discount_pct),
+                "final_price": quote.cost,
                 "min_level": item.min_level,
-                "unlocked": level.index >= need_index,
+                "unlocked": quote.unlocked,
                 "have": int((record.get("inventory") or {}).get(item.key, 0)),
                 "max_hold": item.max_hold,
             }
@@ -347,7 +398,7 @@ async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *
     _enabled(pol)
     item = pol.item(item_name)
     if item is None or not item.enabled:
-        names = "、".join(row.name for row in pol.shop if row.enabled)
+        names = "、".join(row.name for row in enabled_shop_items(pol))
         raise EconomyError(f"商店里没有这个；现在有：{names}", code="not_found")
     amount = _count(count)
     points = (
@@ -355,16 +406,14 @@ async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *
         if group_affinity_points is None
         else group_affinity_points
     )
-    level = level_for(points)
-    need_index = next((i for i, row in enumerate(pol.levels) if row.level == item.min_level), 0)
-    if level.index < need_index:
-        raise EconomyError(f"{item.name}要到「{item.min_level}」才能买，我们现在是「{level.name}」", code="level")
+    quote = _shop_quote(item, points, pol, count=amount)
+    if not quote.unlocked:
+        raise EconomyError(f"{item.name}要到「{item.min_level}」才能买，我们现在是「{quote.level_name}」", code="level")
     record = store.load(user_id)
     have = int(record["inventory"].get(item.key, 0))
     if have + amount > item.max_hold:
         raise EconomyError(f"{item.name}最多存 {item.max_hold} 张，你已经有 {have} 张了", code="quota")
-    perks = pol.perks(level.name)
-    cost = price_after_discount(item.price * amount, perks.shop_discount_pct)
+    cost = quote.cost
     await spend(session, user_id, cost, group_id=pay_group_id, eligible_groups=eligible_groups)
 
     def write(rec: dict[str, Any]) -> int:
@@ -373,7 +422,7 @@ async def buy_item(session: Any, user_id: int, item_name: str, count: Any = 1, *
         return int(rec["inventory"].get(item.key, 0))
 
     now_have = store.update(user_id, write)
-    return {"item": item.name, "key": item.key, "count": amount, "points_spent": cost, "have": now_have, "discount_pct": perks.shop_discount_pct}
+    return {"item": item.name, "key": item.key, "count": amount, "points_spent": cost, "have": now_have, "discount_pct": quote.discount_pct}
 
 
 def _item_description(pol: AffinityPolicy, key: str) -> str:

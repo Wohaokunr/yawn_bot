@@ -23,15 +23,18 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from nonebot import logger
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from .data_models.affinity_event import AffinityEvent
 from .data_models.bot_user import BotUser
 from .data_models.user_group import UserGroup
+
+if TYPE_CHECKING:
+    from .platform.identity import Platform
 
 _BJ_TZ = timezone(timedelta(hours=8))
 
@@ -501,23 +504,64 @@ async def source_breakdown(
     return {str(source): int(total or 0) for source, total in rows}
 
 
+async def add_local_group_affinity(
+    session: Any, group_id: int, user_id: int, delta: int
+) -> None:
+    """Post an authorized group-only award inside the caller's transaction.
+
+    No private balance or cross-group ledger is touched. The caller owns
+    eligibility, source caps and the group transaction/receipt.
+    """
+    await session.execute(
+        update(UserGroup)
+        .where(UserGroup.group_id == group_id, UserGroup.user_id == user_id)
+        .values(group_affinity=UserGroup.group_affinity + delta)
+    )
+
+
 async def group_ranking(
     session: Any, group_id: int, *, limit: int = 10
 ) -> list[tuple[int, int]]:
     """群内好感排行（成员 user_id, 本群好感），用于面板/WebUI。"""
 
-    rows = (
-        await session.execute(
-            select(UserGroup.user_id, UserGroup.group_affinity)
-            .where(
-                UserGroup.group_id == group_id,
-                UserGroup.is_active.is_(True),
-                UserGroup.group_affinity > 0,
-            )
-            .order_by(UserGroup.group_affinity.desc(), UserGroup.user_id)
-            .limit(max(1, min(int(limit), 50)))
+    return await rank_group_affinity(session, (group_id,), limit=limit)
+
+
+async def rank_group_affinity(
+    session: Any,
+    group_ids: tuple[int, ...],
+    *,
+    platform: Platform | None = None,
+    limit: int = 10,
+) -> list[tuple[int, int]]:
+    """Rank active members using only the explicitly selected groups' affinity."""
+    if not group_ids:
+        return []
+    total = func.sum(UserGroup.group_affinity)
+    query = (
+        select(UserGroup.user_id, total)
+        .select_from(UserGroup)
+        .where(
+            UserGroup.group_id.in_(group_ids),
+            UserGroup.is_active.is_(True),
+            UserGroup.group_affinity > 0,
         )
-    ).all()
+        .group_by(UserGroup.user_id)
+        .order_by(total.desc(), UserGroup.user_id)
+        .limit(max(1, min(int(limit), 50)))
+    )
+    if platform is not None:
+        from .data_models.bot_group import BotGroup
+
+        query = (
+            query.join(BotUser, BotUser.user_id == UserGroup.user_id)
+            .join(BotGroup, BotGroup.group_id == UserGroup.group_id)
+            .where(
+                BotUser.platform == platform.value,
+                BotGroup.platform == platform.value,
+            )
+        )
+    rows = (await session.execute(query)).all()
     return [(int(user_id), int(points or 0)) for user_id, points in rows]
 
 
@@ -530,6 +574,7 @@ __all__ = [
     "AffinityLevel",
     "AffinitySnapshot",
     "SourceRule",
+    "add_local_group_affinity",
     "event_dict",
     "grant",
     "group_ranking",
@@ -537,6 +582,7 @@ __all__ = [
     "level_for",
     "level_tone",
     "level_words",
+    "rank_group_affinity",
     "recent_events",
     "reset_ledger_state",
     "snapshot",

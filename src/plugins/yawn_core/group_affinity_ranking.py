@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import SQLColumnExpression, func, select, union_all
 
+from .affinity import rank_group_affinity
 from .data_models.affinity_event import AffinityEvent
 from .data_models.bot_group import BotGroup
 from .data_models.bot_user import BotUser
@@ -35,18 +36,24 @@ def _rank_name(nickname: str | None) -> str:
 
 
 async def total_group_affinity(session: async_scoped_session, group_id: int) -> str:
-    rows = (
-        await session.execute(
-            _active_group_members(group_id, UserGroup.group_affinity).where(
-                UserGroup.group_affinity > 0
+    ranked = await rank_group_affinity(session, (group_id,), platform=Platform.TELEGRAM)
+    if not ranked:
+        return "本群还没有好感排行。"
+    labels = dict(
+        (
+            await session.execute(
+                select(UserGroup.user_id, UserGroup.group_nickname).where(
+                    UserGroup.group_id == group_id,
+                    UserGroup.user_id.in_([user_id for user_id, _ in ranked]),
+                )
             )
         )
-    ).all()
-    if not rows:
-        return "本群还没有好感排行。"
+        .tuples()
+        .all()
+    )
     return "本群好感榜\n" + "\n".join(
-        f"{rank}. {_rank_name(name)} · {points} 点"
-        for rank, (name, points) in enumerate(rows, 1)
+        f"{rank}. {_rank_name(labels.get(user_id))} · {points} 点"
+        for rank, (user_id, points) in enumerate(ranked, 1)
     )
 
 
