@@ -531,15 +531,24 @@ async def reserve_private_run(
 
 
 def private_usage(user_id: int) -> dict[str, int]:
+    return private_usage_for_scope(str(int(user_id)), affinity_user_id=user_id)
+
+
+def private_usage_for_scope(
+    scope_key: str, *, affinity_user_id: int | None = None
+) -> dict[str, int]:
+    """Read the trusted namespace's counters; only QQ uses QQ affinity bonuses."""
     settings = load_settings()
     usage = _store.usage()
-    used = int(usage["private"].get(str(int(user_id)), 0))
-    limit = member_daily_limit(settings.private_daily_runs, user_id)
+    used = int(usage["private"].get(scope_key, 0))
+    limit = settings.private_daily_runs
+    if affinity_user_id is not None:
+        limit = member_daily_limit(limit, affinity_user_id)
     return {
         "used": used,
         "limit": limit,
         "left": max(limit - used, 0),
-        "inbox_bytes": int(usage["private_inbox"].get(str(int(user_id)), 0)),
+        "inbox_bytes": int(usage["private_inbox"].get(scope_key, 0)),
     }
 
 
@@ -576,6 +585,7 @@ __all__ = [
     "private_exposure_reason",
     "private_inbox_bytes",
     "private_usage",
+    "private_usage_for_scope",
     "quota_status",
     "record_inbox_usage",
     "record_private_inbox",

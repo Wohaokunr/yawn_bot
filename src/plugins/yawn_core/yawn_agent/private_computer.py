@@ -1,5 +1,5 @@
 # ruff: noqa: E501, C901, TRY003, PLR0912, PLR0913, PLR0915
-"""私聊里的虚拟电脑：每位用户一个独立的沙箱工作区 ``p<QQ>``。
+"""私聊虚拟电脑：QQ 每人一个工作区，Telegram 查询复用自己的入箱工作区。
 
 复用群聊的代码沙箱（同一个无网络 runner、同一套隔离自检与结果投影），只是：
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
@@ -40,6 +41,7 @@ from .sandbox_policy import (
     private_exposure_reason,
     private_inbox_bytes,
     private_usage,
+    private_usage_for_scope,
     record_private_inbox,
     record_private_inbox_for_scope,
     reserve_private_run,
@@ -66,6 +68,11 @@ _MB = 1024 * 1024
 _READ_DEFAULT_CHARS = 2000
 _READ_MAX_CHARS = 6000
 _BUSY_RETRY_SECONDS = 3.0
+_TELEGRAM_READ_ONLY = "Telegram 私聊目前只能查看文件清单、电脑状态和能力包目录。"
+_TELEGRAM_VIEW_FIELDS = {
+    "computer_files": {"list": {"action", "prefix"}, "info": {"action"}},
+    "computer_kits": {"list": {"action"}, "open": {"action", "pack"}},
+}
 _POLICY_HINTS: dict[str, tuple[str, str]] = {
     "sandbox_closed": (
         ERROR_PERMISSION,
@@ -525,15 +532,44 @@ async def computer_do(
     return payload
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _ComputerScope:
+    workspace: str
+    qq_user_id: int | None = None
+    before_attempt: Callable[[], Awaitable[bool]] | None = None
+
+
+def _qq_computer_scope(user_id: int) -> _ComputerScope:
+    return _ComputerScope(workspace_for_user(user_id), qq_user_id=user_id)
+
+
+async def _require_scoped_access(scope: _ComputerScope) -> None:
+    if scope.before_attempt is None or await scope.before_attempt() is not True:
+        raise ToolError("这次不能访问 Telegram 私聊虚拟电脑", code=ERROR_PERMISSION)
+
+
 async def computer_files(user_id: int, args: dict[str, Any]) -> dict[str, Any]:
+    return await _computer_files(_qq_computer_scope(user_id), args)
+
+
+async def _computer_files(scope: _ComputerScope, args: dict[str, Any]) -> dict[str, Any]:
     from .tool_handlers.sandbox import _file_row, _short_time, _trim
 
     action = str(args.get("action") or "list")
     if action == "info":
-        return await computer_info(user_id)
+        return await _computer_info(scope)
     _ensure_open()
+    if scope.qq_user_id is None:
+        if action != "list":
+            raise ToolError(_TELEGRAM_READ_ONLY, code=ERROR_PERMISSION)
+        ready, reason = await computer_status()
+        if not ready:
+            raise _policy_error(
+                SandboxPolicyError(reason or "sandbox_offline", "私聊虚拟电脑暂不可用")
+            )
+        await _require_scoped_access(scope)
     client = SandboxClient()
-    workspace = workspace_for_user(user_id)
+    workspace = scope.workspace
     if action == "list":
         try:
             listing = await client.list_files(
@@ -613,44 +649,99 @@ def _network_state(settings: Any, health: dict[str, Any] | None) -> dict[str, An
 
 
 async def computer_info(user_id: int) -> dict[str, Any]:
+    return await _computer_info(_qq_computer_scope(user_id))
+
+
+async def _computer_info(scope: _ComputerScope) -> dict[str, Any]:
     from . import computer_kits
 
     settings = load_settings()
     ready, reason = await computer_status()
-    health, _error = await cached_health()
-    network = _network_state(settings, health)
-    online = network.get("online")
-    payload: dict[str, Any] = {
-        "available": ready,
-        "language": "Python 3 和 bash",
-        "network": network,
-        "limits": {
-            "timeout": f"{settings.timeout_seconds}s",
-            "memory": f"{settings.memory_mb}MB",
-            "disk": f"{settings.private_disk_quota_mb}MB",
-            "single_file": f"{settings.private_file_mb}MB",
-            "inbox_file": f"{settings.private_inbox_max_file_mb}MB",
-        },
-        "quota": private_usage(user_id),
-        "toolkits": f"{len(computer_kits.PACKS)} 个能力包、{len(computer_kits.CAPS)} 个现成能力，用 computer_kits list 查看",
-        "tips": [
-            "这台电脑只属于这位用户，文件下次还在",
-            "他私聊发来的图片/文件会放进 inbox/，代码里直接读 inbox/文件名",
-            "plt.show() 会自动存成 PNG；表格：from yawnkit import files; files.save_table(df, '结果.xlsx')",
-            "作曲：from yawnkit import music; music.Song(bpm=100).track('C4 E4 G4:2', instrument='piano').save('song.wav')",
-            "能上网：computer_do net.download 下载链接，net.pip_install 装库（装到 .pylib，之后直接 import），shell 里也能用 curl/wget/git/pip"
-            if online
-            else "现在不能上网：别建议下载链接、网盘，让他直接把文件发过来",
-        ],
-    }
+    kits_count = f"{len(computer_kits.PACKS)} 个能力包、{len(computer_kits.CAPS)} 个现成能力，用 computer_kits list 查看"
+    user_id = scope.qq_user_id
+    if user_id is None:
+        payload: dict[str, Any] = {
+            "available": ready,
+            "limits": {"disk": f"{settings.private_disk_quota_mb}MB"},
+            "quota": {"inbox_bytes": private_usage_for_scope(scope.workspace)["inbox_bytes"]},
+            "network": {"online": False, "why": "Telegram 私聊工具未开放联网"},
+            "execution_available": False,
+            "toolkits": kits_count,
+            "tips": [_TELEGRAM_READ_ONLY],
+        }
+    else:
+        health, _error = await cached_health()
+        network = _network_state(settings, health)
+        online = network.get("online")
+        payload = {
+            "available": ready,
+            "language": "Python 3 和 bash",
+            "network": network,
+            "limits": {
+                "timeout": f"{settings.timeout_seconds}s",
+                "memory": f"{settings.memory_mb}MB",
+                "disk": f"{settings.private_disk_quota_mb}MB",
+                "single_file": f"{settings.private_file_mb}MB",
+                "inbox_file": f"{settings.private_inbox_max_file_mb}MB",
+            },
+            "quota": private_usage(user_id),
+            "toolkits": kits_count,
+            "tips": [
+                "这台电脑只属于这位用户，文件下次还在",
+                "他私聊发来的图片/文件会放进 inbox/，代码里直接读 inbox/文件名",
+                "plt.show() 会自动存成 PNG；表格：from yawnkit import files; files.save_table(df, '结果.xlsx')",
+                "作曲：from yawnkit import music; music.Song(bpm=100).track('C4 E4 G4:2', instrument='piano').save('song.wav')",
+                "能上网：computer_do net.download 下载链接，net.pip_install 装库（装到 .pylib，之后直接 import），shell 里也能用 curl/wget/git/pip"
+                if online
+                else "现在不能上网：别建议下载链接、网盘，让他直接把文件发过来",
+            ],
+        }
     if reason:
         payload["reason"] = reason
     return payload
 
 
-async def execute_computer_tool(
-    name: str, args: dict[str, Any], user_id: int, *, rerun: bool = False
+async def _view_telegram_computer(
+    name: str, args: dict[str, Any], scope: _ComputerScope
 ) -> dict[str, Any]:
+    action = args.get("action", "list")
+    allowed = _TELEGRAM_VIEW_FIELDS.get(name, {}).get(action) if isinstance(action, str) else None
+    if allowed is None:
+        raise ToolError(_TELEGRAM_READ_ONLY, code=ERROR_PERMISSION)
+    if args.keys() - allowed:
+        raise ToolError("Telegram 虚拟电脑查询包含不支持的参数", code=ERROR_INVALID_ARGS)
+    await _require_scoped_access(scope)
+    _ensure_open()
+    if name == "computer_files":
+        result = await _computer_files(scope, args)
+    else:
+        result = _kits(args)
+        # Keep the real QQ catalog and details, but not its execution guidance.
+        result.pop("next", None)
+        result.update(execution_available=False, note=_TELEGRAM_READ_ONLY)
+    await _require_scoped_access(scope)
+    return result
+
+
+async def execute_computer_tool(
+    name: str,
+    args: dict[str, Any],
+    user_id: int | None = None,
+    *,
+    rerun: bool = False,
+    telegram_scope: TelegramTextHistoryKey | None = None,
+    before_attempt: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
+    """Dispatch the shared tools; Telegram requires an authorized read-only scope."""
+    if telegram_scope is not None:
+        if user_id is not None:
+            raise ToolError("虚拟电脑身份不明确", code=ERROR_PERMISSION)
+        scope = _ComputerScope(
+            telegram_inbox_scope(telegram_scope), before_attempt=before_attempt
+        )
+        return await _view_telegram_computer(name, args, scope)
+    if user_id is None:
+        raise ToolError("需要明确的虚拟电脑身份", code=ERROR_PERMISSION)
     if name == "run_code":
         return await run_code(user_id, args, rerun=rerun)
     if name == "computer_files":
