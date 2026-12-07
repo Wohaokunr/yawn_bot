@@ -405,7 +405,10 @@ class Adapter(TelegramAdapter):
         if description := _private_command_description(update):
             try:
                 event = (
-                    parse_private_attachment_export_update(update)
+                    parse_private_attachment_export_update(
+                        update,
+                        include_stickers=description == _PRIVATE_STICKER_DESCRIPTION,
+                    )
                     if description
                     in {
                         _PRIVATE_ATTACHMENT_DESCRIPTION,

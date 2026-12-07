@@ -30,6 +30,7 @@ from .telegram_private_sticker_send import (
     sticker_media_for_telegram,
     telegram_private_sticker_root,
 )
+from .telegram_private_sticker_transcode import transcode_static_sticker
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 
 COLLECT_STICKER_COMMAND = "/收藏表情"
 _HELP = (
-    "请回复你在本私聊发的单张原始照片或 GIF 动图，发送 /收藏表情 名称。"
+    "请回复你在本私聊发的单张原始照片、GIF 动图或静态贴纸，发送 /收藏表情 名称。"
     "可在名称后加「| 标签1 标签2」。"
 )
 _MAX_LABEL_INPUT = 120
@@ -79,6 +80,11 @@ def _allowed_settings(scope: TelegramTextHistoryKey) -> StickerSettings | None:
 
 
 def _expected_media(attachment: Attachment) -> MediaKind | None:
+    if (
+        attachment.kind is AttachmentKind.STICKER
+        and attachment.sticker_format == "static"
+    ):
+        return MediaKind.PHOTO
     if attachment.kind is AttachmentKind.PHOTO:
         return MediaKind.PHOTO
     if attachment.kind in {AttachmentKind.ANIMATION, AttachmentKind.DOCUMENT} and (
@@ -89,7 +95,7 @@ def _expected_media(attachment: Attachment) -> MediaKind | None:
     return None
 
 
-async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local feedback
+async def collect_telegram_private_sticker(  # noqa: C901, PLR0911, PLR0912 - explicit download and conversion feedback
     bot: Bot,
     event: PrivateMessageEvent,
     scope: TelegramTextHistoryKey,
@@ -108,7 +114,7 @@ async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local fe
         return None
     labels = _labels(incoming.text)
     quoted = event.reply_to_message
-    attachment = _quoted_attachment(event, incoming)
+    attachment = _quoted_attachment(event, incoming, include_stickers=True)
     if (
         labels is None
         or not isinstance(quoted, PrivateMessageEvent)
@@ -128,6 +134,8 @@ async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local fe
     if not await before_attempt():
         return None
     default_name = "photo.jpg" if expected is MediaKind.PHOTO else "sticker.gif"
+    if attachment.kind is AttachmentKind.STICKER:
+        default_name = "sticker.webp"
     try:
         data = await TelegramFileDownload(bot).download(
             attachment.file_id,
@@ -136,6 +144,15 @@ async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local fe
         )
     except (TelegramFileDownloadError, MediaSizeLimitError):
         return "暂时无法读取这个附件，未收藏。"
+    if attachment.kind is AttachmentKind.STICKER:
+        if len(data) > settings.max_bytes:
+            return _TOO_LARGE
+        if not await before_attempt():
+            return None
+        encoded = await transcode_static_sticker(data)
+        if encoded is None:
+            return "暂时无法转换这张贴纸，未收藏。"
+        data = encoded
     if not await before_attempt():
         return None
     settings = _allowed_settings(scope)

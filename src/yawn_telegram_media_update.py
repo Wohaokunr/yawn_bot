@@ -99,11 +99,18 @@ def parse_media_update(
     return event
 
 
-def parse_private_attachment_export_update(update: dict[str, Any]) -> Event:
+def parse_private_attachment_export_update(
+    update: dict[str, Any], *, include_stickers: bool = False
+) -> Event:
     """Restore typed metadata for an explicitly requested private attachment."""
     message = update.get("message")
     raw_reply = message.get("reply_to_message") if isinstance(message, dict) else None
-    saved = _validated_media(raw_reply, _EXPORT_MEDIA)
+    validators = (
+        {**_EXPORT_MEDIA, "sticker": _PRIVATE_MEDIA["sticker"]}
+        if include_stickers
+        else _EXPORT_MEDIA
+    )
+    saved = _validated_media(raw_reply, validators)
     event = Event.parse_event(update)
     if not saved or not isinstance(event, PrivateMessageEvent):
         return event
