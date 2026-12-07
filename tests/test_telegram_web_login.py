@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -15,6 +16,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from loguru import logger
 from nonebot.drivers import Response
+from test_telegram_private_sticker_command import _directory, _index
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import TELEGRAM_ID, _update
 
@@ -260,3 +262,135 @@ def test_codes_expire_rotate_and_are_single_use(platform: Any) -> None:  # noqa:
     assert expired is not None
     now[0] += CODE_SECONDS
     assert codes.redeem(expired) is None
+
+
+async def _login_sticker_page(client: AsyncClient) -> str:
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+
+    code = telegram_web_login.logins.issue(_scope())
+    assert code is not None
+    login = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert login.status_code == HTTPStatus.SEE_OTHER
+    return (await client.get(_PATH)).text
+
+
+def _sticker_refs(text: str) -> list[str]:
+    return re.findall(r'name="sticker" value="([0-9a-f]{64})"', text)
+
+
+@pytest.mark.asyncio
+async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, bot, sent, complete = web
+    monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+    own = _index(
+        _directory(tmp_path, _scope()),
+        fields={"origin": {"user_id": TELEGRAM_ID}},
+        filename="private-wave.png",
+    )
+    payload = json.loads(own.read_bytes())
+    first = payload["stickers"][0]
+    payload["extra"] = {"retained": True}
+    payload["stickers"].extend(
+        [
+            {**first, "id": "laugh", "name": "另一张", "aliases": []},
+            {**first, "id": "pending", "name": "待审核素材", "status": "pending"},
+        ]
+    )
+    own.write_text(json.dumps(payload), encoding="utf-8")
+    foreign = _index(
+        _directory(tmp_path, _scope(TELEGRAM_ID + 1, _STORAGE_ID - 1)),
+        fields={"name": "别人的表情"},
+    )
+    qq = _index(tmp_path / "reactions", fields={"name": "QQ素材"})
+    untouched = foreign.read_bytes(), qq.read_bytes()
+    image = (own.parent / "private-wave.png").read_bytes()
+
+    page = await _login_sticker_page(client)
+    wave_ref, other_ref = _sticker_refs(page)
+    assert "挥手" in page and "另一张" in page
+    assert all(
+        value not in page
+        for value in (
+            "待审核素材",
+            "别人的表情",
+            "QQ素材",
+            "private-wave.png",
+            str(TELEGRAM_ID),
+            str(tmp_path),
+        )
+    )
+    action = f"{_PATH}/stickers/disable"
+    unauthorized = await client.post(
+        action, data={"sticker": wave_ref}, headers={"Origin": "https://other.invalid"}
+    )
+    assert unauthorized.status_code == HTTPStatus.FORBIDDEN
+    assert json.loads(own.read_bytes()) == payload
+    changed = await client.post(action, data={"sticker": wave_ref}, headers=_HEADERS)
+    assert changed.status_code == HTTPStatus.SEE_OTHER
+    first["enabled"] = False
+    assert json.loads(own.read_bytes()) == payload
+    assert (foreign.read_bytes(), qq.read_bytes()) == untouched
+    assert (own.parent / "private-wave.png").read_bytes() == image
+    page = (await client.get(_PATH)).text
+    assert "挥手 <span>已停用</span>" in page and _sticker_refs(page) == [other_ref]
+    assert (
+        await client.post(action, data={"sticker": wave_ref}, headers=_HEADERS)
+    ).status_code == HTTPStatus.NOT_FOUND
+
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 挥手"))
+    (notice,) = sent
+    assert notice.url.path.endswith("/sendMessage")
+    assert notice.json is not None and "没有可用" in notice.json["text"]
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["session", "mapping", "symlink"])
+async def test_sticker_write_refuses_revoked_or_redirected_scope(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revocation: str,
+) -> None:
+    from src.plugins.yawn_core.webui import telegram_space_routes as routes
+
+    client, _, _, _ = web
+    monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
+    own = _index(_directory(tmp_path, _scope()))
+    foreign = _index(tmp_path / "reactions")
+    own_before, foreign_before = own.read_bytes(), foreign.read_bytes()
+    page = await _login_sticker_page(client)
+    (reference,) = _sticker_refs(page)
+    headers = dict(_HEADERS)
+    if revocation == "session":
+        token = client.cookies["yawn_telegram_space"]
+        client.cookies.clear()
+        headers["Cookie"] = f"yawn_webui_session={token}"
+    elif revocation == "mapping":
+        original = routes.read_scoped_private_stickers
+
+        def read_then_revoke(root: Path) -> Any:
+            rows = original(root)
+            monkeypatch.setenv(
+                "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT",
+                f"12:{TELEGRAM_ID}:{_STORAGE_ID - 1}",
+            )
+            return rows
+
+        monkeypatch.setattr(routes, "read_scoped_private_stickers", read_then_revoke)
+    else:
+        own.unlink()
+        own.symlink_to(foreign)
+    refused = await client.post(
+        f"{_PATH}/stickers/disable", data={"sticker": reference}, headers=headers
+    )
+    assert refused.status_code == (
+        HTTPStatus.NOT_FOUND if revocation == "symlink" else HTTPStatus.UNAUTHORIZED
+    )
+    assert own.read_bytes() == own_before and foreign.read_bytes() == foreign_before
+    assert own.is_symlink() == (revocation == "symlink")

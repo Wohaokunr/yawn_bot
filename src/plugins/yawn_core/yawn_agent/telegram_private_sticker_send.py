@@ -43,6 +43,27 @@ _MAX_QUERY = 24
 _HELP = "用 /表情 名称 发送此私聊已启用的表情。"
 
 
+def telegram_private_sticker_root(scope: TelegramTextHistoryKey) -> Path | None:
+    """Name only the preprovisioned catalog for this authorized private actor."""
+    native = scope.actor.user.platform_id
+    storage = scope.actor.storage_user_id
+    if (
+        not native.isascii()
+        or not native.isdecimal()
+        or type(storage) is not int
+        or storage == 0
+    ):
+        return None
+    return (
+        agent_files_root()
+        / "telegram"
+        / "private_stickers"
+        / str(scope.bot_id)
+        / native
+        / str(storage)
+    )
+
+
 def _pick_sticker_media(
     root: Path, query: str, limit: int
 ) -> tuple[Sticker, TelegramPrivateMediaFile]:
@@ -96,13 +117,12 @@ async def send_telegram_private_sticker(
 ) -> tuple[str, ...] | None:
     """The caller supplies a fresh authorized Bot/private user/storage mapping."""
     incoming = incoming_from_telegram(event)
-    storage = scope.actor.storage_user_id
+    root = telegram_private_sticker_root(scope)
     if (
         incoming is None
         or incoming.chat != scope.actor.user
         or bot.self_id != str(scope.bot_id)
-        or type(storage) is not int
-        or storage == 0
+        or root is None
         or not _original(event)
         or not await before_attempt()
     ):
@@ -120,14 +140,6 @@ async def send_telegram_private_sticker(
     policy = load_settings()
     if not _sticker_enabled(policy):
         return await notice("私聊表情包目前未启用。")
-    root = (
-        agent_files_root()
-        / "telegram"
-        / "private_stickers"
-        / bot.self_id
-        / scope.actor.user.platform_id
-        / str(storage)
-    )
     try:
         item, media = await asyncio.to_thread(
             _pick_sticker_media, root, query, policy.max_bytes
