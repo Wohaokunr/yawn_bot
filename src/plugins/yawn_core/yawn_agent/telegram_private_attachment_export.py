@@ -73,7 +73,10 @@ def _original(event: PrivateMessageEvent) -> bool:
 
 
 def _quoted_attachment(
-    event: PrivateMessageEvent, incoming: IncomingMessage
+    event: PrivateMessageEvent,
+    incoming: IncomingMessage,
+    *,
+    include_stickers: bool = False,
 ) -> Attachment | None:
     quoted = event.reply_to_message
     if (
@@ -92,7 +95,11 @@ def _quoted_attachment(
     ):
         return None
     (attachment,) = source.attachments
-    return attachment if attachment.kind in _TYPES else None
+    if attachment.kind in _TYPES or (
+        include_stickers and attachment.kind is AttachmentKind.STICKER
+    ):
+        return attachment
+    return None
 
 
 async def export_telegram_private_attachment(

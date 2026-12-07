@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -13,6 +14,7 @@ import pytest_asyncio
 from test_telegram_animation_transcode import _GIF
 from test_telegram_media_upload import _message, _success
 from test_telegram_private_attachment_export import _ID, _reply
+from test_telegram_private_sticker import _WEBP
 from test_telegram_private_sticker_command import _PNG, _directory, _scope
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import TELEGRAM_ID, _update
@@ -263,3 +265,63 @@ async def test_quoted_gif_uses_the_same_pending_collection(
     else:
         assert not rows and not list(index.parent.glob("*.gif"))
         assert "未保存" in reply.json["text"]
+
+
+def _collect_native_sticker(*, animated: bool = False) -> dict[str, Any]:
+    update = _collect()
+    source = update["message"]["reply_to_message"]
+    del source["photo"]
+    source["sticker"] = {
+        "file_id": _ID,
+        "file_unique_id": "unique",
+        "file_size": len(_WEBP),
+        "width": 16,
+        "height": 16,
+        "type": "regular",
+        "is_animated": animated,
+        "is_video": False,
+        "emoji": "🐈",
+    }
+    return update
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="optional ffmpeg absent")
+async def test_real_static_sticker_is_converted_and_uses_existing_photo_send(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.sticker_meta import image_info
+
+    bot, _, index, download, sent = collection
+    download.return_value = _WEBP
+    await bot.adapter._Adapter__handle_update(bot, _collect_native_sticker())
+    download.assert_awaited_once_with(
+        _ID, file_name="sticker.webp", size_bytes=len(_WEBP)
+    )
+    payload = json.loads(index.read_bytes())
+    (row,) = payload["stickers"]
+    assert row["status"] == "pending" and row["name"] == "眨眼"
+    info = image_info((index.parent / row["file"]).read_bytes())
+    source = image_info(_WEBP)
+    assert info.kind == "png" and (info.width, info.height) == (
+        source.width,
+        source.height,
+    )
+    row["status"] = "active"
+    index.write_text(json.dumps(payload), encoding="utf-8")
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 眨眼"))
+    assert sent[-1].url.path.endswith("/sendPhoto")
+
+
+@pytest.mark.asyncio
+async def test_animated_native_sticker_is_not_downloaded(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+) -> None:
+    bot, _, index, download, sent = collection
+    before = index.read_bytes()
+    await bot.adapter._Adapter__handle_update(
+        bot, _collect_native_sticker(animated=True)
+    )
+    assert index.read_bytes() == before
+    download.assert_not_awaited()
+    assert "静态贴纸" in sent[-1].json["text"]
