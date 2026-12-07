@@ -12,6 +12,7 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
+from .private_turn_loop import run_private_turn_loop
 from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.identity import ChatIdentity
 
     from .private_tools import PrivateTool
+    from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
         TelegramPrivateTextHistory,
@@ -182,27 +184,39 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     def execute(name: str, args: object) -> dict[str, Any]:
         return run_telegram_private_tool_wrapper(chat, pool, name, args, now=now)
 
-    for step in range(_TOOL_ROUNDS + 1):
-        tools_on = allowed and step < _TOOL_ROUNDS
+    authorization_lost = False
+
+    async def complete_round(
+        round_state: PrivateTurnRound,
+    ) -> ChatCompletionMessage | None:
+        tools_on = allowed and not round_state.final
         result = await complete(
             messages.copy(),
             _tool_schemas() if tools_on else [],
             tool_choice="auto" if tools_on else "none",
         )
-        if result is None:
-            break
-        calls = result.tool_calls or []
-        if not calls:
-            reply = (result.content or "").strip()
-            if reply and len(reply) <= _MAX_REPLY:
-                return TelegramTextTurnResult(text=reply)
-            break
-        if not tools_on:
-            break
+        if result is not None and result.tool_calls and not tools_on:
+            return None
+        return result
+
+    async def apply_tools(message: ChatCompletionMessage) -> bool:
+        nonlocal authorization_lost
         if may_use_tools is not None and await may_use_tools() is not True:
-            return TelegramTextTurnResult(authorization_lost=True)
-        if not _append_round(messages, execute, result, seen):
-            break
+            authorization_lost = True
+            return False
+        return _append_round(messages, execute, message, seen)
+
+    reply = (
+        await run_private_turn_loop(
+            max_tool_rounds=_TOOL_ROUNDS,
+            complete=complete_round,
+            run_tools=apply_tools,
+        )
+    ).strip()
+    if authorization_lost:
+        return TelegramTextTurnResult(authorization_lost=True)
+    if reply and len(reply) <= _MAX_REPLY:
+        return TelegramTextTurnResult(text=reply)
     return TelegramTextTurnResult(notice=_EMPTY)
 
 
