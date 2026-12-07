@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram import Bot
@@ -28,7 +29,10 @@ from .telegram_private_profile import (
     valid_telegram_private_note,
     write_telegram_private_note,
 )
-from .telegram_private_text_turn import run_telegram_private_text_with_history
+from .telegram_private_text_turn import (
+    is_bounded_telegram_text,
+    run_telegram_private_text_with_history,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -51,6 +55,28 @@ _AGENDA_COMMAND = "/我的日程"
 _READ_NOTE = "/我的记忆"
 _SAVE_NOTE = "/记住"
 _CLEAR_NOTE = "/忘记"
+_RETRY_COMMAND = "/重试"
+_RETRY_HELP = "请回复你在本私聊里发送的原始纯文字消息，并发送 /重试。"
+
+
+def _quoted_retry_text(
+    event: PrivateMessageEvent, incoming: IncomingMessage
+) -> str | None:
+    quoted = event.reply_to_message
+    if not isinstance(quoted, PrivateMessageEvent) or not (
+        0 < quoted.message_id < event.message_id
+    ):
+        return None
+    source = incoming_from_telegram(quoted)
+    if (
+        source is None
+        or source.sender != incoming.sender
+        or source.chat != incoming.chat
+        or source.text.lstrip().startswith("/")
+        or not is_bounded_telegram_text(source.text)
+    ):
+        return None
+    return source.text
 
 
 def _memory_command(text: str) -> tuple[str, str] | None:
@@ -122,6 +148,7 @@ class TelegramPrivateTextPilot:
         stripped = text.strip()
         return (
             not stripped.startswith("/")
+            or stripped == _RETRY_COMMAND
             or (self._agenda_root is not None and stripped == _AGENDA_COMMAND)
             or (self._memory_root is not None and _memory_command(stripped) is not None)
         )
@@ -162,13 +189,14 @@ class TelegramPrivateTextPilot:
 
         self._active.add(scope)
         try:
-            return await self._reply(bot, incoming, now, authorize)
+            return await self._reply(bot, event, incoming, now, authorize)
         finally:
             self._active.discard(scope)
 
     async def _reply(
         self,
         bot: Bot,
+        event: PrivateMessageEvent,
         incoming: IncomingMessage,
         now: datetime,
         authorize: Callable[[], Awaitable[TelegramPrivateAgentIdentity | None]],
@@ -185,11 +213,27 @@ class TelegramPrivateTextPilot:
             return await authorize() == actor
 
         local_text = incoming.text.strip()
-        if local_text.startswith("/"):
+        if local_text == _RETRY_COMMAND:
+            retry_text = _quoted_retry_text(event, incoming)
+            if retry_text is None:
+                return await self._reply_local(
+                    bot, incoming, key, same_authorized_actor, _RETRY_HELP
+                )
+            incoming = replace(incoming, text=retry_text)
+        elif local_text.startswith("/"):
             return await self._handle_local(
                 bot, incoming, key, same_authorized_actor, local_text
             )
+        return await self._reply_text(bot, incoming, key, now, same_authorized_actor)
 
+    async def _reply_text(
+        self,
+        bot: Bot,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        now: datetime,
+        same_authorized_actor: Callable[[], Awaitable[bool]],
+    ) -> tuple[str, ...] | None:
         reply_length = None
         if self._profile_root is not None and self._complete is not None:
             reply_length = await asyncio.to_thread(
@@ -198,7 +242,7 @@ class TelegramPrivateTextPilot:
                 key,
             )
             if not await same_authorized_actor():
-                self._history.clear_scope(bot_id, incoming.sender)
+                self._history.clear_scope(key.bot_id, incoming.sender)
                 return None
 
         result = await run_telegram_private_text_with_history(
@@ -213,7 +257,7 @@ class TelegramPrivateTextPilot:
         )
         # Discard a result if a fresh check finds revocation or identity change.
         if result.authorization_lost or not await same_authorized_actor():
-            self._history.clear_scope(bot_id, incoming.sender)
+            self._history.clear_scope(key.bot_id, incoming.sender)
             return None
         return await self._deliver_result(
             bot, incoming, key, result, same_authorized_actor
@@ -282,8 +326,13 @@ class TelegramPrivateTextPilot:
                     self._history.record_delivered(key, incoming.text, result.text)
                 return sent
             if result.notice:
+                content = (
+                    f"{result.notice} {_RETRY_HELP}"
+                    if result.suggest_retry
+                    else result.notice
+                )
                 notice = await outbound.send_guarded_private_text(
-                    OutboundText(incoming.chat, result.notice),
+                    OutboundText(incoming.chat, content),
                     before_attempt=still_allowed,
                 )
                 return (notice,)
