@@ -370,6 +370,7 @@ async def group_harness(
         sender_id: int = TELEGRAM_ID,
         group_id: int = GROUP_ID,
         message_id: int = 11,
+        entities: list[dict[str, Any]] | None = None,
     ) -> str:
         nonlocal expected_chat_id
         expected_chat_id = group_id
@@ -378,6 +379,8 @@ async def group_harness(
         update["message"]["chat"]["id"] = group_id
         update["message"]["from"]["id"] = sender_id
         update["message"]["message_id"] = message_id
+        if entities is not None:
+            update["message"]["entities"] = entities
         if topic:
             update["message"].update(is_topic_message=True, message_thread_id=91)
         await fake.handle_event(Event.parse_event(update))

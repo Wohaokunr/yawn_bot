@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
@@ -143,6 +144,64 @@ async def test_group_all_reminder_pins_exact_sent_message_or_warns(
     async with factory() as db:
         row = await db.get(mod.ScheduledReminder, 1)
         assert not row.enabled and row.last_success_at and row.last_error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_member", [True, False])
+async def test_group_reminder_restores_native_member_mention(
+    reminders: Any, monkeypatch: pytest.MonkeyPatch, *, still_member: bool
+) -> None:
+    mod, _models, _factory, ask, _role, bot = reminders
+    label = "无用户名同学"
+    # Have Telegram interpret the name as a typed member, not just plain text.
+    prefix = "/提醒 创建 班会 | 一次 2099-01-02 08:00 | 📅 "
+    target = {"id": 321, "is_bot": False, "first_name": label}
+    await ask(
+        prefix + label + " 请到场",
+        entities=[
+            {
+                "type": "text_mention",
+                "offset": len(prefix.encode("utf-16-le")) // 2,
+                "length": len(label),
+                "user": target,
+            }
+        ],
+    )
+    original_request = bot.adapter.request
+
+    async def request(setup: Any) -> Any:
+        if setup.url.path.endswith("/getChatMember"):
+            status = "member" if still_member else "left"
+            return Response(
+                200,
+                content=json.dumps(
+                    {
+                        "result": {
+                            "user": target,
+                            "status": status,
+                        }
+                    }
+                ),
+            )
+        return await original_request(setup)
+
+    send = AsyncMock(side_effect=request)
+    monkeypatch.setattr(bot.adapter, "request", send)
+    scheduled = mod.scheduler.add_job.call_args
+    assert scheduled is not None
+    await scheduled.args[0](*scheduled.kwargs["args"])
+    get_member, sent = (call.args[0] for call in send.await_args_list)
+    assert get_member.json["user_id"] == str(target["id"])
+    assert all(req.json["chat_id"] == str(GROUP_ID) for req in (get_member, sent))
+    assert sent.json["text"] == f"📅 {label} 请到场"
+    assert "parse_mode" not in sent.json
+    if still_member:
+        (entity,) = json.loads(sent.json["entities"])
+        assert entity["type"] == "text_mention" and entity["user"]["id"] == target["id"]
+        assert entity["offset"] == len("📅 ".encode("utf-16-le")) // 2
+        assert entity["length"] == len(label)
+    else:
+        assert "entities" not in sent.json
 
 
 @pytest.mark.asyncio
