@@ -70,6 +70,8 @@ class TelegramPrivatePilotSettings:
     media_enabled: bool = False
     outbound_enabled: bool = False
     sandbox_inbox_enabled: bool = False
+    sandbox_tools_enabled: bool = False
+    sandbox_execution_enabled: bool = False
     sticker_intake_enabled: bool = False
 
     @classmethod

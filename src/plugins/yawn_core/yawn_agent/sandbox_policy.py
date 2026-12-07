@@ -27,7 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .context import now_beijing
-from .sandbox_client import SandboxError, cached_health
+from .sandbox_client import SandboxClient, SandboxError, cached_health, supports_feature
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 STATE_DIR = PROJECT_ROOT / "data" / "agent_sandbox"
@@ -218,10 +218,9 @@ class _Store:
                 self._write_json(self.usage_path(), data)
             return data
 
-    def adjust_private(self, user_id: int, delta: int) -> int:
+    def adjust_private(self, key: str, delta: int) -> int:
         with self._lock:
             data = self._load_usage()
-            key = str(int(user_id))
             data["private"][key] = max(int(data["private"].get(key, 0)) + delta, 0)
             with contextlib.suppress(OSError):
                 self._write_json(self.usage_path(), data)
@@ -473,39 +472,93 @@ def private_exposure_reason(
 
 @dataclass(slots=True)
 class PrivateRunReservation:
-    user_id: int
+    user_id: int | None
     settings: SandboxSettings
     refunded: bool = False
     previous_run: float | None = None
+    scope_key: str | None = None
 
     def refund(self) -> None:
         if self.refunded:
             return
         self.refunded = True
-        _store.adjust_private(self.user_id, -1)
-        _store.restore_run(f"p:{self.user_id}", self.previous_run)
+        key = self.scope_key if self.scope_key is not None else str(self.user_id)
+        _store.adjust_private(key, -1)
+        _store.restore_run(f"p:{key}", self.previous_run)
+
+
+async def require_offline_private_runner(client: SandboxClient) -> None:
+    """Telegram requires a fresh, independently offline runner, not a firewall promise."""
+    if client.endpoint.transport_label != "unix":
+        raise SandboxPolicyError("sandbox_unsafe", "Telegram 执行只使用独立 Unix 沙箱")
+    try:
+        health = await client.health()
+    except SandboxError as exc:
+        raise SandboxPolicyError("sandbox_offline", "私聊虚拟电脑暂不可用") from exc
+    isolation = health.get("isolation") if isinstance(health, dict) else None
+    checks = isolation.get("checks") if isinstance(isolation, dict) else None
+    network = health.get("network") if isinstance(health, dict) else None
+    # The current runner can still start a process if applying the per-run
+    # firewall rule fails. Only use a runner already detached from networking.
+    if not (
+        isinstance(isolation, dict)
+        and isolation.get("isolated") is True
+        and isolation.get("transport") == "unix"
+        and isolation.get("network_interfaces") == []
+        and isinstance(checks, dict)
+        and all(
+            checks.get(key) is True
+            for key in ("network_disabled", "privilege_drop", "readonly_root", "no_new_privileges")
+        )
+        and isinstance(network, dict)
+        and network.get("attached") is False
+        and health.get("accepting_runs") is True
+        and supports_feature(health, "network_policy")
+    ):
+        raise SandboxPolicyError("sandbox_unsafe", "未确认虚拟电脑已断网并通过隔离自检")
 
 
 async def reserve_private_run(
     user_id: int, *, skip_cooldown: bool = False
 ) -> PrivateRunReservation:
-    """私聊运行一次代码：总开关 → 私聊开关 → 在线与隔离 → 冷却 → 每人每日次数。"""
+    """Existing QQ private runner and usage rules."""
+    return await _reserve_private_run(
+        str(int(user_id)), user_id=user_id, skip_cooldown=skip_cooldown
+    )
 
+
+async def reserve_scoped_private_run(
+    scope_key: str, *, client: SandboxClient, skip_cooldown: bool = False
+) -> PrivateRunReservation:
+    """Charge a trusted Telegram workspace, never a bare QQ or native ID."""
+    return await _reserve_private_run(
+        scope_key, user_id=None, skip_cooldown=skip_cooldown, scoped_client=client
+    )
+
+
+async def _reserve_private_run(  # noqa: C901 - shared reservations and platform health checks
+    scope_key: str,
+    *,
+    user_id: int | None,
+    skip_cooldown: bool,
+    scoped_client: SandboxClient | None = None,
+) -> PrivateRunReservation:
     settings = load_settings()
     if not settings.enabled or not settings.private_enabled:
         raise SandboxPolicyError("sandbox_closed", "管理员没有开放私聊里的虚拟电脑")
-    health, error = await cached_health()
-    if error is not None or health is None:
-        raise SandboxPolicyError(
-            "sandbox_offline", f"代码沙箱当前不可用：{error or '未知原因'}"
-        )
-    if not settings.allow_unisolated and not _isolated(health):
-        raise SandboxPolicyError(
-            "sandbox_unsafe", "代码沙箱的隔离自检没有通过，管理员需要先检查部署"
-        )
-    if not health.get("accepting_runs", True):
-        raise SandboxPolicyError("sandbox_unsafe", "代码沙箱当前拒绝执行，请联系管理员")
-    key = f"p:{user_id}"
+    if scoped_client is None:
+        health, error = await cached_health()
+        if error is not None or health is None:
+            raise SandboxPolicyError(
+                "sandbox_offline", f"代码沙箱当前不可用：{error or '未知原因'}"
+            )
+        if not settings.allow_unisolated and not _isolated(health):
+            raise SandboxPolicyError(
+                "sandbox_unsafe", "代码沙箱的隔离自检没有通过，管理员需要先检查部署"
+            )
+        if not health.get("accepting_runs", True):
+            raise SandboxPolicyError("sandbox_unsafe", "代码沙箱当前拒绝执行，请联系管理员")
+    key = f"p:{scope_key}"
     remaining = (
         0.0
         if skip_cooldown
@@ -514,32 +567,55 @@ async def reserve_private_run(
     if 0 < remaining <= MAX_COOLDOWN_WAIT:
         await asyncio.sleep(remaining)
         remaining = 0.0
+    if remaining <= 0 and scoped_client is not None:
+        await require_offline_private_runner(scoped_client)
+        settings = load_settings()
+        if not settings.enabled or not settings.private_enabled:
+            raise SandboxPolicyError("sandbox_closed", "管理员没有开放私聊里的虚拟电脑")
+        if not skip_cooldown:
+            remaining = _store.cooldown_remaining(key, settings.member_cooldown_seconds)
     if remaining > 0:
         raise SandboxPolicyError(
             "cooldown", f"运行得太频繁了，请 {remaining:.0f} 秒后再试（配额冷却）"
         )
-    used = int(_store.usage()["private"].get(str(int(user_id)), 0))
-    private_limit = member_daily_limit(settings.private_daily_runs, user_id)
+    used = int(_store.usage()["private"].get(scope_key, 0))
+    private_limit = settings.private_daily_runs
+    if user_id is not None:
+        private_limit = member_daily_limit(private_limit, user_id)
     if used >= private_limit:
         raise SandboxPolicyError(
             "member_quota",
             f"你今天在私聊里的虚拟电脑次数已用完（配额 {private_limit} 次）",
         )
-    _store.adjust_private(user_id, 1)
+    _store.adjust_private(scope_key, 1)
     previous = _store.mark_run(key)
-    return PrivateRunReservation(int(user_id), settings, previous_run=previous)
+    return PrivateRunReservation(
+        int(user_id) if user_id is not None else None,
+        settings,
+        previous_run=previous,
+        scope_key=scope_key,
+    )
 
 
 def private_usage(user_id: int) -> dict[str, int]:
+    return private_usage_for_scope(str(int(user_id)), affinity_user_id=user_id)
+
+
+def private_usage_for_scope(
+    scope_key: str, *, affinity_user_id: int | None = None
+) -> dict[str, int]:
+    """Read the trusted namespace's counters; only QQ uses QQ affinity bonuses."""
     settings = load_settings()
     usage = _store.usage()
-    used = int(usage["private"].get(str(int(user_id)), 0))
-    limit = member_daily_limit(settings.private_daily_runs, user_id)
+    used = int(usage["private"].get(scope_key, 0))
+    limit = settings.private_daily_runs
+    if affinity_user_id is not None:
+        limit = member_daily_limit(limit, affinity_user_id)
     return {
         "used": used,
         "limit": limit,
         "left": max(limit - used, 0),
-        "inbox_bytes": int(usage["private_inbox"].get(str(int(user_id)), 0)),
+        "inbox_bytes": int(usage["private_inbox"].get(scope_key, 0)),
     }
 
 
@@ -576,12 +652,15 @@ __all__ = [
     "private_exposure_reason",
     "private_inbox_bytes",
     "private_usage",
+    "private_usage_for_scope",
     "quota_status",
     "record_inbox_usage",
     "record_private_inbox",
     "record_private_inbox_for_scope",
+    "require_offline_private_runner",
     "reserve_private_run",
     "reserve_run",
+    "reserve_scoped_private_run",
     "save_settings",
     "usage_snapshot",
 ]
