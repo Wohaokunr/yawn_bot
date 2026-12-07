@@ -133,8 +133,10 @@ async def _send_for_target(
         await send_telegram_job(target, requester, path, filename)
 
 
-async def _notify_job_group(group_id: int | None, text: str) -> None:
-    if group_id is not None:
+async def _notify_job_group(
+    target: TelegramQueueTarget | None, group_id: int | None, text: str
+) -> None:
+    if target is None:
         await notify_group(get_bot(), group_id, text)
 
 
@@ -505,6 +507,7 @@ async def _run_job(job_id: int) -> None:
                     current_job.last_error = "功能「番茄小说」已关闭，任务已暂停"
                     await check_session.commit()
                     await _notify_job_group(
+                        telegram,
                         notify_group_id,
                         f"番茄任务 #{job_id} 已因功能关闭而暂停",
                     )
@@ -558,12 +561,17 @@ async def _run_job(job_id: int) -> None:
                     error,
                 )
                 await _notify_job_group(
+                    telegram,
                     (await _job_group_id(job_id)),
                     f"番茄任务 #{job_id} 下载失败：第{chapter.index}章，请使用“番茄任务 {job_id} 重试”",
                 )
                 return
 
-            path = _chapter_temp_path(job_id, chapter.index, telegram=telegram is not None)
+            path = (
+                _chapter_temp_path(job_id, chapter.index, telegram=True)
+                if telegram is not None
+                else _chapter_temp_path(job_id, chapter.index)
+            )
             partial = path.with_suffix(path.suffix + ".part")
             partial.write_bytes(
                 chapter_block(chapter.index, content.title or chapter_title, content.content)
@@ -628,7 +636,11 @@ async def _assemble_and_deliver(
         await _mark_job_failed(job_id, "所选范围含无法取得完整公开正文的章节，未发文件")
         return
 
-    output, filename = _output_path(job_id, book_title, telegram=telegram is not None)
+    output, filename = (
+        _output_path(job_id, book_title, telegram=True)
+        if telegram is not None
+        else _output_path(job_id, book_title)
+    )
     partial = output.with_suffix(output.suffix + ".part")
     try:
         with partial.open("wb") as stream:
@@ -663,7 +675,7 @@ async def _assemble_and_deliver(
             f"番茄任务文件合并失败：job_id={job_id} error_type={type(exc).__name__}"
         )
         await _mark_job_failed(job_id, str(exc))
-        await _notify_job_group(group_id, f"番茄任务 #{job_id} 合并失败：{exc}")
+        await _notify_job_group(telegram, group_id, f"番茄任务 #{job_id} 合并失败：{exc}")
         return
 
     async with get_session() as session:
@@ -695,6 +707,7 @@ async def _assemble_and_deliver(
         logger.debug(f"番茄任务完成后发送被权限拦截：job_id={job_id}")
         await _set_send_error(job_id, "功能「番茄小说」已关闭，请开启后使用发送命令")
         await _notify_job_group(
+            telegram,
             group_id, f"番茄任务 #{job_id} 已完成，但当前功能开关关闭"
         )
         return
@@ -711,6 +724,7 @@ async def _assemble_and_deliver(
         )
         await _set_send_error(job_id, str(exc))
         await _notify_job_group(
+            telegram,
             group_id,
             f"番茄任务 #{job_id} 已完成，但私聊文件发送失败；请使用“番茄任务 {job_id} 发送”重试",
         )
@@ -718,6 +732,7 @@ async def _assemble_and_deliver(
         await _set_send_sent(job_id)
         logger.debug(f"番茄任务私聊发送完成：job_id={job_id} requester={requester}")
         await _notify_job_group(
+            telegram,
             group_id, f"番茄任务 #{job_id} 已完成，成品已私发给请求者"
         )
 
