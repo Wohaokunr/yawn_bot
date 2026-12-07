@@ -432,6 +432,15 @@ def _edit_reminder(item: dict[str, Any], args: dict[str, Any], now: datetime) ->
         raise ToolError("没有要改的内容", code=ERROR_INVALID_ARGS, hint="传 content 或新的时间（at/in_minutes/kind…）")
 
 
+def list_reminders_for_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Return the original reminder list for one already selected private record."""
+    ordered = sorted(
+        (item for item in record["reminders"] if not item.get("done") or item.get("retry")),
+        key=lambda item: (bool(item.get("paused")), item.get("due") or ""),
+    )
+    return {"reminders": [_reminder_view(item) for item in ordered], "total": len(ordered)}
+
+
 def reminders(
     user_id: int,
     args: dict[str, Any],
@@ -451,8 +460,7 @@ def reminders(
     def run(record: dict[str, Any]) -> dict[str, Any]:
         items = record["reminders"]
         if action == "list":
-            ordered = sorted((r for r in items if not r.get("done") or r.get("retry")), key=lambda r: (bool(r.get("paused")), r.get("due") or ""))
-            return {"reminders": [_reminder_view(r) for r in ordered], "total": len(ordered)}
+            return list_reminders_for_record(record)
         item_id = _require_id(args)
         item = store.find(record, "reminders", item_id)
         if item is None:

@@ -25,7 +25,7 @@ from src.plugins.yawn_core.private_chat_bridge import private_agent_config
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
 from src.yawn_telegram_adapter import Adapter
 
-from .private_organizer import persist_reminder
+from .private_organizer import list_reminders_for_record, persist_reminder
 from .private_scheduler import run_scoped_private_notifications
 from .telegram_private_agent_identity import (
     TelegramPrivateAgentIdentity,
@@ -86,8 +86,12 @@ _REMINDER_FORMAT = re.compile(
     r"创建\s+([^|]+)\|\s*一次\s+"
     r"([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})\s*\|([^|]+)"
 )
-_REMINDER_HELP = "用法：/提醒 创建 名称 | 一次 2099-01-02 08:00 | 提醒内容（北京时间）"
+_REMINDER_HELP = (
+    "用法：/提醒 创建 名称 | 一次 2099-01-02 08:00 | 提醒内容（北京时间）；"
+    "用 /提醒 列表查看。"
+)
 _MAX_RECENT_REQUESTS = 64
+_MAX_LIST_ITEMS = 12
 _MAX_TITLE = 40
 _MAX_CONTENT = 120
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -109,7 +113,23 @@ def reminder_root(environ: Mapping[str, str]) -> Path | None:
     return _configured_private_root(environ, _ROOT)
 
 
-def create_telegram_private_reminder(
+def list_telegram_private_reminders(root: Path, scope: TelegramTextHistoryKey) -> str:
+    record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
+    if record is None or not isinstance(record.get("reminders"), list):
+        return "没有可读取的私聊提醒。"
+    listing = list_reminders_for_record(record)
+    if not listing["total"]:
+        return "没有待发的私聊提醒。"
+    lines = ["你的私聊提醒（北京时间）："]
+    for reminder in listing["reminders"][:_MAX_LIST_ITEMS]:
+        label = reminder.get("title") or reminder["content"]
+        lines.append(f'#{reminder["id"]} {reminder["due"]}　{label}')
+    if listing["total"] > _MAX_LIST_ITEMS:
+        lines.append(f'共 {listing["total"]} 条，仅显示前 {_MAX_LIST_ITEMS} 条。')
+    return "\n".join(lines)
+
+
+def _create_telegram_private_reminder(
     root: Path,
     scope: TelegramTextHistoryKey,
     text: str,
@@ -155,6 +175,14 @@ def create_telegram_private_reminder(
     if result.get("reused"):
         return f"已有同样的提醒：{due}。"
     return f"已设置提醒：{due}（北京时间）。"
+
+
+def handle_telegram_private_reminder(
+    root: Path, scope: TelegramTextHistoryKey, text: str, message_id: int, now: datetime
+) -> str:
+    if text.split(maxsplit=1)[1:] == ["列表"]:
+        return list_telegram_private_reminders(root, scope)
+    return _create_telegram_private_reminder(root, scope, text, message_id, now)
 
 
 async def _permitted(

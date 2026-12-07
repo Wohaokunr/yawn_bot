@@ -44,12 +44,17 @@ async def test_configured_private_matcher_creates_original_one_time_reminder_onc
     enabled = build(model, reminders_root=lambda: tmp_path)
     matcher = register_private_text_pilot(enabled, clock=lambda: _NOW)
     try:
+        await bot.handle_event(_event("/提醒 列表", 19))
+        assert sent[-1]["text"] == "没有可读取的私聊提醒。"
         await bot.handle_event(_event(_REQUEST, 20))
         assert sent[-1]["text"] == "已设置提醒：2026-12-06 08:20（北京时间）。"
         await bot.handle_event(_event(_REQUEST, 20))
         assert "没有重复添加" in sent[-1]["text"]
         await bot.handle_event(_event("/提醒 创建 标题 | 一次 昨天 | 内容", 21))
         assert sent[-1]["text"].startswith("用法")
+        await bot.handle_event(_event("/提醒 列表", 22))
+        assert "2026-12-06 08:20" in sent[-1]["text"]
+        assert "报告" in sent[-1]["text"]
     finally:
         matcher.destroy()
     (path,) = tmp_path.rglob("*.json")  # noqa: ASYNC240 - inspect temporary fixture

@@ -21,7 +21,10 @@ from .private_vision import PRIVATE_MEDIA_SCOPE
 from .telegram_private_album_export import TelegramPrivateAlbumExport
 from .telegram_private_attachment_export import _original
 from .telegram_private_media import prepare_telegram_private_media
-from .telegram_private_photo_album import prepare_telegram_private_photo_album
+from .telegram_private_photo_album import (
+    prepare_telegram_private_document_album,
+    prepare_telegram_private_photo_album,
+)
 from .turn_media import caption_media
 
 if TYPE_CHECKING:
@@ -45,6 +48,12 @@ _MAX_MEDIA_TEXT = 3200
 class TelegramMediaReply:
     text: str | None = None
     notice: str | None = None
+
+
+@dataclass(slots=True, repr=False)
+class _InflightAlbum:
+    owner: TelegramTextHistoryKey
+    exportable: bool
 
 
 def private_media_input(event: PrivateMessageEvent) -> IncomingMessage | None:
@@ -73,7 +82,7 @@ def _turn_text(caption: str, extracted: str) -> TelegramMediaReply:
 class TelegramPrivateMediaTurn:
     def __init__(self, outbound_enabled: Callable[[], bool]) -> None:
         self._queue = PrivateAlbumQueue()
-        self._inflight: dict[AlbumKey, TelegramTextHistoryKey | None] = {}
+        self._inflight: dict[AlbumKey, _InflightAlbum] = {}
         self._outbound_enabled = outbound_enabled
         self.album_export = TelegramPrivateAlbumExport()
 
@@ -127,31 +136,40 @@ class TelegramPrivateMediaTurn:
         describe: bool,
     ) -> TelegramMediaReply:
         item = telegram_private_album_input(bot, event)
-        if item is None or not self._queue.add(item):
+        if (
+            item is None
+            or item.key.bot_id != owner.bot_id
+            or item.message.sender != owner.actor.user
+        ):
             return TelegramMediaReply()
-        eligible = owner if self._outbound_enabled() and _original(event) else None
-        if item.key in self._inflight:
-            if self._inflight[item.key] != eligible:
-                self._inflight[item.key] = None
+        active = self._inflight.get(item.key)
+        if (active is not None and active.owner != owner) or not self._queue.add(item):
             return TelegramMediaReply()
-        self._inflight[item.key] = eligible
+        exportable = self._outbound_enabled() and _original(event)
+        if active is not None:
+            active.exportable = active.exportable and exportable
+            return TelegramMediaReply()
+        active = self._inflight[item.key] = _InflightAlbum(owner, exportable)
         try:
             await asyncio.sleep(ALBUM_WINDOW_SECONDS)
             if not await still_allowed():
+                self._queue.discard(item.key)
                 return TelegramMediaReply()
             parts = self._queue.take_ready(item.key)
             if parts is None:
                 return TelegramMediaReply(notice=_ATTACHMENT_UNAVAILABLE)
-            if self._outbound_enabled() and self._inflight[item.key] == owner:
+            if self._outbound_enabled() and active.exportable:
                 self.album_export.remember(owner, item.key, parts)
         except asyncio.CancelledError:
             self._queue.discard(item.key)
             raise
         finally:
             del self._inflight[item.key]
-        if not describe:
-            return TelegramMediaReply(notice="私聊 Agent 暂时不可用。")
-        return await _describe_album(bot, parts, still_allowed)
+        return (
+            await _describe_album(bot, parts, still_allowed)
+            if describe
+            else TelegramMediaReply(notice="私聊 Agent 暂时不可用。")
+        )
 
 
 async def _describe_album(
@@ -159,9 +177,19 @@ async def _describe_album(
     parts: tuple[AlbumPart, ...],
     still_allowed: Callable[[], Awaitable[bool]],
 ) -> TelegramMediaReply:
-    album = await prepare_telegram_private_photo_album(bot, parts)
+    documents = bool(parts and parts[0].attachment.kind is AttachmentKind.DOCUMENT)
+    if documents:
+        album = await prepare_telegram_private_document_album(
+            bot, parts, before_read=still_allowed
+        )
+    else:
+        album = await prepare_telegram_private_photo_album(bot, parts)
     if album.notice is not None:
         return TelegramMediaReply(notice=album.notice)
+    if documents:
+        if album.text and await still_allowed():
+            return _turn_text("", album.text)
+        return TelegramMediaReply()
     descriptions = []
     for part in album.photos:
         if not await still_allowed():

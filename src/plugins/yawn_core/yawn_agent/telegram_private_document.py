@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.event import Event
 
+    from src.plugins.yawn_core.platform.message import Attachment
+
 
 _TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown", ".csv", ".tsv"})
 _BINARY_CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -46,6 +48,15 @@ async def read_telegram_private_document(
     attachment = telegram_private_file_attachment(event)
     if attachment is None or attachment.kind is not AttachmentKind.DOCUMENT:
         return None
+    return await read_telegram_private_document_attachment(bot, attachment)
+
+
+def check_telegram_private_document_attachment(
+    attachment: Attachment,
+) -> TelegramDocumentExcerpt | None:
+    """Share metadata and excerpt limits before a single or grouped read."""
+    if attachment.kind is not AttachmentKind.DOCUMENT:
+        return TelegramDocumentExcerpt("unsupported")
     name = attachment.file_name
     size = attachment.size_bytes
     if size is not None:
@@ -54,13 +65,23 @@ async def read_telegram_private_document(
         return TelegramDocumentExcerpt("unsupported")
     if size is not None and size > MAX_SOURCE_BYTES:
         return TelegramDocumentExcerpt("too_large_for_excerpt")
+    return None
 
+
+async def read_telegram_private_document_attachment(
+    bot: Bot, attachment: Attachment
+) -> TelegramDocumentExcerpt:
+    """Read one preauthorized attachment through the existing text extractor."""
+    rejection = check_telegram_private_document_attachment(attachment)
+    if rejection is not None:
+        return rejection
+    name = attachment.file_name
     data = await TelegramFileDownload(bot).download(
-        attachment.file_id, file_name=name, size_bytes=size
+        attachment.file_id, file_name=name, size_bytes=attachment.size_bytes
     )
     if len(data) > MAX_SOURCE_BYTES:
         return TelegramDocumentExcerpt("too_large_for_excerpt")
-    text = None if _BINARY_CONTROL.search(data) else extract_text(data, name)
+    text = None if _BINARY_CONTROL.search(data) else extract_text(data, name or "")
     if not text:
         return TelegramDocumentExcerpt("unreadable")
     return TelegramDocumentExcerpt("ok", excerpt(text))

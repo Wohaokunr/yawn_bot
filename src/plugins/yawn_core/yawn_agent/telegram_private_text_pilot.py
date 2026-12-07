@@ -542,7 +542,7 @@ class TelegramPrivateTextPilot:
         now: datetime,
         same_authorized_actor: Callable[[], Awaitable[bool]],
     ) -> tuple[str, ...] | None:
-        from .telegram_private_reminders import create_telegram_private_reminder
+        from .telegram_private_reminders import handle_telegram_private_reminder
 
         root = self._reminders_root()
         if root is None or not _original(event):
@@ -553,7 +553,7 @@ class TelegramPrivateTextPilot:
 
         if not await can_set_reminder():
             return None
-        notice = create_telegram_private_reminder(
+        notice = handle_telegram_private_reminder(
             root, key, incoming.text.strip(), event.message_id, now
         )
         return await self._reply_local(bot, incoming, key, can_set_reminder, notice)
