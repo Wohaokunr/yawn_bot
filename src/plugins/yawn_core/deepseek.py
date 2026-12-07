@@ -46,6 +46,7 @@ class DeepSeekConfig(BaseModel):
     deepseek_qq_private: bool = False
     deepseek_qq_documents: bool = True
     deepseek_qq_asr: bool = True
+    deepseek_telegram_asr: bool = False
     deepseek_qq_tts: bool = False
     deepseek_document_mode: ParseMode = "text_recognition"
 
