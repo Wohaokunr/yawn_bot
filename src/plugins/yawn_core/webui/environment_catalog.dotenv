@@ -283,6 +283,8 @@ DEEPSEEK_DOCUMENT_MODE=text_recognition
 TELEGRAM_GROUP_AGENT_DIALOGUE=0
 # 另行开启获准 Telegram 群的同群近期文字历史；更新环境文件后重启 Bot
 TELEGRAM_GROUP_AGENT_CONTEXT=0
+# Telegram 群只读资料工具；更新环境文件后重启 Bot
+TELEGRAM_GROUP_AGENT_READ_TOOLS=0
 
 # 私聊交给 Agent（同一份人设、跨群关系、签到/记忆工具）；关闭后私聊退回原来的纯对话
 PRIVATE_AGENT_ENABLED=true

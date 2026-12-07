@@ -895,7 +895,7 @@ async def _run_turn(turn: _DialogueTurn) -> None:
             return
         content = (response.content or "").strip()
         tool_calls = response.tool_calls or []
-        if turn.native_text_send is not None and tool_calls:
+        if turn.native_text_send is not None and tool_calls and (not turn.tools or turn.had_tool_results or len(tool_calls) > 2):
             # A provider may propose tools it was never offered. Do not enter
             # the OneBot action path for a native text-only turn.
             await turn.send_notice(_TURN_END_NOTICE, label="收尾")
