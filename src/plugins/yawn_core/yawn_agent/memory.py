@@ -27,6 +27,7 @@ from ..data_models.user_group import UserGroup
 from ..llm import NO_OUTPUT_LIMIT, complete, get_client, resolve_llm_request
 from . import media_store
 from .context import now_beijing
+from .group_message_store import is_telegram_raw_only_group
 from .log import dbg, dbg_exc
 from .media import delete_remote_media_files, unlink_cache_file
 from .bot_bond import (
@@ -1750,6 +1751,8 @@ async def compact_group_memory(
     """处理一个连续批次；保留 min_new_messages 参数供旧调用兼容。"""
 
     _ = min_new_messages
+    if await is_telegram_raw_only_group(session, group_id):
+        return 0
     async with _compaction_lock(group_id), _COMPACTION_CONCURRENCY:
         return await _compact_group_memory_locked(
             session, group_id, now=now or now_beijing()

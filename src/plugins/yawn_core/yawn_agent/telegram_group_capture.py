@@ -1,0 +1,189 @@
+"""Passive Telegram ingestion through the QQ group's raw-message store.
+
+The adapter supplies a group-specific startup authorization. This module does
+not register a matcher or schedule collection.
+No media resolution, dialogue, platform requests or provider calls occur here.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+from nonebot.adapters.telegram.event import GroupMessageEvent
+from nonebot.adapters.telegram.model import MessageOriginUser
+from nonebot.exception import SkippedException
+from sqlalchemy import select
+
+from src.plugins.yawn_core.command_identity import command_storage_ids
+from src.plugins.yawn_core.data_models.agent_memory import AgentPrivacy
+from src.plugins.yawn_core.data_models.bot_user import BotUser
+from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
+from src.plugins.yawn_core.data_models.group_feature import GroupFeature
+from src.plugins.yawn_core.data_models.user_group import UserGroup
+from src.plugins.yawn_core.permission import check_feature_permission
+from src.plugins.yawn_core.platform.command import CommandActor
+from src.plugins.yawn_core.platform.identity import Platform
+from src.plugins.yawn_core.platform.telegram import (
+    incoming_with_attachments_from_telegram,
+    native_message_from_telegram,
+)
+
+from .config_store import agent_runtime_enabled
+from .group_message_store import GroupMessageOrigin, StoreResult, store_group_message
+from .message_parser import ForwardNode, NormalizedMessage, SegmentNode
+
+if TYPE_CHECKING:
+    from nonebot_plugin_orm import async_scoped_session
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from src.plugins.yawn_core.platform.message import IncomingMessage
+
+
+@dataclass(frozen=True, slots=True)
+class GroupCaptureGrant:
+    bot_id: int
+    chat_id: int
+    bot_is_admin: bool
+    privacy_disabled: bool
+
+
+async def _allowed_member(
+    session: AsyncSession | async_scoped_session, group: int, user: int
+) -> bool:
+    member = await session.get(UserGroup, (group, user))
+    if member is None or not member.is_active:
+        return False
+    privacy = await session.get(AgentPrivacy, (group, user))
+    return (
+        privacy is None or not privacy.opted_out
+    ) and await check_feature_permission(user, group, "group_agent", session)
+
+
+async def _mapped_user(
+    session: AsyncSession | async_scoped_session, native: str
+) -> int | None:
+    return await session.scalar(
+        select(BotUser.user_id).where(
+            BotUser.platform == Platform.TELEGRAM.value,
+            BotUser.platform_id == native,
+        )
+    )
+
+
+async def _forward_placeholder(
+    session: AsyncSession | async_scoped_session, event: GroupMessageEvent, group: int
+) -> NormalizedMessage:
+    # Never copy forwarded content, files or hidden display names. Only identify
+    # an origin if Telegram explicitly identifies a current, consenting member.
+    native = native_message_from_telegram(event)
+    origin = native.forward_origin if native is not None else None
+    source = origin.sender_user if isinstance(origin, MessageOriginUser) else None
+    if origin is None:
+        source = event.forward_from
+    target = None
+    if source is not None and not source.is_bot:
+        key = await _mapped_user(session, str(source.id))
+        if key is not None and await _allowed_member(session, group, key):
+            target = key
+    return NormalizedMessage("[转发]", [], forward_tree=[ForwardNode(user_id=target)])
+
+
+async def _normalize(
+    session: AsyncSession | async_scoped_session,
+    event: GroupMessageEvent,
+    incoming: IncomingMessage,
+    group: int,
+) -> NormalizedMessage:
+    if (
+        incoming.forwarded
+        or event.forward_from is not None
+        or event.forward_sender_name
+    ):
+        return await _forward_placeholder(session, event, group)
+    parts = [
+        "[提及]" if segment.type == "text_mention" else str(segment.data["text"])
+        for segment in event.original_message
+        if segment.is_text()
+    ]
+    text = "".join(parts)
+    segments = [SegmentNode("text", {"text": text}, text)] if text else []
+    for native in incoming.mention_user_ids:
+        target = await _mapped_user(session, native)
+        if target is not None and await _allowed_member(session, group, target):
+            segments.append(SegmentNode("mention", {"user_id": target}))
+    media = [
+        {
+            "type": item.kind.value,
+            "platform": "telegram",
+            "file_id": item.file_id,
+            "size_bytes": item.size_bytes,
+            "file_name": item.file_name,
+        }
+        for item in incoming.attachments
+    ]
+    reply = event.reply_to_message
+    replies = []
+    if (
+        isinstance(reply, GroupMessageEvent)
+        and reply.sender_chat is None
+        and not reply.from_.is_bot
+        and incoming.reply_to_message_id
+    ):
+        author = await _mapped_user(session, str(reply.from_.id))
+        if author is not None and await _allowed_member(session, group, author):
+            replies.append({"message_id": reply.message_id, "user_id": author})
+    plain = text or " ".join(f"[{item.kind.value}]" for item in incoming.attachments)
+    return NormalizedMessage(plain, segments, media_refs=media, reply_chain=replies)
+
+
+async def capture_telegram_group_message(  # noqa: PLR0911
+    session: AsyncSession | async_scoped_session,
+    event: object,
+    *,
+    bot_id: int,
+    grant: GroupCaptureGrant | None = None,
+) -> StoreResult | Literal["skipped"]:
+    """Persist one non-@ or @ event without participating in the conversation."""
+    if (
+        not isinstance(event, GroupMessageEvent)
+        or grant is None
+        or grant.bot_is_admin is not True
+        or grant.privacy_disabled is not True
+        or grant.bot_id != bot_id
+        or grant.chat_id != event.chat.id
+        or event.message_id <= 0
+        or event.has_protected_content
+        or event.from_.id == bot_id
+    ):
+        return "skipped"
+    incoming = incoming_with_attachments_from_telegram(event, group_placeholders=True)
+    if incoming is None or incoming.scope != "group":
+        return "skipped"
+    try:
+        user, group = await command_storage_ids(
+            CommandActor(incoming.sender, incoming.chat), session
+        )
+    except SkippedException:
+        return "skipped"
+    if group is None or group >= 0:
+        return "skipped"
+    config = await session.get(GroupAgentConfig, group)
+    feature = await session.get(GroupFeature, (group, "group_agent"))
+    if (
+        config is None
+        or feature is None
+        or not await agent_runtime_enabled(session, group, config=config)
+        or not await _allowed_member(session, group, user)
+    ):
+        return "skipped"
+    bot = await _mapped_user(session, str(bot_id))
+    if bot is None:
+        return "skipped"
+    message = await _normalize(session, event, incoming, group)
+    origin = GroupMessageOrigin(
+        bot, group, event.message_id, user, sender_name=event.from_.first_name
+    )
+    return await store_group_message(
+        session, origin, message, retention_days=config.raw_retention_days
+    )

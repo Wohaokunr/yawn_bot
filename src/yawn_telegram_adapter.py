@@ -7,10 +7,15 @@ from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Literal
 
+from nonebot import get_plugin_by_module_name, logger
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.config import BotConfig
-from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
+from nonebot.adapters.telegram.event import (
+    Event,
+    GroupMessageEvent,
+    PrivateMessageEvent,
+)
 from nonebot.adapters.telegram.exception import (
     ActionFailed,
     ApiNotAvailable,
@@ -31,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationEr
 from .yawn_telegram_media_update import has_native_media, parse_media_update
 from .yawn_telegram_self_check import (
     check_group_admin,
+    parse_capture_target,
     parse_self_check_groups,
     privacy_state,
 )
@@ -132,6 +138,8 @@ def _raise_confirmed_rate_limit(response: Response) -> None:
 
 class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
+    _capture_target: tuple[str, int] | None = None
+    _capture_membership_changed = False
 
     def __init__(self, driver: Driver, **kwargs: Any) -> None:
         self._outbound_pacers: dict[str, TelegramOutboundPacer] = {}
@@ -185,7 +193,7 @@ class Adapter(TelegramAdapter):
     ) -> None:
         async def get_role(group_id: int) -> object:
             member = await bot.get_chat_member(chat_id=group_id, user_id=bot_id)
-            return member.status
+            return member.status if member.user.id == bot_id else None
 
         admin = await check_group_admin(groups, get_role)
         self._startup_reports[bot.self_id] = (privacy, admin)
@@ -248,6 +256,12 @@ class Adapter(TelegramAdapter):
                 os.getenv("TELEGRAM_SELF_CHECK_GROUP_IDS"),
             )
         )
+        self._capture_target = parse_capture_target(
+            configured.get(
+                "telegram_group_capture_target",
+                os.getenv("TELEGRAM_GROUP_CAPTURE_TARGET"),
+            )
+        )
         if self._startup_check_groups and self.adapter_config.telegram_bots:
             self.driver.on_shutdown(self._cancel_startup_checks)
         super().setup()
@@ -273,12 +287,65 @@ class Adapter(TelegramAdapter):
             BotConfig(token=token, is_webhook=mode == "webhook")
         ]
 
+    def _allow_capture(self, bot: Bot, update: dict[str, Any]) -> bool:
+        target = self._capture_target
+        if target is None or target[0] != bot.self_id:
+            return False
+        # Never carry a startup grant past any observed change to the bot's
+        # membership in this exact room. A restart can establish a new grant.
+        changed = update.get("my_chat_member")
+        if (
+            isinstance(changed, dict)
+            and isinstance(chat := changed.get("chat"), dict)
+            and chat.get("id") == target[1]
+        ):
+            self._capture_membership_changed = True
+        if (
+            self._capture_membership_changed
+            or target[1] not in (self._startup_check_groups or ())
+            or self.startup_self_check(bot.self_id) != ("disabled", "admin")
+        ):
+            return False
+        msg = update.get("message")
+        return (
+            isinstance(msg, dict)
+            and isinstance(chat := msg.get("chat"), dict)
+            and chat.get("id") == target[1]
+            and chat.get("type") in {"group", "supergroup"}
+        )
+
+    async def _capture_group(self, bot: Bot, event: Event) -> None:
+        if (
+            not isinstance(event, GroupMessageEvent)
+            or self._capture_membership_changed
+            or get_plugin_by_module_name("src.plugins.yawn_core.yawn_agent") is None
+        ):
+            return
+        from nonebot_plugin_orm import get_session
+
+        from src.plugins.yawn_core.yawn_agent.telegram_group_capture import (
+            GroupCaptureGrant,
+            capture_telegram_group_message,
+        )
+
+        ident = int(bot.self_id)
+        grant = GroupCaptureGrant(
+            ident, event.chat.id, bot_is_admin=True, privacy_disabled=True
+        )
+        try:
+            async with get_session() as session:
+                await capture_telegram_group_message(
+                    session, event, bot_id=ident, grant=grant
+                )
+        except Exception:  # noqa: BLE001 - DB failure must not block Telegram routing
+            logger.warning("Telegram 群聊采集失败，已跳过；未记录消息正文")
+
     async def _Adapter__handle_update(  # noqa: N802 - pinned upstream hook name
         self, bot: Bot, update: dict[str, Any]
     ) -> None:
         # The pinned upstream adapter calls this mangled hook for both polling
-        # and webhook before its parser strips media metadata. Leave non-media
-        # traffic to the upstream implementation. Offline ingress tests pin it.
+        # and webhook before its parser strips media metadata. Only enrolled
+        # group capture and metadata-preserving paths bypass the SDK parser.
         if _is_private_note_input(update):
             try:
                 event = Event.parse_event(update)
@@ -295,14 +362,22 @@ class Adapter(TelegramAdapter):
             # event description while preserving the typed message for routing.
             await bot.handle_event(event)
             return
-        if not has_native_media(update):
+        capture_group = self._allow_capture(bot, update)
+        if not capture_group and not has_native_media(update):
             await getattr(super(), "_Adapter__handle_update")(bot, update)  # noqa: B009
             return
         try:
-            event = parse_media_update(update)
+            event = parse_media_update(update, group_placeholders=capture_group)
         except Exception:  # noqa: BLE001 - same parse boundary as upstream
             # Invalid inbound payloads can contain user data; never log them.
             return
+        if capture_group and isinstance(event, GroupMessageEvent):
+            object.__setattr__(
+                event,
+                "get_event_description",
+                lambda: "Telegram group message (content omitted)",
+            )
+            await self._capture_group(bot, event)
         await bot.handle_event(event)
 
     async def _call_api(self, bot: Bot, api: str, **data: Any) -> Any:

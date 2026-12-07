@@ -149,7 +149,7 @@ def _sticker_emoji(media: Sticker) -> str | None:
 
 
 def _media_metadata(
-    event: _TelegramTextEvent, native: Message | None
+    event: _TelegramTextEvent, native: Message | None, *, group_placeholders: bool
 ) -> tuple[Attachment, ...]:
     # 原生段决定附件种类和 ID；只从同一条更新补充同一种类、同 ID 的字段。
     result = []
@@ -158,8 +158,10 @@ def _media_metadata(
         file_id = segment.data.get("file")
         if not kind or not isinstance(file_id, str) or not _FILE_ID.fullmatch(file_id):
             continue
-        if kind in {AttachmentKind.AUDIO, AttachmentKind.STICKER} and not isinstance(
-            event, PrivateMessageEvent
+        if (
+            kind in {AttachmentKind.AUDIO, AttachmentKind.STICKER}
+            and not isinstance(event, PrivateMessageEvent)
+            and not group_placeholders
         ):
             continue
         media = _native_media(native, kind, file_id) if native is not None else None
@@ -197,14 +199,8 @@ def _mentions(event: _TelegramTextEvent) -> tuple[str, ...]:
     )
 
 
-def incoming_with_attachments_from_telegram(event: Event) -> IncomingMessage | None:
-    """仅供显式读取元数据；说明文字不是命令，不会触发下载或 API 调用。"""
-    if not isinstance(event, (PrivateMessageEvent, GroupMessageEvent)):
-        return None
-    identities = _identities(event)
-    if identities is None:
-        return None
-    original = event.original_message
+def native_message_from_telegram(event: _TelegramTextEvent) -> Message | None:
+    """Only trust metadata bound to this sender, chat and message."""
     update = event.telegram_model
     native = update.message if update is not None else None
     if native is not None and (
@@ -214,7 +210,21 @@ def incoming_with_attachments_from_telegram(event: Event) -> IncomingMessage | N
         or native.from_.id != event.from_.id
     ):
         native = None
-    attachments = _media_metadata(event, native)
+    return native
+
+
+def incoming_with_attachments_from_telegram(
+    event: Event, *, group_placeholders: bool = False
+) -> IncomingMessage | None:
+    """仅供显式读取元数据；说明文字不是命令，不会触发下载或 API 调用。"""
+    if not isinstance(event, (PrivateMessageEvent, GroupMessageEvent)):
+        return None
+    identities = _identities(event)
+    if identities is None:
+        return None
+    original = event.original_message
+    native = native_message_from_telegram(event)
+    attachments = _media_metadata(event, native, group_placeholders=group_placeholders)
     text = original.extract_plain_text()
     if not attachments and (
         not text.strip() or any(not segment.is_text() for segment in original)
