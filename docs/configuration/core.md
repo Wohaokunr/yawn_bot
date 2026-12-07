@@ -65,6 +65,7 @@ TELEGRAM_BOT_TOKEN=
 | `TELEGRAM_BOT_MODE` | `polling` | 单 Bot 的连接方式。设为 `webhook` 还需要 FastAPI 驱动和预配置 HTTPS origin，保存后重启生效。 |
 | `TELEGRAM_WEBHOOK_URL` | 留空 | Webhook 的部署端 HTTPS origin；页面不会显示或修改地址。 |
 | `TELEGRAM_SELF_CHECK_GROUP_IDS` | 留空 | 可选，用英文逗号分隔最多五个负数群 ID。启动时仅检查 Bot 在指定群的管理员状态；留空不查询任何群。群 ID 不在 WebUI 回显。 |
+| `TELEGRAM_GROUP_CAPTURE_TARGET` | 留空 | 可选，仅在测试部署用 `Bot数字ID:负数群ID` 明确授权一个群的只读原消息采集；未配置或格式无效不采集。 |
 | `TELEGRAM_BOTS` | `[]` | 兼容既有适配器配置；非空数组优先于单 Token，避免两处重复连接。 |
 
 首次测试用单独的 Telegram Bot。不要在其他实例复用同一个 Token：适配器启用
@@ -76,6 +77,20 @@ TELEGRAM_BOT_TOKEN=
 WebUI 仅显示 Token 和含 Token 的 JSON 列表是否已配置，不回显内容。停用
 Telegram 时清空单 Token 和兼容数组并重启即可，不需要更改 NapCat。
 [WebUI 单 Bot 连接设置](webui.md#telegram-单-bot-连接设置)仅管理单 Token 与其连接方式，不改写兼容数组。
+
+### Telegram 群消息采集（默认关闭）
+
+先取得群管理员同意、告知成员和现有隐私退出方式，再为测试群配置上述采集目标。
+目标群必须在 `TELEGRAM_SELF_CHECK_GROUP_IDS` 中，BotFather 隐私模式必须关闭，
+且 Bot 必须是目标群管理员。平台启动自检两项都通过后才会采集。
+启动检查只证明启动时的权限；变更隐私模式后重启，收到机器人群成员权限变化时本进程停止采集，重启才会重新验证。
+
+数据库中必须已有同平台的 Bot、群和成员身份，且本群的群聊 Agent 总开关和
+`group_agent` 群功能均须显式打开；不使用裸 ID 或 QQ 身份代替映射。
+采集不要求 @，成员禁用群功能或选择隐私退出时不采集；只保留媒体元数据，
+不下载文件，不复制转发或引用正文。消息沿用群的原始保留期，到期由每日任务清理。
+本阶段不发送群聊回复，不把 Telegram 群正文送给模型或主动发言队列。
+撤消群的同意时关闭群功能，清空 `TELEGRAM_GROUP_CAPTURE_TARGET` 并重启。
 
 ## localstore / SQLite / ORM
 

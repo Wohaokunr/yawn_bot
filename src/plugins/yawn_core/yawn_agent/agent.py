@@ -8,7 +8,6 @@ get-or-create 在 config_store.py。
 import asyncio
 import time
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
 from nonebot import logger
@@ -16,14 +15,12 @@ from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, NoticeEvent
 from nonebot.plugin import on_message, on_notice
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..data_models.agent_memory import AgentPrivacy
-from ..data_models.bot_group import BotGroup
-from ..data_models.group_agent_message import GroupAgentMessage
 from ..data_models.user_group import UserGroup
 from ..permission import check_feature_permission
+from .group_message_store import GroupMessageOrigin, store_group_message
 from .collector import enqueue, ensure_worker
 from .config_store import agent_runtime_enabled, get_or_create_config
 from .context import now_beijing
@@ -179,54 +176,21 @@ async def _persist_message(
         )
         # AGENT_IMAGE_AUTO_CAPTION=all：后台转述，历史里的图片就有文字说明。
         schedule_auto_caption(group_id, ingested)
-    stored = normalized.storage_dict()
-    received_at = now_beijing()
-    # 去重交给 uq_agent_message_bot_group_message 唯一约束：先 SELECT 再 INSERT
-    # 既多一次往返，又在并发投递同一条消息时仍会撞唯一约束。
-    insert_stmt = sqlite_insert(GroupAgentMessage).values(
-        bot_id=bot_id,
-        message_id=message_id,
-        group_id=group_id,
-        user_id=int(event.get_user_id()),
-        sender_name=sender.card or sender.nickname,
-        role=str(sender.role or "member"),
-        title=sender.title,
-        normalized_text=normalized.plain_text,
-        segments=stored.get("segments", []),
-        reply_chain=stored.get("reply_chain", []),
-        forward_tree=stored.get("forward_tree", []),
-        media_refs=stored.get("media_refs", []),
-        received_at=received_at,
-        expires_at=received_at + timedelta(days=retention),
+    result = await store_group_message(
+        session,
+        GroupMessageOrigin(
+            bot_id=bot_id,
+            group_id=group_id,
+            message_id=message_id,
+            user_id=int(event.get_user_id()),
+            sender_name=sender.card or sender.nickname,
+            role=str(sender.role or "member"),
+            title=sender.title,
+        ),
+        normalized,
+        retention_days=retention,
     )
-    try:
-        result = await session.execute(
-            insert_stmt.on_conflict_do_nothing(
-                index_elements=["bot_id", "group_id", "message_id"]
-            )
-        )
-        inserted = int(getattr(result, "rowcount", 0) or 0) > 0
-        if inserted:
-            group = await session.get(BotGroup, group_id)
-            if group is not None:
-                group.last_active_at = received_at
-        await session.commit()
-    except SQLAlchemyError:
-        # 含 SQLite 锁超时等瞬时错误；必须回滚，否则处理器共享的
-        # scoped session 会带着待回滚事务毒化后续查询。
-        logger.warning("群聊 Agent 消息落库失败: %s", message_id)
-        dbg_exc(f"群 {group_id} 消息 {message_id} 落库失败,已回滚")
-        await session.rollback()
-    else:
-        if not inserted:
-            dbg(f"群 {group_id} 消息 {message_id} 已落库过,去重跳过")
-            return
-        dbg(
-            f"群 {group_id} 消息 {message_id} 落库成功: user={int(event.get_user_id())} "
-            f"保留天数={retention} 段数={len(stored.get('segments', []))} "
-            f"回复链={len(stored.get('reply_chain', []))} 媒体={len(stored.get('media_refs', []))} "
-            f"文本={normalized.plain_text!r}"
-        )
+    dbg(f"群 {group_id} 消息 {message_id} 落库结果: {result}")
 
 
 agent_listener = on_message(priority=8, block=False)

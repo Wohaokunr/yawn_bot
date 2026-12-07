@@ -28,6 +28,7 @@ from ..llm import (
 from .context import ActivitySnapshot, now_beijing
 from .collector import group_lock
 from .config_store import agent_runtime_enabled, list_agent_group_ids
+from .group_message_store import expire_telegram_group_messages, is_telegram_raw_only_group
 from .conversation import (
     CONVERSATION_MAX_BOT_TURNS,
     ConversationBatch,
@@ -190,6 +191,8 @@ async def _collect_candidates(session: Any, now: datetime) -> list[dict[str, Any
         # 避免属性访问触发同步惰性加载（MissingGreenlet）。
         await session.refresh(config)
         try:
+            if await is_telegram_raw_only_group(session, int(config.group_id)):
+                continue
             if not await agent_runtime_enabled(
                 session, int(config.group_id), config=config
             ):
@@ -1254,6 +1257,7 @@ async def _memory_due(
     config = await session.get(GroupAgentConfig, group_id)
     if (
         config is None
+        or await is_telegram_raw_only_group(session, group_id)
         or not await agent_runtime_enabled(session, group_id, config=config)
         or not memory_retry_due(config, now)
     ):
@@ -1330,12 +1334,19 @@ async def _compact_tick(*, force: bool = False, cleanup: bool = False) -> None:
     if due:
         await asyncio.gather(*(_compact_one(group_id, now_beijing()) for group_id in due))
     if cleanup:
+        try:
+            async with get_session() as session:
+                await expire_telegram_group_messages(session, now_beijing())
+        except SQLAlchemyError:
+            logger.warning("Telegram 群聊过期原始消息清理失败")
         for group_id in group_ids:
             try:
                 async with get_session() as session:
                     config = await session.get(GroupAgentConfig, group_id)
-                    if config is None or not await agent_runtime_enabled(
-                        session, group_id, config=config
+                    if (
+                        config is None
+                        or await is_telegram_raw_only_group(session, group_id)
+                        or not await agent_runtime_enabled(session, group_id, config=config)
                     ):
                         continue
                     merged = await consolidate_weekly_summaries(

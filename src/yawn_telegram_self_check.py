@@ -38,6 +38,19 @@ def parse_self_check_groups(value: object) -> tuple[int, ...] | None:
     return tuple(groups)
 
 
+def parse_capture_target(value: object) -> tuple[str, int] | None:
+    """One explicitly enrolled bot and group; reuse the diagnostic ID bounds."""
+    if not isinstance(value, str):
+        return None
+    bot, sep, group = value.partition(":")
+    if not sep or not re.fullmatch(r"[1-9][0-9]{0,15}", bot):
+        return None
+    groups = parse_self_check_groups(group)
+    if groups is None or len(groups) != 1 or group != str(groups[0]):
+        return None
+    return (bot, groups[0])
+
+
 def privacy_state(value: object) -> Literal["disabled", "enabled", "unknown"]:
     """Map getMe.can_read_all_group_messages, without guessing when absent."""
     if value is True:

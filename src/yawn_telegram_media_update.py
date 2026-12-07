@@ -35,11 +35,14 @@ _PRIVATE_MEDIA = {
 }
 
 
-def _validators(message: dict[str, Any]) -> dict[str, TypeAdapter[Any]]:
+def _validators(
+    message: dict[str, Any], *, group_placeholders: bool = False
+) -> dict[str, TypeAdapter[Any]]:
     chat = message.get("chat")
     return (
         _PRIVATE_MEDIA
-        if isinstance(chat, dict) and chat.get("type") == "private"
+        if group_placeholders
+        or (isinstance(chat, dict) and chat.get("type") == "private")
         else _MEDIA
     )
 
@@ -51,7 +54,9 @@ def has_native_media(update: dict[str, Any]) -> bool:
     )
 
 
-def parse_media_update(update: dict[str, Any]) -> Event:
+def parse_media_update(
+    update: dict[str, Any], *, group_placeholders: bool = False
+) -> Event:
     """Keep only known media fields from the current, non-edited update.
 
     The SDK immediately turns photo/voice/etc into flat file-ID segments and
@@ -62,7 +67,9 @@ def parse_media_update(update: dict[str, Any]) -> Event:
     message = update.get("message")
     saved: dict[str, object] = {}
     if isinstance(message, dict):
-        for key, validator in _validators(message).items():
+        for key, validator in _validators(
+            message, group_placeholders=group_placeholders
+        ).items():
             if key in message:
                 try:
                     saved[key] = validator.validate_python(message[key], strict=True)
