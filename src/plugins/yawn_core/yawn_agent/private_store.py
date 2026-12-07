@@ -91,7 +91,10 @@ def _normalize(raw: Any) -> dict[str, Any]:
 def load(user_id: int) -> dict[str, Any]:
     """读一位用户的数据；文件不存在或损坏时返回空记录（损坏只记日志，不抛）。"""
 
-    path = _path(user_id)
+    return _load_path(_path(user_id))
+
+
+def _load_path(path: Path) -> dict[str, Any]:
     with _LOCK:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -104,7 +107,10 @@ def load(user_id: int) -> dict[str, Any]:
 
 
 def save(user_id: int, record: dict[str, Any]) -> None:
-    path = _path(user_id)
+    _save_path(_path(user_id), record)
+
+
+def _save_path(path: Path, record: dict[str, Any]) -> None:
     with _LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -122,6 +128,15 @@ def update(user_id: int, fn: Callable[[dict[str, Any]], T]) -> T:
         record = load(user_id)
         result = fn(record)
         save(user_id, record)
+        return result
+
+
+def update_scoped(path: Path, fn: Callable[[dict[str, Any]], T]) -> T:
+    """Reuse the same locked transaction for an already validated platform path."""
+    with _LOCK:
+        record = _load_path(path)
+        result = fn(record)
+        _save_path(path, record)
         return result
 
 

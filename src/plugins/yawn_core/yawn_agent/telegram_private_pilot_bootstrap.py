@@ -46,6 +46,7 @@ _STICKER_INTAKE = "YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE"
 _AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _PROFILE_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"
 _MEMORY_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"
+_WEB_DAILY = "YAWN_TELEGRAM_PRIVATE_PILOT_WEB_DAILY"
 _MAX_ENROLLMENT_CHARS = 4096
 _ROW = re.compile(r"([1-9][0-9]{0,15}):([1-9][0-9]{0,15}):(-?[1-9][0-9]{0,18})")
 
@@ -141,6 +142,10 @@ def install_configured_telegram_private_pilot(
     def settings() -> TelegramPrivatePilotSettings:
         return _settings(environ)
 
+    def web_daily() -> int:
+        raw = environ.get(_WEB_DAILY, "")
+        return min(int(raw), 100) if re.fullmatch(r"[0-9]{1,3}", raw) else 0
+
     from .telegram_private_reminders import reminder_root
 
     pilot: TelegramPrivateTextPilot = build_telegram_private_text_pilot(
@@ -152,5 +157,6 @@ def install_configured_telegram_private_pilot(
         profile_root=_configured_private_root(environ, _PROFILE_ROOT),
         memory_root=_configured_private_root(environ, _MEMORY_ROOT),
         reminders_root=lambda: reminder_root(environ),
+        web_daily=web_daily,
     )
     return register(pilot, clock=_utc_now)

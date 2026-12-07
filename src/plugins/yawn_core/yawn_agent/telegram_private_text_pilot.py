@@ -26,6 +26,7 @@ from .private_sticker_tool import (
     scoped_sticker_search,
     scoped_sticker_search_enabled,
 )
+from .private_web_scope import telegram_private_web_scope
 from .progress_notice import scoped_sandbox_progress_sender
 from .telegram_private_agenda import (
     TASK_COMMAND,
@@ -280,6 +281,7 @@ class TelegramPrivateTextPilot:
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
         reminders_root: Callable[[], Path | None] = lambda: None,
+        web_daily: Callable[[], int] = lambda: 0,
     ) -> None:
         self._authorize = authorize
         self._complete = complete
@@ -297,6 +299,7 @@ class TelegramPrivateTextPilot:
         self._agenda_root = agenda_root
         self._memory_root = memory_root
         self._reminders_root = reminders_root
+        self._web_daily = web_daily
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
 
@@ -693,6 +696,14 @@ class TelegramPrivateTextPilot:
                 OutboundText(incoming.chat, text), before_attempt=can_execute
             )
 
+        async def allow_web() -> bool:
+            return self._web_daily() > 0 and await same_authorized_actor()
+
+        scoped_web = (
+            telegram_private_web_scope(key, self._web_daily(), allow_web)
+            if not incoming.forwarded and todo is None and sticker_query is None
+            else None
+        )
         with scoped_sandbox_progress_sender(send_sandbox_progress):
             result = await run_telegram_private_text_with_history(
                 key,
@@ -715,6 +726,7 @@ class TelegramPrivateTextPilot:
                 schedule_preview_runner=preview_schedule,
                 sticker_search_runner=search_stickers if sticker_lookup else None,
                 sticker_instruction=sticker_instruction,
+                scoped_web=scoped_web,
             )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
@@ -981,6 +993,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     agenda_root: Path | None = None,
     memory_root: Path | None = None,
     reminders_root: Callable[[], Path | None] = lambda: None,
+    web_daily: Callable[[], int] = lambda: 0,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
@@ -1043,4 +1056,5 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         agenda_root=agenda_root,
         memory_root=memory_root,
         reminders_root=reminders_root,
+        web_daily=web_daily,
     )

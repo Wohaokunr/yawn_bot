@@ -255,6 +255,8 @@ AGENT_SANDBOX_INBOX_LOCAL_ROOTS=
 AGENT_WEB_SEARCH_API_KEY=
 # DeepSeek Search / Fetch API 的 Base URL（一般不用改）
 AGENT_WEB_SEARCH_BASE_URL=https://api.deepseek.com
+# Telegram 获准私聊的联网工具每日额度（0 关闭，最多 100；环境文件保存后重启 Bot）
+YAWN_TELEGRAM_PRIVATE_PILOT_WEB_DAILY=0
 
 # ── DeepSeek 应用 API ────────────────────────────────────────────────────────
 # 官方 DeepSeek 密钥；留空则复用指向 https://api.deepseek.com 的模型提供商密钥
