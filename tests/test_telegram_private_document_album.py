@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import nonebot
 import pytest
 from nonebot.adapters.telegram import Adapter as SDKAdapter
+from nonebot.adapters.telegram.event import PrivateMessageEvent
 from openai.types.chat import ChatCompletionMessage
 from test_telegram_file_download import platform, wire
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, runtime
@@ -38,9 +39,10 @@ def _document(number: int, size: int, name: str = "report.txt") -> dict[str, Any
 
 
 @pytest.mark.asyncio
-async def test_registered_document_album_is_one_turn_after_shared_local_extraction(
+async def test_registered_document_album_is_one_turn_after_shared_local_extraction(  # noqa: PLR0915
     pilot: Any, chat: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent import (
         telegram_private_pilot_bootstrap as boot,
@@ -74,23 +76,40 @@ async def test_registered_document_album_is_one_turn_after_shared_local_extracti
     complete = AsyncMock(
         return_value=ChatCompletionMessage(role="assistant", content="读到了两份文件。")
     )
+    monkeypatch.setattr(deepseek.config, "deepseek_qq_documents", True)
     enrollment = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}"
+    config = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": enrollment,
+        "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA": "1",
+    }
     matcher = boot.install_configured_telegram_private_pilot(
         register_private_text_pilot,
-        environ={
-            "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
-            "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": enrollment,
-            "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA": "1",
-        },
+        environ=config,
         complete=complete,
     )
     assert matcher is not None
 
-    async def post(number: int) -> None:
+    async def post(number: int, *, single: bool = False) -> None:
         update = _document(number, len(docs[f"doc-{number}"]), f"{number}.txt")
+        if single:
+            del update["message"]["media_group_id"]
+            update["message"]["message_id"] += 100
+        elif config.get("YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS") == "1":
+            update["message"]["media_group_id"] = "opted-in-documents"
+            update["message"]["message_id"] += 200
         await bot.adapter._Adapter__handle_update(bot, update)
 
     try:
+        await post(30, single=True)
+        await asyncio.gather(post(31), post(30))
+        assert not wire.metadata_requests and not wire.data_requests
+        complete.assert_not_awaited()
+        assert [n["text"] for n in notices] == ["Telegram 私聊文档读取未开启。"] * 2
+        notices.clear()
+
+        config["YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS"] = "1"
+        monkeypatch.setattr(deepseek.config, "deepseek_qq_documents", False)
         await asyncio.gather(post(31), post(30))
         assert [r.json["file_id"] for r in wire.metadata_requests] == [
             "doc-30",
@@ -201,13 +220,14 @@ async def test_document_parts_never_cross_canonical_actors(wire: Any) -> None:
     remapped = TelegramTextHistoryKey(
         12, TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1)
     )
-    scope = TelegramPrivateMediaTurn(lambda: False)
+    scope = TelegramPrivateMediaTurn(lambda: False, lambda: True)
     payload = b"associated text"
     wire.body.parts = [payload]
     allowed = AsyncMock(return_value=True)
 
     async def post(number: int, actor: TelegramTextHistoryKey) -> Any:
         event = parse_media_update(_document(number, len(payload)))
+        assert isinstance(event, PrivateMessageEvent)
         incoming = private_media_input(event)
         assert incoming is not None
         return await scope.prepare(

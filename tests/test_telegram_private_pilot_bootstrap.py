@@ -504,6 +504,7 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
         await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
         assert not sent and not prepared
         config["YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"] = "1"
+        config["YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS"] = "1"
         await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
         assert len(prepared) == 1
         assert len(sent) > 1 and all(m["parse_mode"] == "HTML" for m in sent)
