@@ -40,14 +40,17 @@ from . import deepseek_turn, llm_retry, private_rhythm
 from . import private_turn_taking as turn_taking
 from .context import now_beijing
 from .log import dbg, dbg_exc
-from .persona import prompt_persona
 from .private_context import build_private_context, superuser_tool_groups
 from .private_memory import (
     consolidate_in_background,
     should_consolidate,
     user_message_count,
 )
-from .private_persona import persona_scope_needed, resolve_private_persona
+from .private_persona import (
+    persona_scope_needed,
+    private_persona_prompt,
+    resolve_private_persona,
+)
 from .private_prompt import (
     PRIVATE_ATTACHMENT_EXCERPT,
     PRIVATE_ATTACHMENTS_MISSING,
@@ -229,7 +232,7 @@ def build_messages(
     core.add("private.role", apply_section("private.role", PRIVATE_ROLE))
     core.add(
         "private.persona",
-        apply_section("private.persona", f"\n角色：{prompt_persona(persona)}"),
+        private_persona_prompt(persona),
     )
     if persona_scope_needed(persona):
         core.add(

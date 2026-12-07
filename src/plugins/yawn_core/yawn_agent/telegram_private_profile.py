@@ -18,6 +18,7 @@ from .memory_hygiene import (
     looks_like_instruction,
     scrub_pii,
 )
+from .private_persona import scoped_custom_persona_prompt
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,20 +43,32 @@ class TelegramReplyLength(Enum):
     DETAILED = "detailed"
 
 
-def load_telegram_reply_length(
+@dataclass(frozen=True, slots=True, repr=False)
+class TelegramTurnProfile:
+    reply_length: TelegramReplyLength | None = None
+    persona_prompt: str = ""
+
+
+def _reply_length(value: object) -> TelegramReplyLength | None:
+    if type(value) is str:
+        try:
+            return TelegramReplyLength(value)
+        except ValueError:
+            pass
+    return None
+
+
+def load_telegram_turn_profile(
     root: Path, scope: TelegramTextHistoryKey
-) -> TelegramReplyLength | None:
-    """Project only the known reply length; never export free-text profiles."""
+) -> TelegramTurnProfile:
+    """Read one exact scoped profile and reuse the shared private persona compiler."""
     profile = load_telegram_private_profile(root, scope)
     if profile is None:
-        return None
-    value = profile.preferences.get("reply_length")
-    if type(value) is not str:
-        return None
-    try:
-        return TelegramReplyLength(value)
-    except ValueError:
-        return None
+        return TelegramTurnProfile()
+    return TelegramTurnProfile(
+        reply_length=_reply_length(profile.preferences.get("reply_length")),
+        persona_prompt=scoped_custom_persona_prompt(profile.persona),
+    )
 
 
 class TelegramPrivateRecord(Enum):
