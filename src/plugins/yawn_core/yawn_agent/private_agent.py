@@ -89,6 +89,7 @@ from .private_tools import (
     execute_private_tool,
     has_write_result,
 )
+from .private_turn_loop import run_private_turn_loop
 from .prompt_sections import (
     ContentBuilder,
     Span,
@@ -100,7 +101,10 @@ from .speech_claims import check_action_claims
 from .speech_format import normalize_qq_text
 
 if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionMessage
+
     from .private_delivery import Delivery
+    from .private_turn_loop import PrivateTurnRound
 
 # 私聊里分条的标记，与群聊一致。
 SPLIT_MARK = "|||"
@@ -1133,11 +1137,12 @@ async def _handle_private_turn(
     nudged = False
     retried = False
     repeat_checked = False
-    text = ""
-    for round_index in range(max_rounds + 1):
+
+    async def complete_round(round_state: PrivateTurnRound) -> ChatCompletionMessage | None:
+        nonlocal nudged, retried, vision
+        round_index, final = round_state.index, round_state.final
         # 工具说“已经在等他回话了”（群管待确认）：下一轮直接收尾，不再给工具。
-        stop_early = ctx.stop_tools and round_index > 0
-        final = round_index == max_rounds or stop_early
+        stop_early = round_state.stopped_early
         if final and round_index > 0:
             handed = tasks and not stop_early and _auto_handoff(ctx, messages)
             messages.append(
@@ -1230,25 +1235,32 @@ async def _handle_private_turn(
         message = result.message
         if message is None:
             dbg(f"私聊用户 {user_id} 模型无回复（{llm_retry.error_kind(result)}）")
-            break
-        if getattr(message, "tool_calls", None) and not final:
-            await _run_tools(message, messages, ctx)
-            continue
-        text = str(getattr(message, "content", "") or "")
-        if (
-            not final
-            and not repeat_checked
-            and repeats_last_reply(text, request.history)
-        ):
-            # 和上一条几乎一字不差：提醒一次换个说法（常见于模型卡在同一句客套话上）。
-            repeat_checked = True
-            dbg(f"私聊用户 {user_id} 回复和上一条几乎一样，要求换个说法")
-            note = apply_section("private.repeat_guard", PRIVATE_REPEAT_GUARD)
-            if note:
-                messages.append({"role": "system", "content": note})
-                text = ""
-                continue
-        break
+        return message
+
+    async def apply_tools(message: ChatCompletionMessage) -> bool:
+        await _run_tools(message, messages, ctx)
+        return True
+
+    def should_regenerate(text: str) -> bool:
+        nonlocal repeat_checked
+        if repeat_checked or not repeats_last_reply(text, request.history):
+            return False
+        # 和上一条几乎一字不差：提醒一次换个说法。
+        repeat_checked = True
+        dbg(f"私聊用户 {user_id} 回复和上一条几乎一样，要求换个说法")
+        note = apply_section("private.repeat_guard", PRIVATE_REPEAT_GUARD)
+        if not note:
+            return False
+        messages.append({"role": "system", "content": note})
+        return True
+
+    text = await run_private_turn_loop(
+        max_tool_rounds=max_rounds,
+        complete=complete_round,
+        run_tools=apply_tools,
+        stop_tools=lambda: ctx.stop_tools,
+        regenerate=should_regenerate,
+    )
 
     if not resumed and not opening:
         await _annotate_turn_message(
