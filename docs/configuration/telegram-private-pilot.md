@@ -59,3 +59,15 @@
 原有的表情库开关、停用、待审核、群专用、合集和大小限制继续生效。发送沿用 Telegram 限流；
 只送一张，不写入 QQ 计数或 Agent 历史。调用时和实际发出前都重新核对私聊资格。
 Agent 自动选表情、收集标注和 WebUI 管理还不在此入口范围内。
+
+### Telegram「我的空间」登录
+
+在启用网页和上述 Telegram 私聊白名单后，另设
+YAWN_TELEGRAM_PRIVATE_WEB_LOGIN=1，并把 WEBUI_PUBLIC_URL 配为 HTTPS 的
+WebUI 地址（例如 https://bot.example.com/webui）。已获准的用户在 Bot 私聊中发送
+/网页登录，再到 /webui/telegram-space 输入 Bot 私发的码。
+
+码五分钟内一次有效，申请和网页尝试都有限频；不要把码发给任何人。
+网页使用独立的一小时 Telegram 会话，重新登录或重启服务后旧会话失效。
+该会话只读本人已经配置的 Telegram 日程，不进入 QQ 或管理页面。
+没有启用时不发码。运营者不应配置代理记录登录请求正文。

@@ -48,6 +48,11 @@ from .telegram_private_text_turn import (
     is_bounded_telegram_text,
     run_telegram_private_text_with_history,
 )
+from .telegram_web_login import (
+    LOGIN_COMMAND,
+    send_telegram_web_code,
+    telegram_space_address,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -219,6 +224,7 @@ class TelegramPrivateTextPilot:
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
+            or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
             or (
                 self._outbound_enabled()
                 and (command := parse_outbound_command(stripped)) is not None
@@ -349,7 +355,7 @@ class TelegramPrivateTextPilot:
         finally:
             self._active.discard(scope)
 
-    async def _reply(
+    async def _reply(  # noqa: PLR0911 - bounded local commands and ordinary replies
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -371,6 +377,14 @@ class TelegramPrivateTextPilot:
             return await authorize() == actor
 
         local_text = incoming.text.strip()
+        if local_text == LOGIN_COMMAND:
+            from .telegram_private_attachment_export import _original
+
+            if not _original(event):
+                return None
+            return await send_telegram_web_code(
+                bot, key, before_attempt=same_authorized_actor
+            )
         if local_text == _RETRY_COMMAND:
             retry_text = _quoted_retry_text(event, incoming)
             if retry_text is None:
