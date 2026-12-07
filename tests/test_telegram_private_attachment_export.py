@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
+import nonebot
 import pytest
-from nonebot.adapters.telegram.event import Event
+from nonebot import message as nb_message
+from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 from test_telegram_media_upload import _message, _success, clock, platform, wire
-from test_telegram_private_transport import _update
+from test_telegram_private_transport import TELEGRAM_ID, _update
 
 __all__ = ["clock", "platform", "wire"]
 
@@ -68,12 +71,15 @@ async def test_self_reply_returns_once_through_the_same_bot(
     from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
         export_telegram_private_attachment,
     )
+    from src.yawn_telegram_media_update import parse_private_attachment_export_update
 
     outbound, calls, replies = wire
     replies.extend((_success(_file_result()), _success(_message(44, 100))))
     guard = AsyncMock(return_value=True)
     result = await export_telegram_private_attachment(
-        outbound._bot, Event.parse_event(_reply(kind)), before_attempt=guard
+        outbound._bot,
+        parse_private_attachment_export_update(_reply(kind)),
+        before_attempt=guard,
     )
     assert result == ("44",)
     metadata, sent = calls
@@ -82,6 +88,8 @@ async def test_self_reply_returns_once_through_the_same_bot(
     assert download.url.path.endswith("/media/file")
     assert sent.url.path.endswith("/send" + kind.capitalize())
     assert sent.data["chat_id"] == "100" and sent.files[0][1][1] == _BODY
+    expected_name = "photo.jpg" if kind == "photo" else "original"
+    assert sent.files[0][1][0] == f"upload0_{expected_name}"
     assert guard.await_count == 2  # noqa: PLR2004 - before download and at the wire
 
 
@@ -189,3 +197,95 @@ async def test_oversize_at_get_file_becomes_a_safe_private_notice(
             before_attempt=AsyncMock(return_value=True),
         )
     assert len(calls) == 1 and not downloads
+
+
+_MIB = 1024 * 1024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("photo", 10 * _MIB + 1, 10 * _MIB, "上传", "photo.jpg"),
+        ("document", 20 * _MIB + 1, 20 * _MIB, "下载", "original"),
+        ("video", 51 * _MIB, 20 * _MIB, "下载", "original"),
+        ("photo", 20 * _MIB + 1, 20 * _MIB, "下载", "photo.jpg"),
+    ],
+)
+async def test_private_command_reports_named_limit_without_get_file(
+    wire: Any,
+    downloads: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, int, int, str, str],
+) -> None:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.telegram_private import telegram_private_only
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+        TelegramPrivateTextPilot,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    kind, size, limit, action, name = case
+    outbound, calls, replies = wire
+    # Accept either shape so a getFile regression still reaches its user notice.
+    first = _success({**_file_result(file_size=size), **_message(44, TELEGRAM_ID)})
+    replies.extend((first, _success(_message(44, TELEGRAM_ID))))
+    bot = outbound._bot
+    bot.adapter.driver = nonebot.get_driver()
+    bot.username = "YawnBot"
+    identity = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID))
+    model = AsyncMock()
+    pilot = TelegramPrivateTextPilot(
+        authorize=AsyncMock(return_value=TelegramPrivateAgentIdentity(identity, -170)),
+        complete=model,
+        tools=(),
+        session=Mock(),
+        media_enabled=lambda: False,
+        outbound_enabled=lambda: True,
+    )
+    monkeypatch.setattr(
+        nb_message,
+        "_event_preprocessors",
+        {
+            dep
+            for dep in nb_message._event_preprocessors
+            if dep.call is telegram_private_only
+        },
+    )
+    forward_to_matcher = bot.handle_event
+
+    async def dispatch(event: Event) -> None:
+        assert isinstance(event, PrivateMessageEvent)
+        assert event.get_event_description() == (
+            "Telegram private attachment command (content omitted)"
+        )
+        await forward_to_matcher(event)
+
+    monkeypatch.setattr(bot, "handle_event", dispatch)
+    update = _reply(kind)
+    media = update["message"]["reply_to_message"][kind]
+    (media[0] if kind == "photo" else media)["file_size"] = size
+    matcher = register_private_text_pilot(
+        pilot, clock=lambda: datetime(2026, 12, 7, tzinfo=timezone.utc)
+    )
+    try:
+        await bot.adapter._Adapter__handle_update(bot, update)
+    finally:
+        matcher.destroy()
+
+    sent = calls[-1]
+    assert sent.url.path.endswith("/sendMessage")
+    assert sent.json["chat_id"] == str(TELEGRAM_ID)
+    notice = sent.json["text"]
+    assert notice.startswith(f"无法{action}「{name}」")
+    assert f"（{size} 字节）" in notice
+    assert f"上限 {limit // _MIB} MiB（{limit} 字节）" in notice
+    assert len(calls) == 1 and not downloads
+    model.assert_not_awaited()
