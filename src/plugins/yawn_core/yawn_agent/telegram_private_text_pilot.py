@@ -265,8 +265,8 @@ class TelegramPrivateTextPilot:
             may_use_tools=same_authorized_actor,
             profile=turn_profile,
         )
-        # Discard a result if a fresh check finds revocation or identity change.
-        if result.authorization_lost or not await same_authorized_actor():
+        # Delivery already checks the current actor at the actual wire attempt.
+        if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
             return None
         return await self._deliver_result(
@@ -315,9 +315,6 @@ class TelegramPrivateTextPilot:
         still_allowed: Callable[[], Awaitable[bool]],
         notice: str,
     ) -> tuple[str, ...] | None:
-        if not await still_allowed():
-            self._history.clear_scope(key.bot_id, key.actor.user)
-            return None
         outbound = TelegramTextOutbound(bot)
         try:
             sent = await outbound.send_guarded_private_text(
@@ -367,7 +364,8 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     *,
     settings: Callable[[], TelegramPrivatePilotSettings],
     session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
-    guest_allowed: Callable[[TelegramPrivateAgentIdentity], Awaitable[bool]],
+    guest_allowed: Callable[[TelegramPrivateAgentIdentity], Awaitable[bool]]
+    | None = None,
     complete: TelegramCompletion | None,
     tools: Iterable[PrivateTool],
     profile_root: Path | None = None,
@@ -376,8 +374,8 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
-    The caller chooses the guest policy and supplies the completion; this
-    function doesn't register a matcher or enable the pilot. An optional
+    The caller supplies exact enrollment or a guest policy and the completion.
+    This function doesn't register a matcher or enable the pilot. An optional
     trusted profile root supplies only a fixed reply-length preference. A separate
     agenda root enables local agenda reads. An optional memory root enables an
     explicit private note without a model. Sessions last one check.

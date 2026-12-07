@@ -143,14 +143,13 @@ async def authorize_telegram_private_pilot(
 ) -> TelegramPrivateAgentIdentity | None:
     """Ask the pilot, existing feature switch, DB permission and guest policy.
 
-    Caller supplies fresh values on each invocation, including the check
-    immediately before dispatch. Unknown guest policy is denied, not
-    interpreted as the WebUI guest credential/allowlist by default. No new
-    native IDs are enrolled, and existing Telegram or QQ routes are untouched.
+    Exact local enrollment is itself the admission decision. Callers that
+    only supply bot/user pairs still need a separate guest decision; WebUI
+    credentials never grant admission here.
     """
     if not (
         settings.active
-        and guest_allowed is not None
+        and (settings.enrollment is not None or guest_allowed is not None)
         and isinstance(bot, Bot)
         and isinstance(event, PrivateMessageEvent)
     ):
@@ -165,6 +164,8 @@ async def authorize_telegram_private_pilot(
         actor = await resolve_telegram_private_agent_identity(event, session)
         if actor is None or not settings.permits_mapping(bot.self_id, sid, actor):
             return None
+        if guest_allowed is None:
+            return actor
         allowed = await asyncio.wait_for(
             guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
         )

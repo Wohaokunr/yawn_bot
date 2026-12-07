@@ -30,7 +30,6 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
     from .telegram_private_text_pilot import TelegramPrivateTextPilot
     from .telegram_private_text_turn import TelegramCompletion
 
@@ -126,20 +125,9 @@ def install_configured_telegram_private_pilot(
     def settings() -> TelegramPrivatePilotSettings:
         return _settings(environ)
 
-    async def guest_allowed(actor: TelegramPrivateAgentIdentity) -> bool:
-        snapshot = settings()
-        if not snapshot.active or not snapshot.enrollment:
-            return False
-        return any(
-            row.user_id == actor.user.platform_id
-            and row.storage_user_id == actor.storage_user_id
-            for row in snapshot.enrollment
-        )
-
     pilot: TelegramPrivateTextPilot = build_telegram_private_text_pilot(
         settings=settings,
         session=get_session,
-        guest_allowed=guest_allowed,
         complete=complete,
         tools=available_tools(),
         agenda_root=_configured_private_root(environ, _AGENDA_ROOT),
