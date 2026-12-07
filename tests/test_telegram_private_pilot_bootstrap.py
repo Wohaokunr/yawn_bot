@@ -264,8 +264,8 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
     assert [[row for row in prompt if row["role"] == "user"] for prompt in prompts] == [
         fallback
     ] * 6
-    assert all("尽量简洁地回答" not in str(prompt) for prompt in prompts[:-1])
-    assert "尽量简洁地回答，保留关键信息。" in str(prompts[-1])
+    assert all("尽量简洁地回答" not in str(prompt) for prompt in prompts)
+    assert all("适当展开说明" not in str(prompt) for prompt in prompts)
     assert [message["text"] for message in sent] == ["收到"] * 6
 
 
