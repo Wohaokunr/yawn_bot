@@ -14,7 +14,7 @@ from ..command_catalog import (  # noqa: TID252
     PluginCommandGroup,
     register_command_group,
 )
-from . import commands, models  # noqa: F401
+from . import commands, models, telegram_catalog  # noqa: F401
 from .config import Config
 
 COMMAND_GROUP = register_command_group(
