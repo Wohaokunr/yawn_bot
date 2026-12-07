@@ -353,9 +353,12 @@ _KNOWN_KEYS = frozenset(
 )
 
 
+def agent_files_root() -> Path:
+    return Path(os.path.realpath(os.environ.get("AGENT_FILE_ROOT", "data/agent_files")))
+
+
 def library_root() -> Path:
-    root = Path(os.path.realpath(os.environ.get("AGENT_FILE_ROOT", "data/agent_files")))
-    return Path(os.path.realpath(str(root / "reactions")))
+    return Path(os.path.realpath(str(agent_files_root() / "reactions")))
 
 
 def index_path() -> Path:
@@ -490,7 +493,9 @@ def _load_payload(path: Path) -> tuple[Any, bool]:
         return [], False
 
 
-def _parse_state(payload: Any) -> _State:
+def _parse_state(
+    payload: Any, *, root: Path | None = None, approved_only: bool = False
+) -> _State:
     state = _State()
     packs_raw: Any = []
     blocked_raw: Any = []
@@ -498,10 +503,12 @@ def _parse_state(payload: Any) -> _State:
         packs_raw = payload.get("packs") or []
         blocked_raw = payload.get("blocked") or []
         payload = payload.get("stickers", payload.get("reactions", []))
-    root = library_root()
+    root = root if root is not None else library_root()
     seen: set[str] = set()
     for raw in payload if isinstance(payload, list) else []:
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or (
+            approved_only and raw.get("status") != STATUS_ACTIVE
+        ):
             continue
         entry = _parse_entry(raw, root)
         if entry is None or entry.sticker_id in seen:
@@ -661,8 +668,28 @@ def is_available(item: Sticker, group_id: int | None) -> bool:
 def available_stickers(group_id: int | None) -> list[Sticker]:
     """当前群真正能发的表情（启用、已审核、适用本群、合集开着、文件还在）。"""
 
-    root = library_root()
-    state = _library.state()
+    return _available_stickers(_library.state(), library_root(), group_id)
+
+
+def read_scoped_private_stickers(root: Path) -> list[Sticker]:
+    """Reuse the sticker index for an explicit private scope, never the QQ cache."""
+    index = root / INDEX_NAME
+    try:
+        if root.resolve(strict=True) != root or index.is_symlink() or not index.is_file():
+            return []
+    except (OSError, RuntimeError):
+        return []
+    payload, ok = _load_payload(index)
+    if not ok:
+        return []
+    state = _parse_state(payload, root=root, approved_only=True)
+    return [
+        item for item in _available_stickers(state, root, None)
+        if item.sha256 not in state.blocked
+    ]
+
+
+def _available_stickers(state: _State, root: Path, group_id: int | None) -> list[Sticker]:
     packs = {pack.pack_id: pack for pack in state.packs}
     output: list[Sticker] = []
     for item in state.stickers:
@@ -674,8 +701,8 @@ def available_stickers(group_id: int | None) -> list[Sticker]:
     return output
 
 
-def sticker_path(sticker: Sticker) -> Path:
-    root = library_root()
+def sticker_path(sticker: Sticker, *, root: Path | None = None) -> Path:
+    root = root if root is not None else library_root()
     candidate = Path(os.path.realpath(str(root / sticker.file_name)))
     if not _inside(candidate, root) or candidate == root or not candidate.is_file():
         raise StickerError("missing_file", "表情包文件不存在或已被移走")
@@ -1418,6 +1445,7 @@ __all__ = [
     "StickerError",
     "StickerPack",
     "add_sticker",
+    "agent_files_root",
     "all_packs",
     "all_stickers",
     "apply_label",
@@ -1447,6 +1475,7 @@ __all__ = [
     "match_stickers",
     "pack_allows",
     "purge_trash",
+    "read_scoped_private_stickers",
     "rename_tag",
     "replace_image",
     "restore_sticker",

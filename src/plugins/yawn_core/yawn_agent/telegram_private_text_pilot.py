@@ -457,7 +457,7 @@ class TelegramPrivateTextPilot:
             return await send_private_reply_output(
                 bot,
                 event,
-                key.actor.user,
+                key,
                 command,
                 prior[-1].assistant if prior else "",
                 before_attempt=can_send,
