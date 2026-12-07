@@ -793,6 +793,49 @@ def _scoped_intake_payload(
     return None
 
 
+def _pending_entries(payload: Any, root: Path) -> list[Sticker]:
+    state = _parse_state(payload, root=root)
+    eligible = [
+        _parse_entry(raw, root)
+        for raw in _sticker_rows(payload) or []
+        if isinstance(raw, dict) and not raw.get("groups") and not raw.get("added_group")
+    ]
+    return [
+        item for item in state.stickers
+        if item.status == STATUS_PENDING and item.enabled and not item.deleted_at
+        and item.sha256 not in state.blocked and item in eligible
+    ]
+
+
+def read_scoped_pending_stickers(root: Path) -> list[Sticker]:
+    current = _scoped_intake_payload(root)
+    if current is None:
+        return []
+    try:
+        return _pending_entries(current[0], root)
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
+def approve_scoped_pending_sticker(root: Path, expected: Sticker) -> bool:
+    """Approve one unchanged entry in the isolated index via its existing writer."""
+    with _scoped_sticker_write_lock:
+        current = _scoped_intake_payload(root)
+        if current is None:
+            return False
+        payload, rows, stamp = current
+        try:
+            if expected not in _pending_entries(payload, root):
+                return False
+            for raw in rows:
+                if isinstance(raw, dict) and _parse_entry(raw, root) == expected:
+                    raw["status"] = STATUS_ACTIVE
+                    return _write_scoped_sticker_index(root, stamp, payload)
+        except (OSError, ValueError, RuntimeError):
+            return False
+    return False
+
+
 def scoped_sticker_intake_ready(root: Path) -> bool:
     """Collection only uses a preprovisioned catalog for the authorized scope."""
     return _scoped_intake_payload(root) is not None
