@@ -71,22 +71,6 @@ def is_bounded_telegram_text(text: str) -> bool:
     return bool(text.strip()) and len(text) <= _MAX_INPUT
 
 
-async def run_telegram_private_text_turn(
-    chat: ChatIdentity,
-    text: str,
-    available: Iterable[PrivateTool],
-    *,
-    now: datetime,
-    complete: TelegramCompletion | None,
-) -> TelegramTextTurnResult:
-    """Caller must authorize the Telegram turn and provider before injecting it.
-
-    No default client, history, storage, prompts from other scopes or message
-    delivery. A failed turn returns a notice and does not consume the input.
-    """
-    return await _run_text_turn(chat, text, available, now, complete, prior=())
-
-
 async def run_telegram_private_text_with_history(  # noqa: PLR0913
     key: TelegramTextHistoryKey,
     history: TelegramPrivateTextHistory,
