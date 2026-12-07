@@ -1,0 +1,145 @@
+"""Explicit private Telegram delivery from the shared sticker catalog format."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+from src.plugins.yawn_core.platform.capabilities import MediaKind
+from src.plugins.yawn_core.platform.message import OutboundText
+from src.plugins.yawn_core.platform.telegram import (
+    TelegramTextOutbound,
+    incoming_from_telegram,
+)
+
+from .sticker_library import (
+    StickerError,
+    agent_files_root,
+    match_stickers,
+    read_scoped_private_stickers,
+    sniff_image,
+    sticker_path,
+)
+from .sticker_meta import image_info
+from .sticker_policy import load_settings
+from .telegram_private_attachment_export import _original
+from .telegram_private_media_delivery import (
+    TelegramPrivateMediaFile,
+    deliver_telegram_private_media,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
+
+    from nonebot.adapters.telegram import Bot
+    from nonebot.adapters.telegram.event import PrivateMessageEvent
+
+    from .sticker_library import Sticker
+    from .sticker_policy import StickerSettings
+    from .telegram_private_history import TelegramTextHistoryKey
+
+_MAX_QUERY = 24
+_HELP = "用 /表情 名称 发送此私聊已启用的静态表情。"
+
+
+def _pick_static_photo(
+    root: Path, query: str, limit: int
+) -> tuple[Sticker, TelegramPrivateMediaFile]:
+    rows = read_scoped_private_stickers(root)
+    _, matches = match_stickers(query, None, stickers=rows)
+    if not matches:
+        msg = "这个私聊里没有可用的这个表情。"
+        raise StickerError("not_found", msg)
+    item = matches[0]
+    try:
+        file = sticker_path(item, root=root)
+        with file.open("rb") as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        msg = "暂时无法读取这个表情。"
+        raise StickerError("missing_file", msg) from None
+    if len(data) > limit:
+        msg = f"表情包超过 {limit} 字节上限，未发送。"
+        raise StickerError("too_large", msg)
+    kind = sniff_image(data)
+    if kind is not None and kind[0] in {".png", ".jpg"}:
+        info = image_info(data)
+        if info.known and not info.animated:
+            return item, TelegramPrivateMediaFile(
+                MediaKind.PHOTO, f"sticker{kind[0]}", data
+            )
+    msg = "目前只支持静态 PNG 或 JPEG 表情，未发送。"
+    raise StickerError("unsupported", msg)
+
+
+def _sticker_enabled(settings: StickerSettings) -> bool:
+    return (
+        settings.enabled
+        and settings.private_enabled
+        and settings.private_daily_limit > 0
+    )
+
+
+async def send_telegram_private_sticker(
+    bot: Bot,
+    event: PrivateMessageEvent,
+    scope: TelegramTextHistoryKey,
+    query: str,
+    *,
+    before_attempt: Callable[[], Awaitable[bool]],
+) -> tuple[str, ...] | None:
+    """The caller supplies a fresh authorized Bot/private user/storage mapping."""
+    incoming = incoming_from_telegram(event)
+    storage = scope.actor.storage_user_id
+    if (
+        incoming is None
+        or incoming.chat != scope.actor.user
+        or bot.self_id != str(scope.bot_id)
+        or type(storage) is not int
+        or storage == 0
+        or not _original(event)
+        or not await before_attempt()
+    ):
+        return None
+
+    async def notice(text: str) -> tuple[str, ...]:
+        return (
+            await TelegramTextOutbound(bot).send_guarded_private_text(
+                OutboundText(scope.actor.user, text), before_attempt=before_attempt
+            ),
+        )
+
+    if not query or len(query) > _MAX_QUERY:
+        return await notice(_HELP)
+    policy = load_settings()
+    if not _sticker_enabled(policy):
+        return await notice("私聊表情包目前未启用。")
+    root = (
+        agent_files_root()
+        / "telegram"
+        / "private_stickers"
+        / bot.self_id
+        / scope.actor.user.platform_id
+        / str(storage)
+    )
+    try:
+        item, photo = await asyncio.to_thread(
+            _pick_static_photo, root, query, policy.max_bytes
+        )
+    except StickerError as error:
+        return await notice(str(error))
+
+    async def can_send() -> bool:
+        if not await before_attempt():
+            return False
+        current = load_settings()
+        return (
+            _sticker_enabled(current)
+            and len(photo.data) <= current.max_bytes
+            and item in await asyncio.to_thread(read_scoped_private_stickers, root)
+        )
+
+    return await deliver_telegram_private_media(
+        bot, event, (photo,), before_attempt=can_send
+    )

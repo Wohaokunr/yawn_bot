@@ -16,6 +16,7 @@ from .telegram_private_media_delivery import (
     TelegramPrivateMediaFile,
     deliver_telegram_private_media,
 )
+from .telegram_private_sticker_send import send_telegram_private_sticker
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -23,28 +24,29 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.event import PrivateMessageEvent
 
-    from src.plugins.yawn_core.platform.identity import ChatIdentity
+    from .telegram_private_history import TelegramTextHistoryKey
 
 
 VOICE_COMMAND = "/语音"
 EXPORT_COMMAND = "/导出回复"
 ATTACHMENT_COMMAND = "/发回附件"
 ALBUM_COMMAND = "/发回相册"
+STICKER_COMMAND = "/表情"
 
 
 def parse_outbound_command(text: str) -> tuple[str, str] | None:
     name, _, arg = text.partition(" ")
-    if name == VOICE_COMMAND or (
+    if name in {VOICE_COMMAND, STICKER_COMMAND} or (
         name in {EXPORT_COMMAND, ATTACHMENT_COMMAND, ALBUM_COMMAND} and not arg
     ):
         return name, arg.strip()
     return None
 
 
-async def send_private_reply_output(  # noqa: PLR0913 - scope, command and live wire guard
+async def send_private_reply_output(  # noqa: PLR0911, PLR0913 - explicit command dispatcher
     bot: Bot,
     event: PrivateMessageEvent,
-    chat: ChatIdentity,
+    scope: TelegramTextHistoryKey,
     command: tuple[str, str],
     previous_reply: str,
     *,
@@ -53,11 +55,15 @@ async def send_private_reply_output(  # noqa: PLR0913 - scope, command and live 
     async def notice(text: str) -> tuple[str, ...]:
         return (
             await TelegramTextOutbound(bot).send_guarded_private_text(
-                OutboundText(chat, text), before_attempt=before_attempt
+                OutboundText(scope.actor.user, text), before_attempt=before_attempt
             ),
         )
 
     name, argument = command
+    if name == STICKER_COMMAND:
+        return await send_telegram_private_sticker(
+            bot, event, scope, argument, before_attempt=before_attempt
+        )
     if name == ATTACHMENT_COMMAND:
         from .telegram_private_attachment_export import (
             TelegramAttachmentExportNotice,
