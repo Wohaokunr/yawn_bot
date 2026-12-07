@@ -348,6 +348,23 @@ def enabled_shop_items(policy: AffinityPolicy) -> tuple[ShopItem, ...]:
     return tuple(item for item in policy.shop if item.enabled)
 
 
+def _shop_listing(item: ShopItem) -> dict[str, Any]:
+    return {
+        "key": item.key,
+        "name": item.name,
+        "description": item.description,
+        "price": item.price,
+    }
+
+
+def shop_catalog(policy: AffinityPolicy) -> list[dict[str, Any]]:
+    """Public policy rows: base price and requirement, not a personal quote."""
+    return [
+        {**_shop_listing(item), "min_level": item.min_level}
+        for item in enabled_shop_items(policy)
+    ]
+
+
 @dataclass(frozen=True, slots=True)
 class _ShopQuote:
     unlocked: bool
@@ -376,10 +393,7 @@ def shop_view(points: int | None, record: dict[str, Any], pol: AffinityPolicy | 
         quote = _shop_quote(item, points, pol, count=1)
         rows.append(
             {
-                "key": item.key,
-                "name": item.name,
-                "description": item.description,
-                "price": item.price,
+                **_shop_listing(item),
                 "final_price": quote.cost,
                 "min_level": item.min_level,
                 "unlocked": quote.unlocked,

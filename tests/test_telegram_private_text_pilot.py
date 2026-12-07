@@ -354,7 +354,7 @@ async def test_composed_pilot_rechecks_switch_and_releases_each_read_session(
 
 
 @pytest.mark.asyncio
-async def test_profile_can_only_add_fixed_reply_length_for_the_active_mapping(
+async def test_profiles_cannot_insert_telegram_only_prompt_instructions(
     pilot: Any, tmp_path: "Path"
 ) -> None:
     build, enable, _, bot = pilot
@@ -366,16 +366,17 @@ async def test_profile_can_only_add_fixed_reply_length_for_the_active_mapping(
         system = "\n".join(
             entry["content"] for entry in messages if entry["role"] == "system"
         )
-        signals.append(
-            [
-                hint
-                for hint in (
-                    "尽量简洁地回答，保留关键信息。",
-                    "适当展开说明，并保留必要的上下文。",
-                )
-                if hint in system
-            ]
+        from src.plugins.yawn_core.yawn_agent.private_prompt import (
+            PRIVATE_SAFETY,
+            PRIVATE_SHARED_ROLE,
+            PRIVATE_SHARED_RULES,
         )
+
+        signals.append(system)
+        assert PRIVATE_SHARED_ROLE in system and PRIVATE_SHARED_RULES in system
+        assert PRIVATE_SAFETY in system
+        assert "尽量简洁地回答" not in system
+        assert "适当展开说明" not in system
         assert "待保密" not in json.dumps(messages, ensure_ascii=False)
         return ChatCompletionMessage(role="assistant", content="你好呀")
 
@@ -409,13 +410,9 @@ async def test_profile_can_only_add_fixed_reply_length_for_the_active_mapping(
     assert await build(complete).handle(bot, event, now=_NOW) == ("4",)
     record(bot.self_id, TELEGRAM_ID, _STORAGE_ID, "detailed")
     assert await runner.handle(bot, event, now=_NOW) == ("5",)
-    assert signals == [
-        [],
-        [],
-        ["尽量简洁地回答，保留关键信息。"],
-        [],
-        ["适当展开说明，并保留必要的上下文。"],
-    ]
+    expected_replies = 5
+    assert len(signals) == expected_replies
+    assert len(set(signals)) == 1
 
 
 @pytest.mark.asyncio

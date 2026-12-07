@@ -20,6 +20,7 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 )
 
 from . import private_memory
+from .private_schedule_tool import scoped_schedule_preview
 from .private_sticker_tool import (
     explicit_private_sticker_query,
     scoped_sticker_search,
@@ -73,6 +74,7 @@ from .telegram_web_login import (
     telegram_space_address,
 )
 from .tool_args import ERROR_DUPLICATE, ERROR_INVALID_ARGS, ERROR_PERMISSION, ToolError
+from .tool_handlers.affinity import scoped_affinity_catalog
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -578,6 +580,20 @@ class TelegramPrivateTextPilot:
             nonlocal verified_run
             verified_run = receipt
 
+        async def current_scope() -> TelegramTextHistoryKey | None:
+            return key if await same_authorized_actor() else None
+
+        async def affinity_catalog(args: dict[str, Any]) -> dict[str, Any]:
+            async with self._session() as db:
+                return await scoped_affinity_catalog(
+                    db, key, args, current_scope=current_scope
+                )
+
+        async def preview_schedule(args: dict[str, Any]) -> dict[str, Any]:
+            return await scoped_schedule_preview(
+                key, args, now=now, current_scope=current_scope
+            )
+
         sticker_lookup = (
             sticker_query is not None
             and self._outbound_enabled()
@@ -618,6 +634,8 @@ class TelegramPrivateTextPilot:
             else None,
             record_sandbox_receipt=record_receipt,
             todo_runner=todo,
+            affinity_catalog_runner=affinity_catalog,
+            schedule_preview_runner=preview_schedule,
             sticker_search_runner=search_stickers if sticker_lookup else None,
         )
         # Delivery already checks the current actor at the actual wire attempt.

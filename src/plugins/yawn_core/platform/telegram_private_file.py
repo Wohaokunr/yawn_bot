@@ -41,6 +41,18 @@ def telegram_private_file_attachment(event: Event) -> Attachment | None:
     (attachment,) = incoming.attachments
     if attachment.kind is AttachmentKind.STICKER:
         return attachment if attachment.sticker_format == "static" else None
+    if attachment.kind is AttachmentKind.ANIMATION:
+        mime = (attachment.mime_type or "").lower()
+        looks_like_gif = mime == "image/gif" or (
+            not mime and (attachment.file_name or "").lower().endswith(".gif")
+        )
+        return (
+            attachment
+            if looks_like_gif
+            and not incoming.forwarded
+            and not event.has_protected_content
+            else None
+        )
     if attachment.kind not in _SUPPORTED:
         return None
     return attachment

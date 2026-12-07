@@ -413,6 +413,12 @@ def _edit_reminder(item: dict[str, Any], args: dict[str, Any], now: datetime) ->
         raise ToolError("没有要改的内容", code=ERROR_INVALID_ARGS, hint="传 content 或新的时间（at/in_minutes/kind…）")
 
 
+def preview_reminder(args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Calculate the existing private reminder rule without loading or saving a record."""
+    _schedule, due, fires, rule = _reminder_rule(args, now)
+    return {"preview": True, "rule": rule, "first": fmt(due), "next_times": [fmt(when) for when in fires[:5]], "note": "还没设；他确认后用 add"}
+
+
 def reminders(
     user_id: int,
     args: dict[str, Any],
@@ -424,8 +430,7 @@ def reminders(
 
     action = str(args.get("action") or "list")
     if action == "preview":
-        _schedule, due, fires, rule = _reminder_rule(args, now)
-        return {"preview": True, "rule": rule, "first": fmt(due), "next_times": [fmt(when) for when in fires[:5]], "note": "还没设；他确认后用 add"}
+        return preview_reminder(args, now)
 
     def run(record: dict[str, Any]) -> dict[str, Any]:
         items = record["reminders"]

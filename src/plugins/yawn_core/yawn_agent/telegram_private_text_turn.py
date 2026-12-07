@@ -12,6 +12,7 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
+from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES
 from .private_sticker_tool import PRIVATE_SEARCH_PROPERTIES
 from .private_tool_catalog import request_tools
 from .private_tools import (
@@ -21,10 +22,10 @@ from .private_tools import (
     execute_private_tool,
 )
 from .private_turn_loop import private_tool_replies, run_private_turn_loop
-from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .tool_args import ERROR_INVALID_ARGS, ToolError
+from .tool_handlers.affinity import AFFINITY_CATALOG_VIEWS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -37,7 +38,12 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .private_tools import StickerSearchRunner, TodoToolRunner
+    from .private_tools import (
+        AffinityCatalogRunner,
+        SchedulePreviewRunner,
+        StickerSearchRunner,
+        TodoToolRunner,
+    )
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -93,6 +99,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
+    schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
@@ -109,6 +117,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         may_execute_sandbox=may_execute_sandbox,
         record_sandbox_receipt=record_sandbox_receipt,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
+        schedule_preview_runner=schedule_preview_runner,
         sticker_search_runner=sticker_search_runner,
     )
 
@@ -127,6 +137,8 @@ async def _run_text_turn(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
+    schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
@@ -151,6 +163,8 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_execute_sandbox=may_execute_sandbox,
                 record_sandbox_receipt=record_sandbox_receipt,
                 todo_runner=todo_runner,
+                affinity_catalog_runner=affinity_catalog_runner,
+                schedule_preview_runner=schedule_preview_runner,
                 sticker_search_runner=sticker_search_runner,
             ),
             timeout=_TIMEOUT,
@@ -190,20 +204,10 @@ async def _messages(
         now=now,
         scope=PrivateContextScope(),
     )
-    reply_length = profile.reply_length if profile is not None else None
-    turn_style = (
-        {
-            TelegramReplyLength.BRIEF: "尽量简洁地回答，保留关键信息。",
-            TelegramReplyLength.DETAILED: "适当展开说明，并保留必要的上下文。",
-        }.get(reply_length, "")
-        if reply_length is not None
-        else ""
-    )
     messages = build_messages(
         {},
         context,
         PrivatePromptInput(user_input=current, history=history),
-        turn_style=turn_style,
         scope=PrivatePromptScope(
             platform_name="Telegram",
             persona_prompt=profile.persona_prompt if profile is not None else "",
@@ -224,6 +228,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
     todo_runner: TodoToolRunner | None,
+    affinity_catalog_runner: AffinityCatalogRunner | None,
+    schedule_preview_runner: SchedulePreviewRunner | None,
     sticker_search_runner: StickerSearchRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
@@ -235,6 +241,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     view = _tool_view(
         key, pool, computer=computer_authorized, execute_computer=execution_authorized,
         may_add_todo=todo_runner is not None,
+        may_read_affinity=affinity_catalog_runner is not None,
+        may_preview_schedule=schedule_preview_runner is not None,
         may_search_stickers=sticker_search_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
@@ -266,6 +274,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         before_computer_execute=may_execute_sandbox if execution_authorized else None,
         record_computer_run=record_sandbox_receipt if execution_authorized else None,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
+        schedule_preview_runner=schedule_preview_runner,
         sticker_search_runner=sticker_search_runner,
     )
 
@@ -315,6 +325,8 @@ def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
     computer: bool = False,
     execute_computer: bool = False,
     may_add_todo: bool = False,
+    may_read_affinity: bool = False,
+    may_preview_schedule: bool = False,
     may_search_stickers: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
@@ -371,6 +383,31 @@ def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
                 "content": todo.properties["content"],
             },
             required=("action", "content"),
+        )
+    if may_read_affinity and (
+        leaf := next((t for t in pool if t.name == "affinity"), None)
+    ):
+        view["affinity"] = replace(
+            leaf,
+            description="查询公开的好感商店基础价和门槛，或各级权益；不查询个人余额和背包。",
+            properties={
+                "action": {
+                    **leaf.properties["action"],
+                    "enum": list(AFFINITY_CATALOG_VIEWS),
+                }
+            },
+            required=("action",),
+            writes=False,
+        )
+    if may_preview_schedule and (
+        leaf := next((t for t in pool if t.name == "schedules"), None)
+    ):
+        view["schedules"] = replace(
+            leaf,
+            description="只预览时间规则和下次触发时间（北京时间）；不会创建、执行或发送提醒。",
+            properties=PRIVATE_PREVIEW_PROPERTIES,
+            required=("action",),
+            writes=False,
         )
     if may_search_stickers and (
         leaf := next((t for t in pool if t.name == "stickers"), None)
