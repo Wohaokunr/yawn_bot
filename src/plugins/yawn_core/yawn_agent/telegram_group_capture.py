@@ -108,10 +108,12 @@ async def _normalize(
     ]
     text = "".join(parts)
     segments = [SegmentNode("text", {"text": text}, text)] if text else []
+    mentions = []
     for native in incoming.mention_user_ids:
         target = await _mapped_user(session, native)
         if target is not None and await _allowed_member(session, group, target):
             segments.append(SegmentNode("mention", {"user_id": target}))
+            mentions.append(target)
     media = [
         {
             "type": item.kind.value,
@@ -134,7 +136,9 @@ async def _normalize(
         if author is not None and await _allowed_member(session, group, author):
             replies.append({"message_id": reply.message_id, "user_id": author})
     plain = text or " ".join(f"[{item.kind.value}]" for item in incoming.attachments)
-    return NormalizedMessage(plain, segments, media_refs=media, reply_chain=replies)
+    return NormalizedMessage(
+        plain, segments, media_refs=media, reply_chain=replies, mentions=mentions
+    )
 
 
 async def capture_telegram_group_message(  # noqa: PLR0911
@@ -185,5 +189,9 @@ async def capture_telegram_group_message(  # noqa: PLR0911
         bot, group, event.message_id, user, sender_name=event.from_.first_name
     )
     return await store_group_message(
-        session, origin, message, retention_days=config.raw_retention_days
+        session,
+        origin,
+        message,
+        retention_days=config.raw_retention_days,
+        observe_native_mentions=True,
     )

@@ -28,7 +28,11 @@ from ..llm import (
 from .context import ActivitySnapshot, now_beijing
 from .collector import group_lock
 from .config_store import agent_runtime_enabled, list_agent_group_ids
-from .group_message_store import expire_telegram_group_messages, is_telegram_raw_only_group
+from .group_message_store import (
+    expire_telegram_group_messages,
+    is_telegram_raw_only_group,
+    telegram_group_compaction_allowed,
+)
 from .conversation import (
     CONVERSATION_MAX_BOT_TURNS,
     ConversationBatch,
@@ -1257,10 +1261,13 @@ async def _memory_due(
     config = await session.get(GroupAgentConfig, group_id)
     if (
         config is None
-        or await is_telegram_raw_only_group(session, group_id)
         or not await agent_runtime_enabled(session, group_id, config=config)
         or not memory_retry_due(config, now)
     ):
+        return False
+    if await is_telegram_raw_only_group(
+        session, group_id
+    ) and not await telegram_group_compaction_allowed(session, group_id):
         return False
     if force or config.memory_rebuild_required:
         return True
@@ -1336,7 +1343,15 @@ async def _compact_tick(*, force: bool = False, cleanup: bool = False) -> None:
     if cleanup:
         try:
             async with get_session() as session:
-                await expire_telegram_group_messages(session, now_beijing())
+                compacting = [
+                    gid
+                    for gid in group_ids
+                    if await telegram_group_compaction_allowed(session, gid)
+                    and await agent_runtime_enabled(session, gid)
+                ]
+                await expire_telegram_group_messages(
+                    session, now_beijing(), compacting_groups=compacting
+                )
         except SQLAlchemyError:
             logger.warning("Telegram 群聊过期原始消息清理失败")
         for group_id in group_ids:

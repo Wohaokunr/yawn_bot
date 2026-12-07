@@ -27,7 +27,9 @@ from ..data_models.user_group import UserGroup
 from ..llm import NO_OUTPUT_LIMIT, complete, get_client, resolve_llm_request
 from . import media_store
 from .context import now_beijing
-from .group_message_store import is_telegram_raw_only_group
+from .config_store import agent_runtime_enabled
+from .group_message_store import is_telegram_raw_only_group, telegram_group_compaction_allowed
+from .group_mentions import RELATION_MENTION_TYPE, observe_mention
 from .log import dbg, dbg_exc
 from .media import delete_remote_media_files, unlink_cache_file
 from .bot_bond import (
@@ -80,7 +82,6 @@ SYMMETRIC_RELATION_TYPES = frozenset(
     {"好友", "死党", "情侣", "伴侣", "亲属", "同事", "同学", "搭子", "对立"}
 )
 # @提及正则的保留类型，LLM 与人工输入的同义说法都归并到这里。
-RELATION_MENTION_TYPE = "mentions"
 RELATION_TYPE_ALIASES: dict[str, str] = {
     "朋友": "好友",
     "好哥们": "好友",
@@ -1350,7 +1351,7 @@ async def decay_stale_relations(session: Any, now: datetime) -> int:
 
 
 async def _compact_group_memory_locked(
-    session: Any, group_id: int, *, now: datetime
+    session: Any, group_id: int, *, now: datetime, allow_public_summary: bool = True
 ) -> int:
     config = await session.get(GroupAgentConfig, group_id)
     if config is None:
@@ -1499,7 +1500,8 @@ async def _compact_group_memory_locked(
             )
             public_text = str(generated.get("public_summary") or "")
             if (
-                member_rows
+                allow_public_summary
+                and member_rows
                 and config.cross_group_visibility == "public_summary"
                 and _public_summary_safe(
                     public_text,
@@ -1751,9 +1753,16 @@ async def compact_group_memory(
     """处理一个连续批次；保留 min_new_messages 参数供旧调用兼容。"""
 
     _ = min_new_messages
-    if await is_telegram_raw_only_group(session, group_id):
-        return 0
+    telegram_group = await is_telegram_raw_only_group(session, group_id)
     async with _compaction_lock(group_id), _COMPACTION_CONCURRENCY:
+        if telegram_group:
+            if not await agent_runtime_enabled(
+                session, group_id
+            ) or not await telegram_group_compaction_allowed(session, group_id):
+                return 0
+            return await _compact_group_memory_locked(
+                session, group_id, now=now or now_beijing(), allow_public_summary=False
+            )
         return await _compact_group_memory_locked(
             session, group_id, now=now or now_beijing()
         )
@@ -2147,26 +2156,13 @@ def _extract_structured_memories(
                 valid_member_ids is not None and target not in valid_member_ids
             ):
                 continue
-            edge = edges.get((int(row.user_id), target, RELATION_MENTION_TYPE))
+            pair = (int(row.user_id), target)
+            key = (*pair, RELATION_MENTION_TYPE)
+            edge = edges.get(key)
+            record = observe_mention(group_id, pair, now, edge=edge)
             if edge is None:
-                record = AgentRelation(
-                    group_id=group_id,
-                    subject_user_id=row.user_id,
-                    object_user_id=target,
-                    relation_type=RELATION_MENTION_TYPE,
-                    source_kind="mention",
-                    confidence=0.55,
-                    evidence_count=1,
-                    last_seen_at=now,
-                )
                 session.add(record)
-                edges[(int(row.user_id), target, RELATION_MENTION_TYPE)] = record
-            elif edge.source_kind in ("manual", "agent"):
-                edge.last_seen_at = now
-            else:
-                edge.evidence_count += 1
-                edge.confidence = min(1.0, edge.confidence + 0.02)
-                edge.last_seen_at = now
+                edges[key] = record
 
 
 __all__ = [

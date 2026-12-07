@@ -140,6 +140,7 @@ class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
     _capture_target: tuple[str, int] | None = None
     _capture_membership_changed = False
+    _group_memory_compaction = False
 
     def __init__(self, driver: Driver, **kwargs: Any) -> None:
         self._outbound_pacers: dict[str, TelegramOutboundPacer] = {}
@@ -262,6 +263,12 @@ class Adapter(TelegramAdapter):
                 os.getenv("TELEGRAM_GROUP_CAPTURE_TARGET"),
             )
         )
+        self._group_memory_compaction = str(
+            configured.get(
+                "telegram_group_memory_compaction",
+                os.getenv("TELEGRAM_GROUP_MEMORY_COMPACTION", ""),
+            )
+        ) == "1"
         if self._startup_check_groups and self.adapter_config.telegram_bots:
             self.driver.on_shutdown(self._cancel_startup_checks)
         super().setup()
@@ -300,11 +307,7 @@ class Adapter(TelegramAdapter):
             and chat.get("id") == target[1]
         ):
             self._capture_membership_changed = True
-        if (
-            self._capture_membership_changed
-            or target[1] not in (self._startup_check_groups or ())
-            or self.startup_self_check(bot.self_id) != ("disabled", "admin")
-        ):
+        if not self._has_capture_grant(bot, target[1]):
             return False
         msg = update.get("message")
         return (
@@ -313,6 +316,18 @@ class Adapter(TelegramAdapter):
             and chat.get("id") == target[1]
             and chat.get("type") in {"group", "supergroup"}
         )
+
+    def _has_capture_grant(self, bot: Bot, group_id: int) -> bool:
+        return (
+            self._capture_target == (bot.self_id, group_id)
+            and not self._capture_membership_changed
+            and group_id in (self._startup_check_groups or ())
+            and self.startup_self_check(bot.self_id) == ("disabled", "admin")
+        )
+
+    def allows_group_memory_compaction(self, bot: Bot, group_id: int) -> bool:
+        """Raw capture never implies permission to process messages with AI."""
+        return self._group_memory_compaction and self._has_capture_grant(bot, group_id)
 
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (

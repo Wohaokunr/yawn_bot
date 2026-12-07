@@ -47,7 +47,11 @@ async def capture_db(core: Any) -> AsyncIterator[Any]:  # noqa: ARG001
             ("bot_group", "BotGroup"),
             ("user_group", "UserGroup"),
             ("group_agent_config", "GroupAgentConfig"),
+            ("agent_audit", "AgentAudit"),
+            ("agent_bot_bond", "AgentBotBond"),
+            ("agent_memory", "AgentMemory"),
             ("agent_memory", "AgentPrivacy"),
+            ("agent_memory", "AgentRelation"),
             ("group_feature", "GroupFeature"),
             ("user_feature", "UserFeature"),
             ("group_agent_message", "GroupAgentMessage"),
@@ -208,6 +212,15 @@ async def test_metadata_only_never_copies_quotes_or_third_party_forwards(
     ]
     assert any(s["data"].get("user_id") == _MEMBER_KEY for s in row.segments)
     assert "Ada" not in row.normalized_text
+    assert await capture(doc) == "duplicate"
+    relation = (await db.scalars(select(models["AgentRelation"]))).one()
+    assert (
+        relation.group_id,
+        relation.subject_user_id,
+        relation.object_user_id,
+        relation.relation_type,
+        relation.evidence_count,
+    ) == (-8, -5, _MEMBER_KEY, "mentions", 1)
     other = _group_update("never copy forwarded content")
     other["message"].update(
         message_id=_FORWARD_ID,
@@ -423,3 +436,58 @@ async def test_raw_capture_is_not_given_to_group_models_and_still_expires(
         db, row.expires_at + timedelta(seconds=1)
     )
     assert not (await db.scalars(select(models["GroupAgentMessage"]))).all()
+
+
+@pytest.mark.asyncio
+async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_input(
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture, db, models, _ = capture_db
+    store = importlib.import_module(PKG + "yawn_agent.group_message_store")
+    memory = importlib.import_module(PKG + "yawn_agent.memory")
+    proactive = importlib.import_module(PKG + "yawn_agent.proactive")
+    model = AsyncMock(return_value=None)
+    monkeypatch.setattr(memory, "_model_summary", model)
+    _, fake = _bot()
+    adapter = fake.adapter
+    monkeypatch.setattr(store, "get_bots", lambda: {fake.self_id: fake})
+    monkeypatch.setattr(adapter, "_capture_target", (fake.self_id, GROUP_ID))
+    monkeypatch.setattr(adapter, "_startup_check_groups", (GROUP_ID,))
+    monkeypatch.setattr(
+        adapter, "startup_self_check", lambda _sid: ("disabled", "admin")
+    )
+    for idx in range(proactive._MEMORY_TRIGGER_COUNT):
+        update = _group_update("用于离线验证群消息整理流程的合成文本。" * 10)
+        update["message"]["message_id"] += idx
+        assert await capture(update) == "stored"
+
+    now = memory.now_beijing()
+    assert not await proactive._memory_due(db, -8, now, force=False)
+    assert await memory.compact_group_memory(db, -8, now=now) == 0
+    model.assert_not_awaited()
+
+    monkeypatch.setattr(adapter, "_group_memory_compaction", True)
+    assert await proactive._memory_due(db, -8, now, force=False)
+    assert await memory.compact_group_memory(db, -8, now=now) == 0
+    model.assert_awaited_once()
+    config = await db.get(models["GroupAgentConfig"], -8)
+    assert config.memory_last_error
+    assert not config.last_compacted_message_id
+    rows = (await db.scalars(select(models["GroupAgentMessage"]))).all()
+    assert len(rows) == proactive._MEMORY_TRIGGER_COUNT
+
+    monkeypatch.setattr(adapter, "_capture_membership_changed", True)
+    assert await memory.compact_group_memory(db, -8, now=now) == 0
+    model.assert_awaited_once()
+
+    monkeypatch.setattr(adapter, "_capture_membership_changed", False)
+    config.cross_group_visibility = "public_summary"
+    await db.commit()
+    model.return_value = {
+        "summary": "成员讨论测试资料如何分类保存。",
+        "public_summary": "大家讨论如何更好地整理日常研究资料。",
+    }
+    assert await memory.compact_group_memory(db, -8, now=now) > 0
+    summaries = (await db.scalars(select(models["AgentMemory"]))).all()
+    assert any(row.memory_key.startswith("daily:") for row in summaries)
+    assert {row.visibility for row in summaries} == {"group"}
