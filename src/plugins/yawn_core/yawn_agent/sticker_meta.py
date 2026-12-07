@@ -30,6 +30,10 @@ class ImageInfo:
         return self.width > 0 and self.height > 0
 
     @property
+    def static_photo(self) -> bool:
+        return self.known and self.kind in {"png", "jpeg"} and not self.animated
+
+    @property
     def aspect(self) -> float:
         return self.width / self.height if self.known else 0.0
 
