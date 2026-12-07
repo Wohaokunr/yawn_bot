@@ -11,6 +11,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
+from .memory_hygiene import (
+    PII_PLACEHOLDER,
+    is_sensitive_fact,
+    looks_like_instruction,
+    scrub_pii,
+)
+
 if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
 
@@ -245,11 +252,25 @@ def valid_telegram_private_note(note: object) -> bool:
     )
 
 
+def private_note_content(note: object) -> str | None:
+    """Apply the shared memory hygiene rules to the entire bounded line."""
+    if (
+        not isinstance(note, str)
+        or not valid_telegram_private_note(note)
+        or looks_like_instruction(note)
+        or is_sensitive_fact(note)
+    ):
+        return None
+    cleaned = scrub_pii(note).strip()
+    if cleaned == PII_PLACEHOLDER or not valid_telegram_private_note(cleaned):
+        return None
+    return cleaned
+
+
 def load_telegram_private_note(root: Path, scope: TelegramTextHistoryKey) -> str | None:
-    """Read one note from the caller's already-authorized Telegram scope."""
+    """Read and recheck one note, including records saved by older versions."""
     data = read_telegram_private_record(root, scope, TelegramPrivateRecord.NOTE)
-    note = data.get("note") if data is not None else None
-    return note if isinstance(note, str) and valid_telegram_private_note(note) else None
+    return private_note_content(data.get("note")) if data is not None else None
 
 
 def _valid_note_root(root: Path) -> bool:
@@ -278,9 +299,8 @@ def write_telegram_private_note(
     records. Authorization must be checked by the caller for each request.
     """
     try:
-        if (
-            note is not None and not valid_telegram_private_note(note)
-        ) or not _valid_note_root(root):
+        safe_note = private_note_content(note)
+        if (note is not None and safe_note is None) or not _valid_note_root(root):
             return False
         try:
             directory = _record_directory(
@@ -295,7 +315,7 @@ def write_telegram_private_note(
         )
         if note is None:
             destination.unlink(missing_ok=True)
-        elif (payload := _encode_record({"note": note})) is not None:
+        elif (payload := _encode_record({"note": safe_note})) is not None:
             _replace_note(destination, payload)
         else:
             return False
