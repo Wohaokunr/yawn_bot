@@ -329,7 +329,8 @@ async def test_agent_privacy_exit_requires_second_turn_confirmation(
     monkeypatch.setattr(commands, "GroupMessageEvent", SimpleNamespace)
     monkeypatch.setattr(commands.agent_privacy, "send", fake_send)
     monkeypatch.setattr(commands.agent_privacy, "finish", fake_finish)
-    monkeypatch.setattr(commands, "delete_member_memories", fake_delete)
+    memory = importlib.import_module(commands.set_member_privacy.__module__)
+    monkeypatch.setattr(memory, "delete_member_memories", fake_delete)
 
     session = FakeSession()
     await commands.handle_agent_privacy(
