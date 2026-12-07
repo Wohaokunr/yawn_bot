@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from .message import Attachment
 
 
+_ASR_AUDIO_MIMES = frozenset({"audio/wav", "audio/x-wav", "audio/ogg", "audio/opus"})
+
+
 _SUPPORTED = frozenset(
     {AttachmentKind.PHOTO, AttachmentKind.VOICE, AttachmentKind.DOCUMENT}
 )
@@ -41,6 +44,14 @@ def telegram_private_file_attachment(event: Event) -> Attachment | None:
     (attachment,) = incoming.attachments
     if attachment.kind is AttachmentKind.STICKER:
         return attachment if attachment.sticker_format == "static" else None
+    if attachment.kind is AttachmentKind.AUDIO:
+        return (
+            attachment
+            if (attachment.mime_type or "").lower() in _ASR_AUDIO_MIMES
+            and not incoming.forwarded
+            and not event.has_protected_content
+            else None
+        )
     if attachment.kind is AttachmentKind.ANIMATION:
         mime = (attachment.mime_type or "").lower()
         looks_like_gif = mime == "image/gif" or (
@@ -53,9 +64,7 @@ def telegram_private_file_attachment(event: Event) -> Attachment | None:
             and not event.has_protected_content
             else None
         )
-    if attachment.kind not in _SUPPORTED:
-        return None
-    return attachment
+    return attachment if attachment.kind in _SUPPORTED else None
 
 
 async def download_telegram_private_file(

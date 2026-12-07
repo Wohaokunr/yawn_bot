@@ -204,6 +204,15 @@ async def _check_status(response: httpx.Response) -> None:
         )
 
 
+def asr_audio_filename(data: bytes) -> str | None:
+    """Return the upload name for the original ASR input formats."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "speech.wav"
+    if data[:4] == b"OggS" and b"OpusHead" in data[:128]:
+        return "speech.ogg"
+    return None
+
+
 class DeepSeekClient:
     def __init__(
         self, key: str, *, transport: httpx.AsyncBaseTransport | None = None
@@ -364,11 +373,7 @@ class DeepSeekClient:
     async def asr(self, data: bytes, *, timeout_seconds: float = 60) -> dict[str, Any]:
         if not data or len(data) > MAX_AUDIO_BYTES:
             raise DeepSeekError("invalid_audio_size", 413)
-        if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
-            name = "speech.wav"
-        elif data[:4] == b"OggS" and b"OpusHead" in data[:128]:
-            name = "speech.ogg"
-        else:
+        if (name := asr_audio_filename(data)) is None:
             raise DeepSeekError("unsupported_audio", 400)
         return await self._json(
             "asr",

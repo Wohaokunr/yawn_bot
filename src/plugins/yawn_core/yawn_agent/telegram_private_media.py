@@ -51,7 +51,7 @@ _DOCUMENT_NOTICE = {
     "unreadable": "这份文档没有提取到文字。",
 }
 _UNSUPPORTED_PLAYBACK_NOTICE = {
-    AttachmentKind.AUDIO: "暂不支持读取音频文件；可改发语音消息或文字。",
+    AttachmentKind.AUDIO: "这种音频格式不支持转写，可改发 WAV、Ogg Opus 或语音消息。",
     AttachmentKind.VIDEO: "暂不支持理解视频内容；可改发截图或文字。",
 }
 _VOICE_UNAVAILABLE = "语音转写暂不可用。"
@@ -148,7 +148,7 @@ async def _prepare(
         return TelegramPreparedMedia(
             kind, text=document.text, notice=_DOCUMENT_NOTICE.get(document.status)
         )
-    if kind is AttachmentKind.VOICE and asr_client is None:
+    if kind in {AttachmentKind.VOICE, AttachmentKind.AUDIO} and asr_client is None:
         return TelegramPreparedMedia(kind, notice=_VOICE_UNAVAILABLE)
     file = await download_telegram_private_file(bot, event)
     if file is None:

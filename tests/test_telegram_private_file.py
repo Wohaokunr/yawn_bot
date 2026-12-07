@@ -17,6 +17,7 @@ def _event(  # noqa: PLR0913 - independently vary synthetic event fields
     group: bool = False,
     bot: bool = False,
     file_name: str = "notes.txt",
+    mime: str | None = None,
 ) -> Any:
     from src.yawn_telegram_media_update import parse_media_update
 
@@ -38,7 +39,9 @@ def _event(  # noqa: PLR0913 - independently vary synthetic event fields
     elif kind == "document":
         message["document"] = dict(payload, file_name=file_name)
     elif kind == "audio":
-        message["audio"] = dict(payload, duration=1)
+        message["audio"] = dict(
+            payload, duration=1, mime_type=mime, file_name=file_name
+        )
     else:
         message["text"] = "/unrelated"
     return parse_media_update(update)

@@ -34,11 +34,14 @@ async def transcribe_telegram_private_voice(
     Telegram transport size errors are still raised at download time; the ASR
     provider's smaller input budget is a separate outcome, not a file fallback.
     """
-    if file.kind is not AttachmentKind.VOICE:
+    if file.kind not in {AttachmentKind.VOICE, AttachmentKind.AUDIO}:
         return None
     if len(file.data) > deepseek.MAX_AUDIO_BYTES:
         return TelegramVoiceTranscript("too_large_for_asr")
-    if not file.data:
+    if not file.data or (
+        file.kind is AttachmentKind.AUDIO
+        and deepseek.asr_audio_filename(file.data) is None
+    ):
         return TelegramVoiceTranscript("unreadable")
     try:
         result = await asyncio.wait_for(
