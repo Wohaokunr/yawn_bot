@@ -1,0 +1,38 @@
+name: Merge eligible PR after CI
+
+on:
+  workflow_run:
+    workflows: [CI, License compliance]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.repository_id == '1331658785' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+      statuses: read
+    concurrency:
+      group: merge-after-ci-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out only the trusted workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/merge_after_ci.py
+          sparse-checkout-cone-mode: false
+      - name: Verify the PR and merge its exact tested head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/merge_after_ci.py
