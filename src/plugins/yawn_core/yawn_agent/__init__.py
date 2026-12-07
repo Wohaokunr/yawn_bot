@@ -35,6 +35,7 @@ from . import (
     prompt_capture,
     schedule_runner,
     telegram_group_memory,
+    telegram_private_offers,
     tools,
 )
 
