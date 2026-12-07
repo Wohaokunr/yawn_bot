@@ -26,6 +26,7 @@ export function MemberPicker({
   nameOf,
   id,
   autoFocus,
+  rosterOnly = false,
 }: {
   groupId: string;
   value?: string;
@@ -35,6 +36,7 @@ export function MemberPicker({
   nameOf: (userId: string) => string;
   id?: string;
   autoFocus?: boolean;
+  rosterOnly?: boolean;
 }): React.JSX.Element {
   const [keyword, setKeyword] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
@@ -59,7 +61,7 @@ export function MemberPicker({
 
   const options = useMemo(() => {
     const list = members
-      .filter((member) => member.userId !== exclude)
+      .filter((member) => member.userId !== exclude && (!rosterOnly || member.active))
       .map((member) => {
         const name = (member.groupNickname || member.nickname || "").trim() || member.userId;
         return {
@@ -74,7 +76,7 @@ export function MemberPicker({
         };
       });
     const raw = keyword.trim();
-    if (/^\d{5,12}$/.test(raw) && !list.some((option) => option.value === raw) && raw !== exclude) {
+    if (!rosterOnly && /^\d{5,12}$/.test(raw) && !list.some((option) => option.value === raw) && raw !== exclude) {
       list.unshift({ value: raw, title: raw, label: <Space size={6}><Text>使用 QQ</Text><Text strong className="rel-mono">{raw}</Text></Space> });
     }
     if (value && !list.some((option) => option.value === value)) {
@@ -82,7 +84,7 @@ export function MemberPicker({
       list.unshift({ value, title: name, label: <Space size={6}><Text>{name}</Text><Text type="secondary" className="rel-mono">{value}</Text></Space> });
     }
     return list;
-  }, [members, exclude, keyword, value, nameOf]);
+  }, [members, exclude, keyword, value, nameOf, rosterOnly]);
 
   return (
     <Select
@@ -95,7 +97,7 @@ export function MemberPicker({
       loading={loading}
       options={options}
       optionLabelProp="title"
-      notFoundContent={loading ? "搜索中…" : keyword ? "没有匹配的成员，可直接输入 QQ 号" : "输入昵称或 QQ 搜索"}
+      notFoundContent={loading ? "搜索中…" : rosterOnly ? "没有匹配的本群成员" : keyword ? "没有匹配的成员，可直接输入 QQ 号" : "输入昵称或 QQ 搜索"}
       onChange={(next) => {
         onChange?.(next ?? undefined);
         setKeyword("");

@@ -48,6 +48,10 @@ from .telegram_private_sandbox_inbox import (
     SANDBOX_INBOX_COMMAND,
     put_telegram_private_document_in_inbox,
 )
+from .telegram_private_sticker_intake import (
+    COLLECT_STICKER_COMMAND,
+    collect_telegram_private_sticker,
+)
 from .telegram_private_text_turn import (
     is_bounded_telegram_text,
     run_telegram_private_text_with_history,
@@ -209,6 +213,7 @@ class TelegramPrivateTextPilot:
         sandbox_tools_enabled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: (
             False
         ),
+        sticker_intake_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -222,6 +227,7 @@ class TelegramPrivateTextPilot:
         self._outbound_enabled = outbound_enabled
         self._sandbox_inbox_enabled = sandbox_inbox_enabled
         self._sandbox_tools_enabled = sandbox_tools_enabled
+        self._sticker_intake_enabled = sticker_intake_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -236,6 +242,10 @@ class TelegramPrivateTextPilot:
             or stripped == _RETRY_COMMAND
             or (stripped == SANDBOX_INBOX_COMMAND and self._sandbox_inbox_enabled())
             or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
+            or (
+                self._sticker_intake_enabled()
+                and stripped.split(maxsplit=1)[:1] == [COLLECT_STICKER_COMMAND]
+            )
             or (
                 self._outbound_enabled()
                 and (command := parse_outbound_command(stripped)) is not None
@@ -366,7 +376,7 @@ class TelegramPrivateTextPilot:
         finally:
             self._active.discard(scope)
 
-    async def _reply(  # noqa: PLR0911 - bounded local commands and ordinary replies
+    async def _reply(  # noqa: C901, PLR0911 - bounded local commands and ordinary replies
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -395,6 +405,19 @@ class TelegramPrivateTextPilot:
                 return None
             return await send_telegram_web_code(
                 bot, key, before_attempt=same_authorized_actor
+            )
+        if local_text.split(maxsplit=1)[:1] == [COLLECT_STICKER_COMMAND]:
+
+            async def can_collect() -> bool:
+                return self._sticker_intake_enabled() and await same_authorized_actor()
+
+            notice = await collect_telegram_private_sticker(
+                bot, event, key, before_attempt=can_collect
+            )
+            return (
+                await self._reply_local(bot, incoming, key, can_collect, notice)
+                if notice is not None
+                else None
             )
         if local_text == _RETRY_COMMAND:
             retry_text = _quoted_retry_text(event, incoming)
@@ -721,6 +744,10 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         outbound_enabled=lambda: settings().outbound_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
         sandbox_tools_enabled=sandbox_tools_enabled,
+        sticker_intake_enabled=lambda: (
+            (snapshot := settings()).enrollment is not None
+            and snapshot.sticker_intake_enabled
+        ),
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,
