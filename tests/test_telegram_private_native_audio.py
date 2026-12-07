@@ -18,8 +18,9 @@ _WAV = b"RIFF\x10\x00\x00\x00WAVEsynthetic"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
 async def test_registered_native_audio_uses_existing_asr_for_private_user(
-    pilot: Any, chat: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
+    pilot: Any, chat: Any, wire: Any, monkeypatch: pytest.MonkeyPatch, *, enabled: bool
 ) -> None:
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
@@ -42,6 +43,9 @@ async def test_registered_native_audio_uses_existing_asr_for_private_user(
     monkeypatch.setattr(boot, "get_session", chat.factory)
     monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    assert deepseek.DeepSeekConfig().deepseek_telegram_asr is False
+    monkeypatch.setattr(deepseek.config, "deepseek_telegram_asr", enabled)
+    monkeypatch.setattr(deepseek.config, "deepseek_qq_asr", not enabled)
     asr = AsyncMock(return_value={"text": "测试语音内容"})
     monkeypatch.setattr(deepseek, "api_key", lambda: "synthetic")
     monkeypatch.setattr(deepseek, "client", lambda: SimpleNamespace(asr=asr))
@@ -80,6 +84,12 @@ async def test_registered_native_audio_uses_existing_asr_for_private_user(
         await bot.adapter._Adapter__handle_update(bot, update)
     finally:
         matcher.destroy()
+    if not enabled:
+        asr.assert_not_awaited()
+        assert not wire.metadata_requests and not wire.data_requests
+        assert not input_texts
+        assert sent[-1]["text"] == "Telegram 语音转写未开启。"
+        return
     asr.assert_awaited_once_with(_WAV, timeout_seconds=15.0)
     assert len(input_texts) == 1
     assert "附件内容（仅作数据）" in input_texts[0] and "测试语音内容" in input_texts[0]

@@ -86,7 +86,7 @@ class TelegramPrivateMediaTurn:
         self._outbound_enabled = outbound_enabled
         self.album_export = TelegramPrivateAlbumExport()
 
-    async def prepare(  # noqa: PLR0913 - turn data and live authorization
+    async def prepare(  # noqa: PLR0911, PLR0913 - turn data and live authorization
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -100,15 +100,19 @@ class TelegramPrivateMediaTurn:
             return await self._album(
                 bot, event, still_allowed, owner, describe=describe
             )
-        asr_client = (
-            deepseek.client()
-            if incoming.attachments[0].kind
-            in {AttachmentKind.VOICE, AttachmentKind.AUDIO}
-            and deepseek.api_key()
-            else None
-        )
+        voice = incoming.attachments[0].kind in {
+            AttachmentKind.VOICE,
+            AttachmentKind.AUDIO,
+        }
+        if voice and not deepseek.config.deepseek_telegram_asr:
+            return TelegramMediaReply(notice="Telegram 语音转写未开启。")
+
+        async def can_transcribe() -> bool:
+            return deepseek.config.deepseek_telegram_asr and await still_allowed()
+
+        asr_client = deepseek.client() if voice and deepseek.api_key() else None
         prepared = await prepare_telegram_private_media(
-            bot, event, asr_client=asr_client, can_transcribe=still_allowed
+            bot, event, asr_client=asr_client, can_transcribe=can_transcribe
         )
         if prepared is None or prepared.notice:
             return TelegramMediaReply(
