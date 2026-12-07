@@ -48,7 +48,10 @@ async def test_provider_sdk_failures_send_only_a_plain_notice(
     event = Event.parse_event(_update("一条消息"))
     assert await build(complete).handle(bot, event, now=_NOW) == ("1",)
     assert len(sent) == 1
-    assert sent[0]["text"] == notice and "parse_mode" not in sent[0]
+    assert sent[0]["text"] == (
+        f"{notice} 请回复你在本私聊里发送的原始纯文字消息，并发送 /重试。"
+    )
+    assert "parse_mode" not in sent[0]
 
 
 @pytest.mark.asyncio
