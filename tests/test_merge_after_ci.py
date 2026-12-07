@@ -19,6 +19,7 @@ HEAD, BASE = "c" * 40, "b" * 40
 REPO, OWNER = {"id": 1331658785}, {"id": 157194530}
 PR_NUMBER = 41
 PR = f"/pulls/{PR_NUMBER}"
+MAIN_REF = "/git/ref/heads/main"
 
 
 def _run(workflow: str, number: int) -> dict[str, Any]:
@@ -80,6 +81,10 @@ class _Api:
                 "mergeable_state": "clean",
                 "changed_files": 1,
             },
+            MAIN_REF: {
+                "ref": "refs/heads/main",
+                "object": {"type": "commit", "sha": BASE},
+            },
             f"{PR}/files": [{"filename": "docs/user-guide.md"}],
             "/actions/runs": _page("workflow_runs", [run]),
             "/actions/runs/21/jobs": _page(
@@ -114,6 +119,59 @@ def test_exact_head_is_merged_once_with_optional_docs_jobs_skipped() -> None:
         "/actions/runs",
         {"event": "pull_request", "head_sha": HEAD, "per_page": 100},
     ) in api.requests
+    assert api.requests[:2] == [(PR, {}), (MAIN_REF, {})]
+    assert api.requests[-1] == (MAIN_REF, {})
+
+
+def test_cached_pr_base_cannot_override_the_real_main_reference() -> None:
+    api = _Api()
+    # PR metadata and CI both still report BASE, but main has already moved.
+    api.responses[MAIN_REF]["object"]["sha"] = "a" * 40
+    with pytest.raises(FLOW["HoldError"], match="PR base snapshot"):
+        FLOW["merge_after_ci"](api, api.event)
+    assert api.requests == [(PR, {}), (MAIN_REF, {})]
+    assert not api.attempts
+
+
+def test_main_advancing_during_verification_prevents_the_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = _Api()
+    get = api.get
+
+    def get_after_change(endpoint: str, **params: str | int) -> Any:
+        result = get(endpoint, **params)
+        if endpoint == MAIN_REF and api.requests.count((MAIN_REF, {})) > 1:
+            return {
+                "ref": "refs/heads/main",
+                "object": {"type": "commit", "sha": "a" * 40},
+            }
+        return result
+
+    monkeypatch.setattr(api, "get", get_after_change)
+    with pytest.raises(FLOW["HoldError"], match="main moved during verification"):
+        FLOW["merge_after_ci"](api, api.event)
+    assert api.requests[-1] == (MAIN_REF, {})
+    assert not api.attempts
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        {"ref": "refs/heads/other", "object": {"type": "commit", "sha": BASE}},
+        {"ref": "refs/heads/main", "object": {"type": "tag", "sha": BASE}},
+        {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "not-a-sha"}},
+        {"ref": "refs/heads/main", "object": None},
+    ],
+)
+def test_wrong_or_incomplete_main_reference_stops_before_merge(
+    ref: dict[str, Any],
+) -> None:
+    api = _Api()
+    api.responses[MAIN_REF] = ref
+    with pytest.raises(FLOW["HoldError"], match="current main reference"):
+        FLOW["merge_after_ci"](api, api.event)
+    assert not api.attempts
 
 
 @pytest.mark.parametrize("trigger", ["CI", "License compliance"])

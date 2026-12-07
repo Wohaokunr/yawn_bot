@@ -215,6 +215,22 @@ def _require_same_base(link: Json, pr: Json) -> None:
         _require(linked_base == pr["base"].get("sha"), "The PR base has advanced.")
 
 
+def _current_main_sha(api: GitHub) -> str:
+    reference = api.get(f"/git/ref/heads/{BASE}")
+    target = reference.get("object")
+    sha = target.get("sha") if isinstance(target, dict) else None
+    if not (
+        reference.get("ref") == f"refs/heads/{BASE}"
+        and isinstance(target, dict)
+        and target.get("type") == "commit"
+        and isinstance(sha, str)
+        and SHA.fullmatch(sha)
+    ):
+        msg = "The current main reference could not be verified."
+        raise HoldError(msg)
+    return sha
+
+
 def _needs_manual_review(path: str) -> bool:
     path = path.casefold()
     *directories, name = path.split("/")
@@ -390,6 +406,11 @@ def merge_after_ci(api: GitHub, event: Json) -> int:
     pr_url = f"/pulls/{number}"
     pr = api.get(pr_url)
     _check_pr(pr, link, head)
+    main_sha = _current_main_sha(api)
+    _require(
+        pr["base"].get("sha") == main_sha,
+        "The PR base snapshot does not match current main.",
+    )
     paths = _paths(api, pr_url, pr)
     _require(
         not any(_needs_manual_review(path) for path in paths),
@@ -409,8 +430,9 @@ def merge_after_ci(api: GitHub, event: Json) -> int:
     _verify_reviews(api, pr_url)
     current = api.get(pr_url)
     _check_pr(current, link, head)
+    _require(current["base"].get("sha") == main_sha, "The PR base has advanced.")
     _require(
-        current["base"].get("sha") == pr["base"].get("sha"), "The PR base has advanced."
+        _current_main_sha(api) == main_sha, "The tip of main moved during verification."
     )
     result = api.request(
         "PUT", f"{pr_url}/merge", {"sha": head, "merge_method": "merge"}

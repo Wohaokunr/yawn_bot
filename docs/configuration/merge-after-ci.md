@@ -7,8 +7,11 @@ merge the workflow's own PR normally. Completion events from before it is
 installed are not replayed.
 
 The worker reads the single linked PR and verifies its exact head SHA and
-available base snapshots for each workflow. It accepts only open, non-draft, same-repository PRs
-targeting `main`, created after 2026-12-04 08:21:07 UTC by the owner account
+available base snapshots for each workflow. It reads the main branch reference
+both during eligibility checks and just before the merge API request. If the
+cached PR base differs or main moves during the checks, it leaves the PR open.
+It accepts only open, non-draft, same-repository PRs targeting `main`, created
+after 2026-12-04 08:21:07 UTC by the owner account
 used by the Dot's GitHub connection. It checks the latest PR CI run and each
 job, allows the existing path-conditional suites to skip only when not needed,
 and also checks License compliance when its paths match or it ran for the PR.
