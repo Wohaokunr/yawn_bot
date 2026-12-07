@@ -181,7 +181,9 @@ async def patch_environment(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Telegram 自检群仅可在部署端配置"
         )
     if any(
-        item.key.upper() == "TELEGRAM_GROUP_CAPTURE_TARGET" for item in body.changes
+        item.key.upper()
+        in {"TELEGRAM_GROUP_CAPTURE_TARGET", "TELEGRAM_GROUP_MEMORY_COMPACTION"}
+        for item in body.changes
     ):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Telegram 群采集授权仅可在部署端配置"

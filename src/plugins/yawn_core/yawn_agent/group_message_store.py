@@ -6,16 +6,19 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal
 
-from nonebot import logger
+from nonebot import get_bots, logger
+from nonebot.adapters.telegram import Bot as TelegramBot
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.plugins.yawn_core.data_models.agent_memory import AgentRelation
 from src.plugins.yawn_core.data_models.bot_group import BotGroup
 from src.plugins.yawn_core.data_models.group_agent_message import GroupAgentMessage
 from src.plugins.yawn_core.platform.identity import Platform
 
 from .context import now_beijing
+from .group_mentions import RELATION_MENTION_TYPE, observe_mention
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -41,12 +44,40 @@ class GroupMessageOrigin:
 StoreResult = Literal["stored", "duplicate", "failed"]
 
 
+async def _store_native_mentions(
+    session: AsyncSession | async_scoped_session,
+    origin: GroupMessageOrigin,
+    mentions: list[int],
+    received_at: datetime,
+) -> None:
+    targets = set(mentions) - {origin.user_id, origin.bot_id}
+    if not targets:
+        return
+    existing = await session.scalars(
+        select(AgentRelation).where(
+            AgentRelation.group_id == origin.group_id,
+            AgentRelation.subject_user_id == origin.user_id,
+            AgentRelation.object_user_id.in_(targets),
+            AgentRelation.relation_type == RELATION_MENTION_TYPE,
+        )
+    )
+    by_target = {edge.object_user_id: edge for edge in existing}
+    for user_id in sorted(targets):
+        edge = by_target.get(user_id)
+        observed = observe_mention(
+            origin.group_id, (origin.user_id, user_id), received_at, edge=edge
+        )
+        if edge is None:
+            session.add(observed)
+
+
 async def store_group_message(
     session: AsyncSession | async_scoped_session,
     origin: GroupMessageOrigin,
     message: NormalizedMessage,
     *,
     retention_days: int,
+    observe_native_mentions: bool = False,
 ) -> StoreResult:
     """Write a normalized, authorized input once under its canonical group key."""
     stored = message.storage_dict()
@@ -75,6 +106,10 @@ async def store_group_message(
         )
         inserted = int(getattr(result, "rowcount", 0) or 0) > 0
         if inserted:
+            if observe_native_mentions:
+                await _store_native_mentions(
+                    session, origin, message.mentions, received_at
+                )
             group = await session.get(BotGroup, origin.group_id)
             if group is not None:
                 group.last_active_at = received_at
@@ -87,7 +122,7 @@ async def store_group_message(
 
 
 def telegram_raw_only_groups() -> Select[tuple[int]]:
-    """These captures are not eligible for model compaction or proactive speech."""
+    """Telegram groups stay out of the QQ proactive speech scheduler."""
     return select(BotGroup.group_id).where(BotGroup.platform == Platform.TELEGRAM.value)
 
 
@@ -105,12 +140,40 @@ async def is_telegram_raw_only_group(
     )
 
 
-async def expire_telegram_group_messages(session: AsyncSession, now: datetime) -> None:
-    """Apply raw retention even when the capture route is disabled or offline."""
-    await session.execute(
-        delete(GroupAgentMessage).where(
-            GroupAgentMessage.group_id.in_(telegram_raw_only_groups()),
-            GroupAgentMessage.expires_at < now,
+async def telegram_group_compaction_allowed(
+    session: AsyncSession | async_scoped_session, group_id: int
+) -> bool:
+    """Use the live adapter's exact-group grant and separate processing opt-in."""
+    if group_id >= 0:
+        return False
+    from src.yawn_telegram_adapter import Adapter as TelegramAdapter
+
+    chat_id = await session.scalar(
+        select(BotGroup.platform_id).where(
+            BotGroup.group_id == group_id,
+            BotGroup.platform == Platform.TELEGRAM.value,
         )
     )
+    return bool(
+        chat_id
+        and any(
+            isinstance(bot, TelegramBot)
+            and isinstance(bot.adapter, TelegramAdapter)
+            and bot.adapter.allows_group_memory_compaction(bot, int(chat_id))
+            for bot in get_bots().values()
+        )
+    )
+
+
+async def expire_telegram_group_messages(
+    session: AsyncSession, now: datetime, *, compacting_groups: list[int] | None = None
+) -> None:
+    """Apply raw-only retention; the compactor retains pending inputs on failure."""
+    stmt = delete(GroupAgentMessage).where(
+        GroupAgentMessage.group_id.in_(telegram_raw_only_groups()),
+        GroupAgentMessage.expires_at < now,
+    )
+    if compacting_groups:
+        stmt = stmt.where(GroupAgentMessage.group_id.not_in(compacting_groups))
+    await session.execute(stmt)
     await session.commit()
