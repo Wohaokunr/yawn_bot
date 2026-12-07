@@ -15,6 +15,8 @@ from src.plugins.yawn_core.platform.telegram import (
 from src.plugins.yawn_core.platform.telegram_media import TelegramMediaOutbound
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.event import Event
 
@@ -40,7 +42,11 @@ class TelegramPrivateMediaFile:
 
 
 async def deliver_telegram_private_media(
-    bot: Bot, event: Event, files: tuple[TelegramPrivateMediaFile, ...]
+    bot: Bot,
+    event: Event,
+    files: tuple[TelegramPrivateMediaFile, ...],
+    *,
+    before_attempt: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[str, ...] | None:
     """Send using the receiving bot to the same already-authorized private chat.
 
@@ -64,5 +70,5 @@ async def deliver_telegram_private_media(
         ),
     )
     return await TelegramMediaOutbound(bot).send_media(
-        plan, tuple(item.data for item in files)
+        plan, tuple(item.data for item in files), before_attempt=before_attempt
     )

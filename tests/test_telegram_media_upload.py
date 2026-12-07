@@ -345,3 +345,23 @@ async def test_non_byte_path_does_not_replay_and_still_backs_off(
     replies.append(_success(_message(10)))
     await bot.send_message(chat_id=-42, text="after")
     assert clock.now == 107
+
+
+@pytest.mark.asyncio
+async def test_private_media_rechecks_authorization_after_rate_limit(wire: Any) -> None:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramOutboundAuthorizationError,
+    )
+
+    outbound, calls, replies = wire
+    replies.append(Response(429, content=_RATE_LIMIT))
+    allowed = iter((True, False))
+
+    async def before_attempt() -> bool:
+        return next(allowed)
+
+    plan = _plan([("photo", "picture.png", 3)], "42", "user")
+    with pytest.raises(TelegramOutboundAuthorizationError):
+        await outbound.send_media(plan, (b"png",), before_attempt=before_attempt)
+    assert len(calls) == 1
+    assert "_yawn_private_media_authorization" not in calls[0].data

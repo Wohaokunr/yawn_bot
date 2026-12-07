@@ -68,6 +68,7 @@ class TelegramPrivatePilotSettings:
     allowed_bot_users: frozenset[tuple[str, str]] = frozenset()
     enrollment: frozenset[TelegramPrivatePilotEnrollment] | None = None
     media_enabled: bool = False
+    outbound_enabled: bool = False
 
     @classmethod
     def from_private_agent(

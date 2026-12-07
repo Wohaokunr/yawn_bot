@@ -24,7 +24,7 @@ def flow(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["unavailable", "failed", "timed_out"])
-async def test_preflight_conversion_failure_sends_unchanged_document_then_notice(
+async def test_preflight_conversion_failure_sends_notice_only(
     flow: Any,
     wire: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -38,17 +38,14 @@ async def test_preflight_conversion_failure_sends_unchanged_document_then_notice
     converter = AsyncMock(return_value=TelegramVoiceConversion(status))
     monkeypatch.setattr(flow, "transcode_telegram_pcm_voice", converter)
     outbound, calls, replies = wire
-    replies.extend([_success(_message(7, 100)), _success(_message(8, 100))])
+    replies.append(_success(_message(7, 100)))
     assert await flow.deliver_telegram_generated_voice(
         outbound._bot, Event.parse_event(_update()), wav
-    ) == ("7", "8")
-    upload, notice = calls
-    assert upload.url.path.endswith("/sendDocument")
-    assert upload.data["chat_id"] == "100"
-    assert upload.files[0][1][1] == wav
+    ) == ("7",)
+    (notice,) = calls
     assert notice.url.path.endswith("/sendMessage")
     assert notice.json["chat_id"] == "100"
-    assert "原始 WAV" in notice.json["text"]
+    assert "未发送附件" in notice.json["text"]
     converter.assert_awaited_once_with(wav)
 
 
@@ -136,7 +133,7 @@ async def test_uncertain_upload_is_never_replayed(
             outbound._bot, Event.parse_event(_update()), _wave()
         )
     (path,) = paths
-    assert path.endswith("/sendVoice" if native else "/sendDocument")
+    assert path.endswith("/sendVoice" if native else "/sendMessage")
 
 
 @pytest.mark.asyncio
