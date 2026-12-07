@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT"
 _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
+_MEDIA = "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"
 _AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _PROFILE_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"
 _MEMORY_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"
@@ -59,8 +61,11 @@ def _settings(environ: Mapping[str, str]) -> TelegramPrivatePilotSettings:
         if entry in entries:
             return TelegramPrivatePilotSettings()
         entries.add(entry)
-    return TelegramPrivatePilotSettings.from_enrollment(
-        frozenset(entries), pilot_enabled=True
+    return replace(
+        TelegramPrivatePilotSettings.from_enrollment(
+            frozenset(entries), pilot_enabled=True
+        ),
+        media_enabled=environ.get(_MEDIA) == "1",
     )
 
 

@@ -27,7 +27,11 @@ from .yawn_core.platform.identity import ChatIdentity, Platform
 from .yawn_core.platform.message import OutboundText
 from .yawn_core.platform.telegram import TelegramTextOutbound, incoming_from_telegram
 from .yawn_core.private_chat_bridge import user_turn_lock
-from .yawn_core.telegram_private import _parse_private_command
+from .yawn_core.telegram_private import (
+    TELEGRAM_PRIVATE_PILOT_PRIORITY,
+    TELEGRAM_PRIVATE_PILOT_ROUTE,
+    _parse_private_command,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -170,14 +174,14 @@ def register_private_text_pilot(
     """
 
     def eligible(bot: Bot, event: PrivateMessageEvent) -> bool:
-        incoming = incoming_from_telegram(event)
-        return (
-            incoming is not None
-            and pilot.accepts_text(incoming.text)
-            and not _matches(bot, event)
-        )
+        return pilot.accepts_event(event) and not _matches(bot, event)
 
-    matcher = on_message(rule=Rule(eligible), priority=4, block=False)
+    matcher = on_message(
+        rule=Rule(eligible),
+        priority=TELEGRAM_PRIVATE_PILOT_PRIORITY,
+        block=False,
+        state={TELEGRAM_PRIVATE_PILOT_ROUTE: pilot.accepts_event},
+    )
 
     @matcher.handle()
     async def dispatch(bot: Bot, event: PrivateMessageEvent, matcher: Matcher) -> None:

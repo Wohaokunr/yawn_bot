@@ -12,7 +12,8 @@ from nonebot.adapters.telegram.event import (
 )
 from nonebot.adapters.telegram.event import Event as TelegramEvent
 from nonebot.exception import IgnoredException
-from nonebot.message import event_preprocessor
+from nonebot.matcher import Matcher, matchers
+from nonebot.message import event_preprocessor, run_preprocessor
 from nonebot.plugin import on_message
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
@@ -35,6 +36,8 @@ from .telegram_private_access import (
 
 _IGNORED_UPDATE = "Telegram accepts supported private and group text messages only"
 _PING = "/yawn_ping"
+TELEGRAM_PRIVATE_PILOT_PRIORITY = 4
+TELEGRAM_PRIVATE_PILOT_ROUTE = "_yawn_telegram_private_pilot_route"
 _START_REQUIRED = "Telegram private start handled or required"
 _MAX_REPLY_TEXT = 4096
 _HelpCommand = Literal["help", "actions"]
@@ -60,9 +63,27 @@ class _PrivateCommand:
 async def filter_unsupported_telegram_updates(event: Event) -> None:
     if isinstance(event, ChatMemberUpdatedEvent) and telegram_private_access_enabled():
         return
-    if isinstance(event, TelegramEvent) and (
-        not isinstance(event, (PrivateMessageEvent, GroupMessageEvent))
-        or incoming_from_telegram(event) is None
+    if not isinstance(event, TelegramEvent):
+        return
+    if isinstance(event, (PrivateMessageEvent, GroupMessageEvent)) and (
+        incoming_from_telegram(event) is not None
+    ):
+        return
+    if isinstance(event, PrivateMessageEvent) and any(
+        callable(accepts := matcher._default_state.get(TELEGRAM_PRIVATE_PILOT_ROUTE))
+        and accepts(event)
+        for matcher in matchers.get(TELEGRAM_PRIVATE_PILOT_PRIORITY, [])
+    ):
+        return
+    raise IgnoredException(_IGNORED_UPDATE)
+
+
+@run_preprocessor
+async def restrict_telegram_private_media_route(event: Event, matcher: Matcher) -> None:
+    if (
+        isinstance(event, PrivateMessageEvent)
+        and incoming_from_telegram(event) is None
+        and TELEGRAM_PRIVATE_PILOT_ROUTE not in matcher.state
     ):
         raise IgnoredException(_IGNORED_UPDATE)
 

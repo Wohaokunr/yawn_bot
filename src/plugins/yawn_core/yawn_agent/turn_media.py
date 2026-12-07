@@ -22,6 +22,7 @@ from ..llm import (
     NO_OUTPUT_LIMIT,
     LLMRequestConfig,
     complete,
+    complete_with_tools_result,
     resolve_llm_request,
     vision_model_configured,
 )
@@ -182,7 +183,9 @@ def _auto_caption_allowed(group_id: int) -> bool:
     return True
 
 
-async def caption_media(group_id: int, media: MediaInput, *, session: Any = None) -> str | None:
+async def caption_media(
+    group_id: int, media: MediaInput, *, session: Any = None, observe_payload: bool = True
+) -> str | None:
     """用识图档位转述一张图；任何失败返回 None。"""
 
     blocks, _bound = await build_media_content_blocks(
@@ -194,6 +197,14 @@ async def caption_media(group_id: int, media: MediaInput, *, session: Any = None
         *system_messages("vision.auto_caption", _AUTO_CAPTION_PROMPT, group_id=group_id),
         {"role": "user", "content": [blocks[0]]},
     ]
+    if not observe_payload:
+        response = await complete_with_tools_result(
+            messages, [], task="agent_image", max_tokens=NO_OUTPUT_LIMIT,
+            timeout=AUTO_CAPTION_TIMEOUT_SECONDS, multimodal=True,
+            observe_payload=False,
+        )
+        result = response.message.content if response.message else None
+        return (result or "").strip() or None
     try:
         result = await complete(
             messages,

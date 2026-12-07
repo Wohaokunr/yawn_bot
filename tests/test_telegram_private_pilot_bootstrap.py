@@ -1,6 +1,8 @@
 """Test explicit service activation without a live Telegram or AI account."""
 
+import asyncio
 import json
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
@@ -434,5 +436,158 @@ async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 -
         await bot.handle_event(event)
         assert "没有可读取" in sent[-1]["text"]
         assert load_telegram_private_note(tmp_path, other_bot) == "其他 Bot 的数据"
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.message import AttachmentKind
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_media_turn as route,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        TelegramPreparedMedia,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    native = _update()["message"]["from"]["id"]
+    config = {_FLAG: "1", _ENROLLMENT: f"{bot.self_id}:{native}:{_STORAGE_ID}"}
+    prompts: list[Any] = []
+    prepared: list[Any] = []
+
+    async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
+        assert not tools or messages[-1]["content"] == "普通消息"
+        prompts.append(messages)
+        return ChatCompletionMessage(role="assistant", content="附件回答")
+
+    async def prepare(_bot: Any, event: Any, **_kwargs: Any) -> Any:
+        assert (
+            event.get_event_description() == "Telegram private media (content omitted)"
+        )
+        prepared.append(event)
+        return TelegramPreparedMedia(AttachmentKind.DOCUMENT, text="离线文档测试内容")
+
+    monkeypatch.setattr(route, "prepare_telegram_private_media", prepare)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config, complete=complete
+    )
+    assert matcher is not None
+    update = _update(text=None)
+    native_message = update["message"]
+    media = native_message.pop("photo")[0]
+    native_message["document"] = {**media, "file_name": "test.txt"}
+    native_message["caption"] = "/记住 这是附件说明，不是私聊指令"
+    try:
+        await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
+        assert not sent and not prepared
+        config["YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"] = "1"
+        await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
+        assert len(prepared) == len(sent) == 1
+        assert "离线文档测试内容" in prompts[-1][-1]["content"]
+        assert sent[-1]["text"] == "附件回答"
+        config[_ENROLLMENT] = f"{bot.self_id}:{native}:{_STORAGE_ID - 1}"
+        await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
+        assert len(prepared) == len(prompts) == 1
+        config[_ENROLLMENT] = f"{bot.self_id}:{native}:{_STORAGE_ID}"
+        await bot.handle_event(Event.parse_event(_update("普通消息")))
+        assert prompts[-1] == [{"role": "user", "content": "普通消息"}]
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_registered_private_pilot_coalesces_photo_album(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_media_turn as route,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.media_provider import MediaInput
+    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+        TelegramPreparedAlbumPhoto,
+        TelegramPreparedPhotoAlbum,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    native = _update()["message"]["from"]["id"]
+    config = {
+        _FLAG: "1",
+        _ENROLLMENT: f"{bot.self_id}:{native}:{_STORAGE_ID}",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA": "1",
+    }
+    prompts = []
+
+    async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
+        assert not tools
+        prompts.append(messages)
+        return ChatCompletionMessage(role="assistant", content="收到两张图")
+
+    async def take(_bot: Any, queue: Any, key: Any) -> Any:
+        parts = queue.take_ready(key)
+        return TelegramPreparedPhotoAlbum(
+            photos=tuple(
+                TelegramPreparedAlbumPhoto(
+                    part.caption,
+                    MediaInput(
+                        kind="image",
+                        content_hash=str(part.message_id),
+                        mime_type="image/png",
+                        local_path=None,
+                        data=part.caption.encode(),
+                    ),
+                )
+                for part in (parts or ())
+            )
+        )
+
+    async def caption(image: Any) -> str:
+        return f"描述：{image.data.decode()}"
+
+    monkeypatch.setattr(route, "take_telegram_private_photo_album", take)
+    monkeypatch.setattr(route, "_caption", caption)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config, complete=complete
+    )
+    assert matcher is not None
+
+    def update(number: int) -> dict[str, Any]:
+        raw = _update(text=None)
+        raw["message"].update(
+            message_id=number, media_group_id="example-album", caption=f"图片{number}"
+        )
+        return raw
+
+    try:
+        await asyncio.gather(
+            bot.adapter._Adapter__handle_update(bot, update(31)),
+            bot.adapter._Adapter__handle_update(bot, update(30)),
+        )
+        assert len(prompts) == len(sent) == 1
+        text = prompts[0][-1]["content"]
+        assert text.index("描述：图片30") < text.index("描述：图片31")
+        assert sent[0]["text"] == "收到两张图"
     finally:
         matcher.destroy()

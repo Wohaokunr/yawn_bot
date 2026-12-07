@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .message import Attachment, IncomingMessage
 
 _MAX_PARTS = 10
-_WINDOW_SECONDS = 2
+ALBUM_WINDOW_SECONDS = 2
 _MAX_ID = (1 << 52) - 1
 _MAX_GROUP_ID_LENGTH = 128
 _MAX_CAPTION = 1024
@@ -94,7 +94,7 @@ class PrivateAlbumBuffer:
     ) -> None:
         self._key = key
         self._clock = clock
-        self._deadline = clock() + _WINDOW_SECONDS
+        self._deadline = clock() + ALBUM_WINDOW_SECONDS
         self._parts: dict[int, AlbumPart] = {}
         self._closed = False
 

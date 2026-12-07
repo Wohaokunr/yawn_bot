@@ -393,6 +393,12 @@ class Adapter(TelegramAdapter):
                 lambda: "Telegram group message (content omitted)",
             )
             await self._capture_group(bot, event)
+        elif isinstance(event, PrivateMessageEvent):
+            object.__setattr__(
+                event,
+                "get_event_description",
+                lambda: "Telegram private media (content omitted)",
+            )
         await bot.handle_event(event)
 
     async def _call_api(self, bot: Bot, api: str, **data: Any) -> Any:
