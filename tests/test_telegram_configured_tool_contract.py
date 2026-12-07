@@ -67,7 +67,7 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
     requests: list[dict[str, Any]] = []
     responses = iter(
         [
-            _tool_call("discover", "open_tools", {"family": "toolbox"}),
+            _tool_call("discover", "open_tools", {"family": "computer"}),
             _tool_call(
                 "deny", "use_tool", {"tool": "toolbox", "args": {"op": "fortune"}}
             ),
@@ -118,10 +118,11 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
         "open_tools",
         "use_tool",
     ]
-    schema = json.loads(discovery["messages"][-1]["content"])["tools"][0]["function"]
-    operations = schema["parameters"]["properties"]["op"]["enum"]
-    assert schema["name"] == "toolbox"
-    assert "calc" in operations and "fortune" not in operations
+    payload = json.loads(discovery["messages"][-1]["content"])
+    assert payload["ok"] is True and payload["result"]["family"] == "computer"
+    (tool,) = payload["result"]["tools"]
+    assert tool["tool"] == "toolbox"
+    assert "calc" in tool["args"] and "fortune" not in tool["args"]
     assert "error" in json.loads(denial["messages"][-1]["content"])
     assert "tools" not in denial and "tool_choice" not in denial
     assert followup["messages"] == [
