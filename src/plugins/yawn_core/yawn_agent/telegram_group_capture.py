@@ -141,7 +141,37 @@ async def _normalize(
     )
 
 
-async def capture_telegram_group_message(  # noqa: PLR0911
+async def group_agent_admission(
+    session: AsyncSession | async_scoped_session,
+    incoming: IncomingMessage,
+    *,
+    bot_id: int,
+) -> tuple[int, int, int, GroupAgentConfig] | None:
+    """Map consenting members, the exact Bot and group to shared storage."""
+    try:
+        user, group = await command_storage_ids(
+            CommandActor(incoming.sender, incoming.chat), session
+        )
+    except SkippedException:
+        return None
+    if group is None or group >= 0:
+        return None
+    config = await session.get(GroupAgentConfig, group)
+    feature = await session.get(GroupFeature, (group, "group_agent"))
+    if (
+        config is None
+        or feature is None
+        or not await agent_runtime_enabled(session, group, config=config)
+        or not await _allowed_member(session, group, user)
+    ):
+        return None
+    bot = await _mapped_user(session, str(bot_id))
+    if bot is None:
+        return None
+    return user, group, bot, config
+
+
+async def capture_telegram_group_message(
     session: AsyncSession | async_scoped_session,
     event: object,
     *,
@@ -164,26 +194,10 @@ async def capture_telegram_group_message(  # noqa: PLR0911
     incoming = incoming_with_attachments_from_telegram(event, group_placeholders=True)
     if incoming is None or incoming.scope != "group":
         return "skipped"
-    try:
-        user, group = await command_storage_ids(
-            CommandActor(incoming.sender, incoming.chat), session
-        )
-    except SkippedException:
+    admission = await group_agent_admission(session, incoming, bot_id=bot_id)
+    if admission is None:
         return "skipped"
-    if group is None or group >= 0:
-        return "skipped"
-    config = await session.get(GroupAgentConfig, group)
-    feature = await session.get(GroupFeature, (group, "group_agent"))
-    if (
-        config is None
-        or feature is None
-        or not await agent_runtime_enabled(session, group, config=config)
-        or not await _allowed_member(session, group, user)
-    ):
-        return "skipped"
-    bot = await _mapped_user(session, str(bot_id))
-    if bot is None:
-        return "skipped"
+    user, group, bot, config = admission
     message = await _normalize(session, event, incoming, group)
     origin = GroupMessageOrigin(
         bot, group, event.message_id, user, sender_name=event.from_.first_name

@@ -7,7 +7,6 @@ get-or-create 在 config_store.py。
 
 import asyncio
 import time
-from dataclasses import dataclass
 from typing import Any
 
 from nonebot import logger
@@ -20,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..data_models.agent_memory import AgentPrivacy
 from ..data_models.user_group import UserGroup
 from ..permission import check_feature_permission
+from .group_trigger import EXPLICIT_WAKE_WORDS, TriggerDecision, decide_explicit_group_trigger
 from .group_message_store import GroupMessageOrigin, store_group_message
 from .collector import enqueue, ensure_worker
 from .config_store import agent_runtime_enabled, get_or_create_config
@@ -46,14 +46,11 @@ from .turn_intake import (
     take_bare_call,
 )
 
-_EXPLICIT_WAKE_WORDS = ("小助手", "群聊agent", "群聊 agent", "yawn")
-
-
 def wake_words_for(bot: Bot) -> tuple[str, ...]:
     nickname = str(getattr(bot, "nickname", "") or "").strip().lower()
     if nickname:
-        return (*_EXPLICIT_WAKE_WORDS, f"@{nickname}")
-    return _EXPLICIT_WAKE_WORDS
+        return (*EXPLICIT_WAKE_WORDS, f"@{nickname}")
+    return EXPLICIT_WAKE_WORDS
 
 
 def call_names_for(bot: Bot, config: Any) -> tuple[str, ...]:
@@ -64,23 +61,6 @@ def call_names_for(bot: Bot, config: Any) -> tuple[str, ...]:
     if len(nickname) >= 2 and nickname not in names:
         names.append(nickname)
     return tuple(names)
-
-
-@dataclass(frozen=True, slots=True)
-class TriggerDecision:
-    respond: bool
-    source: str | None
-    mentioned: bool = False
-    replied: bool = False
-    wake_word: bool = False
-
-    @property
-    def signals(self) -> dict[str, bool]:
-        return {
-            "mention": self.mentioned,
-            "reply": self.replied,
-            "wake_word": self.wake_word,
-        }
 
 
 def resolve_trigger(
@@ -124,19 +104,12 @@ def resolve_trigger(
     words = wake_words_for(bot)
     wake_word = any(contains_word(text, word) for word in words)
 
-    source: str | None = None
-    if mentioned:
-        source = "mention"
-    elif reply_trigger_enabled and replied:
-        source = "reply"
-    elif explicit_wakeup_enabled and wake_word:
-        source = "wake_word"
-    decision = TriggerDecision(
-        respond=source is not None,
-        source=source,
+    decision = decide_explicit_group_trigger(
         mentioned=mentioned,
         replied=replied,
         wake_word=wake_word,
+        reply_enabled=reply_trigger_enabled,
+        wake_enabled=explicit_wakeup_enabled,
     )
     dbg(
         f"群 {group_id} 触发判定: source={decision.source!r} mentioned={mentioned} "

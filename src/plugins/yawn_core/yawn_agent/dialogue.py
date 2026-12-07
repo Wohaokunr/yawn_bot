@@ -18,7 +18,7 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -394,8 +394,7 @@ async def _finalize_reply(
 class _DialogueTurn:
     """一轮明确触发的可变运行状态；只在本轮内存在。"""
 
-    bot: Bot
-    event: GroupMessageEvent
+    bot: Bot | None
     normalized: NormalizedMessage
     session: Any
     config: GroupAgentConfig
@@ -433,12 +432,14 @@ class _DialogueTurn:
     deepseek_media: deepseek_turn.TurnMedia | None = None
     # 本轮真实成功的工具；最终发言据此核验“已完成”声明。
     succeeded_tools: set[str] = field(default_factory=set)
+    native_text_send: Callable[[str], Awaitable[None]] | None = None
 
     @property
     def query_text(self) -> str:
         return _semantic_query_text(self.normalized)
 
     def rebuild_tools(self) -> None:
+        assert self.bot is not None
         self.tools = build_tool_schemas(
             self.capabilities,
             allow_admin_tools=self.allow_admin_tools,
@@ -463,7 +464,7 @@ class _DialogueTurn:
             if effective_multimodal_mode(resolve_llm_request("agent_dialogue"))
             != "unsupported"
             else None,
-            bot_role=cached_bot_role(self.bot, self.group_id),
+            bot_role="admin" if self.bot is None else cached_bot_role(self.bot, self.group_id),
             suggested_toolpacks=self.suggested_toolpacks,
         )
         if self.deepseek_media is not None:
@@ -476,6 +477,10 @@ class _DialogueTurn:
         return fingerprint
 
     async def send_notice(self, text: str, *, label: str) -> None:
+        if self.native_text_send is not None:
+            await self.native_text_send(text)
+            return
+        assert self.bot is not None
         await _send_unless_expired(
             self.bot,
             self.group_id,
@@ -690,7 +695,6 @@ async def _prepare_turn(
     )
     turn = _DialogueTurn(
         bot=bot,
-        event=event,
         normalized=normalized,
         session=session,
         config=config,
@@ -891,6 +895,11 @@ async def _run_turn(turn: _DialogueTurn) -> None:
             return
         content = (response.content or "").strip()
         tool_calls = response.tool_calls or []
+        if turn.native_text_send is not None and tool_calls:
+            # A provider may propose tools it was never offered. Do not enter
+            # the OneBot action path for a native text-only turn.
+            await turn.send_notice(_TURN_END_NOTICE, label="收尾")
+            return
         turn.last_finish_reason = completion.finish_reason
         trace_event(
             "llm",
@@ -932,6 +941,10 @@ async def _run_turn(turn: _DialogueTurn) -> None:
 
 
 async def _finalize_turn_reply(turn: _DialogueTurn, content: str) -> None:
+    if turn.native_text_send is not None:
+        await turn.native_text_send(content)
+        return
+    assert turn.bot is not None
     content, speak = deepseek_turn.split_voice(content)
     if not content:
         await turn.send_notice(_fallback_notice(turn.group_id), label="兜底回复")
@@ -1341,6 +1354,59 @@ async def _run_tool_round(
         )
     await _apply_discovery(turn, state)
     return False
+
+
+async def process_native_group_text(
+    config: GroupAgentConfig,
+    current: CurrentTurn,
+    *,
+    bot_id: int,
+    allowed: Callable[[], Awaitable[bool]],
+    send: Callable[[str], Awaitable[None]],
+) -> None:
+    """Use the existing group prompt, model and loop with only a native text port."""
+    group_id = int(config.group_id)
+    async with group_lock(group_id, bot_id):
+        if not await allowed():
+            return
+        normalized = NormalizedMessage(current.content, [], trigger_source=current.trigger)
+        turn = _DialogueTurn(
+            bot=None,
+            normalized=normalized,
+            session=None,
+            config=config,
+            enqueued_at=None,
+            group_id=group_id,
+            bot_id=bot_id,
+            actor_user_id=current.user_id,
+            message_id=current.message_id,
+            model=resolve_llm_request("agent_dialogue").model,
+            context={"group": {"name": "Telegram"}},
+            capabilities=BotGroupCapabilities(role="admin", can_manage=False, actions=frozenset()),
+            allow_admin_tools=False,
+            selected_tool_names=frozenset(),
+            capability_source="native_group_text",
+            message_segment_types=frozenset(),
+            tools=[],
+            round_limit=1,
+            media_inputs=[],
+            media_blocks=[],
+            media_diagnostics=[],
+            cached_captions=[],
+            media_digests=[],
+            user_prompt=current.content,
+            current_turn=current,
+            native_text_send=send,
+            deadline=time.monotonic() + turn_budget.turn_seconds([]),
+        )
+        turn.rebuild_messages()
+        token = _TOOL_ROUND_COUNT.set(0)
+        cache_token = _TURN_PROVIDER_CACHE_USAGE.set((0, 0))
+        try:
+            await _run_turn(turn)
+        finally:
+            _TOOL_ROUND_COUNT.reset(token)
+            _TURN_PROVIDER_CACHE_USAGE.reset(cache_token)
 
 
 async def _process_group_message(
