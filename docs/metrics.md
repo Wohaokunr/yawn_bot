@@ -27,6 +27,7 @@ prometheus_text = render_prometheus()
 | `yawnbot_ai_requests_total` | counter | `operation`, `outcome` | AI 请求结果分布 |
 | `yawnbot_ai_request_duration_seconds` | histogram | `operation` | AI 请求延迟 |
 | `yawnbot_ai_degradations_total` | counter | `component`, `reason` | 固定兜底、超时、并发拥塞和发送失败等降级 |
+| `yawnbot_transport_outbound_total` | counter | `platform`, `outcome` | Telegram 原生发送限流、终态失败与语音降级；原 QQ 指标和标签不变 |
 | `yawnbot_game_endings_total` | counter | `game_kind`, `outcome`, `ending`, `winner` | RPG 结局和狼人杀胜方分布 |
 | `yawnbot_rpg_tutorial_total` | counter | `step`, `outcome` | RPG 引导开始、步骤展示、完成和跳过 |
 | `yawnbot_rpg_deductions_total` | counter | `outcome` | 推论发起、确认、成功、失败和撤回 |
@@ -53,6 +54,15 @@ Agent 原样重试一次，后面的重试没有意义，直接降级。
 私聊后台小助手、任务汇报、主动提议）。全局同时最多 6 个请求，其中后台最多占 4 个，
 剩下的始终留给实时回合。`llm.concurrency_snapshot()` 返回两条车道的调用数、排队次数、
 排队超时次数和平均/最长等待。
+
+## Telegram 出站
+
+`platform` 只接受 `qq` 或 `telegram`。新计数器当前由 Telegram 写入：
+`rate_limited` 表示 Bot API 确认的 429（包括后来重试成功的请求），
+`failed` 表示发送最终未成功（不把正常授权撤销当作失败），
+`tts_to_notice` 表示语音合成没有结果、仅回文字说明。
+一次最终失败的请求可以同时产生 `rate_limited` 和 `failed`；不要把三者相加当作请求数。
+旧 QQ 指标系列、标签及含义不变。
 
 ## 标签和故障边界
 

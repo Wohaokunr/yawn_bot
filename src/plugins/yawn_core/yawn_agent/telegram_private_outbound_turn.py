@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from src.plugins.yawn_core.deepseek import MAX_TTS_CHARS
+from src.plugins.yawn_core.metrics import record_telegram_outbound
 from src.plugins.yawn_core.platform.capabilities import MediaKind
 from src.plugins.yawn_core.platform.message import OutboundText
 from src.plugins.yawn_core.platform.outbound import MediaSizeLimitError
@@ -104,5 +105,6 @@ async def send_private_reply_output(  # noqa: PLR0911, PLR0913 - explicit comman
             return await deliver_telegram_generated_voice(
                 bot, event, wav, before_attempt=before_attempt
             )
+        record_telegram_outbound("tts_to_notice")
         warning = "语音生成暂不可用，未发送附件。"
     return await notice(warning)

@@ -131,6 +131,39 @@ async def test_unconfirmed_or_out_of_scope_failure_is_not_retried(
 
 
 @pytest.mark.asyncio
+async def test_transport_counters_count_actual_throttles_and_terminal_failures(
+    runtime: tuple[Adapter, _Clock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core import metrics
+
+    adapter, _ = runtime
+    metrics.reset_metrics_for_tests()
+    bot = _bot(adapter, "12")
+    responses = iter([Response(429, content=_LIMIT), Response(200, content=_SUCCESS)])
+
+    async def request(_adapter: TelegramAdapter, _setup: Request) -> Response:
+        if (response := next(responses, None)) is not None:
+            return response
+        raise TimeoutError
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    assert await adapter._call_api(bot, "send_message", chat_id=-45, text="first")
+    with pytest.raises(NetworkError):
+        await adapter._call_api(bot, "send_message", chat_id=-45, text="second")
+
+    actual = [
+        line
+        for line in metrics.render_prometheus().splitlines()
+        if line.startswith("yawnbot_transport_outbound_total{")
+    ]
+    assert actual == [
+        'yawnbot_transport_outbound_total{outcome="failed",platform="telegram"} 1',
+        "yawnbot_transport_outbound_total"
+        '{outcome="rate_limited",platform="telegram"} 1',
+    ]
+
+
+@pytest.mark.asyncio
 async def test_group_window_applies_to_negative_chat_only_and_is_scoped_to_bot(
     runtime: tuple[Adapter, _Clock], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -22,6 +22,7 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PLR0915
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from src.plugins.yawn_core.metrics import render_prometheus, reset_metrics_for_tests
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent import (
         telegram_generated_voice_delivery as voice,
@@ -37,6 +38,7 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
+    reset_metrics_for_tests()
     _, enable, _, bot = pilot
     bot.adapter.driver = nonebot.get_driver()
     await enable()
@@ -68,8 +70,10 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
     async def complete(*_args: Any, **_kwargs: Any) -> ChatCompletionMessage:
         return ChatCompletionMessage(role="assistant", content="已确认的一条回复")
 
-    async def synthesize(text: str) -> bytes:
+    async def synthesize(text: str) -> bytes | None:
         spoken.append(text)
+        if text == "当前离线":
+            return None
         if text == "取消中":
             config[enroll] = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID - 1}"
         return _wave()
@@ -100,6 +104,13 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
         assert [m for m, _ in calls] == expected
         assert calls[1][1].files[0][1][1] == _AUDIO
         assert calls[2][1].files[0][1][1] == "已确认的一条回复".encode()
+        await dispatch("/语音 当前离线")
+        expected.append("sendMessage")
+        metric = (
+            'yawnbot_transport_outbound_total'
+            '{outcome="tts_to_notice",platform="telegram"} 1'
+        )
+        assert metric in render_prometheus().splitlines()
         await dispatch("/语音 取消中")
         assert spoken[-1] == "取消中"
         assert [m for m, _ in calls] == expected

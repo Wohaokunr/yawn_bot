@@ -604,6 +604,7 @@ class Adapter(TelegramAdapter):
     ) -> Any:
         # Adapters are registered before NoneBot loads yawn_core. Import
         # platform helpers only once an outbound operation is requested.
+        from src.plugins.yawn_core.metrics import record_telegram_outbound
         from src.plugins.yawn_core.platform.identity import (
             ChatIdentity,
             IdentityKind,
@@ -681,8 +682,12 @@ class Adapter(TelegramAdapter):
                 before_attempt=before_attempt,
             )
         except TelegramRateLimitError as exc:
+            record_telegram_outbound("failed")
             msg = "Telegram sending is temporarily rate-limited"
             raise NetworkError(msg) from exc
+        except (ActionFailed, ApiNotAvailable, NetworkError):
+            record_telegram_outbound("failed")
+            raise
 
     async def request(self, setup: Request) -> Response:
         # 适配器 b20 请求服务端等待 30 秒，NoneBot 默认读超时也是 30 秒。

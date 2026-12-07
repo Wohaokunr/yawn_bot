@@ -33,6 +33,7 @@ _ALLOWED_LABEL_KEYS = frozenset(
         "outcome",
         "overflow",
         "phase",
+        "platform",
         "reason",
         "source",
         "winner",
@@ -47,6 +48,8 @@ _HIGH_CARDINALITY_LABEL_KEYS = frozenset(
         "user_id",
     }
 )
+_METRIC_PLATFORMS = frozenset({"qq", "telegram"})
+_TRANSPORT_OUTCOMES = frozenset({"rate_limited", "failed", "tts_to_notice"})
 _AGENT_PHASES = frozenset({"context", "capability", "media", "prompt", "llm", "tool"})
 _AGENT_CAPABILITY_PROBE_OUTCOMES = frozenset({"success", "degraded"})
 _AGENT_OPERATIONS = frozenset({"dialogue", "proactive", "followup"})
@@ -83,6 +86,9 @@ _METRIC_HELP = {
     "yawnbot_rpg_deductions_total": "RPG deduction outcomes.",
     "yawnbot_rpg_terminations_total": "RPG non-story termination reasons.",
     "yawnbot_agent_cache_total": "Agent stable-prefix reuse and media cache signals.",
+    "yawnbot_transport_outbound_total": (
+        "Outbound transport limits, failures and fallback."
+    ),
     "yawnbot_agent_outbound_total": "Agent outbound message attempts and degradations.",
     "yawnbot_agent_turns_total": "Agent turns grouped by operation and outcome.",
     "yawnbot_agent_turn_duration_seconds": "Agent turn duration in seconds.",
@@ -180,7 +186,7 @@ def _labels(labels: Mapping[str, object] | None) -> _Labels | None:
         ):
             return None
         value = _token(raw_value)
-        if value is None:
+        if value is None or (key == "platform" and value not in _METRIC_PLATFORMS):
             return None
         normalized.append((key, value))
     return tuple(sorted(normalized))
@@ -480,6 +486,15 @@ def record_agent_outbound(message_type: str, outcome: str) -> None:
         "yawnbot_agent_outbound_total",
         labels={"operation": message_type, "outcome": outcome},
     )
+
+
+def record_telegram_outbound(outcome: str) -> None:
+    """Track transport decisions without exception text or account/chat IDs."""
+    if outcome in _TRANSPORT_OUTCOMES:
+        increment_counter(
+            "yawnbot_transport_outbound_total",
+            labels={"platform": "telegram", "outcome": outcome},
+        )
 
 
 def record_game_ending(
