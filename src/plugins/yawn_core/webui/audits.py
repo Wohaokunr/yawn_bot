@@ -31,7 +31,7 @@ async def get_agent_audits(
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     group_id: int | None = Query(default=None, alias="groupId"),
     result: str = Query(default="", max_length=24),
-    platform: Platform | None = Query(default=None),
+    platform: Platform | None = None,
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
     clauses = []
