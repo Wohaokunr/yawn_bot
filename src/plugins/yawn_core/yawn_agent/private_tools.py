@@ -782,6 +782,8 @@ class PrivateToolContext:
     tool_view: Mapping[str, PrivateTool] | None = None
     telegram_computer_scope: TelegramTextHistoryKey | None = None
     before_computer_attempt: Callable[[], Awaitable[bool]] | None = None
+    before_computer_execute: Callable[[], Awaitable[bool]] | None = None
+    record_computer_run: Callable[[dict[str, Any] | None], None] | None = None
 
 
 def _match_groups(ctx: PrivateToolContext, raw: str | None) -> list[SharedGroup]:
@@ -1624,6 +1626,9 @@ async def execute_private_tool(  # noqa: PLR0915
                     args,
                     telegram_scope=ctx.telegram_computer_scope,
                     before_attempt=ctx.before_computer_attempt,
+                    before_execute=ctx.before_computer_execute,
+                    record_run_receipt=ctx.record_computer_run,
+                    rerun=ctx.computer_runs > 0,
                 )
             if name in {"run_code", "computer_do"}:
                 ctx.computer_runs += 1
