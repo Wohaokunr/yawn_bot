@@ -432,6 +432,12 @@ def _edit_reminder(item: dict[str, Any], args: dict[str, Any], now: datetime) ->
         raise ToolError("没有要改的内容", code=ERROR_INVALID_ARGS, hint="传 content 或新的时间（at/in_minutes/kind…）")
 
 
+def preview_reminder(args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Calculate the existing private reminder rule without loading or saving a record."""
+    _schedule, due, fires, rule = _reminder_rule(args, now)
+    return {"preview": True, "rule": rule, "first": fmt(due), "next_times": [fmt(when) for when in fires[:5]], "note": "还没设；他确认后用 add"}
+
+
 def list_reminders_for_record(record: dict[str, Any]) -> dict[str, Any]:
     """Return the original reminder list for one already selected private record."""
     ordered = sorted(
@@ -439,6 +445,19 @@ def list_reminders_for_record(record: dict[str, Any]) -> dict[str, Any]:
         key=lambda item: (bool(item.get("paused")), item.get("due") or ""),
     )
     return {"reminders": [_reminder_view(item) for item in ordered], "total": len(ordered)}
+
+
+def cancel_reminder_for_record(
+    record: dict[str, Any], item_id: int, *, unclaimed_only: bool = False
+) -> dict[str, Any]:
+    """Cancel a reminder through the original rule for this private record."""
+    item = store.find(record, "reminders", item_id)
+    if item is None:
+        raise _not_found("提醒", item_id)
+    if unclaimed_only and item.get("done"):
+        raise ToolError("提醒已开始发送，无法取消。", code=ERROR_INVALID_ARGS)
+    record["reminders"].remove(item)
+    return {"cancelled": item_id}
 
 
 def reminders(
@@ -454,20 +473,18 @@ def reminders(
     if action == "add":
         return persist_reminder(partial(store.update, user_id), args, now, origin=origin)
     if action == "preview":
-        _schedule, due, fires, rule = _reminder_rule(args, now)
-        return {"preview": True, "rule": rule, "first": fmt(due), "next_times": [fmt(when) for when in fires[:5]], "note": "还没设；他确认后用 add"}
+        return preview_reminder(args, now)
 
     def run(record: dict[str, Any]) -> dict[str, Any]:
         items = record["reminders"]
         if action == "list":
             return list_reminders_for_record(record)
         item_id = _require_id(args)
+        if action == "cancel":
+            return cancel_reminder_for_record(record, item_id)
         item = store.find(record, "reminders", item_id)
         if item is None:
             raise _not_found("提醒", item_id)
-        if action == "cancel":
-            items.remove(item)
-            return {"cancelled": item_id}
         if action == "snooze":
             minutes = int(args.get("snooze_minutes") or 10)
             ps.snooze(item, minutes, now)

@@ -25,7 +25,11 @@ from src.plugins.yawn_core.private_chat_bridge import private_agent_config
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
 from src.yawn_telegram_adapter import Adapter
 
-from .private_organizer import list_reminders_for_record, persist_reminder
+from .private_organizer import (
+    cancel_reminder_for_record,
+    list_reminders_for_record,
+    persist_reminder,
+)
 from .private_scheduler import run_scoped_private_notifications
 from .telegram_private_agent_identity import (
     TelegramPrivateAgentIdentity,
@@ -88,10 +92,11 @@ _REMINDER_FORMAT = re.compile(
 )
 _REMINDER_HELP = (
     "用法：/提醒 创建 名称 | 一次 2099-01-02 08:00 | 提醒内容（北京时间）；"
-    "用 /提醒 列表查看。"
+    "用 /提醒 列表查看，或用 /提醒 取消 编号。"
 )
 _MAX_RECENT_REQUESTS = 64
 _MAX_LIST_ITEMS = 12
+_CANCEL = re.compile(r"取消 +([1-9][0-9]{0,11})")
 _MAX_TITLE = 40
 _MAX_CONTENT = 120
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -123,9 +128,9 @@ def list_telegram_private_reminders(root: Path, scope: TelegramTextHistoryKey) -
     lines = ["你的私聊提醒（北京时间）："]
     for reminder in listing["reminders"][:_MAX_LIST_ITEMS]:
         label = reminder.get("title") or reminder["content"]
-        lines.append(f'#{reminder["id"]} {reminder["due"]}　{label}')
+        lines.append(f"#{reminder['id']} {reminder['due']}　{label}")
     if listing["total"] > _MAX_LIST_ITEMS:
-        lines.append(f'共 {listing["total"]} 条，仅显示前 {_MAX_LIST_ITEMS} 条。')
+        lines.append(f"共 {listing['total']} 条，仅显示前 {_MAX_LIST_ITEMS} 条。")
     return "\n".join(lines)
 
 
@@ -152,9 +157,9 @@ def _create_telegram_private_reminder(
                 msg = "这条消息已经设置过提醒，没有重复添加。"
                 raise ToolError(msg, code=ERROR_DUPLICATE)
             result = change(record)
-            record["telegram_request_ids"] = (
-                [*recent, message_id][-_MAX_RECENT_REQUESTS:]
-            )
+            record["telegram_request_ids"] = [*recent, message_id][
+                -_MAX_RECENT_REQUESTS:
+            ]
             return result
 
         return update_telegram_reminder_record(root, scope, deduplicate)
@@ -177,11 +182,30 @@ def _create_telegram_private_reminder(
     return f"已设置提醒：{due}（北京时间）。"
 
 
+def _cancel_telegram_private_reminder(
+    root: Path, scope: TelegramTextHistoryKey, item_id: int
+) -> str:
+    try:
+        result = update_telegram_reminder_record(
+            root,
+            scope,
+            partial(cancel_reminder_for_record, item_id=item_id, unclaimed_only=True),
+        )
+    except ToolError as exc:
+        return str(exc)
+    except (OSError, ValueError):
+        return "未能取消提醒，请稍后再试。"
+    return f"已取消提醒 #{result['cancelled']}。"
+
+
 def handle_telegram_private_reminder(
     root: Path, scope: TelegramTextHistoryKey, text: str, message_id: int, now: datetime
 ) -> str:
-    if text.split(maxsplit=1)[1:] == ["列表"]:
+    tail = text.split(maxsplit=1)[1:]
+    if tail == ["列表"]:
         return list_telegram_private_reminders(root, scope)
+    if tail and (cancel := _CANCEL.fullmatch(tail[0])) is not None:
+        return _cancel_telegram_private_reminder(root, scope, int(cancel[1]))
     return _create_telegram_private_reminder(root, scope, text, message_id, now)
 
 
