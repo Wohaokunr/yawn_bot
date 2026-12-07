@@ -23,6 +23,7 @@ from .private_turn_loop import private_tool_replies, run_private_turn_loop
 from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .tool_args import ERROR_INVALID_ARGS, ToolError
+from .tool_handlers.affinity import AFFINITY_CATALOG_VIEWS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .private_tools import TodoToolRunner
+    from .private_tools import AffinityCatalogRunner, TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -91,6 +92,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -106,6 +108,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         may_execute_sandbox=may_execute_sandbox,
         record_sandbox_receipt=record_sandbox_receipt,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
     )
 
 
@@ -123,6 +126,7 @@ async def _run_text_turn(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -146,6 +150,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_execute_sandbox=may_execute_sandbox,
                 record_sandbox_receipt=record_sandbox_receipt,
                 todo_runner=todo_runner,
+                affinity_catalog_runner=affinity_catalog_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -208,6 +213,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
     todo_runner: TodoToolRunner | None,
+    affinity_catalog_runner: AffinityCatalogRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -218,6 +224,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     view = _tool_view(
         key, pool, computer=computer_authorized, execute_computer=execution_authorized,
         may_add_todo=todo_runner is not None,
+        may_read_affinity=affinity_catalog_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -248,6 +255,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         before_computer_execute=may_execute_sandbox if execution_authorized else None,
         record_computer_run=record_sandbox_receipt if execution_authorized else None,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -289,13 +297,14 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     return TelegramTextTurnResult(notice=_EMPTY)
 
 
-def _tool_view(
+def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
     key: TelegramTextHistoryKey,
     pool: tuple[PrivateTool, ...],
     *,
     computer: bool = False,
     execute_computer: bool = False,
     may_add_todo: bool = False,
+    may_read_affinity: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
@@ -351,6 +360,21 @@ def _tool_view(
                 "content": todo.properties["content"],
             },
             required=("action", "content"),
+        )
+    if may_read_affinity and (
+        leaf := next((t for t in pool if t.name == "affinity"), None)
+    ):
+        view["affinity"] = replace(
+            leaf,
+            description="查询公开的好感商店基础价和门槛，或各级权益；不查询个人余额和背包。",
+            properties={
+                "action": {
+                    **leaf.properties["action"],
+                    "enum": list(AFFINITY_CATALOG_VIEWS),
+                }
+            },
+            required=("action",),
+            writes=False,
         )
     return view
 

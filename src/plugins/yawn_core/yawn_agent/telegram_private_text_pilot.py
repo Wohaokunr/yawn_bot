@@ -68,6 +68,7 @@ from .telegram_web_login import (
     telegram_space_address,
 )
 from .tool_args import ERROR_DUPLICATE, ERROR_INVALID_ARGS, ERROR_PERMISSION, ToolError
+from .tool_handlers.affinity import scoped_affinity_catalog
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -556,6 +557,15 @@ class TelegramPrivateTextPilot:
             nonlocal verified_run
             verified_run = receipt
 
+        async def current_scope() -> TelegramTextHistoryKey | None:
+            return key if await same_authorized_actor() else None
+
+        async def affinity_catalog(args: dict[str, Any]) -> dict[str, Any]:
+            async with self._session() as db:
+                return await scoped_affinity_catalog(
+                    db, key, args, current_scope=current_scope
+                )
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -571,6 +581,7 @@ class TelegramPrivateTextPilot:
             may_execute_sandbox=can_execute if todo is None else None,
             record_sandbox_receipt=record_receipt,
             todo_runner=todo,
+            affinity_catalog_runner=affinity_catalog,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
