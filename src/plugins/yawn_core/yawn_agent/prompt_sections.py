@@ -2198,9 +2198,14 @@ def apply_section(
     *,
     group_id: int | None = None,
     user_id: int | None = None,
+    scoped_only: bool = False,
 ) -> str:
     """返回分段的生效文本；任何异常都退回代码默认，绝不影响对话。"""
 
+    if scoped_only:
+        # Platform-local data must not resolve another platform's overrides
+        # or enter shared prompt examples.
+        return generated
     try:
         gid = group_id if group_id is not None else _current_group_id()
         resolved = resolve_override(section_id, gid, user_id=user_id)

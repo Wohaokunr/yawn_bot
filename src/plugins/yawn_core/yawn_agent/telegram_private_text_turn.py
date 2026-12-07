@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         TelegramPrivateTextHistory,
         TelegramTextHistoryKey,
     )
+    from .telegram_private_profile import TelegramTurnProfile
 
 _MAX_INPUT = 4096
 _MAX_REPLY = 12_000
@@ -80,7 +81,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     now: datetime,
     complete: TelegramCompletion | None,
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
-    reply_length: TelegramReplyLength | None = None,
+    profile: TelegramTurnProfile | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -91,7 +92,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         complete,
         prior=history.prior(key),
         may_use_tools=may_use_tools,
-        reply_length=reply_length,
+        profile=profile,
     )
 
 
@@ -104,7 +105,7 @@ async def _run_text_turn(  # noqa: PLR0913
     *,
     prior: tuple[DeliveredTextPair, ...],
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
-    reply_length: TelegramReplyLength | None = None,
+    profile: TelegramTurnProfile | None = None,
 ) -> TelegramTextTurnResult:
     if (
         chat.platform is not Platform.TELEGRAM
@@ -118,7 +119,7 @@ async def _run_text_turn(  # noqa: PLR0913
         return await asyncio.wait_for(
             _turn(
                 chat,
-                _messages(text, prior, reply_length),
+                _messages(text, prior, profile),
                 tuple(available),
                 now,
                 complete,
@@ -137,9 +138,12 @@ async def _run_text_turn(  # noqa: PLR0913
 def _messages(
     current: str,
     prior: tuple[DeliveredTextPair, ...],
-    reply_length: TelegramReplyLength | None,
+    profile: TelegramTurnProfile | None,
 ) -> list[ChatCompletionMessageParam]:
     messages: list[ChatCompletionMessageParam] = []
+    if profile is not None and profile.persona_prompt:
+        messages.append({"role": "system", "content": profile.persona_prompt})
+    reply_length = profile.reply_length if profile is not None else None
     if reply_length is TelegramReplyLength.BRIEF:
         messages.append({"role": "system", "content": "尽量简洁地回答，保留关键信息。"})
     elif reply_length is TelegramReplyLength.DETAILED:

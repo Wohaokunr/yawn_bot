@@ -28,7 +28,7 @@ from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHi
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
-    load_telegram_reply_length,
+    load_telegram_turn_profile,
     private_note_content,
     valid_telegram_private_note,
     write_telegram_private_note,
@@ -244,10 +244,10 @@ class TelegramPrivateTextPilot:
         now: datetime,
         same_authorized_actor: Callable[[], Awaitable[bool]],
     ) -> tuple[str, ...] | None:
-        reply_length = None
+        turn_profile = None
         if self._profile_root is not None and self._complete is not None:
-            reply_length = await asyncio.to_thread(
-                load_telegram_reply_length,
+            turn_profile = await asyncio.to_thread(
+                load_telegram_turn_profile,
                 self._profile_root,
                 key,
             )
@@ -263,7 +263,7 @@ class TelegramPrivateTextPilot:
             now=now,
             complete=self._complete,
             may_use_tools=same_authorized_actor,
-            reply_length=reply_length,
+            profile=turn_profile,
         )
         # Discard a result if a fresh check finds revocation or identity change.
         if result.authorization_lost or not await same_authorized_actor():

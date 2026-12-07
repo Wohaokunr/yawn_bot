@@ -319,6 +319,13 @@ def _fallback(policy: PersonaPolicy) -> ResolvedUserPersona:
     )
 
 
+def _custom_persona(raw: dict[str, Any]) -> ResolvedUserPersona | None:
+    if _mode(raw) != MODE_CUSTOM:
+        return None
+    card = parse_persona_card(raw.get("card"))
+    return ResolvedUserPersona(card, SOURCE_USER, "本人专属") if card is not None else None
+
+
 def resolve_from_record(
     record: dict[str, Any], policy: PersonaPolicy | None = None
 ) -> ResolvedUserPersona:
@@ -335,10 +342,8 @@ def resolve_from_record(
             template_name=fallback.template_name,
             suspended=True,
         )
-    if mode == MODE_CUSTOM:
-        card = parse_persona_card(raw.get("card"))
-        if card is not None:
-            return ResolvedUserPersona(card, SOURCE_USER, "本人专属")
+    if (custom := _custom_persona(raw)) is not None:
+        return custom
     if mode == MODE_LIBRARY:
         template_id = int(raw.get("template_id") or 0) or None
         found = library_template(template_id)
@@ -388,6 +393,27 @@ def resolve_private_persona(
         result["personal"] = True
         return result
     return _payload(resolve_user_persona(user_id))
+
+
+def private_persona_prompt(persona: dict[str, Any], *, scoped_only: bool = False) -> str:
+    from .prompt_sections import apply_section
+
+    return apply_section(
+        "private.persona",
+        f"\n角色：{prompt_persona(persona)}",
+        scoped_only=scoped_only,
+    )
+
+
+def scoped_custom_persona_prompt(raw: dict[str, Any]) -> str:
+    """Render an explicit scoped card without inheriting global or QQ persona state."""
+    if not load_policy().enabled or (resolved := _custom_persona(raw)) is None:
+        return ""
+    try:
+        _validate(resolved.card, by=BY_SELF)
+    except PersonaEditError:
+        return ""
+    return private_persona_prompt(_payload(resolved), scoped_only=True)
 
 
 def persona_scope_needed(persona: dict[str, Any] | None) -> bool:
