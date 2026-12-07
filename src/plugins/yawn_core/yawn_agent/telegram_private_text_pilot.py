@@ -19,6 +19,7 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
 
+from . import private_memory
 from .telegram_private_agenda import (
     TASK_COMMAND,
     format_telegram_private_agenda,
@@ -29,7 +30,6 @@ from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
     load_telegram_turn_profile,
-    private_note_content,
     valid_telegram_private_note,
     write_telegram_private_note,
 )
@@ -92,29 +92,67 @@ def _memory_command(text: str) -> tuple[str, str] | None:
     return None
 
 
-def _memory_notice(
-    root: Path, scope: TelegramTextHistoryKey, command: str, text: str
+def telegram_note_scope(bot_id: int) -> str:
+    """Fit the already validated 16-digit Bot identity into AgentMemory.scope."""
+    return f"tg{bot_id:014x}"
+
+
+async def _memory_notice(
+    db: AsyncSession,
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    command: tuple[str, str],
+    now: datetime,
 ) -> str:
-    if command == _READ_NOTE:
-        note = load_telegram_private_note(root, scope)
+    action, text = command
+    owner = scope.actor.storage_user_id
+    memory_scope = telegram_note_scope(scope.bot_id)
+    if action == _READ_NOTE:
+        rows = await private_memory.list_facts(
+            db, owner, now=now, memory_scope=memory_scope
+        )
+        note = next(
+            (
+                r.content
+                for r in rows
+                if r.memory_key == private_memory.EXPLICIT_NOTE_KEY
+            ),
+            None,
+        )
+        if note is None:
+            note = await asyncio.to_thread(load_telegram_private_note, root, scope)
         return f"你的私聊记忆：{note}" if note is not None else "没有可读取的私聊记忆。"
-    if command == _CLEAR_NOTE:
-        if write_telegram_private_note(root, scope, None):
-            return "私聊记忆已清除。"
-        return "暂时无法清除私聊记忆，请稍后重试。"
-    return _save_note_notice(root, scope, text)
-
-
-def _save_note_notice(root: Path, scope: TelegramTextHistoryKey, text: str) -> str:
+    if action == _CLEAR_NOTE:
+        await private_memory.forget(
+            db, owner, key=private_memory.EXPLICIT_NOTE_KEY, memory_scope=memory_scope
+        )
+        if not await asyncio.to_thread(write_telegram_private_note, root, scope, None):
+            return "暂时无法清除旧的私聊记忆，请稍后重试。"
+        await db.commit()
+        return "私聊记忆已清除。"
     if not valid_telegram_private_note(text):
         return "用法：/记住 一行文字（最多 240 字）。"
-    if (safe_note := private_note_content(text)) is None:
+    try:
+        saved = await private_memory.remember(
+            db,
+            owner,
+            private_memory.EXPLICIT_NOTE_KEY,
+            text,
+            now=now,
+            memory_scope=memory_scope,
+        )
+    except ValueError:
         return "这条内容不适合保存为记忆；原有记忆未更改。"
-    if write_telegram_private_note(root, scope, safe_note):
-        if text.strip() != safe_note:
-            return "已保存脱敏后的私聊记忆；它替换之前保存的那一条。"
-        return "已保存这条私聊记忆；它替换之前保存的那一条。"
-    return "暂时无法保存私聊记忆，请稍后重试。"
+    await db.commit()
+    legacy_cleared = await asyncio.to_thread(
+        write_telegram_private_note, root, scope, None
+    )
+    notice = (
+        "已保存脱敏后的私聊记忆；它替换之前保存的那一条。"
+        if text.strip() != saved["content"]
+        else "已保存这条私聊记忆；它替换之前保存的那一条。"
+    )
+    return notice if legacy_cleared else f"{notice} 旧文件未能清理。"
 
 
 class TelegramPrivateTextPilot:
@@ -134,6 +172,7 @@ class TelegramPrivateTextPilot:
         ],
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
+        session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -141,6 +180,7 @@ class TelegramPrivateTextPilot:
         self._authorize = authorize
         self._complete = complete
         self._tools = tuple(tools)
+        self._session = session
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -300,9 +340,13 @@ class TelegramPrivateTextPilot:
             if not await still_allowed():
                 self._history.clear_scope(key.bot_id, key.actor.user)
                 return None
-            notice = await asyncio.to_thread(
-                _memory_notice, self._memory_root, key, *command
-            )
+            try:
+                async with self._session() as db:
+                    notice = await _memory_notice(
+                        db, self._memory_root, key, command, now
+                    )
+            except SQLAlchemyError:
+                notice = "暂时无法访问私聊记忆，请稍后重试。"
         else:
             return None
         return await self._reply_local(bot, incoming, key, still_allowed, notice)
@@ -378,7 +422,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     This function doesn't register a matcher or enable the pilot. An optional
     trusted profile root supplies only a fixed reply-length preference. A separate
     agenda root enables local agenda reads. An optional memory root enables an
-    explicit private note without a model. Sessions last one check.
+    explicit private note through the shared memory service, without a model.
     A runtime caller can build each settings snapshot with
     TelegramPrivatePilotSettings.from_enrollment; no WebUI guest credential
     or QQ state is used to authorize a Telegram actor.
@@ -407,6 +451,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         authorize=authorize,
         complete=complete,
         tools=tools,
+        session=session,
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,

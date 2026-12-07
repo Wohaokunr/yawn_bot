@@ -44,6 +44,8 @@ from .private_prompt import PRIVATE_MEMORY_RECAP, PRIVATE_MEMORY_SYSTEM
 from .prompt_sections import system_messages
 
 PRIVATE_SCOPE = PRIVATE_MEMORY_SCOPE
+EXPLICIT_NOTE_KEY = "explicit_note"
+EXPLICIT_NOTE_LIMIT = 240
 LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill"})
 # 亲口要求记住的：一年；自动整理的：90 天；近期状态：14 天。
 AGENT_TTL_DAYS = 365
@@ -73,12 +75,14 @@ def _ttl(key: str, source: str, now: datetime) -> datetime:
     return now + timedelta(days=AGENT_TTL_DAYS if source == "agent" else AUTO_TTL_DAYS)
 
 
-def _base_query(user_id: int) -> Any:
-    return private_memory_query(user_id)
+def _base_query(user_id: int, memory_scope: str = PRIVATE_SCOPE) -> Any:
+    return private_memory_query(user_id, memory_scope=memory_scope)
 
 
-async def list_facts(session: Any, user_id: int, *, now: datetime) -> list[AgentMemory]:
-    rows = (await session.execute(_base_query(user_id))).scalars().all()
+async def list_facts(
+    session: Any, user_id: int, *, now: datetime, memory_scope: str = PRIVATE_SCOPE
+) -> list[AgentMemory]:
+    rows = (await session.execute(_base_query(user_id, memory_scope))).scalars().all()
     return [row for row in rows if row.expires_at is None or row.expires_at >= now]
 
 
@@ -96,13 +100,20 @@ def fact_view(row: AgentMemory) -> dict[str, Any]:
     }
 
 
-def _clean(key: str, raw: str) -> str:
-    if key not in SELF_FACT_KEYS:
+def _valid_key(key: str, memory_scope: str) -> bool:
+    return key in SELF_FACT_KEYS or (
+        key == EXPLICIT_NOTE_KEY and memory_scope != PRIVATE_SCOPE
+    )
+
+
+def _clean(key: str, raw: str, memory_scope: str = PRIVATE_SCOPE) -> str:
+    if not _valid_key(key, memory_scope):
         raise ValueError(f"不支持的记忆类别：{key}")
     rejected = reject_reason(raw)
     if rejected is not None:
         raise ValueError(_REJECT_MESSAGES.get(rejected, "这条内容不能作为记忆保存"))
-    content = sanitize_fact(raw, max_chars=_CONTENT_LIMIT) or ""
+    limit = EXPLICIT_NOTE_LIMIT if key == EXPLICIT_NOTE_KEY else _CONTENT_LIMIT
+    content = sanitize_fact(raw, max_chars=limit) or ""
     if key in LIST_KEYS:
         content = normalize_list_fact(content)
     if not content:
@@ -110,9 +121,11 @@ def _clean(key: str, raw: str) -> str:
     return content
 
 
-async def _row_for(session: Any, user_id: int, key: str) -> AgentMemory | None:
+async def _row_for(
+    session: Any, user_id: int, key: str, memory_scope: str = PRIVATE_SCOPE
+) -> AgentMemory | None:
     return await session.scalar(
-        _base_query(user_id).where(AgentMemory.memory_key == key).limit(1)
+        _base_query(user_id, memory_scope).where(AgentMemory.memory_key == key).limit(1)
     )
 
 
@@ -146,25 +159,31 @@ async def remember(  # noqa: PLR0913
     *,
     now: datetime,
     source: str = "agent",
+    memory_scope: str = PRIVATE_SCOPE,
 ) -> dict[str, Any]:
     """写一条私聊事实；``auto`` 不覆盖 ``agent``/``manual``。不提交。"""
 
-    content = _clean(key, raw_content)
+    content = _clean(key, raw_content, memory_scope)
     from . import memory_link
 
-    if source == "auto" and memory_link.suppressed(user_id, key, content, now=now):
+    if (
+        memory_scope == PRIVATE_SCOPE
+        and source == "auto"
+        and memory_link.suppressed(user_id, key, content, now=now)
+    ):
         # 他让我忘掉的事，自动整理不再记回来（memory_link 墓碑）。
         return {"created": False, "key": key, "content": "", "suppressed": True}
-    if source == "agent":
+    if memory_scope == PRIVATE_SCOPE and source == "agent":
         # 他又亲口让我记住：只解私聊里“忘掉”的那条（各处都忘掉的要他说“群里也这样”）。
         memory_link.clear_tombstones_for(
             user_id, key, content, now=now, everywhere=False
         )
-    row = await _row_for(session, user_id, key)
+    row = await _row_for(session, user_id, key, memory_scope)
+    expires_at = None if key == EXPLICIT_NOTE_KEY else _ttl(key, source, now)
     if row is None:
         session.add(
             AgentMemory(
-                scope=PRIVATE_SCOPE,
+                scope=memory_scope,
                 group_id=None,
                 subject_user_id=user_id,
                 memory_type=PRIVATE_MEMORY_TYPE,
@@ -176,7 +195,7 @@ async def remember(  # noqa: PLR0913
                 salience=0.7 if source == "agent" else 0.5,
                 confidence=0.9 if source == "agent" else 0.6,
                 visibility="private",
-                expires_at=_ttl(key, source, now),
+                expires_at=expires_at,
                 created_at=now,
                 updated_at=now,
             )
@@ -193,21 +212,26 @@ async def remember(  # noqa: PLR0913
     )
     row.content = merged
     row.source_kind = source
-    row.expires_at = _ttl(key, source, now)
+    row.expires_at = expires_at
     row.updated_at = now
     await session.flush()
     return {"created": False, "key": key, "content": merged, "changed": merged != old}
 
 
 async def forget(
-    session: Any, user_id: int, *, key: str | None = None, keyword: str | None = None
+    session: Any,
+    user_id: int,
+    *,
+    key: str | None = None,
+    keyword: str | None = None,
+    memory_scope: str = PRIVATE_SCOPE,
 ) -> dict[str, Any]:
     """删私聊事实；可按类别、关键词收窄，列表类按关键词只删那一项。不提交。"""
 
-    if key and key not in SELF_FACT_KEYS:
+    if key and not _valid_key(key, memory_scope):
         raise ValueError(f"不支持的记忆类别：{key}")
     needle = str(keyword or "").strip()
-    rows = (await session.execute(_base_query(user_id))).scalars().all()
+    rows = (await session.execute(_base_query(user_id, memory_scope))).scalars().all()
     removed: list[str] = []
     trimmed: list[str] = []
     protected: list[str] = []
