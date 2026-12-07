@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
+import sys
 from contextlib import suppress
 from fractions import Fraction
+from pathlib import Path
 
 from .sticker_meta import image_info
 from .telegram_animation_transcode import _bounded_animation
+from .telegram_tgs_renderer import EDGE as _TGS_EDGE
+from .telegram_tgs_renderer import FPS as _TGS_FPS
+from .telegram_tgs_renderer import MAX_FRAMES as _TGS_FRAMES
+from .telegram_tgs_renderer import MAX_TGS_BYTES
 
 _MIN_CONTAINER_BYTES = 30
 _MAX_INPUT = 1024 * 1024
@@ -172,7 +180,80 @@ def _is_video_sticker(details: bytes) -> bool:
         return False
 
 
-async def _run_codec(binary: str, args: tuple[str, ...], data: bytes) -> bytes | None:
+_TGS_RUNNER = str(Path(__file__).with_name("telegram_tgs_renderer.py").resolve())
+
+
+def _renderer_env() -> dict[str, str]:
+    # Loader settings belong to the deployment, not to the attachment.
+    return {k: os.environ[k] for k in ("LD_LIBRARY_PATH",) if k in os.environ}
+
+
+async def tgs_renderer_available() -> bool:
+    return (
+        shutil.which("ffmpeg") is not None
+        and await _run_codec(
+            sys.executable, ("-I", _TGS_RUNNER, "--probe"), b"", env=_renderer_env()
+        )
+        == b""
+    )
+
+
+async def transcode_vector_sticker(data: bytes) -> bytes | None:
+    if not 0 < len(data) <= MAX_TGS_BYTES or not data.startswith(b"\x1f\x8b"):
+        return None
+    frame_bytes = _TGS_EDGE**2 * 4
+    frames = await _run_codec(
+        sys.executable,
+        ("-I", _TGS_RUNNER),
+        data,
+        env=_renderer_env(),
+        max_output=frame_bytes * _TGS_FRAMES,
+    )
+    if not frames or len(frames) % frame_bytes:
+        return None
+    gif = await _run_codec(
+        "ffmpeg",
+        (
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+            f"{_TGS_EDGE}x{_TGS_EDGE}",
+            "-framerate",
+            str(_TGS_FPS),
+            "-i",
+            "pipe:0",
+            "-filter_complex_threads",
+            "1",
+            "-filter_complex",
+            "format=gbrap,unpremultiply=inplace=1:planes=7,format=bgra,"
+            "split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse",
+            "-frames:v",
+            str(_TGS_FRAMES),
+            "-f",
+            "gif",
+            "pipe:1",
+        ),
+        frames,
+    )
+    return gif if gif is not None and _bounded_animation(gif) else None
+
+
+async def _run_codec(
+    binary: str,
+    args: tuple[str, ...],
+    data: bytes,
+    *,
+    max_output: int = _MAX_OUTPUT,
+    env: dict[str, str] | None = None,
+) -> bytes | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             binary,
@@ -180,6 +261,7 @@ async def _run_codec(binary: str, args: tuple[str, ...], data: bytes) -> bytes |
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            env=env,
         )
     except OSError:
         return None
@@ -192,4 +274,4 @@ async def _run_codec(binary: str, args: tuple[str, ...], data: bytes) -> bytes |
             with suppress(ProcessLookupError):
                 proc.kill()
             await proc.communicate()
-    return output if proc.returncode == 0 and len(output) <= _MAX_OUTPUT else None
+    return output if proc.returncode == 0 and len(output) <= max_output else None

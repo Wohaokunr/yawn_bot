@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import gzip
 import json
 import shutil
 import subprocess
@@ -314,18 +316,149 @@ async def test_real_static_sticker_is_converted_and_uses_existing_photo_send(
     assert sent[-1].url.path.endswith("/sendPhoto")
 
 
+def _tgs_document() -> dict[str, Any]:
+    def value(k: Any) -> dict[str, Any]:
+        return {"a": 0, "k": k}
+
+    return {
+        "v": "5.7.1",
+        "fr": 60,
+        "ip": 0,
+        "op": 60,
+        "w": 512,
+        "h": 512,
+        "layers": [
+            {
+                "ddd": 0,
+                "ind": 1,
+                "ty": 4,
+                "nm": "test circle",
+                "ks": {
+                    "a": value([0, 0, 0]),
+                    "s": value([100, 100, 100]),
+                    "r": value(0),
+                    "o": value(100),
+                    "p": {
+                        "a": 1,
+                        "k": [
+                            {"t": 0, "s": [80, 256, 0], "h": 1},
+                            {"t": 30, "s": [400, 256, 0], "h": 1},
+                            {"t": 60, "s": [400, 256, 0]},
+                        ],
+                    },
+                },
+                "shapes": [
+                    {"ty": "el", "p": value([0, 0]), "s": value([96, 96]), "d": 1},
+                    {"ty": "fl", "c": value([1, 0.2, 0.1, 1]), "o": value(100), "r": 1},
+                ],
+                "ip": 0,
+                "op": 60,
+                "st": 0,
+                "sr": 1,
+                "bm": 0,
+            }
+        ],
+        "assets": [],
+    }
+
+
+def _native_tgs(data: bytes) -> dict[str, Any]:
+    event = _collect_native_sticker(animated=True)
+    event["message"]["reply_to_message"]["sticker"].update(
+        file_size=len(data), width=512, height=512
+    )
+    return event
+
+
 @pytest.mark.asyncio
-async def test_animated_native_sticker_is_not_downloaded(
+async def test_animated_native_sticker_is_not_downloaded_without_codec(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_sticker_intake as intake,
+    )
+
+    monkeypatch.setattr(intake, "tgs_renderer_available", AsyncMock(return_value=False))
     bot, _, index, download, sent = collection
     before = index.read_bytes()
-    await bot.adapter._Adapter__handle_update(
-        bot, _collect_native_sticker(animated=True)
-    )
+    await bot.adapter._Adapter__handle_update(bot, _native_tgs(b"example"))
     assert index.read_bytes() == before
     download.assert_not_awaited()
-    assert "静态贴纸" in sent[-1].json["text"]
+    assert "未下载" in sent[-1].json["text"]
+
+
+@pytest.mark.asyncio
+async def test_real_animated_tgs_uses_shared_review_and_gif_send(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_transcode import (
+        tgs_renderer_available,
+    )
+
+    if not await tgs_renderer_available():
+        pytest.skip("optional rlottie and ffmpeg absent")
+    bot, _, index, download, sent = collection
+    data = gzip.compress(json.dumps(_tgs_document()).encode())
+    download.return_value = data
+    await bot.adapter._Adapter__handle_update(bot, _native_tgs(data))
+    download.assert_awaited_once_with(
+        _ID, file_name="sticker.tgs", size_bytes=len(data)
+    )
+    assert "待审核" in sent[-1].json["text"]
+    payload = json.loads(index.read_bytes())
+    (item,) = payload["stickers"]
+    assert item["status"] == "pending" and item["tags"] == ["开心", "俏皮"]
+    gif = (index.parent / item["file"]).read_bytes()
+    decoded = await asyncio.to_thread(
+        subprocess.run,
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "gif",
+            "-i",
+            "pipe:0",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        input=gif,
+        capture_output=True,
+        check=True,
+    )
+    frames = decoded.stdout
+    frame_size = 256 * 256 * 4
+    min_expected, max_expected, opaque_alpha = 12, 16, 255
+    assert min_expected <= len(frames) // frame_size <= max_expected
+    assert frames[:frame_size] != frames[-frame_size:]
+    assert max(frames[3:frame_size:4]) == opaque_alpha
+    assert min(frames[3:frame_size:4]) == 0
+    item["status"] = "active"
+    index.write_text(json.dumps(payload), encoding="utf-8")
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 眨眼"))
+    assert sent[-1].url.path.endswith("/sendAnimation")
+
+
+def test_tgs_vector_input_bounds_and_external_assets() -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_tgs_renderer import _vector_document
+
+    def gz(doc: dict[str, Any]) -> bytes:
+        return gzip.compress(json.dumps(doc).encode())
+
+    doc = _tgs_document()
+    assert _vector_document(gz(doc)) is not None
+    assert _vector_document(gz({**doc, "op": 181})) is None
+    assert _vector_document(gz({**doc, "w": 1024})) is None
+    assert _vector_document(gz({**doc, "padding": "a" * 600_000})) is None
+    assert (
+        _vector_document(gz({**doc, "assets": [{"p": "https://example.invalid/a"}]}))
+        is None
+    )
+    assert _vector_document(gz({**doc, "layers": [{"ty": 2}]})) is None
 
 
 @pytest.fixture
