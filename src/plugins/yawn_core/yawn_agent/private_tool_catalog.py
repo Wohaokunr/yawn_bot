@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -144,7 +145,12 @@ def direct_names() -> tuple[str, ...]:
     )
 
 
-def family_line(family: Family, names: list[str]) -> str:
+def family_line(
+    family: Family, names: list[str], *, scoped_only: bool = False
+) -> str:
+    if scoped_only:
+        # The general family hints mention operations a scoped caller may not have.
+        return f"{family.key}（{family.label}）：{'、'.join(names)}"
     when = apply_section(
         f"{PRIVATE_TOOL_SECTION_PREFIX}family.{family.key}", family.when
     )
@@ -163,16 +169,23 @@ def families_for(tools: list[PrivateTool]) -> list[tuple[Family, list[str]]]:
     return grouped
 
 
-def request_tools(tools: list[PrivateTool]) -> list[dict[str, Any]]:
-    """发给模型的工具表。``tools`` 是 ``private_tools.available_tools`` 的结果。"""
-
+def request_tools(
+    tools: list[PrivateTool] | Mapping[str, PrivateTool],
+) -> list[dict[str, Any]]:
+    """Build the ordinary catalog or the caller's exact leaf view without overrides."""
+    scoped_only = isinstance(tools, Mapping)
+    leaves = list(tools.values()) if isinstance(tools, Mapping) else tools
     if disclosure_mode() == "full":
-        return [tool.schema() for tool in tools]
+        return [tool.schema(scoped_only=scoped_only) for tool in leaves]
     direct = set(direct_names())
-    families = families_for(tools)
-    lines = [family_line(family, names) for family, names in families]
-    hidden = [tool.name for tool in tools if tool.name not in direct]
-    schemas = [tool.schema() for tool in tools if tool.name in direct]
+    families = families_for(leaves)
+    lines = [
+        family_line(family, names, scoped_only=scoped_only) for family, names in families
+    ]
+    hidden = [tool.name for tool in leaves if tool.name not in direct]
+    schemas = [
+        tool.schema(scoped_only=scoped_only) for tool in leaves if tool.name in direct
+    ]
     if not hidden:
         return schemas
     schemas.append(
@@ -181,7 +194,9 @@ def request_tools(tools: list[PrivateTool]) -> list[dict[str, Any]]:
             "function": {
                 "name": OPEN_TOOL,
                 "description": apply_section(
-                    f"{PRIVATE_TOOL_SECTION_PREFIX}{OPEN_TOOL}", OPEN_DESCRIPTION
+                    f"{PRIVATE_TOOL_SECTION_PREFIX}{OPEN_TOOL}",
+                    OPEN_DESCRIPTION,
+                    scoped_only=scoped_only,
                 )
                 + "\n"
                 + "\n".join(lines),
@@ -208,7 +223,9 @@ def request_tools(tools: list[PrivateTool]) -> list[dict[str, Any]]:
             "function": {
                 "name": USE_TOOL,
                 "description": apply_section(
-                    f"{PRIVATE_TOOL_SECTION_PREFIX}{USE_TOOL}", USE_DESCRIPTION
+                    f"{PRIVATE_TOOL_SECTION_PREFIX}{USE_TOOL}",
+                    USE_DESCRIPTION,
+                    scoped_only=scoped_only,
                 ),
                 "parameters": {
                     "type": "object",
@@ -278,9 +295,9 @@ def params_text(properties: dict[str, Any], required: Any = ()) -> str:
     return "; ".join(parts) or "无参数"
 
 
-def usage(tool: PrivateTool) -> dict[str, str]:
+def usage(tool: PrivateTool, *, scoped_only: bool = False) -> dict[str, str]:
     description = apply_section(
-        f"{PRIVATE_TOOL_SECTION_PREFIX}{tool.name}", tool.description
+        f"{PRIVATE_TOOL_SECTION_PREFIX}{tool.name}", tool.description, scoped_only=scoped_only
     )
     return {
         "tool": tool.name,
@@ -290,11 +307,14 @@ def usage(tool: PrivateTool) -> dict[str, str]:
 
 
 def _available_by_name(ctx: PrivateToolContext) -> dict[str, PrivateTool]:
-    from .private_tools import TOOLS_BY_NAME
+    table = ctx.tool_view
+    if table is None:
+        from .private_tools import TOOLS_BY_NAME
 
+        table = TOOLS_BY_NAME
     if ctx.available is None:
-        return dict(TOOLS_BY_NAME)
-    return {name: tool for name, tool in TOOLS_BY_NAME.items() if name in ctx.available}
+        return dict(table)
+    return {name: tool for name, tool in table.items() if name in ctx.available}
 
 
 def open_tools(raw_args: Any, ctx: PrivateToolContext) -> dict[str, Any]:
@@ -304,6 +324,7 @@ def open_tools(raw_args: Any, ctx: PrivateToolContext) -> dict[str, Any]:
 
     args = raw_args if isinstance(raw_args, dict) else {}
     pool = _available_by_name(ctx)
+    scoped_only = ctx.tool_view is not None
     wanted = str(args.get("tool") or "").strip()
     key = str(args.get("family") or "").strip()
     if wanted:
@@ -326,7 +347,7 @@ def open_tools(raw_args: Any, ctx: PrivateToolContext) -> dict[str, Any]:
                 "ok": True,
                 "result": {
                     "how": "use_tool(tool, args)；* 必填",
-                    "tools": [usage(pool[wanted])],
+                    "tools": [usage(pool[wanted], scoped_only=scoped_only)],
                 },
             }
     if not key:
@@ -363,7 +384,7 @@ def open_tools(raw_args: Any, ctx: PrivateToolContext) -> dict[str, Any]:
         "result": {
             "family": key,
             "how": "use_tool(tool, args)；* 必填",
-            "tools": [usage(tool) for tool in members],
+            "tools": [usage(tool, scoped_only=scoped_only) for tool in members],
         },
     }
 
@@ -373,7 +394,6 @@ def unwrap_use(
 ) -> tuple[str, Any, dict[str, Any] | None]:
     """第三层：拆出 use_tool 里的真实工具名和参数；格式不对时给出可改正的错误。"""
 
-    del ctx
     args = raw_args if isinstance(raw_args, dict) else {}
     name = str(args.get("tool") or args.get("name") or "").strip()
     if not name:
@@ -384,7 +404,11 @@ def unwrap_use(
                 "ok": False,
                 "error": "use_tool 要写 tool（工具名）",
                 "error_code": "invalid_args",
-                "hint": "例如 use_tool(tool=notes, args={action: add, content: …})",
+                "hint": (
+                    "从本轮开放的工具中填写 tool，args 是参数对象"
+                    if ctx.tool_view is not None
+                    else "例如 use_tool(tool=notes, args={action: add, content: …})"
+                ),
             },
         )
     if name in META_TOOLS:
@@ -440,7 +464,7 @@ def annotate_failure(
         return payload
     ctx.opened.add(canonical)
     _record("fixed", canonical)
-    return {**payload, "usage": usage(tool)}
+    return {**payload, "usage": usage(tool, scoped_only=ctx.tool_view is not None)}
 
 
 def _record(kind: str, name: str) -> None:

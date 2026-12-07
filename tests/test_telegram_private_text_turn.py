@@ -59,7 +59,7 @@ async def test_model_can_open_use_and_answer_without_history(run: Any) -> None:
             ChatCompletionMessage(
                 role="assistant",
                 tool_calls=[
-                    _call("open", "open_tools", '{"family":"toolbox"}'),
+                    _call("open", "open_tools", '{"tool":"toolbox"}'),
                 ],
             ),
             ChatCompletionMessage(
@@ -90,7 +90,7 @@ async def test_model_can_open_use_and_answer_without_history(run: Any) -> None:
             assert "fortune" not in messages[-1]["content"]
         else:
             assert not tools and messages[-1]["tool_call_id"] == "use"
-            assert json.loads(messages[-1]["content"])["result"] == 42  # noqa: PLR2004
+            assert json.loads(messages[-1]["content"])["result"]["result"] == 42  # noqa: PLR2004
         return next(responses)
 
     result = await run(complete)
@@ -117,7 +117,7 @@ async def test_fails_closed_on_malformed_or_unavailable_model(
         call_id = f"step{count}" if failure == "over-budget" else "repeat"
         return ChatCompletionMessage(
             role="assistant",
-            tool_calls=[_call(call_id, name, '{"family":"toolbox"}')],
+            tool_calls=[_call(call_id, name, '{"tool":"toolbox"}')],
         )
 
     result = await run(None if failure == "missing" else complete)
@@ -144,3 +144,81 @@ async def test_qq_never_reaches_the_provider(run: Any, platform: Any) -> None:
     qq = platform.ChatIdentity(platform.Platform.QQ, platform.IdentityKind.USER, "17")
     with pytest.raises(ValueError, match="Telegram"):
         await run(never, target=qq)
+
+
+@pytest.mark.asyncio
+async def test_regular_turn_uses_shared_history_without_qq_anchor(
+    catalog: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import private_cache
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramPrivateTextHistory,
+        TelegramTextHistoryKey,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
+        run_telegram_private_text_with_history,
+    )
+
+    _, _, chat = catalog
+    user = TelegramPrivateAgentIdentity(chat, -170)
+    key = TelegramTextHistoryKey(12, user)
+    other_bot = TelegramTextHistoryKey(13, user)
+    history = TelegramPrivateTextHistory()
+    history.record_delivered(key, "较早的一问", "a" * 90 + "不该带上" + "b" * 40)
+    history.record_delivered(other_bot, "其它 Bot 的问题", "其它 Bot 的答案")
+    monkeypatch.setattr(private_agent_config, "private_agent_history_message_chars", 70)
+    before = dict(private_cache._ANCHORS)
+
+    async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        assert tool_choice == "none"
+        assert [entry["role"] for entry in messages] == ["user", "assistant", "user"]
+        assert messages[0]["content"] == "较早的一问"
+        assert "中间省略" in messages[1]["content"]
+        assert "不该带上" not in messages[1]["content"]
+        assert "其它 Bot" not in json.dumps(messages, ensure_ascii=False)
+        assert messages[-1]["content"] == "完整的本轮消息"
+        return ChatCompletionMessage(role="assistant", content="收到。")
+
+    result = await run_telegram_private_text_with_history(
+        key, history, "完整的本轮消息", (), now=_NOW, complete=complete
+    )
+    assert result.text == "收到。"
+    assert before == private_cache._ANCHORS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("open_tools", {"family": "groups"}),
+        ("use_tool", {"tool": "toolbox", "args": {"op": "fortune"}}),
+        ("use_tool", {"tool": "my_status", "args": {}}),
+        ("use_tool", {"tool": "use_tool", "args": {"tool": "toolbox"}}),
+    ],
+)
+async def test_original_dispatch_rejects_tools_outside_the_telegram_view(
+    run: Any, name: str, args: dict[str, Any]
+) -> None:
+    sent_tool = False
+
+    async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
+        nonlocal sent_tool
+        if not sent_tool:
+            sent_tool = True
+            assert tool_choice == "auto"
+            return ChatCompletionMessage(
+                role="assistant",
+                tool_calls=[_call("assert-scope", name, json.dumps(args))],
+            )
+        response = json.loads(messages[-1]["content"])
+        assert response["ok"] is False
+        assert messages[-1]["tool_call_id"] == "assert-scope"
+        assert "result" not in response
+        return ChatCompletionMessage(role="assistant", content="此功能未启用。")
+
+    result = await run(complete)
+    assert result.text == "此功能未启用。"

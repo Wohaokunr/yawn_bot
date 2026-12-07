@@ -1,4 +1,4 @@
-# ruff: noqa: E501, C901, PLR0911, TID252, TRY003, TRY301, TC003, SIM105
+# ruff: noqa: E501, C901, TID252, TRY003, TC003, SIM105
 """私聊扩展工具：关系与好感明细、签到榜、小工具箱、私聊记录检索、我的数据、反馈、联网搜索、管理员状态。
 
 都只作用于发消息的本人；好感只给词语和方向，不给数值（与 ``private.rules`` 一致）。
@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -160,34 +160,14 @@ async def checkin_board(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[s
 
 
 def toolbox(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
-    op = str(args["op"])
-    today = ctx.now.date()
+    # QQ world_time keeps using the live clock; calendar tools keep the turn date.
+    world_time_at = datetime.now(timezone.utc) if str(args["op"]) == "world_time" else ctx.now
     try:
-        if op == "calc":
-            return box.calculate(str(args.get("expression") or ""))
-        if op == "convert":
-            if args.get("value") is None:
-                raise box.ToolboxError("缺少 value")
-            return box.convert(float(args["value"]), str(args.get("from_unit") or ""), str(args.get("to_unit") or ""))
-        if op == "date_diff":
-            return box.date_diff(str(args.get("start") or "今天"), str(args.get("end") or ""), today)
-        if op == "date_add":
-            return box.date_add(str(args.get("start") or "今天"), int(args.get("days") or 0), today)
-        if op == "dice":
-            return box.roll_dice(int(args.get("sides") or 6), int(args.get("count") or 1))
-        if op == "coin":
-            return box.flip_coin()
-        if op == "pick":
-            return box.pick_one(list(args.get("options") or []))
-        if op == "fortune":
-            return box.daily_fortune(ctx.user_id, today)
-        if op == "world_time":
-            from datetime import timezone
-
-            return box.world_time(str(args.get("place") or ""), datetime.now(timezone.utc))
+        return box.run_toolbox(
+            args, today=ctx.now.date(), world_time_at=world_time_at, qq_user_id=ctx.user_id
+        )
     except box.ToolboxError as exc:
         raise ToolError(str(exc), code=ERROR_INVALID_ARGS) from exc
-    raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
 
 # ── 私聊记录 ─────────────────────────────────────────────

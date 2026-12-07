@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from dataclasses import replace
 
 import pytest
 from test_private_agent import (
@@ -163,6 +164,94 @@ async def test_open_family_tool_and_repeat(maker) -> None:
         bad = await ptools.execute_private_tool("open_tools", {"family": "nope"}, ctx)
         assert bad["error_code"] == "invalid_args"
     assert private_cache.tool_usage()["open"]["assistant"] == 2
+
+
+def _calc_only_view():
+    original = ptools.TOOLS_BY_NAME["toolbox"]
+    return {
+        "toolbox": replace(
+            original,
+            description="本轮只允许计算算式",
+            properties={
+                "op": {"type": "string", "enum": ["calc"]},
+                "expression": original.properties["expression"],
+            },
+        )
+    }
+
+
+@pytest.mark.asyncio
+async def test_projected_schema_is_used_for_requests_open_and_invalid_hint(
+    maker, monkeypatch
+) -> None:
+    view = _calc_only_view()
+    config = bridge.private_agent_config
+
+    def scoped_section(_key: str, text: str, *, scoped_only: bool = False) -> str:
+        return text if scoped_only else "QQ 全局覆盖，不得进入当前投影"
+
+    monkeypatch.setattr(catalog, "apply_section", scoped_section)
+    monkeypatch.setattr(ptools, "apply_section", scoped_section)
+    monkeypatch.setattr(config, "private_agent_tool_disclosure", "full")
+    (tool,) = catalog.request_tools(view)
+    assert tool["function"]["parameters"]["properties"] == view["toolbox"].properties
+    assert tool["function"]["description"] == "本轮只允许计算算式"
+    assert "fortune" in ptools.TOOLS_BY_NAME["toolbox"].properties["op"]["enum"]
+
+    monkeypatch.setattr(config, "private_agent_tool_disclosure", "progressive")
+    monkeypatch.setattr(config, "private_agent_direct_tools", "")
+    opener, invocation = catalog.request_tools(view)
+    assert opener["function"]["name"] == "open_tools"
+    assert opener["function"]["parameters"]["properties"]["family"]["enum"] == [
+        "computer"
+    ]
+    assert invocation["function"]["parameters"]["properties"]["tool"]["enum"] == [
+        "toolbox"
+    ]
+    assert "toolbox" in opener["function"]["description"]
+    assert "处理文件" not in opener["function"]["description"]
+    assert "QQ 全局覆盖" not in json.dumps([opener, invocation], ensure_ascii=False)
+
+    async with maker() as session:
+        ctx = await _tool_ctx(session)
+        ctx.tool_view = view
+        ctx.available = frozenset({"toolbox", "notes"})
+        foreign = await ptools.execute_private_tool(
+            "open_tools", {"tool": "notes"}, ctx
+        )
+        assert not foreign["ok"]
+        invalid = {"ok": False, "error_code": "invalid_args"}
+        hint = catalog.annotate_failure("toolbox", invalid, ctx)
+        assert hint["usage"]["args"] == catalog.params_text(
+            view["toolbox"].properties, ("op",)
+        )
+        assert hint["usage"]["use"] == "本轮只允许计算算式"
+        assert catalog.annotate_failure("notes", invalid, ctx) == invalid
+        expanded = await ptools.execute_private_tool(
+            "open_tools", {"family": "computer"}, ctx
+        )
+        assert expanded["result"]["tools"] == [hint["usage"]]
+        assert catalog.annotate_failure("toolbox", invalid, ctx) == invalid
+
+
+@pytest.mark.asyncio
+async def test_empty_tool_view_does_not_restore_any_default_tools(maker) -> None:
+    assert catalog.request_tools({}) == []
+    async with maker() as session:
+        ctx = await _tool_ctx(session)
+        ctx.tool_view = {}
+        invalid = {"ok": False, "error_code": "invalid_args"}
+        denied = await ptools.execute_private_tool(
+            "open_tools", {"tool": "my_overview"}, ctx
+        )
+        assert not denied["ok"]
+        assert catalog.annotate_failure("toolbox", invalid, ctx) == invalid
+
+        ctx.tool_view = None
+        legacy = await ptools.execute_private_tool(
+            "open_tools", {"tool": "toolbox"}, ctx
+        )
+        assert legacy["ok"] and "fortune" in legacy["result"]["tools"][0]["args"]
 
 
 # ── 第三层：调用 ───────────────────────────────────────────

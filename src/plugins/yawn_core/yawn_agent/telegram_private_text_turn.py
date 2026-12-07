@@ -6,16 +6,20 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
-from .private_turn_loop import run_private_turn_loop
+from .private_cache import private_agent_history
+from .private_tool_catalog import request_tools
+from .private_tools import PrivateTool, PrivateToolContext, execute_private_tool
+from .private_turn_loop import private_tool_replies, run_private_turn_loop
 from .telegram_private_profile import TelegramReplyLength
+from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
-from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
+from .tool_args import ERROR_INVALID_ARGS, ToolError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -28,9 +32,6 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from src.plugins.yawn_core.platform.identity import ChatIdentity
-
-    from .private_tools import PrivateTool
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -85,7 +86,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
-        key.actor.user,
+        key,
         text,
         available,
         now,
@@ -97,7 +98,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
 
 
 async def _run_text_turn(  # noqa: PLR0913
-    chat: ChatIdentity,
+    key: TelegramTextHistoryKey,
     text: str,
     available: Iterable[PrivateTool],
     now: datetime,
@@ -107,6 +108,7 @@ async def _run_text_turn(  # noqa: PLR0913
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
 ) -> TelegramTextTurnResult:
+    chat = key.actor.user
     if (
         chat.platform is not Platform.TELEGRAM
         or chat.kind is not IdentityKind.USER
@@ -118,7 +120,7 @@ async def _run_text_turn(  # noqa: PLR0913
     try:
         return await asyncio.wait_for(
             _turn(
-                chat,
+                key,
                 _messages(text, prior, profile),
                 tuple(available),
                 now,
@@ -150,15 +152,21 @@ def _messages(
         messages.append(
             {"role": "system", "content": "适当展开说明，并保留必要的上下文。"}
         )
+    history: list[dict[str, str]] = []
     for pair in prior:
-        messages.append({"role": "user", "content": pair.user})
-        messages.append({"role": "assistant", "content": pair.assistant})
-    messages.append({"role": "user", "content": current})
+        history.append({"role": "user", "content": pair.user})
+        history.append({"role": "assistant", "content": pair.assistant})
+    history.append({"role": "user", "content": current})
+    for entry in private_agent_history(history).messages:
+        if entry["role"] == "assistant":
+            messages.append({"role": "assistant", "content": entry["content"]})
+        elif entry["role"] == "user":
+            messages.append({"role": "user", "content": entry["content"]})
     return messages
 
 
 async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
-    chat: ChatIdentity,
+    key: TelegramTextHistoryKey,
     messages: list[ChatCompletionMessageParam],
     pool: tuple[PrivateTool, ...],
     now: datetime,
@@ -166,21 +174,45 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     *,
     may_use_tools: Callable[[], Awaitable[bool]] | None,
 ) -> TelegramTextTurnResult:
-    allowed = telegram_private_toolbox_schema(chat, pool) is not None
+    view = _tool_view(key, pool)
+    tools = cast("list[ChatCompletionToolParam]", request_tools(view))
+    names = {item["function"]["name"] for item in tools if item["type"] == "function"}
     seen: set[str] = set()
 
-    def execute(name: str, args: object) -> dict[str, Any]:
-        return run_telegram_private_tool_wrapper(chat, pool, name, args, now=now)
+    def toolbox(args: dict[str, Any]) -> dict[str, Any]:
+        result = run_telegram_private_text_tool(
+            key.actor.user, pool, "toolbox", args, now=now
+        )
+        if "error" in result:
+            raise ToolError(str(result["error"]), code=ERROR_INVALID_ARGS)
+        return result
+
+    # No QQ session, Bot, groups, or persona store is available to the tool.
+    # The original dispatcher sees only the same leaf that the model was shown.
+    context = PrivateToolContext(
+        session=None,
+        user_id=key.actor.storage_user_id,
+        bot_id=key.bot_id,
+        groups=[],
+        now=now,
+        available=frozenset(view),
+        allowed_tools=frozenset(view),
+        tool_view=view,
+        toolbox_runner=toolbox,
+    )
+
+    async def execute(name: str, args: object) -> dict[str, Any]:
+        return await execute_private_tool(name, args, context)
 
     authorization_lost = False
 
     async def complete_round(
         round_state: PrivateTurnRound,
     ) -> ChatCompletionMessage | None:
-        tools_on = allowed and not round_state.final
+        tools_on = bool(tools) and not round_state.final
         result = await complete(
             messages.copy(),
-            _tool_schemas() if tools_on else [],
+            tools if tools_on else [],
             tool_choice="auto" if tools_on else "none",
         )
         if result is not None and result.tool_calls and not tools_on:
@@ -192,7 +224,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         if may_use_tools is not None and await may_use_tools() is not True:
             authorization_lost = True
             return False
-        return _append_round(messages, execute, message, seen)
+        return await _append_round(messages, execute, message, seen, names=names)
 
     reply = (
         await run_private_turn_loop(
@@ -208,58 +240,43 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     return TelegramTextTurnResult(notice=_EMPTY)
 
 
-def _tool_schemas() -> list[ChatCompletionToolParam]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "open_tools",
-                "description": "查看当前 Telegram 私聊文字工具箱。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"family": {"type": "string", "enum": ["toolbox"]}},
-                    "required": ["family"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "use_tool",
-                "description": "调用 Telegram 私聊文字工具箱中列出的操作。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "tool": {"type": "string", "enum": ["toolbox"]},
-                        "args": {"type": "object"},
-                    },
-                    "required": ["tool", "args"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-    ]
+def _tool_view(
+    key: TelegramTextHistoryKey, pool: tuple[PrivateTool, ...]
+) -> dict[str, PrivateTool]:
+    schema = telegram_private_toolbox_schema(key.actor.user, pool)
+    if schema is None:
+        return {}
+    function = schema["function"]
+    params = function["parameters"]
+    return {
+        "toolbox": PrivateTool(
+            name="toolbox",
+            description=function["description"],
+            properties=params["properties"],
+            required=tuple(params["required"]),
+        )
+    }
 
 
-def _append_round(
+async def _append_round(
     messages: list[ChatCompletionMessageParam],
-    execute: Callable[[str, object], dict[str, Any]],
+    execute: Callable[[str, object], Awaitable[dict[str, Any]]],
     result: ChatCompletionMessage,
     seen: set[str],
+    *,
+    names: set[str],
 ) -> bool:
     calls = result.tool_calls or []
     if len(calls) > _MAX_CALLS:
         return False
     request_calls: list[ChatCompletionMessageFunctionToolCallParam] = []
-    answers: list[ChatCompletionMessageParam] = []
     ids = set(seen)
     for call in calls:
         if call.type != "function" or not _CALL_ID.fullmatch(call.id) or call.id in ids:
             return False
         function = call.function
         name, raw = function.name, function.arguments
-        if name not in {"use_tool", "open_tools"} or len(raw) > _MAX_ARGUMENTS:
+        if name not in names or len(raw) > _MAX_ARGUMENTS:
             return False
         ids.add(call.id)
         request_calls.append(
@@ -269,20 +286,16 @@ def _append_round(
                 "function": {"name": name, "arguments": raw},
             }
         )
-    for item in request_calls:
-        function = item["function"]
-        args = _decode_args(function["arguments"])
-        answer = execute(function["name"], args)
-        answers.append(
-            {
-                "role": "tool",
-                "tool_call_id": item["id"],
-                "content": json.dumps(answer, ensure_ascii=True, allow_nan=False),
-            }
-        )
+
+    async def execute_scoped(name: str, raw: str) -> str:
+        result = await execute(name, _decode_args(raw))
+        return json.dumps(result, ensure_ascii=True, allow_nan=False)
+
     seen.update(ids)
     messages.append({"role": "assistant", "content": None, "tool_calls": request_calls})
-    messages.extend(answers)
+    messages.extend(
+        [reply async for reply in private_tool_replies(request_calls, execute_scoped)]
+    )
     return True
 
 
