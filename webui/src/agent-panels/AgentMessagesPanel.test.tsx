@@ -54,7 +54,7 @@ describe("AgentMessagesPanel query lifecycle", () => {
     apiMock.mockImplementation((path?: string, init?: RequestInit) => {
       if (typeof path !== "string") return Promise.resolve({ data: [], meta: { total: 0 } });
       if (path.includes("page=1")) {
-        return Promise.resolve({ data: [row(1)], meta: { total: 60 } });
+        return Promise.resolve({ data: [row(1)], meta: { total: 60, platform: "telegram" } });
       }
       if (path.includes("page=2")) {
         page2Started = true;
@@ -73,6 +73,7 @@ describe("AgentMessagesPanel query lifecycle", () => {
 
     render(<MemoryRouter><AgentMessagesPanel groupId="100" /></MemoryRouter>);
     await screen.findByText("第 1 页消息");
+    expect(screen.getByText("Telegram")).toBeVisible();
     expect(screen.getByRole("button", { name: "调试" })).not.toBeDisabled();
 
     fireEvent.click(screen.getByTitle("2"));

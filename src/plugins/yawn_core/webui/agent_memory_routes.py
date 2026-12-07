@@ -16,6 +16,7 @@ from sqlalchemy import BigInteger, cast, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
+from ..data_models.bot_group import BotGroup
 from ..data_models.bot_user import BotUser
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
@@ -26,6 +27,7 @@ from ..llm import (
     resolve_llm_request,
     resolve_provider,
 )
+from ..platform.identity import Platform
 from ..yawn_agent.capabilities import (
     BotGroupCapabilities,
     capability_runtime_snapshot,
@@ -145,7 +147,7 @@ async def get_memories(
     if subject_user_id is not None:
         clauses.append(AgentMemory.subject_user_id == subject_user_id)
     async with get_session() as db:
-        await require_group(db, group_id)
+        platform = (await require_group(db, group_id)).platform
         opted_out = set(
             (
                 await db.execute(
@@ -179,10 +181,12 @@ async def get_memories(
             .scalars()
             .all()
         )
-    serializer = (
-        serialize_guest_memory if _is_guest_view(_session) else serialize_memory
-    )
-    return ok([serializer(row) for row in rows], page_meta(page, page_size, total))
+    guest_view = _is_guest_view(_session)
+    serializer = serialize_guest_memory if guest_view else serialize_memory
+    paging: dict[str, Any] = {**page_meta(page, page_size, total)}
+    if not guest_view:
+        paging["platform"] = platform
+    return ok([serializer(row) for row in rows], paging)
 
 
 _SUBJECT_MEMORY_TYPES = ("profile", "core", "manual")
@@ -417,13 +421,56 @@ async def trigger_memory_rebuild(
     return ok({"started": True, "rebuild": True})
 
 
+async def _check_memory_members(
+    db: Any, group: BotGroup, member_ids: set[int]
+) -> None:
+    if group.platform != Platform.TELEGRAM.value:
+        if any(user_id < 0 for user_id in member_ids):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "QQ 成员标识必须为正整数"
+            )
+        return
+    if not member_ids:
+        return
+
+    opted_out = exists().where(
+        AgentPrivacy.group_id == group.group_id,
+        AgentPrivacy.user_id == UserGroup.user_id,
+        AgentPrivacy.opted_out.is_(True),
+    )
+    eligible = set(
+        (
+            await db.scalars(
+                select(UserGroup.user_id)
+                .join(BotUser, BotUser.user_id == UserGroup.user_id)
+                .where(
+                    UserGroup.group_id == group.group_id,
+                    UserGroup.user_id.in_(member_ids),
+                    UserGroup.is_active.is_(True),
+                    BotUser.platform == group.platform,
+                    ~opted_out,
+                )
+            )
+        ).all()
+    )
+    if eligible != member_ids:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "只可关联本群当前的 Telegram 成员，已隐私退出的成员不可关联",
+        )
+
+
 @router.post("/agent/groups/{group_id}/memories")
 async def create_memory(
     group_id: int, body: MemoryCreateBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
     _reject_instruction_content(body.content)
     async with get_session() as db:
-        await require_group(db, group_id)
+        group = await require_group(db, group_id)
+        member_ids = set(body.related_user_ids)
+        if body.subject_user_id is not None:
+            member_ids.add(body.subject_user_id)
+        await _check_memory_members(db, group, member_ids)
         now = now_beijing()
         expires_at = (
             now + timedelta(days=body.expires_in_days)
@@ -439,12 +486,7 @@ async def create_memory(
             content=body.content.strip(),
             evidence_message_ids=[],
             source_kind="manual",
-            related_user_ids=sorted(
-                {
-                    *body.related_user_ids,
-                    *([body.subject_user_id] if body.subject_user_id else []),
-                }
-            ),
+            related_user_ids=sorted(member_ids),
             salience=body.salience,
             confidence=body.confidence,
             visibility="group",

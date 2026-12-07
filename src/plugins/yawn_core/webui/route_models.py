@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -369,6 +370,17 @@ class AgentDebugRunBody(BaseModel):
         return self
 
 
+def _nonzero_memory_member_id(value: int) -> int:
+    if value == 0:
+        raise ValueError("成员标识不能为 0")
+    return value
+
+
+_MemoryMemberId = Annotated[
+    int, Field(ge=-(2**63), le=2**63 - 1), AfterValidator(_nonzero_memory_member_id)
+]
+
+
 class MemoryCreateBody(BaseModel):
     """手动新增记忆；manual/core 是运维置顶事实，无整理任务回写。"""
 
@@ -377,10 +389,8 @@ class MemoryCreateBody(BaseModel):
     type: Literal["summary", "profile", "manual", "core"]
     key: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=2000)
-    subject_user_id: Annotated[int, Field(gt=0)] | None = Field(
-        default=None, alias="subjectUserId"
-    )
-    related_user_ids: list[Annotated[int, Field(gt=0)]] = Field(
+    subject_user_id: _MemoryMemberId | None = Field(default=None, alias="subjectUserId")
+    related_user_ids: list[_MemoryMemberId] = Field(
         default_factory=list, max_length=100, alias="relatedUserIds"
     )
     salience: float = Field(default=0.7, ge=0, le=1)

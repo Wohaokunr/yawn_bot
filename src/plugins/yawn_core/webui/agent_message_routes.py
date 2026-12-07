@@ -131,7 +131,7 @@ async def get_agent_messages(  # noqa: PLR0913,PLR0917
             )
         )
     async with get_session() as db:
-        await require_group(db, group_id)
+        platform = (await require_group(db, group_id)).platform
         # 隐私退出是读路径级别的：管理台同样不得回看其消息。
         opted_out = set(
             (
@@ -168,5 +168,5 @@ async def get_agent_messages(  # noqa: PLR0913,PLR0917
         )
     return ok(
         [serialize_agent_message(row) for row in rows],
-        page_meta(page, page_size, total),
+        {**page_meta(page, page_size, total), "platform": platform},
     )
