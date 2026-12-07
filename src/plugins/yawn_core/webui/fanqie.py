@@ -183,6 +183,9 @@ def _serialize_job(job: Any, book: Any, group_name: str | None) -> dict[str, Any
         "title": book.title if book is not None else None,
         "author": book.author if book is not None else None,
         "requesterUserId": str(job.requester_user_id),
+        "platform": (
+            "telegram" if getattr(job, "telegram_bot_id", None) is not None else "qq"
+        ),
         "groupId": str(job.group_id) if job.group_id is not None else None,
         "groupName": group_name,
         "startChapter": job.start_chapter,
@@ -249,10 +252,15 @@ async def list_fanqie_jobs(
         "all", "queued", "running", "completed", "failed", "cancelled"
     ] = Query(default="all", alias="status"),
     search: str = Query(default="", max_length=120),
+    platform: Literal["all", "qq", "telegram"] = Query(default="all"),
 ) -> dict[str, Any]:
     models = _require_models()
     page, page_size = page_params(page, page_size)
     conditions = []
+    if platform == "telegram":
+        conditions.append(models.FanqieJob.telegram_bot_id.is_not(None))
+    elif platform == "qq":
+        conditions.append(models.FanqieJob.telegram_bot_id.is_(None))
     if status_filter != "all":
         conditions.append(models.FanqieJob.status == status_filter)
     term = search.strip()

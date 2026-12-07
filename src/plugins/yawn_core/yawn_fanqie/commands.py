@@ -580,7 +580,8 @@ _STATUS_LABELS = {
 
 
 async def _get_job(session: async_scoped_session, job_id: int) -> FanqieJob | None:
-    return await session.get(FanqieJob, job_id)
+    job = await session.get(FanqieJob, job_id)
+    return job if job is not None and getattr(job, "telegram_bot_id", None) is None else None
 
 
 async def _book_title(session: async_scoped_session, job: FanqieJob) -> str:
@@ -612,7 +613,7 @@ async def _can_manage(
 async def _list_text(event: MessageEvent, session: async_scoped_session) -> str:
     user_id = _user_id(event)
     group_id = _group_id(event)
-    query = select(FanqieJob).order_by(FanqieJob.id.desc()).limit(20)
+    query = select(FanqieJob).where(FanqieJob.telegram_bot_id.is_(None)).order_by(FanqieJob.id.desc()).limit(20)
     if not _is_superuser(user_id) and not (
         isinstance(event, GroupMessageEvent) and is_group_admin(event)
     ):

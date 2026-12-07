@@ -30,6 +30,11 @@ from .provider import (
     ChapterUnavailable,
     FanqieProvider,
 )
+from .telegram_queue_delivery import (
+    TelegramQueueTarget,
+    send_telegram_job,
+    telegram_queue_allowed,
+)
 from .text_export import book_header, chapter_block
 
 config = get_plugin_config(Config)
@@ -94,13 +99,43 @@ def _is_retryable_unavailable(error: str | None) -> bool:
     )
 
 
-def _chapter_temp_path(job_id: int, chapter_index: int) -> Path:
-    return _data_root() / f"job-{job_id}-chapter-{chapter_index}.txt"
+def _job_files(job_id: int, *, telegram: bool) -> Path:
+    root = _data_root()
+    if telegram:
+        root = root / "telegram" / str(job_id)
+        root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
-def _output_path(job_id: int, title: str) -> tuple[Path, str]:
+def _chapter_temp_path(job_id: int, chapter_index: int, *, telegram: bool = False) -> Path:
+    return _job_files(job_id, telegram=telegram) / f"job-{job_id}-chapter-{chapter_index}.txt"
+
+
+def _output_path(job_id: int, title: str, *, telegram: bool = False) -> tuple[Path, str]:
     filename = f"{safe_filename(title)}-任务{job_id}.txt"
-    return _data_root() / filename, filename
+    return _job_files(job_id, telegram=telegram) / filename, filename
+
+
+def _telegram_target(job: FanqieJob) -> TelegramQueueTarget | None:
+    bot = getattr(job, "telegram_bot_id", None)
+    user = getattr(job, "telegram_user_id", None)
+    if (bot is None) != (user is None):
+        raise ValueError("番茄任务的 Telegram 目标不完整")
+    return TelegramQueueTarget(bot, user) if bot is not None and user is not None else None
+
+
+async def _send_for_target(
+    target: TelegramQueueTarget | None, requester: int, path: Path, filename: str
+) -> None:
+    if target is None:
+        await send_file_to_user(get_bot(), requester, path, filename)
+    else:
+        await send_telegram_job(target, requester, path, filename)
+
+
+async def _notify_job_group(group_id: int | None, text: str) -> None:
+    if group_id is not None:
+        await notify_group(get_bot(), group_id, text)
 
 
 async def _ensure_worker() -> None:
@@ -201,6 +236,8 @@ async def submit_job(
     chapters: list[ChapterRef],
     start_chapter: int,
     end_chapter: int,
+    *,
+    telegram_target: TelegramQueueTarget | None = None,
 ) -> tuple[int | None, str | None]:
     """校验配额、持久化任务并入有界队列。"""
 
@@ -218,6 +255,12 @@ async def submit_job(
 
     async with _submit_lock:
         async with get_session() as session:
+            if telegram_target is not None and (
+                group_id is not None
+                or not await telegram_queue_allowed(session, telegram_target, requester_user_id)
+                or any(ch.is_locked for ch in chapters[start_chapter - 1 : end_chapter])
+            ):
+                return None, "只允许本人私聊请求明确公开的章节"
             user_count = await session.scalar(
                 select(func.count(FanqieJob.id)).where(
                     FanqieJob.requester_user_id == requester_user_id,
@@ -267,6 +310,8 @@ async def submit_job(
                 book_record_id=book_row.id,
                 requester_user_id=requester_user_id,
                 group_id=group_id,
+                telegram_bot_id=telegram_target.bot_id if telegram_target else None,
+                telegram_user_id=telegram_target.user_id if telegram_target else None,
                 start_chapter=start_chapter,
                 end_chapter=end_chapter,
                 total_chapters=end_chapter - start_chapter + 1,
@@ -413,6 +458,7 @@ async def _run_job(job_id: int) -> None:
             logger.debug(f"番茄任务执行失败：job_id={job_id} reason=missing_book")
             await _mark_job_failed(job_id, "任务关联的书籍元数据不存在")
             return
+        telegram = _telegram_target(job)
         book_title = book.title
         book_author = book.author or "未知作者"
         book_id = book.book_id
@@ -444,6 +490,10 @@ async def _run_job(job_id: int) -> None:
                     "fanqie",
                     cast("async_scoped_session", check_session),
                 )
+                if telegram is not None:
+                    allowed = allowed and await telegram_queue_allowed(
+                        check_session, telegram, current_job.requester_user_id, feature=False
+                    )
                 if not allowed:
                     # commit 会过期 ORM 属性，提前缓存群号，避免 MissingGreenlet
                     notify_group_id = current_job.group_id
@@ -454,8 +504,7 @@ async def _run_job(job_id: int) -> None:
                     current_job.status = "failed"
                     current_job.last_error = "功能「番茄小说」已关闭，任务已暂停"
                     await check_session.commit()
-                    await notify_group(
-                        get_bot(),
+                    await _notify_job_group(
                         notify_group_id,
                         f"番茄任务 #{job_id} 已因功能关闭而暂停",
                     )
@@ -482,7 +531,12 @@ async def _run_job(job_id: int) -> None:
                     f"chapter_index={chapter.index} item_id={item_id} "
                     f"catalog_locked={catalog_locked}"
                 )
-                content = await provider.fetch_chapter(item_id, book_id=book_id)
+                if telegram is not None:
+                    if catalog_locked:
+                        raise ChapterUnavailable("该章节未公开")
+                    content = await provider.fetch_chapter(item_id, book_id=book_id, public_page_only=True)
+                else:
+                    content = await provider.fetch_chapter(item_id, book_id=book_id)
             except ChapterUnavailable as exc:
                 logger.debug(
                     f"番茄章节不可用：job_id={job_id} "
@@ -503,14 +557,13 @@ async def _run_job(job_id: int) -> None:
                     job_id,
                     error,
                 )
-                await notify_group(
-                    get_bot(),
+                await _notify_job_group(
                     (await _job_group_id(job_id)),
                     f"番茄任务 #{job_id} 下载失败：第{chapter.index}章，请使用“番茄任务 {job_id} 重试”",
                 )
                 return
 
-            path = _chapter_temp_path(job_id, chapter.index)
+            path = _chapter_temp_path(job_id, chapter.index, telegram=telegram is not None)
             partial = path.with_suffix(path.suffix + ".part")
             partial.write_bytes(
                 chapter_block(chapter.index, content.title or chapter_title, content.content)
@@ -562,6 +615,7 @@ async def _assemble_and_deliver(
             .scalars()
             .all()
         )
+        telegram = _telegram_target(job)
         requester = job.requester_user_id
         group_id = job.group_id
         if not chapters:
@@ -570,7 +624,11 @@ async def _assemble_and_deliver(
             await _mark_job_failed(job_id, "任务没有可合并的章节")
             return
 
-    output, filename = _output_path(job_id, book_title)
+    if telegram is not None and any(chapter.status != "completed" for chapter in chapters):
+        await _mark_job_failed(job_id, "所选范围含无法取得完整公开正文的章节，未发文件")
+        return
+
+    output, filename = _output_path(job_id, book_title, telegram=telegram is not None)
     partial = output.with_suffix(output.suffix + ".part")
     try:
         with partial.open("wb") as stream:
@@ -588,7 +646,9 @@ async def _assemble_and_deliver(
                         f"第{chapter.chapter_index}章 {chapter.title}\n\n"
                         f"【本章不可用：{chapter.last_error or '公开页面不可访问'}】\n".encode()
                     )
-                if stream.tell() > config.fanqie_max_file_bytes:
+                if (size := stream.tell()) > config.fanqie_max_file_bytes:
+                    if telegram is not None:
+                        raise ValueError(f"「{filename}」已达 {size} 字节，上限 {config.fanqie_max_file_bytes} 字节。请缩小章节范围。")
                     raise ValueError(
                         f"生成文件超过 {config.fanqie_max_file_bytes // (1024 * 1024)} MiB"
                     )
@@ -603,7 +663,7 @@ async def _assemble_and_deliver(
             f"番茄任务文件合并失败：job_id={job_id} error_type={type(exc).__name__}"
         )
         await _mark_job_failed(job_id, str(exc))
-        await notify_group(get_bot(), group_id, f"番茄任务 #{job_id} 合并失败：{exc}")
+        await _notify_job_group(group_id, f"番茄任务 #{job_id} 合并失败：{exc}")
         return
 
     async with get_session() as session:
@@ -634,8 +694,8 @@ async def _assemble_and_deliver(
     if not allowed:
         logger.debug(f"番茄任务完成后发送被权限拦截：job_id={job_id}")
         await _set_send_error(job_id, "功能「番茄小说」已关闭，请开启后使用发送命令")
-        await notify_group(
-            get_bot(), group_id, f"番茄任务 #{job_id} 已完成，但当前功能开关关闭"
+        await _notify_job_group(
+            group_id, f"番茄任务 #{job_id} 已完成，但当前功能开关关闭"
         )
         return
     try:
@@ -643,23 +703,22 @@ async def _assemble_and_deliver(
             f"番茄任务私聊发送开始：job_id={job_id} requester={requester} "
             f"filename={filename!r}"
         )
-        await send_file_to_user(get_bot(), requester, output, filename)
+        await _send_for_target(telegram, requester, output, filename)
     except Exception as exc:  # noqa: BLE001
         logger.exception(
             f"番茄任务私聊发送失败：job_id={job_id} "
             f"error_type={type(exc).__name__}"
         )
         await _set_send_error(job_id, str(exc))
-        await notify_group(
-            get_bot(),
+        await _notify_job_group(
             group_id,
             f"番茄任务 #{job_id} 已完成，但私聊文件发送失败；请使用“番茄任务 {job_id} 发送”重试",
         )
     else:
         await _set_send_sent(job_id)
         logger.debug(f"番茄任务私聊发送完成：job_id={job_id} requester={requester}")
-        await notify_group(
-            get_bot(), group_id, f"番茄任务 #{job_id} 已完成，成品已私发给请求者"
+        await _notify_job_group(
+            group_id, f"番茄任务 #{job_id} 已完成，成品已私发给请求者"
         )
 
 
@@ -794,10 +853,11 @@ async def deliver_job(job_id: int) -> tuple[bool, str]:
             await session.commit()
             logger.debug(f"番茄任务手动发送失败：job_id={job_id} reason=file_expired")
             return False, "成品文件已过期，任务已转为失败状态，请重试"
+        telegram = _telegram_target(job)
         requester = job.requester_user_id
         filename = job.output_name
     try:
-        await send_file_to_user(get_bot(), requester, path, filename)
+        await _send_for_target(telegram, requester, path, filename)
     except Exception as exc:  # noqa: BLE001
         logger.exception(
             f"番茄任务手动发送失败：job_id={job_id} error_type={type(exc).__name__}"
@@ -853,8 +913,8 @@ def cleanup_expired_files() -> int:
         datetime.now(_BJ_TZ).timestamp() - config.fanqie_file_retention_hours * 3600
     )
     removed = 0
-    for path in root.iterdir():
-        if not path.is_file() or path.stat().st_mtime >= cutoff:
+    for path in (*root.iterdir(), *root.glob("telegram/*/*.txt")):
+        if not path.resolve().is_relative_to(root) or not path.is_file() or path.stat().st_mtime >= cutoff:
             continue
         path.unlink(missing_ok=True)
         removed += 1
