@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from .schedule_spec import (
     KIND_LABELS,
@@ -38,6 +38,21 @@ from .schedule_spec import (
     spec_from_dict,
     upcoming,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+_RecordResult = TypeVar("_RecordResult")
+
+
+class ReminderRecordUpdate(Protocol):
+    """Atomic update of an already-authorized record, returning after commit."""
+
+    def __call__(
+        self, change: Callable[[dict[str, Any]], _RecordResult], /
+    ) -> _RecordResult: ...
+
 
 TIME_FMT = "%Y-%m-%d %H:%M"
 MODES = ("notify", "agent")
@@ -386,6 +401,11 @@ def collect_due(record: dict[str, Any], now: datetime) -> list[Firing]:
     return firings
 
 
+def claim_due(update: ReminderRecordUpdate, now: datetime) -> list[Firing]:
+    """Claim original due items from one bound record; never send."""
+    return update(lambda record: collect_due(record, now))
+
+
 def _firing(item: dict[str, Any], planned: datetime, now: datetime, *, attempt: int = 0, last: bool = False) -> Firing:
     origin = origin_of(item)
     return Firing(
@@ -495,8 +515,10 @@ __all__ = [
     "RESULT_LABELS",
     "STALE_AFTER",
     "Firing",
+    "ReminderRecordUpdate",
     "RuleError",
     "build_rule",
+    "claim_due",
     "collect_due",
     "compute_next",
     "describe_item",

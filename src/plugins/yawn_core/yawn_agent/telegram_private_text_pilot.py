@@ -270,6 +270,7 @@ class TelegramPrivateTextPilot:
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
+        reminders_root: Callable[[], Path | None] = lambda: None,
     ) -> None:
         self._authorize = authorize
         self._complete = complete
@@ -285,15 +286,19 @@ class TelegramPrivateTextPilot:
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
+        self._reminders_root = reminders_root
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
 
     def accepts_text(self, text: str) -> bool:
         """Accept ordinary text or expressly configured local commands."""
+        from .telegram_private_reminders import is_reminder_command
+
         stripped = text.strip()
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
+            or (is_reminder_command(stripped) and self._reminders_root() is not None)
             or (stripped == SANDBOX_INBOX_COMMAND and self._sandbox_inbox_enabled())
             or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
             or (
@@ -451,7 +456,14 @@ class TelegramPrivateTextPilot:
         async def same_authorized_actor() -> bool:
             return await authorize() == actor
 
+        from .telegram_private_reminders import is_reminder_command
+
         local_text = incoming.text.strip()
+        if is_reminder_command(local_text):
+            return await self._reply_reminder(
+                bot, event, incoming, key, now=now,
+                same_authorized_actor=same_authorized_actor,
+            )
         if local_text == LOGIN_COMMAND:
             if not _original(event):
                 return None
@@ -519,6 +531,32 @@ class TelegramPrivateTextPilot:
         return await self._reply_text(
             bot, incoming, key, now, same_authorized_actor, todo=todo
         )
+
+    async def _reply_reminder(  # noqa: PLR0913 - original event and authorization
+        self,
+        bot: Bot,
+        event: PrivateMessageEvent,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        *,
+        now: datetime,
+        same_authorized_actor: Callable[[], Awaitable[bool]],
+    ) -> tuple[str, ...] | None:
+        from .telegram_private_reminders import create_telegram_private_reminder
+
+        root = self._reminders_root()
+        if root is None or not _original(event):
+            return None
+
+        async def can_set_reminder() -> bool:
+            return self._reminders_root() == root and await same_authorized_actor()
+
+        if not await can_set_reminder():
+            return None
+        notice = create_telegram_private_reminder(
+            root, key, incoming.text.strip(), event.message_id, now
+        )
+        return await self._reply_local(bot, incoming, key, can_set_reminder, notice)
 
     async def _reply_text(  # noqa: PLR0913 - optional intent bound to original event
         self,
@@ -832,6 +870,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     profile_root: Path | None = None,
     agenda_root: Path | None = None,
     memory_root: Path | None = None,
+    reminders_root: Callable[[], Path | None] = lambda: None,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
 
@@ -892,4 +931,5 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,
+        reminders_root=reminders_root,
     )

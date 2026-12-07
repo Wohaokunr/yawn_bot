@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from . import private_store as store
 from .memory_hygiene import looks_like_instruction
 from .tool_args import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, ERROR_QUOTA, ToolError
+
+if TYPE_CHECKING:
+    from .private_schedule import ReminderRecordUpdate
 
 TIME_FMT = "%Y-%m-%d %H:%M"
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -392,6 +396,21 @@ def add_reminder(
     return result
 
 
+def persist_reminder(
+    update: ReminderRecordUpdate,
+    args: dict[str, Any],
+    now: datetime,
+    *,
+    origin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Add using the original rule in the caller's bound, atomic record.
+
+    The caller authorizes this owner and the explicit content and time. A
+    storage result is not a delivery acknowledgment.
+    """
+    return update(lambda record: add_reminder(record, args, now, origin=origin))
+
+
 def _edit_reminder(item: dict[str, Any], args: dict[str, Any], now: datetime) -> None:
     if args.get("content"):
         limit = 300 if str(item.get("mode") or "notify") == "agent" else 120
@@ -423,14 +442,14 @@ def reminders(
     from . import private_schedule as ps
 
     action = str(args.get("action") or "list")
+    if action == "add":
+        return persist_reminder(partial(store.update, user_id), args, now, origin=origin)
     if action == "preview":
         _schedule, due, fires, rule = _reminder_rule(args, now)
         return {"preview": True, "rule": rule, "first": fmt(due), "next_times": [fmt(when) for when in fires[:5]], "note": "还没设；他确认后用 add"}
 
     def run(record: dict[str, Any]) -> dict[str, Any]:
         items = record["reminders"]
-        if action == "add":
-            return add_reminder(record, args, now, origin=origin)
         if action == "list":
             ordered = sorted((r for r in items if not r.get("done") or r.get("retry")), key=lambda r: (bool(r.get("paused")), r.get("due") or ""))
             return {"reminders": [_reminder_view(r) for r in ordered], "total": len(ordered)}
