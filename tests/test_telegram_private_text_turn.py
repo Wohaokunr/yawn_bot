@@ -16,15 +16,24 @@ _NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 
 @pytest.fixture
 def run(catalog: Any) -> Any:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramPrivateTextHistory,
+        TelegramTextHistoryKey,
+    )
     from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
-        run_telegram_private_text_turn,
+        run_telegram_private_text_with_history,
     )
 
     _, tools, chat = catalog
 
     async def invoke(complete: Any, *, target: Any = chat) -> Any:
-        return await run_telegram_private_text_turn(
-            target,
+        key = TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(target, -170))
+        return await run_telegram_private_text_with_history(
+            key,
+            TelegramPrivateTextHistory(),
             "计算 29 + 13",
             tools.available_tools(computer=False),
             now=_NOW,
@@ -133,4 +142,5 @@ async def test_qq_never_reaches_the_provider(run: Any, platform: Any) -> None:
         pytest.fail("wrong-platform input must not reach the model")
 
     qq = platform.ChatIdentity(platform.Platform.QQ, platform.IdentityKind.USER, "17")
-    assert (await run(never, target=qq)).notice
+    with pytest.raises(ValueError, match="Telegram"):
+        await run(never, target=qq)

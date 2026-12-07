@@ -62,8 +62,6 @@ class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
     NOTE = "private_notes"
-    REMINDER_CLAIM = "private_reminder_claims"
-    REMINDER_RECEIPT = "private_reminder_receipts"
 
 
 def _valid_native_id(value: str) -> bool:
@@ -117,22 +115,7 @@ def _record_bytes(path: Path) -> bytes | None:
     return raw if len(raw) <= _MAX_PRIVATE_RECORD_BYTES else None
 
 
-def _record_filename(
-    scope: TelegramTextHistoryKey,
-    record: TelegramPrivateRecord,
-    reminder_item_id: int | None,
-) -> str:
-    if record in (
-        TelegramPrivateRecord.REMINDER_CLAIM,
-        TelegramPrivateRecord.REMINDER_RECEIPT,
-    ):
-        if type(reminder_item_id) is not int or not 0 < reminder_item_id < 2**31:
-            msg = "Missing or invalid reminder item ID"
-            raise ValueError(msg)
-        return f"{scope.actor.storage_user_id}-{reminder_item_id}.json"
-    if reminder_item_id is not None:
-        msg = "Reminder item ID is only valid for reminder records"
-        raise ValueError(msg)
+def _record_filename(scope: TelegramTextHistoryKey) -> str:
     return f"{scope.actor.storage_user_id}.json"
 
 
@@ -140,12 +123,10 @@ def read_telegram_private_record(
     root: Path,
     scope: TelegramTextHistoryKey,
     record: TelegramPrivateRecord,
-    *,
-    reminder_item_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Read one versioned document for a scope already authorized by the caller."""
     try:
-        filename = _record_filename(scope, record, reminder_item_id)
+        filename = _record_filename(scope)
         directory = _record_directory(root, scope, record, create=False)
         if directory is None:
             return None
@@ -208,12 +189,10 @@ def provision_telegram_private_record(
     scope: TelegramTextHistoryKey,
     record: TelegramPrivateRecord,
     fields: dict[str, Any],
-    *,
-    reminder_item_id: int | None = None,
 ) -> bool:
     """Install one versioned document, only if absent, in an authorized scope."""
     try:
-        filename = _record_filename(scope, record, reminder_item_id)
+        filename = _record_filename(scope)
         payload = _encode_record(fields)
         if payload is None:
             return False
@@ -314,9 +293,7 @@ def write_telegram_private_note(
             return note is None and _valid_note_root(root)
         if directory is None:
             return False
-        destination = directory / _record_filename(
-            scope, TelegramPrivateRecord.NOTE, None
-        )
+        destination = directory / _record_filename(scope)
         if note is None:
             destination.unlink(missing_ok=True)
         elif (payload := _encode_record({"note": safe_note})) is not None:
@@ -344,7 +321,7 @@ def update_telegram_agenda_record(
             directory = _record_directory(root, scope, record, create=True)
             if directory is None:
                 return False
-            path = directory / _record_filename(scope, record, None)
+            path = directory / _record_filename(scope)
             try:
                 raw = _record_bytes(path)
             except FileNotFoundError:
