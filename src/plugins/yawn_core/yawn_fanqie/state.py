@@ -30,6 +30,7 @@ from .provider import (
     ChapterUnavailable,
     FanqieProvider,
 )
+from .text_export import book_header, chapter_block
 
 config = get_plugin_config(Config)
 
@@ -511,9 +512,8 @@ async def _run_job(job_id: int) -> None:
 
             path = _chapter_temp_path(job_id, chapter.index)
             partial = path.with_suffix(path.suffix + ".part")
-            partial.write_text(
-                f"第{chapter.index}章 {content.title or chapter_title}\n\n{content.content}\n",
-                encoding="utf-8",
+            partial.write_bytes(
+                chapter_block(chapter.index, content.title or chapter_title, content.content)
             )
             partial.replace(path)
             await _mark_chapter(job_id, chapter.id, "completed", temp_path=str(path))
@@ -574,7 +574,7 @@ async def _assemble_and_deliver(
     partial = output.with_suffix(output.suffix + ".part")
     try:
         with partial.open("wb") as stream:
-            stream.write(f"书名：{book_title}\n作者：{book_author}\n\n".encode())
+            stream.write(book_header(book_title, book_author))
             for chapter in chapters:
                 if chapter.status == "completed" and chapter.temp_path:
                     path = _owned_path(chapter.temp_path)
