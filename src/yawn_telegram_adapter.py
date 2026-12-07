@@ -34,7 +34,11 @@ from nonebot.drivers import (
 )
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
 
-from .yawn_telegram_media_update import has_native_media, parse_media_update
+from .yawn_telegram_media_update import (
+    has_native_media,
+    parse_media_update,
+    parse_private_attachment_export_update,
+)
 from .yawn_telegram_self_check import (
     check_group_admin,
     parse_capture_target,
@@ -47,10 +51,13 @@ if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
 
 
+_PRIVATE_ATTACHMENT_DESCRIPTION = (
+    "Telegram private attachment command (content omitted)"
+)
 _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
-    "/发回附件": "Telegram private attachment command (content omitted)",
+    "/发回附件": _PRIVATE_ATTACHMENT_DESCRIPTION,
     "/网页登录": "Telegram private WebUI command (content omitted)",
 }
 
@@ -393,7 +400,11 @@ class Adapter(TelegramAdapter):
             return
         if description := _private_command_description(update):
             try:
-                event = Event.parse_event(update)
+                event = (
+                    parse_private_attachment_export_update(update)
+                    if description == _PRIVATE_ATTACHMENT_DESCRIPTION
+                    else Event.parse_event(update)
+                )
                 if not isinstance(event, PrivateMessageEvent):
                     return
                 # Registering a subclass would affect the SDK's global event

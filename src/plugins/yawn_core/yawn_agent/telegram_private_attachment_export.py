@@ -8,7 +8,12 @@ from nonebot.adapters.telegram.event import PrivateMessageEvent
 
 from src.plugins.yawn_core.platform.capabilities import MediaKind
 from src.plugins.yawn_core.platform.message import AttachmentKind
-from src.plugins.yawn_core.platform.outbound import MediaSizeLimitError
+from src.plugins.yawn_core.platform.outbound import (
+    MediaSizeLimitError,
+    OutboundMediaItem,
+    OutboundMediaPlan,
+    check_media_download,
+)
 from src.plugins.yawn_core.platform.telegram import (
     incoming_with_attachments_from_telegram,
 )
@@ -104,9 +109,14 @@ async def export_telegram_private_attachment(
         raise TelegramAttachmentExportNotice(_HELP)
     kind, default_name = _TYPES[attachment.kind]
     name = attachment.file_name or default_name
+    size = attachment.size_bytes
     try:
+        if size is not None:
+            # Report the first limit in the actual download/re-upload path.
+            check_media_download(incoming.platform, file_name=name, size_bytes=size)
+            OutboundMediaPlan(incoming.chat, (OutboundMediaItem(kind, name, size),))
         data = await TelegramFileDownload(bot).download(
-            attachment.file_id, file_name=name, size_bytes=attachment.size_bytes
+            attachment.file_id, file_name=name, size_bytes=size
         )
         if not data:
             msg = "这份附件是空的，无法发回。"
