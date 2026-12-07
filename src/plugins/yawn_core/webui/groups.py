@@ -10,6 +10,7 @@ from nonebot_plugin_orm import get_session
 
 from ..data_models.user_group import UserGroup
 from ..permission import FEATURE_REGISTRY
+from ..platform.identity import Platform
 from ..yawn_agent.config_store import get_or_create_config
 from ..yawn_agent.conversation import close_group_conversations
 from .config import API_PATH
@@ -57,6 +58,7 @@ async def get_groups(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     search: str = Query(default="", max_length=120),
+    platform: Platform | None = Query(default=None),
     agent: str = Query(default="", pattern="^(|on|off)$"),
     overrides: str = Query(default="", pattern="^(|group|member|any)$"),
     active: str = Query(default="", pattern="^(|24h|7d|30d|dormant)$"),
@@ -69,6 +71,7 @@ async def get_groups(
             page=page,
             page_size=page_size,
             search=search.strip(),
+            platform=platform,
             agent=agent,
             overrides=overrides,
             active=active,

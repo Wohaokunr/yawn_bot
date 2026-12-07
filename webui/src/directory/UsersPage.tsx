@@ -7,6 +7,8 @@ import { AdminEmpty, QueryErrorAlert, useApiQuery } from "../shared";
 import {
   activeFilterCount,
   ACTIVITY_OPTIONS,
+  directoryPlatformLabel,
+  PLATFORM_OPTIONS,
   parseUserFilters,
   updateParams,
   USER_OVERRIDE_OPTIONS,
@@ -40,6 +42,8 @@ export function UsersPage(): React.JSX.Element {
   const [searchText, setSearchText] = useState(filters.q);
   const debounced = useDebouncedValue(searchText.trim());
   const [selected, setSelected] = useState<string[]>([]);
+  // Selections may span pages, but never carry into another platform filter.
+  useEffect(() => setSelected([]), [filters.platform]);
 
   const setFilters = (patch: Partial<UserFilters>, resetPage = true) => {
     const next = { ...filters, ...patch, page: resetPage ? 1 : patch.page ?? filters.page };
@@ -64,7 +68,7 @@ export function UsersPage(): React.JSX.Element {
     invalidation: { resources: RESOURCES },
   });
   const summary = summaryQuery.data;
-  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", "overrides", "activity"]);
+  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", "platform", "overrides", "activity"]);
   const resetFilters = () => {
     setSearchText("");
     setParams(updateParams(params, userFiltersToParams({ sort: filters.sort })), { replace: true });
@@ -81,8 +85,11 @@ export function UsersPage(): React.JSX.Element {
         <div className="dir-entity">
           <ActivityDot value={row.lastInteractionAt} />
           <div className="dir-cell-stack">
-            <button type="button" className="dir-link dir-entity-name" onClick={() => setUser(row.userId)}>{row.nickname || `QQ ${row.userId}`}</button>
-            <CopyId value={row.userId} label="QQ" />
+            <button type="button" className="dir-link dir-entity-name" onClick={() => setUser(row.userId)}>{row.nickname || (row.platform === "qq" ? `QQ ${row.userId}` : `未命名用户 ${row.userId}`)}</button>
+            <Space size={6} wrap>
+              <Tag className="dir-mini-tag">{directoryPlatformLabel(row.platform)}</Tag>
+              <CopyId value={row.userId} label={row.platform === "qq" ? "QQ" : "内部编号"} />
+            </Space>
           </div>
         </div>
       ),
@@ -150,11 +157,18 @@ export function UsersPage(): React.JSX.Element {
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜昵称或 QQ"
+          placeholder="搜昵称或编号"
           value={searchText}
           onChange={(event) => setSearchText(event.target.value)}
           className="dir-search"
-          aria-label="搜昵称或 QQ"
+          aria-label="搜昵称或编号"
+        />
+        <Select
+          value={filters.platform}
+          onChange={(platform) => setFilters({ platform })}
+          options={PLATFORM_OPTIONS.map((item) => ({ ...item }))}
+          className="dir-select"
+          aria-label="按平台筛选"
         />
         <Select value={filters.overrides} onChange={(value) => setFilters({ overrides: value })} options={USER_OVERRIDE_OPTIONS.map((item) => ({ ...item }))} className="dir-select" aria-label="按单独设置筛选" />
         <Select value={filters.activity} onChange={(value) => setFilters({ activity: value })} options={ACTIVITY_OPTIONS} className="dir-select" aria-label="按活跃筛选" />
