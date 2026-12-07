@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from nonebot import get_plugin_by_module_name, logger
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
@@ -46,21 +46,26 @@ if TYPE_CHECKING:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
 
 
-def _private_note_description() -> str:
-    return "Telegram private note command (content omitted)"
+_PRIVATE_COMMAND_DESCRIPTIONS = {
+    "/记住": "Telegram private note command (content omitted)",
+    "/语音": "Telegram private voice command (content omitted)",
+    "/发回附件": "Telegram private attachment command (content omitted)",
+}
 
 
-def _is_private_note_input(update: dict[str, Any]) -> bool:
+def _private_command_description(update: dict[str, Any]) -> str | None:
     message = update.get("message")
     if not isinstance(message, dict):
-        return False
+        return None
     chat, text = message.get("chat"), message.get("text")
-    return (
-        isinstance(chat, dict)
-        and chat.get("type") == "private"
-        and isinstance(text, str)
-        and text.split(maxsplit=1)[:1] == ["/记住"]
-    )
+    if (
+        not isinstance(chat, dict)
+        or chat.get("type") != "private"
+        or not isinstance(text, str)
+    ):
+        return None
+    words = text.split(maxsplit=1)
+    return _PRIVATE_COMMAND_DESCRIPTIONS.get(words[0]) if words else None
 
 
 class TelegramConfig(BaseModel):
@@ -263,12 +268,15 @@ class Adapter(TelegramAdapter):
                 os.getenv("TELEGRAM_GROUP_CAPTURE_TARGET"),
             )
         )
-        self._group_memory_compaction = str(
-            configured.get(
-                "telegram_group_memory_compaction",
-                os.getenv("TELEGRAM_GROUP_MEMORY_COMPACTION", ""),
+        self._group_memory_compaction = (
+            str(
+                configured.get(
+                    "telegram_group_memory_compaction",
+                    os.getenv("TELEGRAM_GROUP_MEMORY_COMPACTION", ""),
+                )
             )
-        ) == "1"
+            == "1"
+        )
         if self._startup_check_groups and self.adapter_config.telegram_bots:
             self.driver.on_shutdown(self._cancel_startup_checks)
         super().setup()
@@ -361,16 +369,14 @@ class Adapter(TelegramAdapter):
         # The pinned upstream adapter calls this mangled hook for both polling
         # and webhook before its parser strips media metadata. Only enrolled
         # group capture and metadata-preserving paths bypass the SDK parser.
-        if _is_private_note_input(update):
+        if description := _private_command_description(update):
             try:
                 event = Event.parse_event(update)
                 if not isinstance(event, PrivateMessageEvent):
                     return
                 # Registering a subclass would affect the SDK's global event
                 # parser; replace the display function only on this instance.
-                object.__setattr__(
-                    event, "get_event_description", _private_note_description
-                )
+                object.__setattr__(event, "get_event_description", lambda: description)
             except Exception:  # noqa: BLE001 - don't log input or validation exceptions
                 return
             # Bypass the SDK's raw event dump and suppress the standard
@@ -406,10 +412,28 @@ class Adapter(TelegramAdapter):
         wire_method = api.split("_", maxsplit=1)[0] + "".join(
             part.capitalize() for part in api.split("_")[1:]
         )
-        if wire_method in _PACED_APIS and (
-            chat_id := _numeric_chat_id(data.get("chat_id"))
+        before_attempt = data.pop("_yawn_private_media_authorization", None)
+        chat_id = _numeric_chat_id(data.get("chat_id"))
+        if before_attempt is not None and (
+            not callable(before_attempt)
+            or bot.adapter is not self
+            or chat_id is None
+            or chat_id.startswith("-")
+            or wire_method not in {*_MEDIA_FIELDS, _ALBUM_API}
         ):
-            return await self._send_paced(bot, api, wire_method, chat_id, payload=data)
+            msg = "Invalid guarded Telegram private media target or authorization"
+            raise ValueError(msg)
+        if wire_method in _PACED_APIS and chat_id is not None:
+            return await self._send_paced(
+                bot,
+                api,
+                wire_method,
+                chat_id,
+                payload=data,
+                before_attempt=cast(
+                    "Callable[[], Awaitable[bool]] | None", before_attempt
+                ),
+            )
         if wire_method not in _CONNECTION_APIS:
             return await super()._call_api(bot, api, **data)
 

@@ -31,6 +31,10 @@ from .telegram_private_media_turn import (
     TelegramPrivateMediaTurn,
     private_media_input,
 )
+from .telegram_private_outbound_turn import (
+    parse_outbound_command,
+    send_private_reply_output,
+)
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
@@ -189,6 +193,7 @@ class TelegramPrivateTextPilot:
         tools: Iterable[PrivateTool],
         session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
         media_enabled: Callable[[], bool],
+        outbound_enabled: Callable[[], bool],
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -199,6 +204,7 @@ class TelegramPrivateTextPilot:
         self._session = session
         self._media_enabled = media_enabled
         self._media = TelegramPrivateMediaTurn()
+        self._outbound_enabled = outbound_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -211,6 +217,10 @@ class TelegramPrivateTextPilot:
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
+            or (
+                self._outbound_enabled()
+                and parse_outbound_command(stripped) is not None
+            )
             or (
                 self._agenda_root is not None
                 and (
@@ -350,6 +360,13 @@ class TelegramPrivateTextPilot:
                 )
             incoming = replace(incoming, text=retry_text)
         elif local_text.startswith("/"):
+            command = (
+                parse_outbound_command(local_text) if self._outbound_enabled() else None
+            )
+            if command is not None:
+                return await self._reply_outbound(
+                    bot, event, key, command, same_authorized_actor
+                )
             return await self._handle_local(
                 bot, incoming, key, same_authorized_actor, text=local_text, now=now
             )
@@ -391,6 +408,34 @@ class TelegramPrivateTextPilot:
         return await self._deliver_result(
             bot, incoming, key, result, same_authorized_actor
         )
+
+    async def _reply_outbound(
+        self,
+        bot: Bot,
+        event: PrivateMessageEvent,
+        key: TelegramTextHistoryKey,
+        command: tuple[str, str],
+        still_allowed: Callable[[], Awaitable[bool]],
+    ) -> tuple[str, ...] | None:
+        prior = self._history.prior(key)
+
+        async def can_send() -> bool:
+            return self._outbound_enabled() and await still_allowed()
+
+        if not await can_send():
+            return None
+        try:
+            return await send_private_reply_output(
+                bot,
+                event,
+                key.actor.user,
+                command,
+                prior[-1].assistant if prior else "",
+                before_attempt=can_send,
+            )
+        except TelegramOutboundAuthorizationError:
+            self._history.clear_scope(key.bot_id, key.actor.user)
+            return None
 
     async def _handle_local(  # noqa: PLR0913 - explicitly scoped command
         self,
@@ -532,6 +577,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         tools=tools,
         session=session,
         media_enabled=lambda: settings().media_enabled,
+        outbound_enabled=lambda: settings().outbound_enabled,
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,

@@ -17,6 +17,8 @@ from .identity import IdentityKind, Platform
 from .outbound import OutboundMediaItem, OutboundMediaPlan
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from .identity import ChatIdentity
 
 _ALBUM_TYPES = {
@@ -74,10 +76,22 @@ class TelegramMediaOutbound:
         self._bot = bot
 
     async def send_media(
-        self, plan: OutboundMediaPlan, contents: tuple[bytes, ...]
+        self,
+        plan: OutboundMediaPlan,
+        contents: tuple[bytes, ...],
+        *,
+        before_attempt: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, ...]:
         """Require one immutable byte string per descriptor, in the given order."""
         chat_id = _chat_id(plan.target)
+        guard = {}
+        if before_attempt is not None:
+            from src.yawn_telegram_adapter import Adapter
+
+            if chat_id <= 0 or not isinstance(self._bot.adapter, Adapter):
+                msg = "受控媒体只能通过本应用适配器发往私聊"
+                raise ValueError(msg)
+            guard["_yawn_private_media_authorization"] = before_attempt
         if type(contents) is not tuple or any(
             type(body) is not bytes for body in contents
         ):
@@ -100,7 +114,10 @@ class TelegramMediaOutbound:
             item, body = pairs[0]
             field = item.kind.value
             response = await self._bot.call_api(
-                f"send_{field}", chat_id=chat_id, **{field: _file(0, item, body)}
+                f"send_{field}",
+                chat_id=chat_id,
+                **{field: _file(0, item, body)},
+                **guard,
             )
             return (_message_id(response, chat_id),)
         media = [
@@ -108,7 +125,7 @@ class TelegramMediaOutbound:
             for index, (item, body) in enumerate(pairs)
         ]
         response = await self._bot.call_api(
-            "send_media_group", chat_id=chat_id, media=media
+            "send_media_group", chat_id=chat_id, media=media, **guard
         )
         if not isinstance(response, list) or len(response) != len(pairs):
             msg = "Telegram 未确认相册的所有消息"
