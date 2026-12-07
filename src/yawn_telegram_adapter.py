@@ -368,6 +368,12 @@ class Adapter(TelegramAdapter):
         """Raw capture never implies permission to process messages with AI."""
         return self._group_memory_compaction and self._has_capture_grant(bot, group_id)
 
+    def allows_group_dialogue(self, bot: Bot, group_id: int) -> bool:
+        return (
+            os.getenv("TELEGRAM_GROUP_AGENT_DIALOGUE") == "1"
+            and self._has_capture_grant(bot, group_id)
+        )
+
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (
             not isinstance(event, GroupMessageEvent)
@@ -504,6 +510,35 @@ class Adapter(TelegramAdapter):
         # Raise outside the handlers so there is no retained original context
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
+
+    async def send_guarded_group_agent_text(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        text: str,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> None:
+        key = _numeric_chat_id(chat_id)
+        if key is None or not key.startswith("-") or bot.adapter is not self:
+            msg = "Invalid Telegram group Agent target"
+            raise ValueError(msg)
+
+        async def allowed() -> bool:
+            return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
+
+        await self._send_paced(
+            bot,
+            "send_message",
+            _TEXT_API,
+            key,
+            payload={
+                "chat_id": chat_id,
+                "text": text,
+                "link_preview_options": LinkPreviewOptions(is_disabled=True),
+            },
+            before_attempt=allowed,
+        )
 
     async def send_guarded_private_text(  # noqa: PLR0913 - private transport options
         self,
