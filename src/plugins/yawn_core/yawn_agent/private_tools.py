@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from random import randint
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -53,6 +53,10 @@ from .tool_args import (
     tool_error_payload,
     validate_tool_arguments,
 )
+
+if TYPE_CHECKING:
+    from .telegram_private_history import TelegramTextHistoryKey
+
 
 _FACT_KEY_SCHEMA = {
     "type": "string",
@@ -779,6 +783,8 @@ class PrivateToolContext:
     media: list[dict[str, Any]] = field(default_factory=list)
     # Exact platform-scoped leaf definitions. Empty means no tools, not the QQ defaults.
     tool_view: Mapping[str, PrivateTool] | None = None
+    telegram_computer_scope: TelegramTextHistoryKey | None = None
+    before_computer_attempt: Callable[[], Awaitable[bool]] | None = None
     # A scoped turn supplies its authorized todo store instead of the QQ ledger.
     todo_runner: TodoToolRunner | None = None
 
@@ -1611,9 +1617,19 @@ async def execute_private_tool(  # noqa: PLR0915
         elif name in COMPUTER_NAMES:
             from .private_computer import execute_computer_tool
 
-            result = await execute_computer_tool(
-                name, args, ctx.user_id, rerun=ctx.computer_runs > 0
-            )
+            if ctx.telegram_computer_scope is None:
+                if ctx.tool_view is not None:
+                    return tool_error_payload(ToolError("这次没有已授权的虚拟电脑工作区", code=ERROR_PERMISSION))
+                result = await execute_computer_tool(
+                    name, args, ctx.user_id, rerun=ctx.computer_runs > 0
+                )
+            else:
+                result = await execute_computer_tool(
+                    name,
+                    args,
+                    telegram_scope=ctx.telegram_computer_scope,
+                    before_attempt=ctx.before_computer_attempt,
+                )
             if name in {"run_code", "computer_do"}:
                 ctx.computer_runs += 1
         elif name in TASK_NAMES:

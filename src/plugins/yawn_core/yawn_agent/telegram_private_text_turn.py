@@ -13,7 +13,12 @@ from openai import APIError, APITimeoutError
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
 from .private_tool_catalog import request_tools
-from .private_tools import PrivateTool, PrivateToolContext, execute_private_tool
+from .private_tools import (
+    TOOLS_BY_NAME,
+    PrivateTool,
+    PrivateToolContext,
+    execute_private_tool,
+)
 from .private_turn_loop import private_tool_replies, run_private_turn_loop
 from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_execution import run_telegram_private_text_tool
@@ -83,6 +88,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     complete: TelegramCompletion | None,
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
@@ -95,6 +101,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         prior=history.prior(key),
         may_use_tools=may_use_tools,
         profile=profile,
+        may_use_sandbox=may_use_sandbox,
         todo_runner=todo_runner,
     )
 
@@ -109,6 +116,7 @@ async def _run_text_turn(  # noqa: PLR0913
     prior: tuple[DeliveredTextPair, ...],
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
@@ -129,6 +137,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 now,
                 complete,
                 may_use_tools=may_use_tools,
+                may_use_sandbox=may_use_sandbox,
                 todo_runner=todo_runner,
             ),
             timeout=_TIMEOUT,
@@ -198,9 +207,13 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     complete: TelegramCompletion,
     *,
     may_use_tools: Callable[[], Awaitable[bool]] | None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None,
     todo_runner: TodoToolRunner | None,
 ) -> TelegramTextTurnResult:
-    view = _tool_view(key, pool, may_add_todo=todo_runner is not None)
+    computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
+    view = _tool_view(
+        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None
+    )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
     seen: set[str] = set()
@@ -225,6 +238,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         allowed_tools=frozenset(view),
         tool_view=view,
         toolbox_runner=toolbox,
+        telegram_computer_scope=key if computer_authorized else None,
+        before_computer_attempt=may_use_sandbox if computer_authorized else None,
         todo_runner=todo_runner,
     )
 
@@ -271,6 +286,7 @@ def _tool_view(
     key: TelegramTextHistoryKey,
     pool: tuple[PrivateTool, ...],
     *,
+    computer: bool = False,
     may_add_todo: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
@@ -283,6 +299,21 @@ def _tool_view(
             description=function["description"],
             properties=params["properties"],
             required=tuple(params["required"]),
+        )
+    if computer:
+        files = TOOLS_BY_NAME["computer_files"]
+        view[files.name] = replace(
+            files,
+            description="只列出本人工作区的文件名和大小，或查看虚拟电脑状态；不读取文件正文。",
+            properties={
+                "action": {**files.properties["action"], "enum": ["list", "info"]},
+                "prefix": files.properties["prefix"],
+            },
+            writes=False,
+        )
+        kits = TOOLS_BY_NAME["computer_kits"]
+        view[kits.name] = replace(
+            kits, description="查看虚拟电脑的能力包目录；此操作不会执行能力。"
         )
     if may_add_todo and (todo := next((t for t in pool if t.name == "todos"), None)):
         view["todos"] = replace(

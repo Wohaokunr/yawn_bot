@@ -257,6 +257,9 @@ class TelegramPrivateTextPilot:
         media_enabled: Callable[[], bool],
         outbound_enabled: Callable[[], bool],
         sandbox_inbox_enabled: Callable[[], bool] = lambda: False,
+        sandbox_tools_enabled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: (
+            False
+        ),
         sticker_intake_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
@@ -270,6 +273,7 @@ class TelegramPrivateTextPilot:
         self._media = TelegramPrivateMediaTurn(outbound_enabled)
         self._outbound_enabled = outbound_enabled
         self._sandbox_inbox_enabled = sandbox_inbox_enabled
+        self._sandbox_tools_enabled = sandbox_tools_enabled
         self._sticker_intake_enabled = sticker_intake_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
@@ -530,6 +534,9 @@ class TelegramPrivateTextPilot:
                 self._history.clear_scope(key.bot_id, incoming.sender)
                 return None
 
+        async def allow_sandbox_tools() -> bool:
+            return self._sandbox_tools_enabled(key) and await same_authorized_actor()
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -539,6 +546,9 @@ class TelegramPrivateTextPilot:
             complete=self._complete,
             may_use_tools=same_authorized_actor,
             profile=turn_profile,
+            may_use_sandbox=allow_sandbox_tools
+            if self._sandbox_tools_enabled(key)
+            else None,
             todo_runner=todo,
         )
         # Delivery already checks the current actor at the actual wire attempt.
@@ -790,6 +800,17 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         except SQLAlchemyError:
             return None
 
+    def sandbox_tools_enabled(key: TelegramTextHistoryKey) -> bool:
+        snapshot = settings()
+        return (
+            snapshot.active
+            and snapshot.sandbox_tools_enabled
+            and snapshot.enrollment is not None
+            and snapshot.permits_mapping(
+                str(key.bot_id), key.actor.user.platform_id, key.actor
+            )
+        )
+
     return TelegramPrivateTextPilot(
         authorize=authorize,
         complete=complete,
@@ -798,6 +819,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         media_enabled=lambda: settings().media_enabled,
         outbound_enabled=lambda: settings().outbound_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
+        sandbox_tools_enabled=sandbox_tools_enabled,
         sticker_intake_enabled=lambda: (
             (snapshot := settings()).enrollment is not None
             and snapshot.sticker_intake_enabled
