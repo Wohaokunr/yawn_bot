@@ -1,0 +1,92 @@
+"""The original private Agent can pick an approved sticker in a native reply."""
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import nonebot
+import pytest
+from nonebot.adapters.telegram.event import Event
+from nonebot.drivers import Request, Response
+from openai.types.chat import ChatCompletionMessage
+from test_telegram_media_upload import _message, _success
+from test_telegram_private_sticker_command import _QUERY, _directory, _index, _scope
+from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
+from test_telegram_private_transport import TELEGRAM_ID, _update
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+__all__ = ["chat", "pilot", "platform", "runtime"]
+
+
+@pytest.mark.asyncio
+async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_auto_sticker as auto,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, _, bot = pilot
+    await enable()
+    bot.adapter.driver = nonebot.get_driver()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    monkeypatch.setattr(
+        auto, "load_settings", lambda: StickerSettings(private_daily_limit=1)
+    )
+    monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
+    own = _directory(tmp_path, _scope(bot.self_id))
+    _index(own)
+    other = _directory(tmp_path, _scope(bot.self_id, user=TELEGRAM_ID + 1))
+    _index(other, fields={"name": "不该出现的表情"})
+    enrollment = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}"
+    config = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": enrollment,
+        "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+        "YAWN_TELEGRAM_PRIVATE_AUTO_STICKER": "1",
+    }
+    prompts: list[str] = []
+    methods: list[str] = []
+
+    async def complete(
+        messages: Any, *_args: Any, **_kwargs: Any
+    ) -> ChatCompletionMessage:
+        prompts.append(str(messages))
+        return ChatCompletionMessage(
+            role="assistant",
+            content=f"懂了。[表情:不该出现的表情][表情:{_QUERY}][表情:{_QUERY}]",
+        )
+
+    async def request(_adapter: Any, setup: Request) -> Response:
+        methods.append(setup.url.path.rsplit("/", 1)[-1])
+        return _success(_message(len(methods), TELEGRAM_ID))
+
+    monkeypatch.setattr(type(bot.adapter), "request", request)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config, complete=complete
+    )
+    assert matcher is not None
+    try:
+        await bot.handle_event(Event.parse_event(_update("你好")))
+        await bot.handle_event(Event.parse_event(_update("再聊一句")))
+    finally:
+        matcher.destroy()
+    assert len(prompts) == len(_EXPECTED_PROMPTS)
+    assert "[表情:" in prompts[0] and _QUERY in prompts[0]
+    assert "不该出现的表情" not in prompts[0]
+    assert methods == ["sendMessage", "sendPhoto", "sendMessage"]
+    usage = json.loads((own / "delivery-state" / "usage.json").read_bytes())
+    assert usage["totals"]["private_sent"] == 1
+    assert not (other / "delivery-state").exists()
+
+
+_EXPECTED_PROMPTS = (1, 2)

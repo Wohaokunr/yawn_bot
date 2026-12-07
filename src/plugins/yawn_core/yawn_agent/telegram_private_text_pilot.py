@@ -38,6 +38,7 @@ from .telegram_private_attachment_export import (
     TelegramAttachmentExportNotice,
     _original,
 )
+from .telegram_private_auto_sticker import TelegramAutoSticker
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_media_turn import (
     TelegramMediaReply,
@@ -273,6 +274,7 @@ class TelegramPrivateTextPilot:
             [TelegramTextHistoryKey], bool
         ] = lambda _key: False,
         sticker_intake_enabled: Callable[[], bool] = lambda: False,
+        auto_sticker_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -289,6 +291,7 @@ class TelegramPrivateTextPilot:
         self._sandbox_tools_enabled = sandbox_tools_enabled
         self._sandbox_execution_enabled = sandbox_execution_enabled
         self._sticker_intake_enabled = sticker_intake_enabled
+        self._auto_sticker_enabled = auto_sticker_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -467,7 +470,11 @@ class TelegramPrivateTextPilot:
         local_text = incoming.text.strip()
         if is_reminder_command(local_text):
             return await self._reply_reminder(
-                bot, event, incoming, key, now=now,
+                bot,
+                event,
+                incoming,
+                key,
+                now=now,
                 same_authorized_actor=same_authorized_actor,
             )
         if local_text == LOGIN_COMMAND:
@@ -549,6 +556,7 @@ class TelegramPrivateTextPilot:
             now,
             same_authorized_actor,
             todo=todo,
+            sticker_event=event if original_text else None,
             sticker_query=explicit_private_sticker_query(local_text)
             if original_text
             else None,
@@ -590,6 +598,7 @@ class TelegramPrivateTextPilot:
         *,
         todo: _AuthorizedTodoAdd | None = None,
         sticker_query: str | None = None,
+        sticker_event: PrivateMessageEvent | None = None,
     ) -> tuple[str, ...] | None:
         turn_profile = None
         if self._profile_root is not None and self._complete is not None:
@@ -655,6 +664,29 @@ class TelegramPrivateTextPilot:
 
             return await scoped_sticker_search(key, args, current_scope=current_scope)
 
+        auto_sticker = TelegramAutoSticker(key)
+        sticker_instruction = (
+            await asyncio.to_thread(auto_sticker.menu)
+            if sticker_event is not None
+            and todo is None
+            and sticker_query is None
+            and self._outbound_enabled()
+            and self._auto_sticker_enabled()
+            else ""
+        )
+
+        async def send_sticker(item: OutItem) -> NativeArtifactReceipt:
+            assert sticker_event is not None
+
+            async def can_send() -> bool:
+                return (
+                    self._outbound_enabled()
+                    and self._auto_sticker_enabled()
+                    and await same_authorized_actor()
+                )
+
+            return await auto_sticker.send(bot, sticker_event, item, can_send)
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -675,6 +707,7 @@ class TelegramPrivateTextPilot:
             affinity_catalog_runner=affinity_catalog,
             schedule_preview_runner=preview_schedule,
             sticker_search_runner=search_stickers if sticker_lookup else None,
+            sticker_instruction=sticker_instruction,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
@@ -692,6 +725,7 @@ class TelegramPrivateTextPilot:
             result,
             allow_sticker_lookup if sticker_lookup else same_authorized_actor,
             remember=sticker_query is None,
+            send_sticker=send_sticker if sticker_instruction else None,
             send_artifact=telegram_private_artifact_sender(
                 bot, incoming, key, verified_run, before_attempt=can_execute
             )
@@ -833,6 +867,8 @@ class TelegramPrivateTextPilot:
         remember: bool = True,
         send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
         | None = None,
+        send_sticker: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
         if result.text:
@@ -844,6 +880,7 @@ class TelegramPrivateTextPilot:
                 still_allowed,
                 remember=remember,
                 send_artifact=send_artifact,
+                send_sticker=send_sticker,
             )
         try:
             if result.notice:
@@ -873,6 +910,8 @@ class TelegramPrivateTextPilot:
         remember: bool,
         send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
         | None = None,
+        send_sticker: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
     ) -> tuple[str, ...] | None:
         from .private_delivery import TextDeliveryReceipt, deliver
 
@@ -901,11 +940,19 @@ class TelegramPrivateTextPilot:
                 ids.append(receipt.message_id)
             return receipt
 
+        async def record_sticker(item: OutItem) -> NativeArtifactReceipt:
+            assert send_sticker is not None
+            receipt = await send_sticker(item)
+            if receipt.status == "confirmed" and receipt.message_id:
+                ids.append(receipt.message_id)
+            return receipt
+
         delivery = await deliver(
             key.actor.storage_user_id,
             text,
             send_text=send_text,
             send_artifact=record_artifact if send_artifact is not None else None,
+            send_sticker=record_sticker if send_sticker is not None else None,
         )
         if revoked or delivery.authorization_lost:
             self._history.clear_scope(key.bot_id, key.actor.user)
@@ -977,6 +1024,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         session=session,
         media_enabled=lambda: settings().media_enabled,
         outbound_enabled=lambda: settings().outbound_enabled,
+        auto_sticker_enabled=lambda: settings().auto_sticker_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
         sandbox_tools_enabled=sandbox_tools_enabled,
         sandbox_execution_enabled=lambda _key: settings().sandbox_execution_enabled,

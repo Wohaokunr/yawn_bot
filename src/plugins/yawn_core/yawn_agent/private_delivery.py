@@ -226,12 +226,16 @@ def _tokens(part: str) -> list[tuple[str, str]]:
     return tokens
 
 
-def _native_reply_tokens(text: str, *, artifacts: bool) -> list[tuple[str, str]]:
+def _native_reply_tokens(
+    text: str, *, artifacts: bool, stickers: bool = False
+) -> list[tuple[str, str]]:
     # Code examples stay literal; QQ-only stickers never become native media.
     items: list[tuple[str, str]] = []
 
     def add(kind: str, value: str) -> None:
-        if kind == "sticker" or (kind != "text" and not artifacts):
+        if (kind == "sticker" and not stickers) or (
+            kind in {"image", "file"} and not artifacts
+        ):
             return
         if kind == "text" and items and items[-1][0] == "text":
             items[-1] = ("text", items[-1][1] + value)
@@ -252,7 +256,11 @@ def _native_reply_tokens(text: str, *, artifacts: bool) -> list[tuple[str, str]]
 
 
 def plan_private_reply(
-    text: str, *, text_only: bool = False, native_artifacts: bool = False
+    text: str,
+    *,
+    text_only: bool = False,
+    native_artifacts: bool = False,
+    native_stickers: bool = False,
 ) -> tuple[RhythmPlan, list[OutItem]]:
     """Use the same rhythm and marker parser; native artifacts require an explicit port."""
     plan: RhythmPlan | None = None
@@ -262,13 +270,15 @@ def plan_private_reply(
         body = "".join(
             value if kind == "text" else f"[{kind}:{value}]"
             for kind, value in _native_reply_tokens(
-                text[leading.end() :] if leading else text, artifacts=native_artifacts
+                text[leading.end() :] if leading else text,
+                artifacts=native_artifacts,
+                stickers=native_stickers,
             )
         ).strip()
         if _NATIVE_RICH_RE.search(body):
             declared = normalize_rhythm(leading[1]) if leading else RHYTHM_AUTO
             plan = single_rhythm(body, source="structured", declared=declared)
-            if not native_artifacts:
+            if not (native_artifacts or native_stickers):
                 return plan, [OutItem("text", body)]
         text = f"{leading[0]}{body}" if leading else body
     if plan is None:
@@ -285,8 +295,10 @@ def plan_private_reply(
         first = True
         if text_only:
             tokens = (
-                _native_reply_tokens(part, artifacts=True)
-                if native_artifacts
+                _native_reply_tokens(
+                    part, artifacts=native_artifacts, stickers=native_stickers
+                )
+                if native_artifacts or native_stickers
                 else [("text", part)]
             )
         else:
@@ -308,7 +320,9 @@ def plan_private_reply(
             kept = media[: MAX_MESSAGES - 1]
             omitted = media[MAX_MESSAGES - 1 :]
             if text_only:
-                texts.append(f"（本次消息条数已到上限，还有 {len(omitted)} 个产物未发送。）")
+                texts.append(
+                    f"（本次消息条数已到上限，还有 {len(omitted)} 个产物未发送。）"
+                )
             else:
                 texts.append(
                     f"（本次消息条数已到上限，还有 {len(omitted)} 个附件或表情未发送；"
@@ -395,11 +409,13 @@ async def _native_delivery_item(
     """Return True only if the next item may be attempted."""
     source = item.value
     try:
-        if send_artifact is not None and item.kind in {"image", "file"}:
+        if send_artifact is not None and item.kind in {"image", "file", "sticker"}:
             artifact = await send_artifact(item)
             if artifact.status == "confirmed" and artifact.message_id:
                 result.delivered.append(_placeholder(item))
-                if item.kind == "image":
+                if item.kind == "sticker":
+                    result.stickers += 1
+                elif item.kind == "image":
                     result.images += 1
                 else:
                     result.files += 1
@@ -411,6 +427,8 @@ async def _native_delivery_item(
                 result.delivery_unknown = True
                 return False
             result.dropped += 1
+            if item.kind == "sticker":
+                return True
             source = artifact.notice or "（附件未发出：本轮没有可核实的对应产物。）"
         receipt = await send_text(source)
     except Exception:  # noqa: BLE001 - do not retry an uncertain native delivery
@@ -461,6 +479,7 @@ async def deliver(
     *,
     send_text: Callable[[str], Awaitable[TextDeliveryReceipt]] | None = None,
     send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]] | None = None,
+    send_sticker: Callable[[OutItem], Awaitable[NativeArtifactReceipt]] | None = None,
     upload_file: Any = None,
     today: str = "",
     sleep: Any = asyncio.sleep,
@@ -476,14 +495,24 @@ async def deliver(
     不访问 QQ 媒体、语音或按用户号统计的旧状态。未传原生产物回调时仍只发文字。
     """
 
-    if (send is None) == (send_text is None) or (send_artifact is not None and send_text is None):
+    if (send is None) == (send_text is None) or (
+        (send_artifact is not None or send_sticker is not None) and send_text is None
+    ):
         msg = "请选择一个私聊发送器"
         raise ValueError(msg)
     plan, items = plan_private_reply(
-        text, text_only=send_text is not None, native_artifacts=send_artifact is not None
+        text,
+        text_only=send_text is not None,
+        native_artifacts=send_artifact is not None,
+        native_stickers=send_sticker is not None,
     )
     result = Delivery([], rhythm=plan.rhythm, planned=len(items))
-    if send_text is None and speak and items and all(item.kind == "text" for item in items):
+    if (
+        send_text is None
+        and speak
+        and items
+        and all(item.kind == "text" for item in items)
+    ):
         from .deepseek_turn import synthesize
         from .outbound import (
             DELIVERY_CONFIRMED_SUCCESS,
@@ -502,7 +531,9 @@ async def deliver(
                 _after_delivery(user_id, result, pipeline)
                 return result
 
-    budget = [private_sticker_left(user_id, today) if send_text is None and today else 0]
+    budget = [
+        private_sticker_left(user_id, today) if send_text is None and today else 0
+    ]
     picked_ids: list[str] = []
     delivered_ids: list[str] = []
     keep_media = send_text is None and keep_media_on_interrupt()
@@ -528,7 +559,12 @@ async def deliver(
         if send_text is not None:
             if delay:
                 await sleep(delay)
-            if not await _native_delivery_item(result, item, send_text, send_artifact):
+            if not await _native_delivery_item(
+                result,
+                item,
+                send_text,
+                send_sticker if item.kind == "sticker" else send_artifact,
+            ):
                 break
             continue
         from .private_computer import read_for_send
