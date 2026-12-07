@@ -95,3 +95,25 @@ def test_safe_explicit_https_links_in_blocks_are_escaped(render: Any) -> None:
 def test_unsupported_links_remain_unlinked(render: Any, text: str) -> None:
     html = render(text)
     assert html is not None and "<a " not in html
+
+
+def test_long_fence_splits_into_independently_closed_messages(
+    platform: Any,  # noqa: ARG001 - bootstrap
+) -> None:
+    import re
+    from html import unescape
+
+    from src.plugins.yawn_core.platform.telegram_markdown import (
+        telegram_markdown_html_chunks,
+    )
+
+    code = "\n".join(f'print("<&🌙>")  # {line:04d}' for line in range(540))
+    chunks = telegram_markdown_html_chunks(f"```py\n{code}\n```")
+    assert chunks is not None and len(chunks) > 1
+    assert all(len(chunk.encode("utf-16-le")) // 2 <= _LIMIT for chunk in chunks)
+    decoded = []
+    for chunk in chunks:
+        pre = re.findall(r"<pre>(.*?)</pre>", chunk, flags=re.DOTALL)
+        assert pre and all("<" not in item for item in pre)
+        decoded.extend(map(unescape, pre))
+    assert "".join(decoded) == code

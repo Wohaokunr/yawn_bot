@@ -45,8 +45,9 @@ def telegram_markdown_html_chunks(text: str) -> tuple[str, ...] | None:
     """Prepare a whole reply; split only between complete formatted blocks.
 
     Count the entire encoded HTML conservatively on the multipart path, so
-    escaping cannot push a chunk over the limit. If a block cannot fit, use
-    the existing plain-text path for the entire reply before anything is sent.
+    escaping cannot push a chunk over the limit. An oversized code fence uses
+    separately closed <pre> blocks without changing its contents. If a block
+    still cannot fit, choose plain text before attempting any delivery.
     """
     single = telegram_markdown_blocks_html(text)
     if single is not None:
@@ -57,7 +58,7 @@ def telegram_markdown_html_chunks(text: str) -> tuple[str, ...] | None:
         text, limit * _MAX_RICH_INPUT_MULTIPLIER
     ):
         return None
-    blocks = _render_blocks(text)
+    blocks = _render_blocks(text, max_code_units=limit)
     return None if blocks is None else _pack_html_blocks(blocks, limit)
 
 
@@ -97,7 +98,38 @@ def _fits_markdown_input(text: str, limit: int) -> bool:
     )
 
 
-def _render_blocks(text: str) -> list[str] | None:
+def _code_blocks(text: str, limit: int | None) -> list[str]:
+    if limit is None:
+        return [f"<pre>{escape(text, quote=False)}</pre>"]
+    # Keep the wrapper and a future between-block separator within the wire budget.
+    budget = limit - len("<pre></pre>") - 1
+    if budget <= 0:
+        return []
+    blocks: list[str] = []
+    tokens: list[str] = []
+    units = 0
+    for char in text:
+        token = escape(char, quote=False)
+        size = len(token.encode("utf-16-le")) // 2
+        if size > budget:
+            return []
+        if units + size > budget:
+            chunk = "".join(tokens)
+            if not chunk.strip():
+                return []
+            blocks.append(f"<pre>{chunk}</pre>")
+            tokens.clear()
+            units = 0
+        tokens.append(token)
+        units += size
+    tail = "".join(tokens)
+    if not tail.strip():
+        return []
+    blocks.append(f"<pre>{tail}</pre>")
+    return blocks
+
+
+def _render_blocks(text: str, *, max_code_units: int | None = None) -> list[str] | None:
     output: list[str] = []
     fence = ""
     code: list[str] = []
@@ -107,12 +139,12 @@ def _render_blocks(text: str) -> list[str] | None:
         if fence:
             stripped = line.rstrip(" \t")
             if stripped.startswith(fence) and stripped.rstrip(fence[0]) == "":
-                if any(fragment.strip() for fragment in code):
-                    output.append(
-                        "<pre>" + escape("\n".join(code), quote=False) + "</pre>"
-                    )
-                else:
+                if not any(fragment.strip() for fragment in code):
                     return None
+                blocks = _code_blocks("\n".join(code), max_code_units)
+                if not blocks:
+                    return None
+                output.extend(blocks)
                 fence = ""
                 code.clear()
             else:
