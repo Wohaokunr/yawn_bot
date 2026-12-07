@@ -575,6 +575,7 @@ SCHEDULE_TOOLS: tuple[PrivateTool, ...] = (
     PrivateTool("schedules", _SCHEDULES_DESCRIPTION, _SCHEDULES_PROPERTIES, ("action",), writes=True),
 )
 SCHEDULE_NAMES = frozenset(tool.name for tool in SCHEDULE_TOOLS)
+SchedulePreviewRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 # 主动提议（private_offers）：他自己开关、调间隔、静音某类事，记下他对上次提议的态度。
 OFFER_TOOLS: tuple[PrivateTool, ...] = (
     PrivateTool("offers", _OFFERS_DESCRIPTION, _OFFERS_PROPERTIES, ("action",), writes=True),
@@ -619,6 +620,7 @@ STICKER_TOOLS: tuple[PrivateTool, ...] = (
     ),
 )
 STICKER_NAMES = frozenset(tool.name for tool in STICKER_TOOLS)
+StickerSearchRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 # 只给超级管理员的工具：普通用户的 schema 里看不到。
 SUPERUSER_TOOLS = frozenset({"bot_status"})
 ALL_TOOLS: tuple[PrivateTool, ...] = (
@@ -791,6 +793,8 @@ class PrivateToolContext:
     record_computer_run: Callable[[dict[str, Any] | None], None] | None = None
     # A scoped turn supplies its authorized todo store instead of the QQ ledger.
     todo_runner: TodoToolRunner | None = None
+    schedule_preview_runner: SchedulePreviewRunner | None = None
+    sticker_search_runner: StickerSearchRunner | None = None
 
 
 def _match_groups(ctx: PrivateToolContext, raw: str | None) -> list[SharedGroup]:

@@ -517,7 +517,11 @@ def _parse_state(
     seen: set[str] = set()
     for raw in _sticker_rows(payload) or []:
         if not isinstance(raw, dict) or (
-            approved_only and raw.get("status") != STATUS_ACTIVE
+            approved_only and (
+                raw.get("status") != STATUS_ACTIVE
+                or raw.get("groups")
+                or raw.get("added_group")
+            )
         ):
             continue
         entry = _parse_entry(raw, root)
@@ -532,6 +536,10 @@ def _parse_state(
         pack = _parse_pack(raw)
         if pack is None or pack.pack_id in pack_ids:
             continue
+        if approved_only and isinstance(raw, dict) and raw.get("groups"):
+            # A private view must not interpret a signed Telegram group
+            # restriction stripped by the legacy QQ parser as unrestricted.
+            pack = replace(pack, enabled=False)
         pack_ids.add(pack.pack_id)
         state.packs.append(pack)
         if len(state.packs) >= MAX_PACKS:
