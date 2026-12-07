@@ -20,6 +20,7 @@ from .platform.telegram import (
     TelegramTextOutbound,
     incoming_from_telegram,
     parse_telegram_command,
+    reminder_reply_attachment,
     resolve_telegram_group_actor,
 )
 
@@ -27,6 +28,7 @@ _HELP = (
     "/定时提醒 创建 名称 | 每天 08:00 | 提醒内容\n"
     "时间也可写 一次 2099-01-02 08:00（北京时间）。\n"
     "可写 @用户名 或从群成员列表选人；正文以 @全体成员 加空格开头则尝试置顶。\n"
+    "回复本群图片、语音或文件创建提醒，即可带上该附件。\n"
     "/定时提醒 列表 [页码]，或 查看/停用/启用/确认删除 编号。"
 )
 _MAX_ID_DIGITS = 18
@@ -46,7 +48,7 @@ register_command_group(
         commands=(
             CommandSpec(
                 "定时提醒",
-                "在当前群创建、列出、启停和删除纯文本提醒",
+                "在当前群创建、列出、启停和删除提醒",
                 aliases=("提醒",),
                 scope="group",
                 permission="group_admin",
@@ -173,6 +175,7 @@ async def _create(  # noqa: PLR0913
         telegram_bot_id=bot_id,
         telegram_pin=pin,
         telegram_mentions=mentions,
+        telegram_attachment=reminder_reply_attachment(event),
     )
     return f"已创建本群提醒 [{row.id}] {row.name}。"
 
@@ -187,6 +190,8 @@ def _describe(row: ScheduledReminder) -> str:
             content = data["text"]
             if parts[0].get("telegram_pin") is True:
                 content = f"{_PIN_PREFIX} {content}"
+            if isinstance(parts[0].get("telegram_attachment"), dict):
+                content += "\n[含附件]"
     prefix = f"[{row.id}] {row.name}（{'启用' if row.enabled else '停用'}）\n"
     prefix += reminder._schedule_from_reminder(row).display + "\n"
     result = prefix + content

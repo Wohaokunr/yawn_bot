@@ -16,6 +16,7 @@ from test_telegram_group_transport import (
     PKG,
     TELEGRAM_ID,
     _bot,
+    _group_update,
 )
 from test_telegram_group_transport import (
     core as core,  # noqa: PLC0414 - pytest fixture
@@ -202,6 +203,61 @@ async def test_group_reminder_restores_native_member_mention(
         assert entity["length"] == len(label)
     else:
         assert "entities" not in sent.json
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "api", "extra"),
+    [
+        ("photo", "sendPhoto", {"width": 500, "height": 600}),
+        ("voice", "sendVoice", {"duration": 3}),
+        ("document", "sendDocument", {"file_name": "agenda.txt"}),
+    ],
+)
+async def test_group_reminder_sends_native_quoted_attachment(
+    reminders: Any, monkeypatch: pytest.MonkeyPatch, kind: str, api: str, extra: dict
+) -> None:
+    mod, _models, _factory, ask, role, bot = reminders
+    body = "/提醒 创建 班会 | 一次 2099-01-02 08:00 | 开会啦"
+    reply = _group_update("media")["message"]
+    reply.pop("text")
+    media = {"file_id": "synthetic_media", "file_unique_id": "unique", **extra}
+
+    def add_media(size: int) -> None:
+        sized = {**media, "file_size": size}
+        reply[kind] = [sized] if kind == "photo" else sized
+
+    add_media(51 * 1024 * 1024)
+    assert "附件超过" in await ask(body, reply=reply)
+    add_media(512)
+    reply["has_protected_content"] = True
+    assert "可转发" in await ask(body, reply=reply)
+    reply.pop("has_protected_content")
+    role["status"] = "member"
+    assert "只有已验证" in await ask(body, reply=reply)
+    role["status"] = "administrator"
+    assert "已创建本群提醒 [1]" in await ask(body, reply=reply)
+    assert "[含附件]" in await ask("/提醒 查看 1")
+
+    original_request = bot.adapter.request
+
+    async def request(setup: Any) -> Any:
+        if setup.url.path.endswith(f"/{api}"):
+            return Response(
+                200, content=json.dumps({"result": _group_update("sent")["message"]})
+            )
+        return await original_request(setup)
+
+    send = AsyncMock(side_effect=request)
+    monkeypatch.setattr(bot.adapter, "request", send)
+    scheduled = mod.scheduler.add_job.call_args
+    await scheduled.args[0](*scheduled.kwargs["args"])
+    text_request, media_request = (call.args[0] for call in send.await_args_list)
+    assert text_request.url.path.endswith("/sendMessage")
+    assert text_request.json["text"] == "开会啦"
+    assert media_request.url.path.endswith(f"/{api}")
+    assert media_request.json["chat_id"] == str(GROUP_ID)
+    assert media_request.json[kind] == "synthetic_media"
 
 
 @pytest.mark.asyncio
