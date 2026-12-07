@@ -112,6 +112,12 @@ async def record_presence(
 
 @event_preprocessor
 async def track_user(bot: Bot, event: Event, session: async_scoped_session) -> None:
+    from nonebot.adapters.telegram import Bot as TelegramBot
+
+    if isinstance(bot, TelegramBot):
+        from .telegram_private import enforce_telegram_private_start
+
+        await enforce_telegram_private_start(bot, event, session)
     if event.get_type() != "message":
         return
     profile = presence_profile(event)

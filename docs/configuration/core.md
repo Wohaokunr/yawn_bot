@@ -112,3 +112,8 @@ SENTRY_DEBUG=false
 ```
 
 留空 `SENTRY_DSN` 表示不启用上报。生产环境按隐私和流量要求调整采样率，排障结束后关闭 SDK debug 日志。
+
+
+### Telegram 私聊开通
+
+`YAWN_TELEGRAM_PRIVATE_REQUIRE_START=1` 才要求先向 Bot 发 `/start`，默认不改变既有行为。每个 Bot 单独记录开通状态。用户屏蔽后，解除屏蔽还要再发 `/start`。管理台「平台连接」可查看记录和撤销授权；被管理员撤销的用户不能用 `/start` 自行恢复。QQ 好友流程不变。部署前应先在经授权的数据库副本演练新增表及回滚。

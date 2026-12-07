@@ -10,6 +10,8 @@ from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
+
 from .telegram_private_agent_identity import (
     resolve_telegram_private_agent_identity,
 )
@@ -161,6 +163,8 @@ async def authorize_telegram_private_pilot(
     ):
         return None
     try:
+        if not await telegram_private_allowed(session, int(bot.self_id), int(sid)):
+            return None
         actor = await resolve_telegram_private_agent_identity(event, session)
         if actor is None or not settings.permits_mapping(bot.self_id, sid, actor):
             return None
