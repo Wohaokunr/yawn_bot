@@ -962,6 +962,7 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
     raise_on_unsupported: bool = False,
     tool_choice: str | dict[str, Any] | None = None,
     priority: Optional[LLMPriority] = None,
+    observe_payload: bool = True,
 ) -> LLMToolCompletionResult:
     """带工具调用的非流式补全，并返回 WebUI 可展示的诊断元数据。
 
@@ -973,6 +974,7 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
     指定函数则必须调它）：工具表是请求前缀的一部分，换掉它会让服务商的前缀缓存整段
     失效。端点拒收 ``tool_choice`` 时记住这个模型，本次和以后都退回旧做法
     （``"none"`` → 不带工具；指定函数 → 只带那一个工具）。
+    ``observe_payload=False`` 保留指标，但不捕获请求/响应或上游异常详情。
     """
     from .deepseek import PROVIDER, REFUSAL, is_input_refusal
 
@@ -1030,7 +1032,7 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
             logger.warning(
                 f"LLM 工具补全超时（task={task}, model={request.model}, "
                 f"timeout={timeout}s）",
-                exc_info=request.provider != PROVIDER,
+                exc_info=observe_payload and request.provider != PROVIDER,
             )
             return _tool_completion_result(
                 message=None, outcome=outcome, started=started
@@ -1067,13 +1069,14 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
                     multimodal=multimodal,
                     raise_on_unsupported=raise_on_unsupported,
                     priority=priority,
+                    observe_payload=observe_payload,
                 )
             else:
                 error_kind = classify_llm_error(exc)
             logger.warning(
                 f"LLM 工具补全失败（task={task}, model={request.model}, "
                 f"timeout={timeout}s, 原因={error_kind or outcome}）",
-                exc_info=request.provider != PROVIDER,
+                exc_info=observe_payload and request.provider != PROVIDER,
             )
             return _tool_completion_result(
                 message=None, outcome=outcome, started=started, error_kind=error_kind
@@ -1132,23 +1135,24 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
         logger.warning(
             "LLM 工具补全发生未预期异常（task=%s）",
             task,
-            exc_info=True,
+            exc_info=observe_payload,
         )
         return _tool_completion_result(message=None, outcome=outcome, started=started)
     finally:
         _record_ai_metric(task, outcome, started, _error_kind_for(outcome, error_kind))
-        _observe(
-            kind="tools",
-            task=task,
-            request=request,
-            create_kwargs=create_kwargs,
-            response=None if outcome == "refused" else response,
-            outcome=outcome,
-            started=started,
-            timeout=timeout,
-            error_kind=_error_kind_for(outcome, error_kind),
-            priority=lane,
-        )
+        if observe_payload:
+            _observe(
+                kind="tools",
+                task=task,
+                request=request,
+                create_kwargs=create_kwargs,
+                response=None if outcome == "refused" else response,
+                outcome=outcome,
+                started=started,
+                timeout=timeout,
+                error_kind=_error_kind_for(outcome, error_kind),
+                priority=lane,
+            )
     return _tool_completion_result(message=None, outcome=outcome, started=started)
 
 

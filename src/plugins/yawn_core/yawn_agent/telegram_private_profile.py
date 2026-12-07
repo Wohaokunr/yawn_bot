@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from .memory_hygiene import (
@@ -19,12 +20,15 @@ from .memory_hygiene import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .telegram_private_history import TelegramTextHistoryKey
 
 _MAX_NATIVE_DIGITS = 16
 _MAX_CANONICAL_ID = 2**63 - 1
 _MAX_PRIVATE_RECORD_BYTES = 32_768
 _MAX_PRIVATE_NOTE_CHARS = 240
+_AGENDA_WRITE_LOCK = Lock()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -277,7 +281,7 @@ def _valid_note_root(root: Path) -> bool:
     return root.is_absolute() and root.resolve(strict=True) == root and root.is_dir()
 
 
-def _replace_note(path: Path, payload: bytes) -> None:
+def _replace_private_record(path: Path, payload: bytes) -> None:
     temporary: Path | None = None
     try:
         with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -316,9 +320,48 @@ def write_telegram_private_note(
         if note is None:
             destination.unlink(missing_ok=True)
         elif (payload := _encode_record({"note": safe_note})) is not None:
-            _replace_note(destination, payload)
+            _replace_private_record(destination, payload)
         else:
             return False
     except (OSError, ValueError, RuntimeError):
+        return False
+    return True
+
+
+def update_telegram_agenda_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], dict[str, Any]],
+) -> bool:
+    """Read and replace an agenda atomically, without touching other record types.
+
+    The caller has checked the live Telegram scope. A missing record may be
+    initialized; a malformed or unsupported existing record stays untouched.
+    """
+    record = TelegramPrivateRecord.AGENDA
+    try:
+        with _AGENDA_WRITE_LOCK:
+            directory = _record_directory(root, scope, record, create=True)
+            if directory is None:
+                return False
+            path = directory / _record_filename(scope, record, None)
+            try:
+                raw = _record_bytes(path)
+            except FileNotFoundError:
+                current = {"version": 1, "items": []}
+                payload = _encode_record(change(current))
+                return payload is not None and _install_new_record(path, payload)
+            current = json.loads(raw) if raw is not None else None
+            if (
+                not isinstance(current, dict)
+                or type(current.get("version")) is not int
+                or current["version"] != 1
+            ):
+                return False
+            payload = _encode_record(change(current))
+            if payload is None:
+                return False
+            _replace_private_record(path, payload)
+    except (OSError, TypeError, ValueError, RuntimeError):
         return False
     return True
