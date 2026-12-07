@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .memory_hygiene import (
     PII_PLACEHOLDER,
@@ -29,7 +29,8 @@ _MAX_NATIVE_DIGITS = 16
 _MAX_CANONICAL_ID = 2**63 - 1
 _MAX_PRIVATE_RECORD_BYTES = 32_768
 _MAX_PRIVATE_NOTE_CHARS = 240
-_AGENDA_WRITE_LOCK = Lock()
+_RECORD_WRITE_LOCK = Lock()
+_RecordResult = TypeVar("_RecordResult")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -74,6 +75,7 @@ def load_telegram_turn_profile(
 class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
+    REMINDERS = "private_reminders"
     NOTE = "private_notes"
 
 
@@ -318,40 +320,75 @@ def write_telegram_private_note(
     return True
 
 
+def _update_scoped_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    kind: TelegramPrivateRecord,
+    initial: dict[str, Any],
+    change: Callable[[dict[str, Any]], tuple[dict[str, Any], _RecordResult]],
+) -> _RecordResult:
+    """Commit one already-authorized record before returning its result."""
+    with _RECORD_WRITE_LOCK:
+        directory = _record_directory(root, scope, kind, create=True)
+        if directory is None:
+            msg = "Private record unavailable"
+            raise OSError(msg)
+        path = directory / _record_filename(scope)
+        try:
+            raw = _record_bytes(path)
+        except FileNotFoundError:
+            absent = True
+            current = {"version": 1, **initial}
+        else:
+            absent = False
+            current = json.loads(raw) if raw is not None else None
+        if (
+            not isinstance(current, dict)
+            or type(current.get("version")) is not int
+            or current["version"] != 1
+        ):
+            msg = "Invalid private record"
+            raise OSError(msg)
+        updated, result = change(current)
+        payload = _encode_record(updated)
+        if payload is None or (absent and not _install_new_record(path, payload)):
+            msg = "Could not commit private record"
+            raise OSError(msg)
+        if not absent:
+            _replace_private_record(path, payload)
+        return result
+
+
 def update_telegram_agenda_record(
     root: Path,
     scope: TelegramTextHistoryKey,
     change: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> bool:
-    """Read and replace an agenda atomically, without touching other record types.
-
-    The caller has checked the live Telegram scope. A missing record may be
-    initialized; a malformed or unsupported existing record stays untouched.
-    """
-    record = TelegramPrivateRecord.AGENDA
+    """Read and replace only the agenda in an already-authorized scope."""
     try:
-        with _AGENDA_WRITE_LOCK:
-            directory = _record_directory(root, scope, record, create=True)
-            if directory is None:
-                return False
-            path = directory / _record_filename(scope)
-            try:
-                raw = _record_bytes(path)
-            except FileNotFoundError:
-                current = {"version": 1, "items": []}
-                payload = _encode_record(change(current))
-                return payload is not None and _install_new_record(path, payload)
-            current = json.loads(raw) if raw is not None else None
-            if (
-                not isinstance(current, dict)
-                or type(current.get("version")) is not int
-                or current["version"] != 1
-            ):
-                return False
-            payload = _encode_record(change(current))
-            if payload is None:
-                return False
-            _replace_private_record(path, payload)
+        return _update_scoped_record(
+            root, scope, TelegramPrivateRecord.AGENDA, {"items": []},
+            lambda record: (change(record), True),
+        )
     except (OSError, TypeError, ValueError, RuntimeError):
         return False
-    return True
+
+
+def update_telegram_reminder_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], _RecordResult],
+) -> _RecordResult:
+    """Give the original reminder engine its own durable, scoped record."""
+    def apply(record: dict[str, Any]) -> tuple[dict[str, Any], _RecordResult]:
+        if not isinstance(record.get("reminders"), list) or (
+            type(record.get("next_id")) is not int or record["next_id"] < 1
+        ):
+            msg = "Invalid private reminder record"
+            raise OSError(msg)
+        return record, change(record)
+
+    return _update_scoped_record(
+        root, scope, TelegramPrivateRecord.REMINDERS,
+        {"next_id": 1, "reminders": []}, apply,
+    )

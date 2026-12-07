@@ -131,14 +131,16 @@ def install_configured_telegram_private_pilot(
     Reads local operator settings for each check. This list is the local
     guest-admission source; WebUI credentials and QQ matches never grant access.
     An optional private task list and note are user-managed.
-    Reminders and profile are read-only.
-    No scheduler is installed.
+    Reminder creation is an explicit default-off setting with the shared scheduler.
+    No separate scheduler is installed.
     """
     if not _settings(environ).pilot_enabled:
         return None
 
     def settings() -> TelegramPrivatePilotSettings:
         return _settings(environ)
+
+    from .telegram_private_reminders import reminder_root
 
     pilot: TelegramPrivateTextPilot = build_telegram_private_text_pilot(
         settings=settings,
@@ -148,5 +150,6 @@ def install_configured_telegram_private_pilot(
         agenda_root=_configured_private_root(environ, _AGENDA_ROOT),
         profile_root=_configured_private_root(environ, _PROFILE_ROOT),
         memory_root=_configured_private_root(environ, _MEMORY_ROOT),
+        reminders_root=lambda: reminder_root(environ),
     )
     return register(pilot, clock=_utc_now)
