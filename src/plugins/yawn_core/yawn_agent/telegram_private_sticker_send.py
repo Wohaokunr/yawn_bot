@@ -64,6 +64,19 @@ def telegram_private_sticker_root(scope: TelegramTextHistoryKey) -> Path | None:
     )
 
 
+def sticker_media_for_telegram(data: bytes) -> TelegramPrivateMediaFile | None:
+    """Use the same supported media set at intake and native delivery."""
+    kind = sniff_image(data)
+    if kind is not None:
+        ext = kind[0]
+        info = image_info(data)
+        if info.static_photo:
+            return TelegramPrivateMediaFile(MediaKind.PHOTO, f"sticker{ext}", data)
+        if info.known and ext == ".gif" and info.animated and data.endswith(b";"):
+            return TelegramPrivateMediaFile(MediaKind.ANIMATION, "sticker.gif", data)
+    return None
+
+
 def _pick_sticker_media(
     root: Path, query: str, limit: int
 ) -> tuple[Sticker, TelegramPrivateMediaFile]:
@@ -83,18 +96,9 @@ def _pick_sticker_media(
     if len(data) > limit:
         msg = f"表情包超过 {limit} 字节上限，未发送。"
         raise StickerError("too_large", msg)
-    kind = sniff_image(data)
-    if kind is not None:
-        ext = kind[0]
-        info = image_info(data)
-        if info.static_photo:
-            return item, TelegramPrivateMediaFile(
-                MediaKind.PHOTO, f"sticker{ext}", data
-            )
-        if info.known and ext == ".gif" and info.animated and data.endswith(b";"):
-            return item, TelegramPrivateMediaFile(
-                MediaKind.ANIMATION, "sticker.gif", data
-            )
+    media = sticker_media_for_telegram(data)
+    if media is not None:
+        return item, media
     msg = "仅支持静态 PNG、JPEG 或 GIF 动图，未发送。"
     raise StickerError("unsupported", msg)
 

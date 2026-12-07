@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import nonebot
 import pytest
 import pytest_asyncio
+from test_telegram_animation_transcode import _GIF
 from test_telegram_media_upload import _message, _success
 from test_telegram_private_attachment_export import _ID, _reply
 from test_telegram_private_sticker_command import _PNG, _directory, _scope
@@ -229,3 +230,36 @@ async def test_failed_collection_has_no_index_change_or_orphan_photo(
     (notice,) = sent
     assert notice.json is not None and "待审核" not in notice.json["text"]
     assert list(index.parent.iterdir()) == [index] and index.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["animation", "document"])
+@pytest.mark.parametrize("valid", [True, False])
+async def test_quoted_gif_uses_the_same_pending_collection(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    kind: str,
+    *,
+    valid: bool,
+) -> None:
+    bot, _, index, download, sent = collection
+    update = _reply(kind)
+    update["message"]["text"] = _TEXT
+    native = update["message"]["reply_to_message"][kind]
+    native.update(file_name="wink.gif", mime_type="image/gif", file_size=len(_GIF))
+    download.return_value = _GIF if valid else _PNG
+
+    await bot.adapter._Adapter__handle_update(bot, update)
+
+    download.assert_awaited_once_with(_ID, file_name="wink.gif", size_bytes=len(_GIF))
+    (reply,) = sent
+    rows = json.loads(index.read_text(encoding="utf-8"))["stickers"]
+    if valid:
+        (row,) = rows
+        assert row["name"] == "眨眼" and row["status"] == "pending"
+        assert set(row["tags"]) == {"开心", "俏皮"}
+        (saved,) = index.parent.glob("*.gif")
+        assert saved.read_bytes() == _GIF
+        assert "待审核" in reply.json["text"]
+    else:
+        assert not rows and not list(index.parent.glob("*.gif"))
+        assert "未保存" in reply.json["text"]
