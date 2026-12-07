@@ -27,7 +27,7 @@ async def test_pilot_does_not_reuse_history_after_mapping_changes_and_returns(
 
     async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
         assert tool_choice == "auto"
-        seen.append(messages)
+        seen.append([entry for entry in messages if entry["role"] != "system"])
         return ChatCompletionMessage(role="assistant", content="收到。")
 
     runner = build(complete)

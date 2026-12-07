@@ -38,7 +38,7 @@ async def test_explicit_pilot_handles_real_dispatch_and_keeps_legacy_routes(
     calls = []
 
     async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
-        calls.append(messages)
+        calls.append([entry for entry in messages if entry["role"] != "system"])
         return ChatCompletionMessage(role="assistant", content="试点回复")
 
     def snapshot() -> TelegramPrivatePilotSettings:

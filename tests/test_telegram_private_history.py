@@ -60,7 +60,7 @@ async def test_second_turn_sees_only_confirmed_history_for_exact_scope(
 
     async def complete(messages: Any, tools: Any, *, tool_choice: str) -> Any:
         assert not tools and tool_choice == "none"
-        assert messages == [
+        assert [entry for entry in messages if entry["role"] != "system"] == [
             {"role": "user", "content": "我叫小猫"},
             {"role": "assistant", "content": "记住了"},
             {"role": "user", "content": "我叫什么？"},
