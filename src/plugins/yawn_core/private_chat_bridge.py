@@ -424,9 +424,11 @@ async def turns_today(session: Any, user_id: int, now: datetime) -> int:
     )
 
 
-def private_memory_query(user_id: int) -> Any:
+def private_memory_query(
+    user_id: int, *, memory_scope: str = PRIVATE_MEMORY_SCOPE
+) -> Any:
     return select(AgentMemory).where(
-        AgentMemory.scope == PRIVATE_MEMORY_SCOPE,
+        AgentMemory.scope == memory_scope,
         AgentMemory.group_id.is_(None),
         AgentMemory.subject_user_id == user_id,
         AgentMemory.memory_type == PRIVATE_MEMORY_TYPE,
