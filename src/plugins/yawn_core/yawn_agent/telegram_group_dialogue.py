@@ -21,7 +21,7 @@ from src.yawn_telegram_adapter import Adapter
 
 from .collector import is_pending_trigger_expired
 from .context import build_current_turn, now_beijing
-from .dialogue import process_native_group_text
+from .dialogue_native_text import process_native_group_text
 from .dialogue_support import contains_word
 from .group_trigger import EXPLICIT_WAKE_WORDS, decide_explicit_group_trigger
 from .persona import persona_call_names
