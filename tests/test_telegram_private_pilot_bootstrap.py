@@ -471,7 +471,9 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
     async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
         assert not tools or messages[-1]["content"] == "普通消息"
         prompts.append(messages)
-        return ChatCompletionMessage(role="assistant", content="附件回答")
+        return ChatCompletionMessage(
+            role="assistant", content="```py\n" + "x" * 4500 + "\n```"
+        )
 
     async def prepare(_bot: Any, event: Any, **_kwargs: Any) -> Any:
         assert (
@@ -495,9 +497,16 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
         assert not sent and not prepared
         config["YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"] = "1"
         await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
-        assert len(prepared) == len(sent) == 1
+        assert len(prepared) == 1
+        assert len(sent) > 1 and all(m["parse_mode"] == "HTML" for m in sent)
         assert "离线文档测试内容" in prompts[-1][-1]["content"]
-        assert sent[-1]["text"] == "附件回答"
+        assert (
+            "".join(
+                m["text"].strip().removeprefix("<pre>").removesuffix("</pre>")
+                for m in sent
+            )
+            == "x" * 4500
+        )
         config[_ENROLLMENT] = f"{bot.self_id}:{native}:{_STORAGE_ID - 1}"
         await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
         assert len(prepared) == len(prompts) == 1

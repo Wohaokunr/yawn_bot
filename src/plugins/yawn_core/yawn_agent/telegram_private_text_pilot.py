@@ -298,11 +298,13 @@ class TelegramPrivateTextPilot:
             complete=self._complete,
             may_use_tools=still_allowed,
         )
-        reply = response.text or response.notice
-        if reply is None or response.authorization_lost:
+        if response.authorization_lost:
             return None
-        # Media input, transcriptions and their replies never enter text history.
-        return await self._reply_local(bot, incoming, key, still_allowed, reply)
+        # Use the normal formatter without retaining any media-derived text.
+        visible = replace(response, suggest_retry=False)
+        return await self._deliver_result(
+            bot, incoming, key, visible, still_allowed, remember=False
+        )
 
     async def handle(
         self,
@@ -537,13 +539,15 @@ class TelegramPrivateTextPilot:
             return None
         return (sent,)
 
-    async def _deliver_result(
+    async def _deliver_result(  # noqa: PLR0913 - guarded turn delivery
         self,
         bot: Bot,
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         result: TelegramTextTurnResult,
         still_allowed: Callable[[], Awaitable[bool]],
+        *,
+        remember: bool = True,
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
         try:
@@ -552,7 +556,7 @@ class TelegramPrivateTextPilot:
                     OutboundText(incoming.chat, result.text),
                     before_attempt=still_allowed,
                 )
-                if sent:
+                if sent and remember:
                     self._history.record_delivered(key, incoming.text, result.text)
                 return sent
             if result.notice:
