@@ -1,17 +1,23 @@
-"""Convert a bounded static Telegram sticker to a photograph-compatible PNG."""
+"""Convert bounded Telegram sticker formats for the existing image library."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
+from fractions import Fraction
 
 from .sticker_meta import image_info
+from .telegram_animation_transcode import _bounded_animation
 
 _MIN_CONTAINER_BYTES = 30
 _MAX_INPUT = 1024 * 1024
 _MAX_EDGE = 512
 _MAX_OUTPUT = 2 * 1024 * 1024
 _ANIMATION_FLAG = 0x02
+MAX_TELEGRAM_WEBM_STICKER_BYTES = 256 * 1024
+_MAX_VIDEO_SECONDS = 3
+_MAX_VIDEO_FPS = 30
 
 
 def _static_webp(data: bytes) -> bool:
@@ -33,9 +39,9 @@ async def transcode_static_sticker(data: bytes) -> bytes | None:
     """Use the existing ffmpeg dependency, stdin/stdout only, with bounded pixels."""
     if not _static_webp(data):
         return None
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
+    output = await _run_codec(
+        "ffmpeg",
+        (
             "-nostdin",
             "-v",
             "error",
@@ -67,6 +73,110 @@ async def transcode_static_sticker(data: bytes) -> bytes | None:
             "-f",
             "image2pipe",
             "pipe:1",
+        ),
+        data,
+    )
+    if output is None:
+        return None
+    output_info = image_info(output)
+    return output if output_info.static_photo and output_info.kind == "png" else None
+
+
+async def transcode_video_sticker(data: bytes) -> bytes | None:
+    """Convert native silent VP9 WebM stickers to GIF, not arbitrary videos."""
+    if (
+        not data.startswith(b"\x1a\x45\xdf\xa3")
+        or b"\x42\x82\x84webm" not in data[:64]
+        or len(data) > MAX_TELEGRAM_WEBM_STICKER_BYTES
+    ):
+        return None
+    details = await _run_codec(
+        "ffprobe",
+        (
+            "-v",
+            "error",
+            "-max_alloc",
+            str(16 * 1024 * 1024),
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "matroska",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,r_frame_rate:format=duration",
+            "-of",
+            "json",
+            "pipe:0",
+        ),
+        data,
+    )
+    if details is None or not _is_video_sticker(details):
+        return None
+    gif = await _run_codec(
+        "ffmpeg",
+        (
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-max_alloc",
+            str(16 * 1024 * 1024),
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "matroska",
+            "-max_pixels",
+            str(_MAX_EDGE**2),
+            "-threads",
+            "1",
+            "-c:v",
+            "libvpx-vp9",
+            "-i",
+            "pipe:0",
+            "-filter_complex_threads",
+            "1",
+            "-filter_complex",
+            "fps=15,split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse",
+            "-t",
+            str(_MAX_VIDEO_SECONDS),
+            "-frames:v",
+            "45",
+            "-map_metadata",
+            "-1",
+            "-an",
+            "-sn",
+            "-dn",
+            "-f",
+            "gif",
+            "pipe:1",
+        ),
+        data,
+    )
+    return gif if gif is not None and _bounded_animation(gif) else None
+
+
+def _is_video_sticker(details: bytes) -> bool:
+    try:
+        doc = json.loads(details)
+        (video,) = doc["streams"]
+        width, height = int(video["width"]), int(video["height"])
+        duration = float(doc["format"]["duration"])
+        fps = Fraction(video["r_frame_rate"])
+        return (
+            video["codec_type"] == "video"
+            and video["codec_name"] == "vp9"
+            and 0 < min(width, height) <= max(width, height) == _MAX_EDGE
+            and 0 < duration <= _MAX_VIDEO_SECONDS
+            and 0 < fps <= _MAX_VIDEO_FPS
+        )
+    except (KeyError, ValueError, TypeError, ZeroDivisionError):
+        return False
+
+
+async def _run_codec(binary: str, args: tuple[str, ...], data: bytes) -> bytes | None:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            *args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -82,9 +192,4 @@ async def transcode_static_sticker(data: bytes) -> bytes | None:
             with suppress(ProcessLookupError):
                 proc.kill()
             await proc.communicate()
-    if proc.returncode != 0 or len(output) > _MAX_OUTPUT:
-        return None
-    output_info = image_info(output)
-    if not output_info.static_photo or output_info.kind != "png":
-        return None
-    return output
+    return output if proc.returncode == 0 and len(output) <= _MAX_OUTPUT else None

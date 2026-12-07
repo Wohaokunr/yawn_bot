@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -325,3 +326,131 @@ async def test_animated_native_sticker_is_not_downloaded(
     assert index.read_bytes() == before
     download.assert_not_awaited()
     assert "静态贴纸" in sent[-1].json["text"]
+
+
+@pytest.fixture
+def native_webm(tmp_path: Path) -> bytes:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("optional Telegram media codecs not installed")
+    target = tmp_path / "synthetic.webm"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=512x64:rate=12",
+            "-t",
+            "0.6",
+            "-an",
+            "-c:v",
+            "libvpx-vp9",
+            "-threads",
+            "1",
+            str(target),
+        ],
+        check=True,
+        timeout=15,
+    )
+    return target.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_native_vp9_sticker_uses_the_existing_gif_library_and_send(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    native_webm: bytes,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.sticker_meta import image_info
+
+    bot, _, index, download, sent = collection
+    update = _collect_native_sticker()
+    sticker = update["message"]["reply_to_message"]["sticker"]
+    sticker.update(is_video=True, file_size=len(native_webm), width=512, height=64)
+    download.return_value = native_webm
+
+    await bot.adapter._Adapter__handle_update(bot, update)
+
+    download.assert_awaited_once_with(
+        _ID, file_name="sticker.webm", size_bytes=len(native_webm)
+    )
+    (receipt,) = sent
+    assert receipt.json is not None and "待审核" in receipt.json["text"]
+    payload = json.loads(index.read_bytes())
+    (item,) = payload["stickers"]
+    assert item["tags"] == ["开心", "俏皮"]
+    assert item["status"] == "pending"
+    saved = (index.parent / item["file"]).read_bytes()
+    info = image_info(saved)
+    assert info.kind == "gif" and (info.width, info.height) == (512, 64)
+    assert saved[:6] in (b"GIF87a", b"GIF89a")
+    item["status"] = "active"
+    index.write_text(json.dumps(payload), encoding="utf-8")
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 眨眼"))
+    assert sent[-1].url.path.endswith("/sendAnimation")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [None, 256 * 1024 + 1])
+async def test_webm_without_bounded_size_is_not_downloaded(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    size: int | None,
+) -> None:
+    bot, _, index, download, sent = collection
+    before = index.read_bytes()
+    update = _collect_native_sticker()
+    sticker = update["message"]["reply_to_message"]["sticker"]
+    sticker.update(is_video=True, file_size=size)
+    await bot.adapter._Adapter__handle_update(bot, update)
+    download.assert_not_awaited()
+    assert index.read_bytes() == before
+    assert sent[-1].json is not None and "未收藏" in sent[-1].json["text"]
+
+
+@pytest.mark.asyncio
+async def test_native_sticker_metadata_does_not_make_invalid_bytes_a_video(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+) -> None:
+    bot, _, index, download, sent = collection
+    update = _collect_native_sticker()
+    update["message"]["reply_to_message"]["sticker"]["is_video"] = True
+    download.return_value = _WEBP
+    await bot.adapter._Adapter__handle_update(bot, update)
+    assert not json.loads(index.read_bytes())["stickers"]
+    assert sent[-1].json is not None and "无法转换" in sent[-1].json["text"]
+
+
+@pytest.mark.parametrize(
+    ("change", "duration", "extra_tracks"),
+    [
+        ({"codec_name": "vp8"}, 1.0, []),
+        ({"width": 513}, 1.0, []),
+        ({"r_frame_rate": "31/1"}, 1.0, []),
+        ({}, 3.1, []),
+        ({}, 1.0, [{"codec_type": "audio"}]),
+    ],
+)
+def test_probe_rejects_nonsticker_video_details(
+    platform: Any,  # noqa: ARG001 - initializes the real Agent package
+    change: dict[str, Any],
+    duration: float,
+    extra_tracks: list[dict[str, Any]],
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_transcode import (
+        _is_video_sticker,
+    )
+
+    video = {
+        "codec_name": "vp9",
+        "codec_type": "video",
+        "width": 512,
+        "height": 64,
+        "r_frame_rate": "12/1",
+    }
+    details = {
+        "streams": [{**video, **change}, *extra_tracks],
+        "format": {"duration": duration},
+    }
+    assert not _is_video_sticker(json.dumps(details).encode())
