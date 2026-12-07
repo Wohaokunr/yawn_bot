@@ -40,6 +40,7 @@ _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
 _MEDIA = "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"
 _OUTBOUND = "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND"
 _SANDBOX_INBOX = "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_INBOX"
+_STICKER_INTAKE = "YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE"
 _AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _PROFILE_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"
 _MEMORY_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"
@@ -70,6 +71,7 @@ def _settings(environ: Mapping[str, str]) -> TelegramPrivatePilotSettings:
         media_enabled=environ.get(_MEDIA) == "1",
         outbound_enabled=environ.get(_OUTBOUND) == "1",
         sandbox_inbox_enabled=environ.get(_SANDBOX_INBOX) == "1",
+        sticker_intake_enabled=environ.get(_STICKER_INTAKE) == "1",
     )
 
 

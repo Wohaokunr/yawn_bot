@@ -87,7 +87,7 @@ def _pick_sticker_media(
     if kind is not None:
         ext = kind[0]
         info = image_info(data)
-        if info.known and ext in {".png", ".jpg"} and not info.animated:
+        if info.static_photo:
             return item, TelegramPrivateMediaFile(
                 MediaKind.PHOTO, f"sticker{ext}", data
             )

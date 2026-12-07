@@ -12,8 +12,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from .sticker_labeler import StickerLabel, label_image
 from .sticker_library import (
@@ -30,6 +32,9 @@ from .sticker_library import (
     known_names,
 )
 from .sticker_policy import StickerSettings, load_settings, note_labeled
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @dataclass(slots=True)
@@ -80,13 +85,14 @@ async def intake_image(
     settings: StickerSettings | None = None,
     background: bool = False,
     packs: Any = (),
+    private_root: Path | None = None,
 ) -> IntakeResult:
-    """存一张图；库里已有同一张图时直接返回旧记录（不标注、不改状态）。"""
+    """存一张图；重复时返回旧记录。私聊只用手填标签，不访问 QQ 素材或在线识图。"""
 
     settings = settings or load_settings()
     is_upload = source == "upload"
     digest = digest_of(data) if data else ""
-    existing = find_by_sha256(digest, include_trashed=True) if data else None
+    existing = find_by_sha256(digest, include_trashed=True) if data and private_root is None else None
     if existing is not None and not existing.deleted:
         return IntakeResult(existing, False, named_by="existing")
     if existing is not None:
@@ -95,7 +101,7 @@ async def intake_image(
         from .sticker_library import restore_sticker
 
         return IntakeResult(restore_sticker(existing.sticker_id), False, named_by="existing", restored=True, notes=["这张图原来在回收站里，已经捞回来了"])
-    if digest and is_blocked(digest) and not is_upload:
+    if digest and private_root is None and is_blocked(digest) and not is_upload:
         # 先查黑名单再花钱标注。
         raise StickerError("blocked", "这张图被管理员拉黑了，不再收")
     label: StickerLabel | None = None
@@ -103,7 +109,7 @@ async def intake_image(
     final_tags = list(clean_tags(tags or []))
     final_description = description
     named_by = "given" if final_name else "fallback"
-    if use_ai and settings.ai_label_enabled and needs_label(final_name, final_tags):
+    if private_root is None and use_ai and settings.ai_label_enabled and needs_label(final_name, final_tags):
         label = await label_image(
             data,
             hint=hint,
@@ -147,7 +153,8 @@ async def intake_image(
         notes.append("识图模型对起的名字没什么把握，先交给管理员看一眼")
     scope = settings.steal_scope if source == "stolen" else settings.collect_scope if source == "member" else "all"
     scoped = scope == "origin" and bool(added_group)
-    sticker, created = add_sticker(
+    save = partial(
+        add_sticker,
         data,
         name=final_name,
         tags=final_tags,
@@ -164,10 +171,12 @@ async def intake_image(
         packs=packs,
         restore_trashed=is_upload,
         allow_blocked=is_upload,
+        private_root=private_root,
     )
+    sticker, created = await asyncio.to_thread(save) if private_root is not None else save()
     if scoped and created:
         notes.append("这张先只在来源群用")
-    return IntakeResult(sticker, created, label, named_by=named_by, held_for_review=held, notes=notes, scoped_to_origin=scoped and created)
+    return IntakeResult(sticker, created, label, named_by="existing" if private_root is not None and not created else named_by, held_for_review=held, notes=notes, scoped_to_origin=scoped and created)
 
 
 __all__ = ["IntakeResult", "check_image_shape", "intake_image", "needs_label"]
