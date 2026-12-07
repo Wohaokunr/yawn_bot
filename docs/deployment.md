@@ -164,8 +164,11 @@ uv run nb orm revision -m "short description"
 
 ### Telegram M0：身份迁移副本演练
 
-[#134](https://github.com/Wohaokunr/yawn_bot/issues/134) 要求用 **M0 升级前的生产库副本** 演练。
-[合成库回归](../tests/test_identity_migration.py) 可以验证迁移逻辑，但不能代替此项验收。
+2026-12-06 经仓库所有者确认，[#134](https://github.com/Wohaokunr/yawn_bot/issues/134)
+已用[合成旧库](../tests/test_identity_migration.py)完成升级、回退和再升级验收，未演练真实生产库，也未部署。
+此例外仅适用于 #134；后续涉及数据库结构的迁移仍须先在隔离的生产库副本中演练，见[路线图 #152](https://github.com/Wohaokunr/yawn_bot/issues/152)。
+
+需要复核 M0 时，可选择按下面的步骤使用 M0 升级前的生产库副本。
 
 1. 由维护者准备升到 M0 **之前**的 SQLite 一致性备份，以及同一备份点的
    `data/affinity/users/`；保留原备份不动。不要在写入 WAL 时直接复制主库文件。
