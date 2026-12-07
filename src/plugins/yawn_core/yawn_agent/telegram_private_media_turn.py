@@ -102,7 +102,8 @@ class TelegramPrivateMediaTurn:
             )
         asr_client = (
             deepseek.client()
-            if incoming.attachments[0].kind is AttachmentKind.VOICE
+            if incoming.attachments[0].kind
+            in {AttachmentKind.VOICE, AttachmentKind.AUDIO}
             and deepseek.api_key()
             else None
         )

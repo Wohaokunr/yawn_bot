@@ -105,3 +105,36 @@ async def test_private_voice_does_not_transcribe_when_access_changes_during_down
     assert result is None
     access.assert_awaited_once()
     voice.asr.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mime", "payload", "downloaded", "transcribed"),
+    [
+        ("audio/wav", b"RIFF\x10\x00\x00\x00WAVEsynthetic", True, True),
+        ("audio/ogg", b"OggSOpusHead", True, True),
+        ("audio/wav", b"not speech", True, False),
+        ("audio/mpeg", b"ID3", False, False),
+    ],
+)
+async def test_private_native_audio_uses_only_existing_asr_formats(
+    wire: Any, *, mime: str, payload: bytes, downloaded: bool, transcribed: bool
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        prepare_telegram_private_media,
+    )
+
+    wire.body.parts = [payload]
+    voice = AsyncMock()
+    voice.asr.return_value = {"text": "原转写结果"}
+    result = await prepare_telegram_private_media(
+        wire.bot, _event("audio", size=len(payload), mime=mime), asr_client=voice
+    )
+    assert result is not None and result.kind.value == "audio"
+    assert len(wire.metadata_requests) == len(wire.data_requests) == int(downloaded)
+    if transcribed:
+        assert result.text == "原转写结果" and result.notice is None
+        voice.asr.assert_awaited_once_with(payload, timeout_seconds=15.0)
+    else:
+        assert result.text is None and result.notice
+        voice.asr.assert_not_awaited()

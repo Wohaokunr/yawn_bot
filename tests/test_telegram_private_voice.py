@@ -50,7 +50,7 @@ async def test_nonvoice_empty_or_provider_oversize_never_calls_asr(
 
     client = AsyncMock()
     for kind, size, status in (
-        (AttachmentKind.AUDIO, 10, None),
+        (AttachmentKind.AUDIO, 10, "unreadable"),
         (AttachmentKind.DOCUMENT, 10, None),
         (AttachmentKind.VOICE, 0, "unreadable"),
         (AttachmentKind.VOICE, deepseek.MAX_AUDIO_BYTES + 1, "too_large_for_asr"),
