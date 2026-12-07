@@ -1,0 +1,262 @@
+"""Native opt-in Bot code to HTTPS form, separate scoped session, no live services."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
+
+import nonebot
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from loguru import logger
+from nonebot.drivers import Response
+from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
+from test_telegram_private_transport import TELEGRAM_ID, _update
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from nonebot.drivers import Request
+
+__all__ = ["chat", "pilot", "platform", "runtime"]
+
+_ORIGIN = "https://testserver"
+_PATH = "/webui/telegram-space"
+_HEADERS = {"Origin": _ORIGIN}
+
+
+def _scope(user_id: int = TELEGRAM_ID, canonical: int = _STORAGE_ID) -> Any:
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+
+    identity = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(user_id))
+    return TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(identity, canonical))
+
+
+@pytest_asyncio.fixture
+async def web(
+    pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[AsyncClient, Any, list[Request], Any]]:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.webui import auth, telegram_space_routes
+    from src.plugins.yawn_core.webui.app import register
+    from src.plugins.yawn_core.webui.config import config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, _, bot = pilot
+    await enable()
+    bot.adapter.driver = nonebot.get_driver()
+    bot.bot_config.api_server = "https://api.telegram.org/"
+    monkeypatch.setattr(config, "webui_enabled", True)
+    monkeypatch.setattr(config, "webui_public_url", f"{_ORIGIN}/webui")
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(telegram_space_routes, "get_session", chat.factory)
+    monkeypatch.setattr(
+        telegram_web_login, "logins", telegram_web_login.TelegramWebLogins()
+    )
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT", "1")
+    monkeypatch.setenv(
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", f"12:{TELEGRAM_ID}:{_STORAGE_ID}"
+    )
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT", str(tmp_path))
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_WEB_LOGIN", "1")
+    monkeypatch.delenv("YAWN_TELEGRAM_PRIVATE_REQUIRE_START", raising=False)
+    auth.reset_login_failures_for_tests()
+    assert provision_telegram_private_agenda(
+        tmp_path,
+        _scope(),
+        (TelegramAgendaItem(1, "task", "自己的待办 <示例>", None, done=False),),
+    )
+    assert provision_telegram_private_agenda(
+        tmp_path,
+        _scope(TELEGRAM_ID + 1, _STORAGE_ID - 1),
+        (TelegramAgendaItem(1, "task", "其他账号的待办", None, done=False),),
+    )
+    sent: list[Request] = []
+
+    async def request(_adapter: object, setup: Request) -> Response:
+        # An injected wire: no credentials or requests ever leave the test.
+        sent.append(setup)
+        reply = {
+            "message_id": len(sent),
+            "chat": {"id": TELEGRAM_ID, "type": "private"},
+        }
+        return Response(200, content=json.dumps({"ok": True, "result": reply}))
+
+    monkeypatch.setattr(type(bot.adapter), "request", request)
+    complete = AsyncMock()
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, complete=complete
+    )
+    assert matcher is not None
+    app = FastAPI()
+    register(app, include_spa=False)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url=_ORIGIN
+        ) as client:
+            yield client, bot, sent, complete
+    finally:
+        matcher.destroy()
+        auth.reset_login_failures_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_private_bot_code_unlocks_only_own_telegram_session(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.yawn_telegram_adapter import TELEGRAM_WEB_CODE
+
+    client, bot, sent, complete = web
+    logs: list[str] = []
+    sink = logger.add(lambda entry: logs.append(str(entry)), level="DEBUG")
+    try:
+        await bot.adapter._Adapter__handle_update(bot, _update("/网页登录"))
+        (send,) = sent
+        assert send.url.path.endswith("/sendMessage")
+        assert send.json is not None and send.json["chat_id"] == TELEGRAM_ID
+        match = TELEGRAM_WEB_CODE.search(send.json["text"])
+        assert match is not None
+        code = match.group()
+        pasted = _update(code)
+        await bot.adapter._Adapter__handle_update(bot, pasted)
+        quoted = _update("reply with private data")
+        quoted["message"]["reply_to_message"] = pasted["message"]
+        await bot.adapter._Adapter__handle_update(bot, quoted)
+        assert sent == [send]
+        complete.assert_not_awaited()
+        assert all(code not in line for line in logs)
+    finally:
+        logger.remove(sink)
+
+    before = await client.get(_PATH)
+    assert "一次性码" in before.text and "自己的待办" not in before.text
+    denied = await client.post(
+        _PATH, data={"code": code}, headers={"Origin": "https://other.invalid"}
+    )
+    assert denied.status_code == HTTPStatus.FORBIDDEN
+    granted = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert granted.status_code == HTTPStatus.SEE_OTHER and code not in granted.text
+    cookie = granted.cookies["yawn_telegram_space"]
+    cookie_header = granted.headers["set-cookie"].lower()
+    assert (
+        "secure" in cookie_header
+        and "httponly" in cookie_header
+        and "samesite=strict" in cookie_header
+    )
+    assert f"path={_PATH}" in cookie_header and code not in cookie_header
+    page = await client.get(_PATH)
+    assert "自己的待办 &lt;示例&gt;" in page.text and "其他账号的待办" not in page.text
+    assert (
+        str(TELEGRAM_ID) not in page.text
+        and page.headers["cache-control"] == "no-store"
+    )
+    reused = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert reused.status_code == HTTPStatus.UNAUTHORIZED and code not in reused.text
+    for path in ("/webui/api/v1/me/dashboard", "/webui/api/v1/stickers"):
+        old = await client.get(path, headers={"Cookie": f"yawn_webui_session={cookie}"})
+        assert old.status_code == HTTPStatus.UNAUTHORIZED
+    monkeypatch.setenv(
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", f"12:{TELEGRAM_ID}:{_STORAGE_ID - 1}"
+    )
+    assert "自己的待办" not in (await client.get(_PATH)).text
+    monkeypatch.setenv(
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", f"12:{TELEGRAM_ID}:{_STORAGE_ID}"
+    )
+    assert "自己的待办" not in (await client.get(_PATH)).text
+
+
+@pytest.mark.asyncio
+async def test_not_enrolled_forwarded_and_disabled_commands_never_send(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, bot, sent, complete = web
+    forwarded = _update("/网页登录")
+    forwarded["message"]["forward_origin"] = {
+        "type": "hidden_user",
+        "sender_user_name": "Other",
+        "date": 1,
+    }
+    await bot.adapter._Adapter__handle_update(bot, forwarded)
+    monkeypatch.setenv(
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", f"12:{TELEGRAM_ID + 1}:{_STORAGE_ID}"
+    )
+    await bot.adapter._Adapter__handle_update(bot, _update("/网页登录"))
+    monkeypatch.delenv("YAWN_TELEGRAM_PRIVATE_WEB_LOGIN")
+    await bot.adapter._Adapter__handle_update(bot, _update("/网页登录"))
+    assert not sent
+    complete.assert_not_awaited()
+    assert (await client.get(_PATH)).status_code == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_browser_rate_limit_and_logout_use_the_separate_session(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+) -> None:
+    from src.plugins.yawn_core.webui import auth
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+
+    client, _, _, _ = web
+    code = telegram_web_login.logins.issue(_scope())
+    assert code is not None
+    for _ in range(5):
+        bad = await client.post(_PATH, data={"code": "invalid"}, headers=_HEADERS)
+        assert bad.status_code == HTTPStatus.UNAUTHORIZED
+    limited = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert limited.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    # The rate-limited request did not redeem the code.
+    auth.reset_login_failures_for_tests()
+    authorized = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert authorized.status_code == HTTPStatus.SEE_OTHER
+    assert (await client.post(f"{_PATH}/logout")).status_code == HTTPStatus.FORBIDDEN
+    assert "自己的待办" in (await client.get(_PATH)).text
+    logout = await client.post(f"{_PATH}/logout", headers=_HEADERS)
+    assert logout.status_code == HTTPStatus.SEE_OTHER
+    assert "自己的待办" not in (await client.get(_PATH)).text
+
+
+def test_codes_expire_rotate_and_are_single_use(platform: Any) -> None:  # noqa: ARG001 - plugin
+    from src.plugins.yawn_core.yawn_agent.telegram_web_login import (
+        CODE_SECONDS,
+        TelegramWebLogins,
+    )
+
+    now = [datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()]
+    codes = TelegramWebLogins(clock=lambda: now[0])
+    valid = codes.issue(_scope())
+    assert valid is not None
+    assert codes.issue(_scope()) is None
+    assert codes.redeem(valid) == _scope()
+    assert codes.redeem(valid) is None
+    now[0] += CODE_SECONDS
+    expired = codes.issue(_scope())
+    assert expired is not None
+    now[0] += CODE_SECONDS
+    assert codes.redeem(expired) is None

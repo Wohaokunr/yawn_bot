@@ -51,6 +51,13 @@ async def resolve_telegram_private_agent_identity(
         media = incoming_with_attachments_from_telegram(event)
         if media is not None and media.attachments and not media.forwarded:
             actor = CommandActor(media.sender, media.chat)
+    return await resolve_telegram_private_command_actor(actor, session)
+
+
+async def resolve_telegram_private_command_actor(
+    actor: CommandActor | None, session: AsyncSession | async_scoped_session
+) -> TelegramPrivateAgentIdentity | None:
+    """Apply the same Telegram private mapping and permission without an event."""
     if (
         actor is None
         or actor.sender.platform is not Platform.TELEGRAM

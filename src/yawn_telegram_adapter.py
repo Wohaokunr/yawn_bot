@@ -1,6 +1,7 @@
 """Telegram 单 Bot 配置与 Bot API 长轮询兼容。"""
 
 import asyncio
+import json
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -57,7 +58,26 @@ _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
     "/发回附件": _PRIVATE_ATTACHMENT_DESCRIPTION,
+    "/网页登录": "Telegram private WebUI command (content omitted)",
 }
+
+
+TELEGRAM_WEB_CODE = re.compile(r"tgspace_[A-Za-z0-9_-]{24}")
+
+
+def _contains_web_code(update: dict[str, Any]) -> bool:
+    # Telegram can include the entire bot response in a quoted message. Drop
+    # those updates before the SDK logs the raw payload or a model sees it.
+    values: list[Any] = [update]
+    while values:
+        value = values.pop()
+        if isinstance(value, dict):
+            values.extend(value.values())
+        elif isinstance(value, list):
+            values.extend(value)
+        elif isinstance(value, str) and TELEGRAM_WEB_CODE.search(value):
+            return True
+    return False
 
 
 def _private_command_description(update: dict[str, Any]) -> str | None:
@@ -376,6 +396,8 @@ class Adapter(TelegramAdapter):
         # The pinned upstream adapter calls this mangled hook for both polling
         # and webhook before its parser strips media metadata. Only enrolled
         # group capture and metadata-preserving paths bypass the SDK parser.
+        if _contains_web_code(update):
+            return
         if description := _private_command_description(update):
             try:
                 event = (
@@ -471,7 +493,7 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
-    async def send_guarded_private_text(
+    async def send_guarded_private_text(  # noqa: PLR0913 - private transport options
         self,
         bot: Bot,
         *,
@@ -479,6 +501,7 @@ class Adapter(TelegramAdapter):
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
         parse_mode: Literal["HTML"] | None = None,
+        confidential: bool = False,
     ) -> str:
         """Send only to the specified private chat; never use an unguarded fallback."""
         key = _numeric_chat_id(chat_id)
@@ -490,6 +513,7 @@ class Adapter(TelegramAdapter):
             or not callable(before_attempt)
             or not text.strip()
             or parse_mode not in (None, "HTML")
+            or (confidential and parse_mode is not None)
         ):
             msg = "Invalid guarded Telegram private text target or authorization"
             raise ValueError(msg)
@@ -505,6 +529,7 @@ class Adapter(TelegramAdapter):
                 "link_preview_options": LinkPreviewOptions(is_disabled=True),
             },
             before_attempt=before_attempt,
+            confidential=confidential,
         )
         chat = result.get("chat") if isinstance(result, dict) else None
         message_id = result.get("message_id") if isinstance(result, dict) else None
@@ -520,7 +545,41 @@ class Adapter(TelegramAdapter):
             raise NetworkError(msg)
         return str(message_id)
 
-    async def _send_paced(  # noqa: PLR0913 - shared transport and explicit guard
+    async def _send_confidential_text(self, bot: Bot, payload: dict[str, Any]) -> Any:
+        """The SDK logs sendMessage arguments; this plain-text call must not."""
+        from src.plugins.yawn_core.platform.telegram_rate_limit import (
+            TelegramRateLimitError,
+        )
+
+        config = bot.bot_config
+        if config.api_server == "https://api.telegram.org/" and _TOKEN_FORMAT.fullmatch(
+            config.token
+        ):
+            try:
+                response = await self.request(
+                    Request(
+                        "POST",
+                        f"{config.api_server}bot{config.token}/sendMessage",
+                        proxy=self.adapter_config.proxy,
+                        json={
+                            "chat_id": payload["chat_id"],
+                            "text": payload["text"],
+                            "link_preview_options": {"is_disabled": True},
+                        },
+                    )
+                )
+                if response.status_code == HTTPStatus.OK:
+                    raw = json.loads(response.content or b"{}")
+                    if isinstance(raw, dict) and raw.get("ok") is True:
+                        return raw.get("result")
+            except TelegramRateLimitError:
+                raise
+            except Exception:  # noqa: BLE001 - never expose the request or response
+                pass
+        msg = "Telegram private credential delivery failed"
+        raise NetworkError(msg) from None
+
+    async def _send_paced(  # noqa: C901, PLR0913 - shared paced send modes
         self,
         bot: Bot,
         api: str,
@@ -529,6 +588,7 @@ class Adapter(TelegramAdapter):
         *,
         payload: dict[str, Any],
         before_attempt: Callable[[], Awaitable[bool]] | None = None,
+        confidential: bool = False,
     ) -> Any:
         # Adapters are registered before NoneBot loads yawn_core. Import
         # platform helpers only once an outbound operation is requested.
@@ -583,6 +643,8 @@ class Adapter(TelegramAdapter):
             )
 
         async def attempt() -> Any:
+            if confidential:
+                return await self._send_confidential_text(bot, payload)
             rate_limit: TelegramRateLimitError
             attempt_payload = (
                 {**payload, "media": [item.model_copy(deep=True) for item in album]}

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nonebot import get_driver, logger
+from nonebot.adapters import Event  # noqa: TC002 - runtime matcher dependency
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupMessageEvent,
@@ -86,8 +87,16 @@ __plugin_meta__ = PluginMetadata(
 
 # 优先级 -2：排在对局私聊监听（-1）和对话模式监听（1）之前，带密码的消息绝不会被
 # 它们拿去当聊天内容。
+def _qq_login_event(event: Event) -> bool:
+    return isinstance(event, MessageEvent)
+
+
 login_cmd = on_command(
-    LOGIN_COMMAND, aliases=set(LOGIN_ALIASES), priority=-2, block=True
+    LOGIN_COMMAND,
+    aliases=set(LOGIN_ALIASES),
+    rule=Rule(_qq_login_event),
+    priority=-2,
+    block=True,
 )
 password_cmd = on_command(
     PASSWORD_COMMAND, aliases=set(PASSWORD_ALIASES), priority=-2, block=True
