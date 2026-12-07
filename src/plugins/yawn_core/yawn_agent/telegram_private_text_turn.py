@@ -5,17 +5,25 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
-from .private_turn_loop import run_private_turn_loop
-from .telegram_private_profile import TelegramReplyLength
+from .private_tool_catalog import request_tools
+from .private_tools import (
+    TOOLS_BY_NAME,
+    PrivateTool,
+    PrivateToolContext,
+    execute_private_tool,
+)
+from .private_turn_loop import private_tool_replies, run_private_turn_loop
+from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
-from .telegram_private_tool_wrappers import run_telegram_private_tool_wrapper
+from .tool_args import ERROR_INVALID_ARGS, ToolError
+from .tool_handlers.affinity import AFFINITY_CATALOG_VIEWS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -28,9 +36,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from src.plugins.yawn_core.platform.identity import ChatIdentity
-
-    from .private_tools import PrivateTool
+    from .private_tools import AffinityCatalogRunner, TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -82,10 +88,15 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     complete: TelegramCompletion | None,
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
+    todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
-        key.actor.user,
+        key,
         text,
         available,
         now,
@@ -93,11 +104,16 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         prior=history.prior(key),
         may_use_tools=may_use_tools,
         profile=profile,
+        may_use_sandbox=may_use_sandbox,
+        may_execute_sandbox=may_execute_sandbox,
+        record_sandbox_receipt=record_sandbox_receipt,
+        todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
     )
 
 
 async def _run_text_turn(  # noqa: PLR0913
-    chat: ChatIdentity,
+    key: TelegramTextHistoryKey,
     text: str,
     available: Iterable[PrivateTool],
     now: datetime,
@@ -106,7 +122,13 @@ async def _run_text_turn(  # noqa: PLR0913
     prior: tuple[DeliveredTextPair, ...],
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
+    todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
+    chat = key.actor.user
     if (
         chat.platform is not Platform.TELEGRAM
         or chat.kind is not IdentityKind.USER
@@ -118,12 +140,17 @@ async def _run_text_turn(  # noqa: PLR0913
     try:
         return await asyncio.wait_for(
             _turn(
-                chat,
-                _messages(text, prior, profile),
+                key,
+                await _messages(key, text, prior, profile, now=now),
                 tuple(available),
                 now,
                 complete,
                 may_use_tools=may_use_tools,
+                may_use_sandbox=may_use_sandbox,
+                may_execute_sandbox=may_execute_sandbox,
+                record_sandbox_receipt=record_sandbox_receipt,
+                todo_runner=todo_runner,
+                affinity_catalog_runner=affinity_catalog_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -135,52 +162,114 @@ async def _run_text_turn(  # noqa: PLR0913
         return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
 
 
-def _messages(
+async def _messages(
+    key: TelegramTextHistoryKey,
     current: str,
     prior: tuple[DeliveredTextPair, ...],
     profile: TelegramTurnProfile | None,
+    *,
+    now: datetime,
 ) -> list[ChatCompletionMessageParam]:
-    messages: list[ChatCompletionMessageParam] = []
-    if profile is not None and profile.persona_prompt:
-        messages.append({"role": "system", "content": profile.persona_prompt})
-    reply_length = profile.reply_length if profile is not None else None
-    if reply_length is TelegramReplyLength.BRIEF:
-        messages.append({"role": "system", "content": "尽量简洁地回答，保留关键信息。"})
-    elif reply_length is TelegramReplyLength.DETAILED:
-        messages.append(
-            {"role": "system", "content": "适当展开说明，并保留必要的上下文。"}
-        )
+    from .private_agent import PrivatePromptInput, PrivatePromptScope, build_messages
+    from .private_context import PrivateContextScope, build_private_context
+
+    history: list[dict[str, str]] = []
     for pair in prior:
-        messages.append({"role": "user", "content": pair.user})
-        messages.append({"role": "assistant", "content": pair.assistant})
-    messages.append({"role": "user", "content": current})
-    return messages
+        history.append({"role": "user", "content": pair.user})
+        history.append({"role": "assistant", "content": pair.assistant})
+    history.append({"role": "user", "content": current})
+
+    # Same Agent context and prompt assembly as QQ. No QQ session, account
+    # preferences, group data, or explicit Telegram notes enter the model.
+    context = await build_private_context(
+        None,
+        key.actor.storage_user_id,
+        bot_id=key.bot_id,
+        nickname=None,
+        now=now,
+        scope=PrivateContextScope(),
+    )
+    messages = build_messages(
+        {},
+        context,
+        PrivatePromptInput(user_input=current, history=history),
+        scope=PrivatePromptScope(
+            platform_name="Telegram",
+            persona_prompt=profile.persona_prompt if profile is not None else "",
+        ),
+    )
+    return cast("list[ChatCompletionMessageParam]", messages)
 
 
 async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
-    chat: ChatIdentity,
+    key: TelegramTextHistoryKey,
     messages: list[ChatCompletionMessageParam],
     pool: tuple[PrivateTool, ...],
     now: datetime,
     complete: TelegramCompletion,
     *,
     may_use_tools: Callable[[], Awaitable[bool]] | None,
+    may_use_sandbox: Callable[[], Awaitable[bool]] | None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
+    todo_runner: TodoToolRunner | None,
+    affinity_catalog_runner: AffinityCatalogRunner | None,
 ) -> TelegramTextTurnResult:
-    allowed = telegram_private_toolbox_schema(chat, pool) is not None
+    computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
+    execution_authorized = (
+        computer_authorized
+        and may_execute_sandbox is not None
+        and await may_execute_sandbox()
+    )
+    view = _tool_view(
+        key, pool, computer=computer_authorized, execute_computer=execution_authorized,
+        may_add_todo=todo_runner is not None,
+        may_read_affinity=affinity_catalog_runner is not None,
+    )
+    tools = cast("list[ChatCompletionToolParam]", request_tools(view))
+    names = {item["function"]["name"] for item in tools if item["type"] == "function"}
     seen: set[str] = set()
 
-    def execute(name: str, args: object) -> dict[str, Any]:
-        return run_telegram_private_tool_wrapper(chat, pool, name, args, now=now)
+    def toolbox(args: dict[str, Any]) -> dict[str, Any]:
+        result = run_telegram_private_text_tool(
+            key.actor.user, pool, "toolbox", args, now=now
+        )
+        if "error" in result:
+            raise ToolError(str(result["error"]), code=ERROR_INVALID_ARGS)
+        return result
+
+    # No QQ session, Bot, groups, or persona store is available to the tool.
+    # The original dispatcher sees only the same leaf that the model was shown.
+    context = PrivateToolContext(
+        session=None,
+        user_id=key.actor.storage_user_id,
+        bot_id=key.bot_id,
+        groups=[],
+        now=now,
+        available=frozenset(view),
+        allowed_tools=frozenset(view),
+        tool_view=view,
+        toolbox_runner=toolbox,
+        telegram_computer_scope=key if computer_authorized else None,
+        before_computer_attempt=may_use_sandbox if computer_authorized else None,
+        before_computer_execute=may_execute_sandbox if execution_authorized else None,
+        record_computer_run=record_sandbox_receipt if execution_authorized else None,
+        todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
+    )
+
+    async def execute(name: str, args: object) -> dict[str, Any]:
+        return await execute_private_tool(name, args, context)
 
     authorization_lost = False
 
     async def complete_round(
         round_state: PrivateTurnRound,
     ) -> ChatCompletionMessage | None:
-        tools_on = allowed and not round_state.final
+        tools_on = bool(tools) and not round_state.final
         result = await complete(
             messages.copy(),
-            _tool_schemas() if tools_on else [],
+            tools if tools_on else [],
             tool_choice="auto" if tools_on else "none",
         )
         if result is not None and result.tool_calls and not tools_on:
@@ -192,7 +281,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         if may_use_tools is not None and await may_use_tools() is not True:
             authorization_lost = True
             return False
-        return _append_round(messages, execute, message, seen)
+        return await _append_round(messages, execute, message, seen, names=names)
 
     reply = (
         await run_private_turn_loop(
@@ -208,58 +297,107 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     return TelegramTextTurnResult(notice=_EMPTY)
 
 
-def _tool_schemas() -> list[ChatCompletionToolParam]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "open_tools",
-                "description": "查看当前 Telegram 私聊文字工具箱。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"family": {"type": "string", "enum": ["toolbox"]}},
-                    "required": ["family"],
-                    "additionalProperties": False,
-                },
+def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
+    key: TelegramTextHistoryKey,
+    pool: tuple[PrivateTool, ...],
+    *,
+    computer: bool = False,
+    execute_computer: bool = False,
+    may_add_todo: bool = False,
+    may_read_affinity: bool = False,
+) -> dict[str, PrivateTool]:
+    view: dict[str, PrivateTool] = {}
+    schema = telegram_private_toolbox_schema(key.actor.user, pool)
+    if schema is not None:
+        function = schema["function"]
+        params = function["parameters"]
+        view["toolbox"] = PrivateTool(
+            name="toolbox",
+            description=function["description"],
+            properties=params["properties"],
+            required=tuple(params["required"]),
+        )
+    if computer:
+        files = TOOLS_BY_NAME["computer_files"]
+        view[files.name] = replace(
+            files,
+            description="只列出本人工作区的文件名和大小，或查看虚拟电脑状态；不读取文件正文。",
+            properties={
+                "action": {**files.properties["action"], "enum": ["list", "info"]},
+                "prefix": files.properties["prefix"],
             },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "use_tool",
-                "description": "调用 Telegram 私聊文字工具箱中列出的操作。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "tool": {"type": "string", "enum": ["toolbox"]},
-                        "args": {"type": "object"},
-                    },
-                    "required": ["tool", "args"],
-                    "additionalProperties": False,
+            writes=False,
+        )
+        kits = TOOLS_BY_NAME["computer_kits"]
+        view[kits.name] = replace(
+            kits, description="查看虚拟电脑的能力包目录；此操作不会执行能力。"
+        )
+        if execute_computer:
+            code = TOOLS_BY_NAME["run_code"]
+            view[code.name] = replace(
+                code,
+                description=(
+                    "在本人隔离的虚拟电脑内运行离线 Python。"
+                    "发本轮生成的文件用 [文件:sandbox:路径]，"
+                    "图片用 [图片:sandbox:路径]。"
+                ),
+                properties={
+                    **code.properties,
+                    "language": {**code.properties["language"], "enum": ["python"]},
+                    "code": {**code.properties["code"], "description": "Python 代码"},
                 },
+            )
+            action = TOOLS_BY_NAME["computer_do"]
+            view[action.name] = replace(
+                action, description="在本人虚拟电脑内运行一个非联网的现有能力。"
+            )
+    if may_add_todo and (todo := next((t for t in pool if t.name == "todos"), None)):
+        view["todos"] = replace(
+            todo,
+            description="添加这条消息明确给出的待办，content 使用原文指定的标题。",
+            properties={
+                "action": {**todo.properties["action"], "enum": ["add"]},
+                "content": todo.properties["content"],
             },
-        },
-    ]
+            required=("action", "content"),
+        )
+    if may_read_affinity and (
+        leaf := next((t for t in pool if t.name == "affinity"), None)
+    ):
+        view["affinity"] = replace(
+            leaf,
+            description="查询公开的好感商店基础价和门槛，或各级权益；不查询个人余额和背包。",
+            properties={
+                "action": {
+                    **leaf.properties["action"],
+                    "enum": list(AFFINITY_CATALOG_VIEWS),
+                }
+            },
+            required=("action",),
+            writes=False,
+        )
+    return view
 
 
-def _append_round(
+async def _append_round(
     messages: list[ChatCompletionMessageParam],
-    execute: Callable[[str, object], dict[str, Any]],
+    execute: Callable[[str, object], Awaitable[dict[str, Any]]],
     result: ChatCompletionMessage,
     seen: set[str],
+    *,
+    names: set[str],
 ) -> bool:
     calls = result.tool_calls or []
     if len(calls) > _MAX_CALLS:
         return False
     request_calls: list[ChatCompletionMessageFunctionToolCallParam] = []
-    answers: list[ChatCompletionMessageParam] = []
     ids = set(seen)
     for call in calls:
         if call.type != "function" or not _CALL_ID.fullmatch(call.id) or call.id in ids:
             return False
         function = call.function
         name, raw = function.name, function.arguments
-        if name not in {"use_tool", "open_tools"} or len(raw) > _MAX_ARGUMENTS:
+        if name not in names or len(raw) > _MAX_ARGUMENTS:
             return False
         ids.add(call.id)
         request_calls.append(
@@ -269,20 +407,16 @@ def _append_round(
                 "function": {"name": name, "arguments": raw},
             }
         )
-    for item in request_calls:
-        function = item["function"]
-        args = _decode_args(function["arguments"])
-        answer = execute(function["name"], args)
-        answers.append(
-            {
-                "role": "tool",
-                "tool_call_id": item["id"],
-                "content": json.dumps(answer, ensure_ascii=True, allow_nan=False),
-            }
-        )
+
+    async def execute_scoped(name: str, raw: str) -> str:
+        result = await execute(name, _decode_args(raw))
+        return json.dumps(result, ensure_ascii=True, allow_nan=False)
+
     seen.update(ids)
     messages.append({"role": "assistant", "content": None, "tool_calls": request_calls})
-    messages.extend(answers)
+    messages.extend(
+        [reply async for reply in private_tool_replies(request_calls, execute_scoped)]
+    )
     return True
 
 

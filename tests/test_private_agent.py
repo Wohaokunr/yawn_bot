@@ -419,6 +419,75 @@ async def test_context_only_reads_enabled_non_opted_out_groups(maker) -> None:
     assert len(text) <= pctx.CONTEXT_CHAR_BUDGET
 
 
+@pytest.mark.asyncio
+async def test_scoped_context_without_memory_reads_no_legacy_sources() -> None:
+    # 即便 canonical 恰是旧 QQ 编号，给了受限能力也不能走任何旧查询。
+    context = await pctx.build_private_context(
+        None,
+        USER,
+        bot_id=BOT,
+        nickname="测试昵称",
+        now=NOW,
+        scope=pctx.PrivateContextScope(),
+    )
+    assert context.stable() == {"user": {"name": "测试昵称"}}
+    assert context.volatile() == {"now": "2026-10-31 20:00", "time_of_day": "晚上"}
+    assert context.readable_group_ids() == [] and context.queries == 0
+
+
+def test_scoped_context_rejects_legacy_memory_namespace() -> None:
+    with pytest.raises(ValueError, match="独立"):
+        pctx.PrivateContextScope(memory_scope=pmem.PRIVATE_SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_scoped_context_includes_only_allowed_bot_and_canonical_facts(maker) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+        telegram_note_scope,
+    )
+
+    canonical = -1001
+    memory_scope = telegram_note_scope(BOT)
+    async with maker() as session:
+        session.add(BotUser(user_id=canonical, platform="telegram", platform_id=str(USER)))
+        for owner, partition, key, value in (
+            (canonical, memory_scope, "preferred_address", "阿海"),
+            (canonical, memory_scope, pmem.EXPLICIT_NOTE_KEY, "只能本人查阅的便签"),
+            (canonical, telegram_note_scope(BOT + 1), "hobby", "其他机器人的爱好"),
+            (USER, memory_scope, "hobby", "同一外部号码但属其他人的爱好"),
+            (canonical, pmem.PRIVATE_SCOPE, "hobby", "旧版未隔离的记录"),
+        ):
+            await pmem.remember(session, owner, key, value, now=NOW, memory_scope=partition)
+        await pmem.remember(
+            session,
+            canonical,
+            "current_status",
+            "已经过期的状态",
+            now=NOW - timedelta(days=365),
+            memory_scope=memory_scope,
+        )
+        await session.commit()
+        context = await pctx.build_private_context(
+            session,
+            canonical,
+            bot_id=BOT,
+            nickname=None,
+            now=NOW,
+            scope=pctx.PrivateContextScope(memory_scope=memory_scope),
+        )
+        local_rows = await pmem.list_facts(
+            session, canonical, now=NOW, memory_scope=memory_scope
+        )
+
+    assert context.stable() == {
+        "user": {"name": "这位用户", "call_them": "阿海"},
+        "told_you_in_private": [{"what": "希望的称呼", "content": "阿海"}],
+    }
+    assert context.volatile() == {"now": "2026-10-31 20:00", "time_of_day": "晚上"}
+    assert context.readable_group_ids() == [] and context.queries == 1
+    assert {row.memory_key for row in local_rows} == {"preferred_address", pmem.EXPLICIT_NOTE_KEY}
+
+
 # ── 工具 ───────────────────────────────────────────────────
 
 

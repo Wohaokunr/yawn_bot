@@ -1,0 +1,231 @@
+"""Local, explicitly quoted sticker collection through the registered matcher."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
+
+import nonebot
+import pytest
+import pytest_asyncio
+from test_telegram_media_upload import _message, _success
+from test_telegram_private_attachment_export import _ID, _reply
+from test_telegram_private_sticker_command import _PNG, _directory, _scope
+from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
+from test_telegram_private_transport import TELEGRAM_ID, _update
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from nonebot.drivers import Request, Response
+
+__all__ = ["chat", "pilot", "platform", "runtime"]
+
+_FLAG = "YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE"
+_ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
+_TEXT = "/收藏表情 眨眼 | 开心 俏皮"
+
+
+def _collect(text: str = _TEXT) -> dict[str, Any]:
+    update = _reply("photo")
+    update["message"]["text"] = text
+    update["message"]["reply_to_message"]["photo"][0]["file_size"] = len(_PNG)
+    return update
+
+
+@pytest_asyncio.fixture
+async def collection(
+    pilot: Any,
+    chat: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[Any, dict[str, str], Path, AsyncMock, list[Request]]]:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import sticker_intake
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_sticker_intake as collect,
+    )
+    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, _, bot = pilot
+    await enable()
+    bot.adapter.driver = nonebot.get_driver()
+    bot.bot_config.api_server = "https://api.telegram.org/"
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    monkeypatch.setattr(collect, "load_settings", StickerSettings)
+    config = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        _ENROLLMENT: f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+        _FLAG: "1",
+    }
+    monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
+    own = _directory(tmp_path, _scope(bot.self_id))
+    own.mkdir(parents=True)
+    index = own / "index.json"
+    index.write_text('{"stickers":[],"format_note":"keep"}', encoding="utf-8")
+
+    downloads = AsyncMock(return_value=_PNG)
+    monkeypatch.setattr(collect.TelegramFileDownload, "download", downloads)
+    model = AsyncMock(
+        side_effect=AssertionError("no online model may receive the photo")
+    )
+    monkeypatch.setattr(sticker_intake, "label_image", model)
+    sent: list[Request] = []
+
+    async def request(_adapter: object, setup: Request) -> Response:
+        sent.append(setup)
+        return _success(_message(91, TELEGRAM_ID))
+
+    monkeypatch.setattr(type(bot.adapter), "request", request)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config, complete=model
+    )
+    assert matcher is not None
+    try:
+        yield bot, config, index, downloads, sent
+        model.assert_not_awaited()
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_explicit_collection_saves_labels_to_own_review_queue(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    tmp_path: Path,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.sticker_library import (
+        read_scoped_private_stickers,
+    )
+
+    bot, _settings, index, download, sent = collection
+    qq = tmp_path / "reactions"
+    qq.mkdir()
+    (qq / "index.json").write_text('{"stickers":[]}', encoding="utf-8")
+    other = _directory(tmp_path, _scope(bot.self_id, user=TELEGRAM_ID + 1))
+    other.mkdir(parents=True)
+    (other / "index.json").write_text('{"stickers":[]}', encoding="utf-8")
+    await bot.adapter._Adapter__handle_update(bot, _collect())
+    (receipt,) = sent
+    assert receipt.json is not None and "待审核" in receipt.json["text"]
+    assert download.await_args is not None and download.await_args.args == (_ID,)
+    payload = json.loads(index.read_bytes())
+    (item,) = payload["stickers"]
+    assert item["status"] == "pending" and item["name"] == "眨眼"
+    assert item["tags"] == ["开心", "俏皮"] and "origin" not in item
+    assert payload["format_note"] == "keep"
+    assert (index.parent / item["file"]).read_bytes() == _PNG
+    assert not read_scoped_private_stickers(index.parent)
+
+    await bot.adapter._Adapter__handle_update(
+        bot, _collect("/收藏表情 新名字 | 新标签")
+    )
+    assert json.loads(index.read_bytes()) == payload
+    assert sent[-1].json is not None and "原状态未改变" in sent[-1].json["text"]
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 眨眼"))
+    assert not any(request.url.path.endswith("/sendPhoto") for request in sent)
+
+    # Only a separate operator decision can make the pending record sendable.
+    item["status"] = "active"
+    index.write_text(json.dumps(payload), encoding="utf-8")
+    await bot.adapter._Adapter__handle_update(bot, _update("/表情 眨眼"))
+    assert sent[-1].url.path.endswith("/sendPhoto")
+    assert all(
+        (path / "index.json").read_text(encoding="utf-8") == '{"stickers":[]}'
+        for path in (qq, other)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "disabled",
+        "foreign",
+        "forwarded",
+        "protected",
+        "album",
+        "caption",
+        "unprovisioned",
+    ],
+)
+async def test_only_explicit_own_unprotected_photo_can_be_downloaded(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]], case: str
+) -> None:
+    bot, config, index, download, _sent = collection
+    original = index.read_bytes()
+    update = _collect()
+    source = update["message"]["reply_to_message"]
+    if case == "disabled":
+        del config[_FLAG]
+    elif case == "foreign":
+        source["from"]["id"] = TELEGRAM_ID + 1
+    elif case == "forwarded":
+        source["forward_origin"] = {
+            "type": "hidden_user",
+            "sender_user_name": "Other",
+            "date": 1,
+        }
+    elif case == "protected":
+        source["has_protected_content"] = True
+    elif case == "album":
+        source["media_group_id"] = "42"
+    elif case == "caption":
+        update = deepcopy(_update(None))
+        update["message"]["caption"] = _TEXT
+    else:
+        index.unlink()
+    await bot.adapter._Adapter__handle_update(bot, update)
+    download.assert_not_awaited()
+    if case != "unprovisioned":
+        assert index.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_rechecking_enrollment_after_download_prevents_persistence(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+) -> None:
+    bot, config, index, download, sent = collection
+    original = index.read_bytes()
+
+    async def remap(*_args: Any, **_kwargs: Any) -> bytes:
+        config[_ENROLLMENT] = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID - 1}"
+        return _PNG
+
+    download.side_effect = remap
+    await bot.adapter._Adapter__handle_update(bot, _collect())
+    download.assert_awaited_once()
+    assert list(index.parent.iterdir()) == [index]
+    assert index.read_bytes() == original and not sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["index_write", "not_static"])
+async def test_failed_collection_has_no_index_change_or_orphan_photo(
+    collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import sticker_library
+
+    bot, _, index, download, sent = collection
+    original = index.read_bytes()
+    if failure == "index_write":
+        monkeypatch.setattr(
+            sticker_library, "_write_scoped_sticker_index", lambda *_: False
+        )
+    else:
+        download.return_value = b"not a static photo"
+    await bot.adapter._Adapter__handle_update(bot, _collect())
+    (notice,) = sent
+    assert notice.json is not None and "待审核" not in notice.json["text"]
+    assert list(index.parent.iterdir()) == [index] and index.read_bytes() == original

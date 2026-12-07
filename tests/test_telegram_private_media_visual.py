@@ -173,7 +173,9 @@ async def test_registered_private_gif_uses_shared_caption_and_dialogue(  # noqa:
 
     async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
         assert not tools
-        dialogue_calls.append(messages[-1]["content"])
+        dialogue_calls.append(
+            next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        )
         return ChatCompletionMessage(role="assistant", content="收到这张动图。")
 
     monkeypatch.setattr(turn_media, "complete_with_tools_result", caption)

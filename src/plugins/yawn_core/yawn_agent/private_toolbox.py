@@ -305,6 +305,48 @@ def world_time(place: str, now_utc: datetime) -> dict[str, Any]:
     }
 
 
+def run_toolbox(  # noqa: C901, PLR0911 - disjoint toolbox operations
+    args: dict[str, Any],
+    *,
+    today: date,
+    world_time_at: datetime,
+    qq_user_id: int | None = None,
+) -> dict[str, Any]:
+    """Dispatch validated arguments without a session or platform-specific context.
+
+    The caller owns tool eligibility and error projection. Only a trusted QQ
+    caller supplies the numeric identity required by the original daily fortune.
+    """
+    op = str(args["op"])
+    if op == "calc":
+        return calculate(str(args.get("expression") or ""))
+    if op == "convert":
+        if args.get("value") is None:
+            raise ToolboxError("缺少 value")
+        return convert(
+            float(args["value"]),
+            str(args.get("from_unit") or ""),
+            str(args.get("to_unit") or ""),
+        )
+    if op == "date_diff":
+        return date_diff(
+            str(args.get("start") or "今天"), str(args.get("end") or ""), today
+        )
+    if op == "date_add":
+        return date_add(str(args.get("start") or "今天"), int(args.get("days") or 0), today)
+    if op == "dice":
+        return roll_dice(int(args.get("sides") or 6), int(args.get("count") or 1))
+    if op == "coin":
+        return flip_coin()
+    if op == "pick":
+        return pick_one(list(args.get("options") or []))
+    if op == "fortune" and qq_user_id is not None:
+        return daily_fortune(qq_user_id, today)
+    if op == "world_time":
+        return world_time(str(args.get("place") or ""), world_time_at)
+    raise ToolboxError("未知操作")
+
+
 __all__ = [
     "ToolboxError",
     "calculate",
@@ -315,5 +357,6 @@ __all__ = [
     "flip_coin",
     "pick_one",
     "roll_dice",
+    "run_toolbox",
     "world_time",
 ]

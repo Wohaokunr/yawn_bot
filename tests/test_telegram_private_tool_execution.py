@@ -62,6 +62,7 @@ def test_random_operations_are_bounded(call: Any) -> None:
         {"op": "calc", "expression": "1", "place": "东京"},
         {"op": "calc", "expression": "1", 42: None},
         {"op": "convert", "value": "inf", "from_unit": "m", "to_unit": "km"},
+        {"op": "convert", "value": 1e308, "from_unit": "m", "to_unit": "mm"},
         {"op": "date_add", "start": "9999-12-31", "days": 1},
         {"op": "dice", "count": 21},
         {"op": "pick", "options": ["A", {"bad": "item"}]},
@@ -84,3 +85,59 @@ def test_unavailable_scope_operation_and_wrapper_are_denied(
     assert call(calc, enabled=False) == expected
     assert call(calc, name="use_tool") == expected
     assert call({"op": "fortune"}) == expected
+
+
+@pytest.mark.asyncio
+async def test_both_private_entries_dispatch_through_the_same_toolbox(
+    catalog: Any, call: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from src.plugins.yawn_core.yawn_agent import private_toolbox
+
+    _, qq_tools, _ = catalog
+    qq = qq_tools.PrivateToolContext(
+        session=None, user_id=12345, bot_id=1, groups=[], now=_NOW
+    )
+    shared = Mock(wraps=private_toolbox.run_toolbox)
+    monkeypatch.setattr(private_toolbox, "run_toolbox", shared)
+    args = {"op": "convert", "value": "1", "from_unit": "公里", "to_unit": "m"}
+
+    qq_output = await qq_tools.execute_private_tool("toolbox", args, qq)
+    telegram_output = call(args)
+    assert qq_output["ok"] and qq_output["result"] == telegram_output
+    assert telegram_output["result"] == 1000  # noqa: PLR2004
+    qq_dispatch, telegram_dispatch = shared.call_args_list
+    assert qq_dispatch.kwargs["qq_user_id"] == qq.user_id
+    assert "qq_user_id" not in telegram_dispatch.kwargs
+
+    fortune = await qq_tools.execute_private_tool("toolbox", {"op": "fortune"}, qq)
+    assert fortune["result"] == private_toolbox.daily_fortune(qq.user_id, _NOW.date())
+    assert call({"op": "fortune"}) == {"error": "Telegram 私聊暂不支持这个工具或操作。"}
+    with pytest.raises(private_toolbox.ToolboxError, match="未知操作"):
+        private_toolbox.run_toolbox(
+            {"op": "fortune"}, today=_NOW.date(), world_time_at=_NOW
+        )
+
+
+@pytest.mark.asyncio
+async def test_qq_world_time_still_uses_the_live_clock(
+    catalog: Any, call: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from src.plugins.yawn_core.yawn_agent import private_services
+
+    _, qq_tools, _ = catalog
+    live = _NOW + timedelta(days=1)
+    monkeypatch.setattr(
+        private_services, "datetime", SimpleNamespace(now=lambda _tz: live)
+    )
+    qq = qq_tools.PrivateToolContext(
+        session=None, user_id=12345, bot_id=1, groups=[], now=_NOW
+    )
+    args = {"op": "world_time", "place": "UTC"}
+    qq_output = await qq_tools.execute_private_tool("toolbox", args, qq)
+    assert qq_output["result"]["time"] == live.strftime("%Y-%m-%d %H:%M")
+    assert call(args)["time"] == _NOW.strftime("%Y-%m-%d %H:%M")

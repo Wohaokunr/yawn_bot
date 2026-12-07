@@ -15,9 +15,16 @@ from .telegram_private_profile import (
     read_telegram_private_record,
     update_telegram_agenda_record,
 )
-from .tool_args import ERROR_INVALID_ARGS, ERROR_QUOTA, ToolError
+from .tool_args import (
+    ERROR_DUPLICATE,
+    ERROR_INVALID_ARGS,
+    ERROR_QUOTA,
+    ERROR_UPSTREAM,
+    ToolError,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
     from typing import Any
 
@@ -31,6 +38,10 @@ _MAX_ID_DIGITS = len(str(_MAX_ITEM_ID))
 _BEIJING = ZoneInfo("Asia/Shanghai")
 TASK_COMMAND = "/待办"
 _TASK_HELP = "用 /待办 查看，/待办 添加 内容 或 /待办 完成 编号。"
+_EXPLICIT_ADD = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?:添加|新增)\s*(?:一条|一项)?\s*待办(?:事项)?"
+    r"(?:\s*[:：]\s*| +)(?P<title>.+)"
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -191,34 +202,38 @@ def _parse_task_action(text: str) -> dict[str, Any] | None:
     return None
 
 
-def update_telegram_tasks(
-    root: Path, scope: TelegramTextHistoryKey, now: datetime, text: str
-) -> str:
-    """Run explicit Telegram task commands through the same organizer as QQ."""
+def explicit_telegram_todo_title(text: str) -> str | None:
+    """Recognize only a direct, single-line request and bind its literal title."""
+    match = _EXPLICIT_ADD.fullmatch(text.strip())
+    title = match["title"].strip() if match is not None else ""
+    return title if title and title.isprintable() else None
+
+
+def _apply_telegram_task_change(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    now: datetime,
+    args: dict[str, Any],
+    *,
+    source_message_id: int | None = None,
+) -> tuple[int, str]:
     local_now = now.astimezone(_BEIJING)
-    if text == TASK_COMMAND:
-        items = load_telegram_private_agenda(root, scope)
-        if items is None:
-            return "暂无可读取的日程。可以用 /待办 添加 内容 创建第一条待办。"
-        record = _todo_record(items)
-        result = todos_for_record(
-            record, {"action": "list", "limit": _MAX_ITEMS}, local_now
-        )
-        by_id = {item.item_id: item for item in items if item.kind == "task"}
-        return _format_agenda_items(tuple(by_id[row["id"]] for row in result["todos"]))
-    args = _parse_task_action(text)
-    if args is None:
-        return _TASK_HELP
-    reply = ""
+    changed: tuple[int, str] | None = None
 
     def change(record: dict[str, Any]) -> dict[str, Any]:
-        nonlocal reply
+        nonlocal changed
         items = _parse_items(record.get("items"))
         if items is None:
             msg = "现有日程无法读取，未修改任何内容。"
             raise ToolError(msg, code=ERROR_INVALID_ARGS)
         shared = _todo_record(items)
         if args["action"] == "add":
+            if source_message_id is not None and any(
+                row.get("source_message_id") == source_message_id
+                for row in record["items"]
+            ):
+                msg = "这条消息已经添加过待办。"
+                raise ToolError(msg, code=ERROR_DUPLICATE)
             if len(items) >= _MAX_ITEMS or shared["next_id"] > _MAX_ITEM_ID:
                 msg = "日程已满，不能再添加待办。"
                 raise ToolError(msg, code=ERROR_QUOTA)
@@ -226,10 +241,13 @@ def update_telegram_tasks(
             task = TelegramAgendaItem(
                 added["id"], "task", added["content"], None, done=False
             )
-            reply = f"已添加待办 #{task.item_id}：{task.title}"
-            return {**record, "items": [*record["items"], _agenda_row(task)]}
+            changed = (task.item_id, task.title)
+            row = _agenda_row(task)
+            if source_message_id is not None:
+                row["source_message_id"] = source_message_id
+            return {**record, "items": [*record["items"], row]}
         done_id = todos_for_record(shared, args, local_now)["todo"]["id"]
-        reply = f"已完成待办 #{done_id}。"
+        changed = (done_id, "")
         return {
             **record,
             "items": [
@@ -238,8 +256,67 @@ def update_telegram_tasks(
             ],
         }
 
+    if not update_telegram_agenda_record(root, scope, change) or changed is None:
+        msg = "暂时无法保存待办，请稍后再试。"
+        raise ToolError(msg, code=ERROR_UPSTREAM)
+    return changed
+
+
+def add_telegram_private_todo(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    now: datetime,
+    args: Mapping[str, object],
+    *,
+    source_message_id: int | None = None,
+) -> int:
+    """Append through the original organizer and return only the committed ID.
+
+    The caller supplies the trusted root and authorizes this exact private scope
+    and this explicit add request. The tool supplies only an add and its text;
+    the trusted native message ID prevents repeat writes of the same request.
+    """
+    content = args.get("content")
+    if (
+        args.keys() != {"action", "content"}
+        or args["action"] != "add"
+        or not isinstance(content, str)
+        or not content
+        or not content.isprintable()
+    ):
+        msg = "只支持添加一条待办，请提供待办内容。"
+        raise ToolError(msg, code=ERROR_INVALID_ARGS)
+    item_id, _ = _apply_telegram_task_change(
+        root,
+        scope,
+        now,
+        {"action": "add", "content": content},
+        source_message_id=source_message_id,
+    )
+    return item_id
+
+
+def update_telegram_tasks(
+    root: Path, scope: TelegramTextHistoryKey, now: datetime, text: str
+) -> str:
+    """Run explicit Telegram task commands through the same organizer as QQ."""
+    if text == TASK_COMMAND:
+        items = load_telegram_private_agenda(root, scope)
+        if items is None:
+            return "暂无可读取的日程。可以用 /待办 添加 内容 创建第一条待办。"
+        record = _todo_record(items)
+        result = todos_for_record(
+            record, {"action": "list", "limit": _MAX_ITEMS}, now.astimezone(_BEIJING)
+        )
+        by_id = {item.item_id: item for item in items if item.kind == "task"}
+        return _format_agenda_items(tuple(by_id[row["id"]] for row in result["todos"]))
+    args = _parse_task_action(text)
+    if args is None:
+        return _TASK_HELP
     try:
-        saved = update_telegram_agenda_record(root, scope, change)
+        item_id, title = _apply_telegram_task_change(root, scope, now, args)
     except ToolError as exc:
         return str(exc)
-    return reply if saved else "暂时无法保存待办，请稍后再试。"
+    if args["action"] == "add":
+        return f"已添加待办 #{item_id}：{title}"
+    return f"已完成待办 #{item_id}。"

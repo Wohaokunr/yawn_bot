@@ -31,7 +31,7 @@ async def test_timeout_sends_one_plain_notice_and_manual_retry_remains_usable(
     followup = "刚才怎样？"
 
     async def complete(messages: list[dict[str, Any]], *_args: Any, **_kw: Any) -> Any:
-        calls.append(messages)
+        calls.append([entry for entry in messages if entry["role"] != "system"])
         if len(calls) == 1:
             try:
                 await blocked.wait()
@@ -108,7 +108,7 @@ async def test_dispatcher_retries_only_own_plain_text(  # noqa: PLR0915 - ordere
     monkeypatch.setattr(boot.llm, "get_client", lambda _provider: None)
 
     async def complete(messages: Any, tools: Any, *, tool_choice: str) -> Any:
-        calls.append(messages)
+        calls.append([entry for entry in messages if entry["role"] != "system"])
         if not provider_ready:
             return await real_complete(messages, tools, tool_choice=tool_choice)
         return ChatCompletionMessage(role="assistant", content="已恢复")

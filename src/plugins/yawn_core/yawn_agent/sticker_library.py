@@ -21,9 +21,12 @@ import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .context import now_beijing
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 INDEX_NAME = "index.json"
 STATUS_ACTIVE = "active"
@@ -495,10 +498,10 @@ def _load_payload(path: Path) -> tuple[Any, bool]:
         return [], False
 
 
-def _sticker_rows(payload: Any) -> list[Any]:
+def _sticker_rows(payload: Any) -> list[Any] | None:
     if isinstance(payload, dict):
-        payload = payload.get("stickers", payload.get("reactions", []))
-    return payload if isinstance(payload, list) else []
+        payload = payload.get("stickers", payload.get("reactions"))
+    return payload if isinstance(payload, list) else None
 
 
 def _parse_state(
@@ -512,7 +515,7 @@ def _parse_state(
         blocked_raw = payload.get("blocked") or []
     root = root if root is not None else library_root()
     seen: set[str] = set()
-    for raw in _sticker_rows(payload):
+    for raw in _sticker_rows(payload) or []:
         if not isinstance(raw, dict) or (
             approved_only and raw.get("status") != STATUS_ACTIVE
         ):
@@ -719,6 +722,29 @@ def read_scoped_private_stickers(
 
 
 _scoped_sticker_write_lock = threading.Lock()
+_PRIVATE_STICKER_SCOPE_DEPTH = 3
+
+
+def _write_scoped_sticker_index(
+    root: Path, stamp: tuple[int, int, int, int, int], payload: Any
+) -> bool:
+    temporary: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", dir=root, encoding="utf-8", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, allow_nan=False)
+        if _private_index_stamp(root) != stamp:
+            return False
+        temporary.replace(root / INDEX_NAME)
+    except (OSError, ValueError, RuntimeError):
+        return False
+    finally:
+        if temporary is not None:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
+    return True
 
 
 def disable_scoped_private_sticker(root: Path, expected: Sticker) -> bool:
@@ -727,39 +753,72 @@ def disable_scoped_private_sticker(root: Path, expected: Sticker) -> bool:
         stamp = _private_index_stamp(root)
         if stamp is None:
             return False
-        index = root / INDEX_NAME
-        payload, ok = _load_payload(index)
-        temporary: Path | None = None
+        payload, ok = _load_payload(root / INDEX_NAME)
         try:
             if not ok or expected not in _scoped_private_entries(payload, root):
                 return False
-            for raw in _sticker_rows(payload):
+            for raw in _sticker_rows(payload) or []:
                 if (
                     isinstance(raw, dict)
                     and raw.get("status") == STATUS_ACTIVE
                     and _parse_entry(raw, root) == expected
                 ):
                     raw["enabled"] = False
-                    break
-            else:
-                return False
-            # Keep all index fields and unselected rows unchanged. Writers in this
-            # process serialize; don't overwrite an observed external index edit.
-            with NamedTemporaryFile(
-                mode="w", dir=root, encoding="utf-8", delete=False
-            ) as stream:
-                temporary = Path(stream.name)
-                json.dump(payload, stream, ensure_ascii=False, allow_nan=False)
-            if _private_index_stamp(root) != stamp:
-                return False
-            temporary.replace(index)
+                    return _write_scoped_sticker_index(root, stamp, payload)
         except (OSError, ValueError, RuntimeError):
             return False
-        finally:
-            if temporary is not None:
-                with contextlib.suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-    return True
+    return False
+
+
+def _scoped_intake_payload(
+    root: Path,
+) -> tuple[Any, list[Any], tuple[int, int, int, int, int]] | None:
+    prefix = agent_files_root() / "telegram" / "private_stickers"
+    if not root.is_relative_to(prefix) or len(root.relative_to(prefix).parts) != _PRIVATE_STICKER_SCOPE_DEPTH:
+        return None
+    stamp = _private_index_stamp(root)
+    if stamp is not None:
+        payload, ok = _load_payload(root / INDEX_NAME)
+        rows = _sticker_rows(payload)
+        if ok and rows is not None:
+            return payload, rows, stamp
+    return None
+
+
+def scoped_sticker_intake_ready(root: Path) -> bool:
+    """Collection only uses a preprovisioned catalog for the authorized scope."""
+    return _scoped_intake_payload(root) is not None
+
+
+def _add_scoped_sticker(
+    root: Path, data: bytes, change: Callable[[_State], tuple[Sticker, bool]]
+) -> tuple[Sticker, bool]:
+    from .telegram_private_profile import _install_new_record
+
+    msg = "暂时无法写入你的私聊表情库。"
+    with _scoped_sticker_write_lock:
+        current = _scoped_intake_payload(root)
+        if current is None:
+            raise StickerError("catalog_unavailable", msg)
+        payload, rows, stamp = current
+        try:
+            state = _parse_state(payload, root=root)
+        except (OSError, ValueError, RuntimeError):
+            raise StickerError("catalog_unavailable", msg) from None
+        item, created = change(state)
+        if not created:
+            return item, created
+        if len(rows) >= MAX_STICKERS + MAX_TRASH:
+            raise StickerError("library_full", msg)
+        target = root / item.file_name
+        if _private_index_stamp(root) != stamp or not _install_new_record(target, data):
+            raise StickerError("catalog_unavailable", msg)
+        rows.append(item.to_index())
+        if not _write_scoped_sticker_index(root, stamp, payload):
+            with contextlib.suppress(OSError):
+                target.unlink()
+            raise StickerError("catalog_unavailable", msg)
+    return item, True
 
 
 def _available_stickers(
@@ -828,6 +887,16 @@ def new_sticker_id(sha256: str) -> str:
     return f"s{sha256[:10]}"
 
 
+def _write_qq_sticker_file(file_name: str, data: bytes) -> None:
+    root = library_root()
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / file_name
+    if not target.is_file():
+        temporary = target.with_suffix(".part")
+        temporary.write_bytes(data)
+        temporary.replace(target)
+
+
 def add_sticker(
     data: bytes,
     *,
@@ -846,6 +915,7 @@ def add_sticker(
     packs: object = (),
     restore_trashed: bool = False,
     allow_blocked: bool = False,
+    private_root: Path | None = None,
 ) -> tuple[Sticker, bool]:
     """存一张图进库；同一张图（内容哈希相同）已在库里时返回旧记录和 False。
 
@@ -854,6 +924,11 @@ def add_sticker(
     - 这张图被拉黑了：除非 ``allow_blocked``（管理员上传，同时解除拉黑），否则报 ``blocked``。
     """
 
+    if private_root is not None and (
+        source != "member" or status != STATUS_PENDING or allow_blocked or restore_trashed
+    ):
+        msg = "私聊只允许收藏为待审核表情。"
+        raise StickerError("invalid_scope", msg)
     if not data:
         raise StickerError("empty", "图片是空的")
     if len(data) > max_bytes:
@@ -889,14 +964,9 @@ def add_sticker(
             state.blocked.remove(digest)
         if sum(1 for item in entries if not item.deleted_at) >= MAX_STICKERS:
             raise StickerError("library_full", f"表情包库最多 {MAX_STICKERS} 张")
-        root = library_root()
-        root.mkdir(parents=True, exist_ok=True)
         file_name = f"{digest[:16]}{ext}"
-        target = root / file_name
-        if not target.is_file():
-            temporary = target.with_suffix(".part")
-            temporary.write_bytes(data)
-            temporary.replace(target)
+        if private_root is None:
+            _write_qq_sticker_file(file_name, data)
         sticker_id = new_sticker_id(digest)
         existing_ids = {item.sticker_id for item in entries}
         suffix = 1
@@ -935,6 +1005,8 @@ def add_sticker(
         entries.append(sticker)
         return sticker, True
 
+    if private_root is not None:
+        return _add_scoped_sticker(private_root, data, change)
     return _library.mutate_state(change)
 
 
@@ -1556,6 +1628,7 @@ __all__ = [
     "rename_tag",
     "replace_image",
     "restore_sticker",
+    "scoped_sticker_intake_ready",
     "search_text",
     "sniff_image",
     "sticker_path",

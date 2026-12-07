@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
@@ -22,10 +22,16 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 from . import private_memory
 from .telegram_private_agenda import (
     TASK_COMMAND,
+    add_telegram_private_todo,
+    explicit_telegram_todo_title,
     format_telegram_private_agenda,
     update_telegram_tasks,
 )
-from .telegram_private_attachment_export import TelegramAttachmentExportNotice
+from .telegram_private_artifacts import telegram_private_artifact_sender
+from .telegram_private_attachment_export import (
+    TelegramAttachmentExportNotice,
+    _original,
+)
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_media_turn import (
     TelegramMediaReply,
@@ -48,6 +54,10 @@ from .telegram_private_sandbox_inbox import (
     SANDBOX_INBOX_COMMAND,
     put_telegram_private_document_in_inbox,
 )
+from .telegram_private_sticker_intake import (
+    COLLECT_STICKER_COMMAND,
+    collect_telegram_private_sticker,
+)
 from .telegram_private_text_turn import (
     is_bounded_telegram_text,
     run_telegram_private_text_with_history,
@@ -57,6 +67,8 @@ from .telegram_web_login import (
     send_telegram_web_code,
     telegram_space_address,
 )
+from .tool_args import ERROR_DUPLICATE, ERROR_INVALID_ARGS, ERROR_PERMISSION, ToolError
+from .tool_handlers.affinity import scoped_affinity_catalog
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -68,6 +80,7 @@ if TYPE_CHECKING:
 
     from src.plugins.yawn_core.platform.message import IncomingMessage
 
+    from .private_delivery import NativeArtifactReceipt, OutItem
     from .private_tools import PrivateTool
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
     from .telegram_private_pilot_gate import TelegramPrivatePilotSettings
@@ -185,13 +198,54 @@ async def _memory_notice(
     return notice if legacy_cleared else f"{notice} 旧文件未能清理。"
 
 
+@dataclass(slots=True, repr=False)
+class _AuthorizedTodoAdd:
+    root: Path
+    key: TelegramTextHistoryKey
+    now: datetime
+    message_id: int
+    title: str
+    still_allowed: Callable[[], Awaitable[bool]]
+    receipt: int | None = field(default=None, init=False)
+    attempted: bool = field(default=False, init=False)
+    replayed: bool = field(default=False, init=False)
+
+    async def __call__(self, args: dict[str, Any]) -> dict[str, Any]:
+        if args["content"] != self.title:
+            msg = "只能使用当前消息明确提供的待办标题。"
+            raise ToolError(msg, code=ERROR_INVALID_ARGS)
+        if self.attempted:
+            msg = "这条消息只允许尝试添加一条待办。"
+            raise ToolError(msg, code=ERROR_DUPLICATE)
+        if not await self.still_allowed():
+            msg = "当前私聊授权已失效。"
+            raise ToolError(msg, code=ERROR_PERMISSION)
+        self.attempted = True
+        try:
+            # A bounded local commit cannot outlive a cancelled turn.
+            self.receipt = add_telegram_private_todo(
+                self.root, self.key, self.now, args, source_message_id=self.message_id
+            )
+        except ToolError as exc:
+            self.replayed = exc.code == ERROR_DUPLICATE
+            raise
+        return {"added": {"id": self.receipt}}
+
+    def notice(self) -> str:
+        if self.receipt is not None:
+            return f"已添加待办 #{self.receipt}。"
+        if self.replayed:
+            return "这条消息已经添加过待办，没有重复添加。"
+        return "这条待办未添加。可以用 /待办 添加 内容。"
+
+
 class TelegramPrivateTextPilot:
     """Compose identity, tools, notices and delivery only when explicitly called.
 
     Authorization must be reevaluated using current platform mapping, private
     switch, guest policy and any pilot gates on each call. No default model,
-    global instance, or matcher registration is provided. Only a separately
-    configured memory command may persist a user-supplied note.
+    global instance, or matcher registration is provided. Persistent notes
+    and todos use their existing optional, private stores.
     """
 
     def __init__(  # noqa: PLR0913 - independent optional stores
@@ -206,6 +260,13 @@ class TelegramPrivateTextPilot:
         media_enabled: Callable[[], bool],
         outbound_enabled: Callable[[], bool],
         sandbox_inbox_enabled: Callable[[], bool] = lambda: False,
+        sandbox_tools_enabled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: (
+            False
+        ),
+        sandbox_execution_enabled: Callable[
+            [TelegramTextHistoryKey], bool
+        ] = lambda _key: False,
+        sticker_intake_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -218,6 +279,9 @@ class TelegramPrivateTextPilot:
         self._media = TelegramPrivateMediaTurn(outbound_enabled)
         self._outbound_enabled = outbound_enabled
         self._sandbox_inbox_enabled = sandbox_inbox_enabled
+        self._sandbox_tools_enabled = sandbox_tools_enabled
+        self._sandbox_execution_enabled = sandbox_execution_enabled
+        self._sticker_intake_enabled = sticker_intake_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -232,6 +296,10 @@ class TelegramPrivateTextPilot:
             or stripped == _RETRY_COMMAND
             or (stripped == SANDBOX_INBOX_COMMAND and self._sandbox_inbox_enabled())
             or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
+            or (
+                self._sticker_intake_enabled()
+                and stripped.split(maxsplit=1)[:1] == [COLLECT_STICKER_COMMAND]
+            )
             or (
                 self._outbound_enabled()
                 and (command := parse_outbound_command(stripped)) is not None
@@ -362,7 +430,7 @@ class TelegramPrivateTextPilot:
         finally:
             self._active.discard(scope)
 
-    async def _reply(  # noqa: PLR0911 - bounded local commands and ordinary replies
+    async def _reply(  # noqa: C901, PLR0911 - bounded local commands and ordinary replies
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -385,18 +453,39 @@ class TelegramPrivateTextPilot:
 
         local_text = incoming.text.strip()
         if local_text == LOGIN_COMMAND:
-            from .telegram_private_attachment_export import _original
-
             if not _original(event):
                 return None
             return await send_telegram_web_code(
                 bot, key, before_attempt=same_authorized_actor
+            )
+        if local_text.split(maxsplit=1)[:1] == [COLLECT_STICKER_COMMAND]:
+
+            async def can_collect() -> bool:
+                return self._sticker_intake_enabled() and await same_authorized_actor()
+
+            notice = await collect_telegram_private_sticker(
+                bot, event, key, before_attempt=can_collect
+            )
+            return (
+                await self._reply_local(bot, incoming, key, can_collect, notice)
+                if notice is not None
+                else None
             )
         if local_text == _RETRY_COMMAND:
             retry_text = _quoted_retry_text(event, incoming)
             if retry_text is None:
                 return await self._reply_local(
                     bot, incoming, key, same_authorized_actor, _RETRY_HELP
+                )
+            if self._agenda_root is not None and explicit_telegram_todo_title(
+                retry_text
+            ):
+                return await self._reply_local(
+                    bot,
+                    incoming,
+                    key,
+                    same_authorized_actor,
+                    "为避免重复添加，/重试 不会重新执行待办。可以用 /待办 查看。",
                 )
             incoming = replace(incoming, text=retry_text)
         elif local_text.startswith("/"):
@@ -416,15 +505,30 @@ class TelegramPrivateTextPilot:
                 text=local_text,
                 now=now,
             )
-        return await self._reply_text(bot, incoming, key, now, same_authorized_actor)
+        todo = None
+        if (
+            (agenda_root := self._agenda_root) is not None
+            and local_text != _RETRY_COMMAND
+            and event.message_id > 0
+            and _original(event)
+            and (title := explicit_telegram_todo_title(local_text)) is not None
+        ):
+            todo = _AuthorizedTodoAdd(
+                agenda_root, key, now, event.message_id, title, same_authorized_actor
+            )
+        return await self._reply_text(
+            bot, incoming, key, now, same_authorized_actor, todo=todo
+        )
 
-    async def _reply_text(
+    async def _reply_text(  # noqa: PLR0913 - optional intent bound to original event
         self,
         bot: Bot,
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         now: datetime,
         same_authorized_actor: Callable[[], Awaitable[bool]],
+        *,
+        todo: _AuthorizedTodoAdd | None = None,
     ) -> tuple[str, ...] | None:
         turn_profile = None
         if self._profile_root is not None and self._complete is not None:
@@ -437,6 +541,31 @@ class TelegramPrivateTextPilot:
                 self._history.clear_scope(key.bot_id, incoming.sender)
                 return None
 
+        async def allow_sandbox_tools() -> bool:
+            return self._sandbox_tools_enabled(key) and await same_authorized_actor()
+
+        async def can_execute() -> bool:
+            return (
+                not incoming.forwarded
+                and self._sandbox_execution_enabled(key)
+                and await allow_sandbox_tools()
+            )
+
+        verified_run: dict[str, Any] | None = None
+
+        def record_receipt(receipt: dict[str, Any] | None) -> None:
+            nonlocal verified_run
+            verified_run = receipt
+
+        async def current_scope() -> TelegramTextHistoryKey | None:
+            return key if await same_authorized_actor() else None
+
+        async def affinity_catalog(args: dict[str, Any]) -> dict[str, Any]:
+            async with self._session() as db:
+                return await scoped_affinity_catalog(
+                    db, key, args, current_scope=current_scope
+                )
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -446,13 +575,34 @@ class TelegramPrivateTextPilot:
             complete=self._complete,
             may_use_tools=same_authorized_actor,
             profile=turn_profile,
+            may_use_sandbox=allow_sandbox_tools
+            if self._sandbox_tools_enabled(key)
+            else None,
+            may_execute_sandbox=can_execute if todo is None else None,
+            record_sandbox_receipt=record_receipt,
+            todo_runner=todo,
+            affinity_catalog_runner=affinity_catalog,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
             return None
+        if todo is not None:
+            # Use the actual receipt and keep these titles out of future context.
+            return await self._reply_local(
+                bot, incoming, key, same_authorized_actor, todo.notice()
+            )
         return await self._deliver_result(
-            bot, incoming, key, result, same_authorized_actor
+            bot,
+            incoming,
+            key,
+            result,
+            same_authorized_actor,
+            send_artifact=telegram_private_artifact_sender(
+                bot, incoming, key, verified_run, before_attempt=can_execute
+            )
+            if verified_run is not None
+            else None,
         )
 
     async def _reply_outbound(
@@ -587,17 +737,21 @@ class TelegramPrivateTextPilot:
         still_allowed: Callable[[], Awaitable[bool]],
         *,
         remember: bool = True,
+        send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
+        if result.text:
+            return await self._deliver_agent_text(
+                outbound,
+                incoming,
+                key,
+                result.text,
+                still_allowed,
+                remember=remember,
+                send_artifact=send_artifact,
+            )
         try:
-            if result.text:
-                sent = await outbound.send_private_markdown(
-                    OutboundText(incoming.chat, result.text),
-                    before_attempt=still_allowed,
-                )
-                if sent and remember:
-                    self._history.record_delivered(key, incoming.text, result.text)
-                return sent
             if result.notice:
                 content = (
                     f"{result.notice} {_RETRY_HELP}"
@@ -613,6 +767,58 @@ class TelegramPrivateTextPilot:
             # Partial text is not a completed turn and never enters history.
             self._history.clear_scope(key.bot_id, key.actor.user)
         return None
+
+    async def _deliver_agent_text(  # noqa: PLR0913 - platform receipt and scoped history
+        self,
+        outbound: TelegramTextOutbound,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        text: str,
+        still_allowed: Callable[[], Awaitable[bool]],
+        *,
+        remember: bool,
+        send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
+    ) -> tuple[str, ...] | None:
+        from .private_delivery import TextDeliveryReceipt, deliver
+
+        ids: list[str] = []
+        revoked = False
+
+        async def send_text(source: str) -> TextDeliveryReceipt:
+            nonlocal revoked
+            try:
+                sent = await outbound.send_private_markdown(
+                    OutboundText(incoming.chat, source), before_attempt=still_allowed
+                )
+            except TelegramOutboundAuthorizationError:
+                revoked = True
+                self._history.clear_scope(key.bot_id, key.actor.user)
+                return TextDeliveryReceipt()
+            ids.extend(sent)
+            return TextDeliveryReceipt(
+                delivered=(source,) if sent else (), complete=bool(sent)
+            )
+
+        async def record_artifact(item: OutItem) -> NativeArtifactReceipt:
+            assert send_artifact is not None
+            receipt = await send_artifact(item)
+            if receipt.status == "confirmed" and receipt.message_id:
+                ids.append(receipt.message_id)
+            return receipt
+
+        delivery = await deliver(
+            key.actor.storage_user_id,
+            text,
+            send_text=send_text,
+            send_artifact=record_artifact if send_artifact is not None else None,
+        )
+        if revoked or delivery.authorization_lost:
+            self._history.clear_scope(key.bot_id, key.actor.user)
+            return None
+        if remember and delivery.delivered and not delivery.delivery_unknown:
+            self._history.record_delivered(key, incoming.text, delivery.text)
+        return tuple(ids) or None
 
 
 def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilot dependencies
@@ -658,6 +864,17 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         except SQLAlchemyError:
             return None
 
+    def sandbox_tools_enabled(key: TelegramTextHistoryKey) -> bool:
+        snapshot = settings()
+        return (
+            snapshot.active
+            and snapshot.sandbox_tools_enabled
+            and snapshot.enrollment is not None
+            and snapshot.permits_mapping(
+                str(key.bot_id), key.actor.user.platform_id, key.actor
+            )
+        )
+
     return TelegramPrivateTextPilot(
         authorize=authorize,
         complete=complete,
@@ -666,6 +883,12 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         media_enabled=lambda: settings().media_enabled,
         outbound_enabled=lambda: settings().outbound_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
+        sandbox_tools_enabled=sandbox_tools_enabled,
+        sandbox_execution_enabled=lambda _key: settings().sandbox_execution_enabled,
+        sticker_intake_enabled=lambda: (
+            (snapshot := settings()).enrollment is not None
+            and snapshot.sticker_intake_enabled
+        ),
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,
