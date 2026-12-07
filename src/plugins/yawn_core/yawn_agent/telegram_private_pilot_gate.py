@@ -70,6 +70,7 @@ class TelegramPrivatePilotSettings:
     media_enabled: bool = False
     outbound_enabled: bool = False
     sandbox_inbox_enabled: bool = False
+    sandbox_tools_enabled: bool = False
 
     @classmethod
     def from_private_agent(
