@@ -134,6 +134,19 @@ def test_notice_change_needs_both_current_workflows(trigger: str) -> None:
     assert len(api.attempts) == 1
 
 
+def test_license_trigger_cannot_reuse_a_ci_run_associated_with_an_older_base() -> None:
+    api = _Api()
+    api.responses[f"{PR}/files"] = [{"filename": "THIRD_PARTY_NOTICES.md"}]
+    ci_run = api.responses["/actions/runs"]["workflow_runs"][0]
+    ci_run["pull_requests"][0]["base"]["sha"] = "a" * 40
+    license_run = _run(LICENSE, 22)
+    api.event["workflow_run"] = deepcopy(license_run)
+    api.responses["/actions/runs"] = _page("workflow_runs", [ci_run, license_run])
+    with pytest.raises(FLOW["HoldError"], match="base has advanced"):
+        FLOW["merge_after_ci"](api, api.event)
+    assert not api.attempts
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

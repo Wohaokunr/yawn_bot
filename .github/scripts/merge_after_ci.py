@@ -205,8 +205,11 @@ def _check_pr(pr: Json, link: Json, head: str) -> None:
         and pr.get("mergeable_state") == "clean",
         "The PR is not a current, clean, authorized owner PR.",
     )
-    # GitHub's linked PR snapshot may include a base SHA. Never treat absent
-    # metadata as evidence of the base tested by the checkout.
+    _require_same_base(link, pr)
+
+
+def _require_same_base(link: Json, pr: Json) -> None:
+    # Never treat absent metadata as evidence of the base tested by checkout.
     linked_base = link["base"].get("sha")
     if isinstance(linked_base, str) and SHA.fullmatch(linked_base):
         _require(linked_base == pr["base"].get("sha"), "The PR base has advanced.")
@@ -284,7 +287,7 @@ def _page(response: Json, key: str) -> list[Json]:
 
 
 def _latest_runs(
-    api: GitHub, trigger: Json, head: str, link: Json, paths: set[str]
+    api: GitHub, trigger: Json, head: str, pr: Json, paths: set[str]
 ) -> dict[str, Json]:
     runs = _page(
         api.get("/actions/runs", event="pull_request", head_sha=head, per_page=PAGE),
@@ -293,7 +296,7 @@ def _latest_runs(
     latest: dict[str, Json] = {}
     for run in runs:
         linked = _run_link(run, head)
-        if linked["number"] != link["number"]:
+        if linked["number"] != pr["number"]:
             continue
         path = _workflow(run)
         _require(
@@ -319,6 +322,8 @@ def _latest_runs(
         ),
         "A current PR workflow is not successful.",
     )
+    for run in latest.values():
+        _require_same_base(run["pull_requests"][0], pr)
     return latest
 
 
@@ -390,7 +395,7 @@ def merge_after_ci(api: GitHub, event: Json) -> int:
         not any(_needs_manual_review(path) for path in paths),
         "This PR needs normal review.",
     )
-    latest = _latest_runs(api, trigger, head, link, paths)
+    latest = _latest_runs(api, trigger, head, pr, paths)
     required = frozenset(_ci_optional_required(paths))
     _verify_jobs(api, latest[CI], CI_JOBS | required, OPTIONAL_CI_JOBS - required)
     if LICENSE in latest:
