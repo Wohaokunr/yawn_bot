@@ -9,6 +9,7 @@ import {
   DangerActionButton, formatTime, QueryErrorAlert, useApiQuery,
 } from "../shared";
 import type { AgentMemoryStatus, MemoryItem } from "../types";
+import { MemberPicker } from "../relations/MemberPicker";
 import { MEMORY_TYPE_META, memoryTypeLabel } from "../agent-meta";
 import { MemoryEditDrawer, type MemoryFormValues } from "./MemoryEditDrawer";
 
@@ -35,7 +36,7 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
     fetcher: (signal) => api<MemoryItem[]>(
       `/agent/groups/${groupId}/memories?page=${page}&pageSize=20&search=${encodeURIComponent(search)}`,
       { signal },
-    ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
+    ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
     invalidation: {
       resources: ["agent_memory", "agent_member_data", "agent_group_data"],
       scope: { groupId },
@@ -52,6 +53,9 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
     },
   });
   const status = readOnly ? null : statusQuery.data;
+  const platform = readOnly || query.stale ? undefined : query.data?.platform;
+  const telegram = platform === "telegram";
+  const title = <>公开/群级记忆 {telegram ? <Tag color="blue">Telegram</Tag> : platform === "qq" ? <Tag>QQ</Tag> : null}</>;
 
   const openProfile = (userId: string): void => {
     const next = new URLSearchParams(searchParams);
@@ -137,7 +141,7 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
       if (error instanceof ApiError && error.status === 409) { message.warning(error.message); query.reload(); setEditing(null); } else message.error((error as Error).message);
     } finally { setSaving(false); }
   };
-  const saveCreate = async (values: MemoryFormValues & { type: string; key: string; subjectUserId?: number }) => {
+  const saveCreate = async (values: MemoryFormValues & { type: string; key: string; subjectUserId?: number | string }) => {
     if (readOnly || query.stale) return;
     setSaving(true);
     try {
@@ -180,7 +184,7 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
       {status?.lastError && <Alert type="error" showIcon closable message={`最近整理失败（连续 ${status.consecutiveFailures} 次）`} description={status.lastError} className="section-alert" />}
       {status?.rebuildRequired && <Alert type="warning" showIcon message="派生记忆正在重建" description="系统会按连续批次处理保留期内原始消息；手工记忆不会被覆盖。" className="section-alert" />}
     </>}
-    <Card title="公开/群级记忆" extra={readOnly ? undefined : <Space><Button type="primary" disabled={query.stale} onClick={() => { setCreating(true); createForm.resetFields(); }}>新增记忆</Button><Popconfirm title="立即整理本群记忆？" description="含 LLM 摘要，将在后台运行数十秒。" onConfirm={compact}><Button loading={status?.inFlight} disabled={query.stale}>立即整理</Button></Popconfirm><Popconfirm title="重建全部自动派生记忆？" description="保留手工记忆，清除自动摘要/画像/关系后从短期消息重新生成。" onConfirm={rebuild}><Button disabled={query.stale}>重建派生记忆</Button></Popconfirm><Button disabled={query.stale} onClick={exportData}>导出 JSON</Button><Popconfirm title="清理整个群的消息、记忆、关系和媒体缓存？" description="此操作还会重置上下文游标，且不可撤销。" onConfirm={removeGroup}><DangerActionButton disabled={query.stale}>清理全群 Agent 数据</DangerActionButton></Popconfirm></Space>}><Input.Search className="table-search" placeholder="搜索 key 或内容" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} />{
+    <Card title={title} extra={readOnly ? undefined : <Space><Button type="primary" disabled={query.stale || !query.data} onClick={() => { setCreating(true); createForm.resetFields(); }}>新增记忆</Button><Popconfirm title="立即整理本群记忆？" description="含 LLM 摘要，将在后台运行数十秒。" onConfirm={compact}><Button loading={status?.inFlight} disabled={query.stale}>立即整理</Button></Popconfirm><Popconfirm title="重建全部自动派生记忆？" description="保留手工记忆，清除自动摘要/画像/关系后从短期消息重新生成。" onConfirm={rebuild}><Button disabled={query.stale}>重建派生记忆</Button></Popconfirm><Button disabled={query.stale} onClick={exportData}>导出 JSON</Button><Popconfirm title="清理整个群的消息、记忆、关系和媒体缓存？" description="此操作还会重置上下文游标，且不可撤销。" onConfirm={removeGroup}><DangerActionButton disabled={query.stale}>清理全群 Agent 数据</DangerActionButton></Popconfirm></Space>}><Input.Search className="table-search" placeholder="搜索 key 或内容" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} />{
       query.error && !query.data
         ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
         : <Table
@@ -218,7 +222,11 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
         <Form.Item name="type" label="类型" rules={[{ required: true }]}><Select options={Object.entries(MEMORY_TYPE_META).map(([value, meta]) => ({ value, label: meta.label }))} /></Form.Item>
         <Form.Item name="key" label="Key（同类型下唯一）" rules={[{ required: true, message: "请输入 key" }]}><Input maxLength={128} placeholder="如 群规 / display_name" /></Form.Item>
         <Form.Item name="content" label="内容" rules={[{ required: true, message: "请输入内容" }]}><Input.TextArea autoSize={{ minRows: 4, maxRows: 10 }} maxLength={2000} showCount /></Form.Item>
-        <Form.Item name="subjectUserId" label="归属成员 QQ（画像类填写）"><InputNumber min={1} precision={0} placeholder="留空为群级" style={{ width: "100%" }} /></Form.Item>
+        {telegram
+          ? <Form.Item name="subjectUserId" label="归属 Telegram 成员">
+              <MemberPicker key={groupId} groupId={groupId} placeholder="搜索本群成员，留空为群级" nameOf={(id) => id} rosterOnly />
+            </Form.Item>
+          : <Form.Item name="subjectUserId" label="归属成员 QQ（画像类填写）"><InputNumber min={1} precision={0} placeholder="留空为群级" style={{ width: "100%" }} /></Form.Item>}
         <Row gutter={16}>
           <Col span={12}><Form.Item name="salience" label="显著度"><InputNumber min={0} max={1} step={0.05} style={{ width: "100%" }} /></Form.Item></Col>
           <Col span={12}><Form.Item name="confidence" label="置信度"><InputNumber min={0} max={1} step={0.05} style={{ width: "100%" }} /></Form.Item></Col>

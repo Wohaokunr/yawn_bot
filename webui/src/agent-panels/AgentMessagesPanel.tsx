@@ -18,7 +18,7 @@ export function AgentMessagesPanel({ groupId }: { groupId: string }): React.JSX.
     fetcher: (signal) => api<AgentMessageItem[]>(
       `/agent/groups/${groupId}/messages?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&role=${role}`,
       { signal },
-    ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
+    ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
   });
 
   const openDebugger = (messageId: string): void => {
@@ -28,7 +28,9 @@ export function AgentMessagesPanel({ groupId }: { groupId: string }): React.JSX.
     setSearchParams(next, { replace: true });
   };
 
-  return <Card title="短期消息库" extra={<Select value={role} onChange={(value) => { setRole(value); setPage(1); }} options={MEMORY_ROLE_OPTIONS} style={{ width: 120 }} />}>
+  const platform = query.stale ? undefined : query.data?.platform;
+  const title = <>短期消息库 {platform === "telegram" ? <Tag color="blue">Telegram</Tag> : platform === "qq" ? <Tag>QQ</Tag> : null}</>;
+  return <Card title={title} extra={<Select value={role} onChange={(value) => { setRole(value); setPage(1); }} options={MEMORY_ROLE_OPTIONS} style={{ width: 120 }} />}>
     <Alert type="info" showIcon className="section-alert" message="仅保留 rawRetentionDays 内的原始消息；隐私退出成员的消息不在此展示，到期由整理任务清除。" />
     <Input.Search className="table-search" placeholder="搜索消息内容或昵称" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} />{
       query.error && !query.data
