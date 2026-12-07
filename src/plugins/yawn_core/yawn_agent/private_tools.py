@@ -608,6 +608,7 @@ AFFINITY_TOOLS: tuple[PrivateTool, ...] = (
     ),
 )
 AFFINITY_NAMES = frozenset(tool.name for tool in AFFINITY_TOOLS)
+AffinityCatalogRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 # 表情包（private_sticker_tool）：私聊里偷/收藏他发来的表情包、找表情包、看他存过的。
 STICKER_TOOLS: tuple[PrivateTool, ...] = (
     PrivateTool(
@@ -776,6 +777,7 @@ class PrivateToolContext:
     available: frozenset[str] | None = None
     # A platform may narrow the domain input/output around the same toolbox.
     toolbox_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    affinity_catalog_runner: AffinityCatalogRunner | None = None
     # 本轮已经用 open_tools 展开过的工具族/工具（重复展开直接给短答，省上下文）
     opened: set[str] = field(default_factory=set)
     # 本轮已成功执行过的只读调用（工具名+参数）：一模一样的再来一次就不重复执行、不重复塞结果
@@ -786,6 +788,8 @@ class PrivateToolContext:
     tool_view: Mapping[str, PrivateTool] | None = None
     telegram_computer_scope: TelegramTextHistoryKey | None = None
     before_computer_attempt: Callable[[], Awaitable[bool]] | None = None
+    before_computer_execute: Callable[[], Awaitable[bool]] | None = None
+    record_computer_run: Callable[[dict[str, Any] | None], None] | None = None
     # A scoped turn supplies its authorized todo store instead of the QQ ledger.
     todo_runner: TodoToolRunner | None = None
     schedule_preview_runner: SchedulePreviewRunner | None = None
@@ -1631,6 +1635,9 @@ async def execute_private_tool(  # noqa: PLR0915
                     args,
                     telegram_scope=ctx.telegram_computer_scope,
                     before_attempt=ctx.before_computer_attempt,
+                    before_execute=ctx.before_computer_execute,
+                    record_run_receipt=ctx.record_computer_run,
+                    rerun=ctx.computer_runs > 0,
                 )
             if name in {"run_code", "computer_do"}:
                 ctx.computer_runs += 1
@@ -1677,6 +1684,11 @@ async def execute_private_tool(  # noqa: PLR0915
 
 
 async def _affinity_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[str, Any]:
+    if ctx.tool_view is not None:
+        if ctx.affinity_catalog_runner is None:
+            raise ToolError("当前私聊不能查询好感目录", code=ERROR_PERMISSION)
+        return await ctx.affinity_catalog_runner(args)
+
     from .tool_handlers.affinity import action_payload, overview_payload
 
     action = str(args.get("action") or "overview")
