@@ -89,9 +89,10 @@ async def test_photo_album_waits_and_preserves_order_only_for_bound_bot(
 @pytest.mark.parametrize(
     ("size", "kind", "notice"),
     [
-        (None, "photo", "无法确认相册照片大小。"),
-        (20 * _MIB, "photo", "相册照片总大小超过下载上限。"),
-        (10, "document", "暂时只支持纯照片相册。"),
+        (None, "photo", "无法确认「photo-2.jpg」的大小"),
+        (20 * _MIB, "photo", "合计 20,971,530 字节，超过整组读取的本地内存上限 20 MiB"),
+        (20 * _MIB + 1, "photo", "无法下载「photo-2.jpg」"),
+        (10, "document", "暂时只支持纯照片或纯文本文件相册。"),
     ],
 )
 async def test_whole_album_preflight_rejects_before_any_download(
@@ -109,7 +110,10 @@ async def test_whole_album_preflight_rejects_before_any_download(
     assert queue.add(_part(wire.bot, 2, size, kind=kind))
     clock[0] = _WINDOW
     result = await take_telegram_private_photo_album(wire.bot, queue, first.key)
-    assert result is not None and result.notice == notice and not result.photos
+    assert result is not None and result.notice is not None and not result.photos
+    assert notice in result.notice
+    if size == 20 * _MIB + 1:
+        assert "20971521 字节" in result.notice and "上限 20 MiB" in result.notice
     assert not wire.metadata_requests and not wire.data_requests
 
 
