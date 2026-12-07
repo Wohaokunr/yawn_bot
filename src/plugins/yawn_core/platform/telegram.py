@@ -14,6 +14,7 @@ from nonebot.adapters.telegram.event import (
     GroupMessageEvent,
     PrivateMessageEvent,
 )
+from nonebot.adapters.telegram.exception import TelegramAdapterException
 from nonebot.adapters.telegram.model import LinkPreviewOptions, Sticker, User
 
 from .capabilities import platform_capabilities
@@ -354,6 +355,26 @@ class TelegramTextOutbound(TextOutbound):
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
         return str(sent.message_id)
+
+    async def send_group_reminder(self, message: OutboundText, *, pin: bool) -> None:
+        if message.target.kind is not IdentityKind.GROUP:
+            msg = "Telegram 提醒须发送到群聊"
+            raise ValueError(msg)
+        message_id = await self.send_text(message)
+        if not pin:
+            return
+        try:
+            await self._bot.pin_chat_message(
+                chat_id=_outbound_chat_id(message.target),
+                message_id=int(message_id),
+            )
+        except TelegramAdapterException:
+            # 已送达的定时提醒不能因为置顶失败被判为未发送或重发。
+            warning = "提醒已发送，但未能置顶，请检查 Bot 的置顶权限。"
+            try:
+                await self.send_text(OutboundText(message.target, warning))
+            except TelegramAdapterException:
+                logger.warning(warning)
 
     async def send_guarded_private_text(
         self,

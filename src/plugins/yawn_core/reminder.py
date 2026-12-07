@@ -879,6 +879,7 @@ async def _create_reminder(  # noqa: PLR0913
     target_user_id: int | None,
     message: Message,
     telegram_bot_id: str | None = None,
+    telegram_pin: bool = False,
 ) -> ScheduledReminder:
     _validate_schedule_spec(schedule)
     group_count = await session.scalar(
@@ -910,6 +911,8 @@ async def _create_reminder(  # noqa: PLR0913
             msg = "Telegram 只支持群内纯文本提醒"
             raise ValueError(msg)
         payload[0]["telegram_bot_id"] = telegram_bot_id
+        if telegram_pin:
+            payload[0]["telegram_pin"] = True
     reminder = ScheduledReminder(
         group_id=group_id,
         creator_user_id=creator_user_id,
@@ -1004,7 +1007,7 @@ async def _send_telegram_reminder(
     payload: list[dict[str, Any]],
     run_at: datetime,
 ) -> None:
-    # 只允许绑定于创建 Bot 的纯文本；绝不选择默认 Bot 或退到 QQ。
+    # 只允许绑定于创建 Bot 的提醒；绝不选择默认 Bot 或退到 QQ。
     if len(payload) != 1 or payload[0].get("type") != "text":
         msg = "无效的 Telegram 提醒"
         raise ValueError(msg)
@@ -1019,8 +1022,9 @@ async def _send_telegram_reminder(
     ):
         msg = "Telegram 提醒未找到原 Bot 或有效文本"
         raise TypeError(msg)
-    await TelegramTextOutbound(bot).send_text(
-        OutboundText(destination, _render_countdown(text, run_at))
+    await TelegramTextOutbound(bot).send_group_reminder(
+        OutboundText(destination, _render_countdown(text, run_at)),
+        pin=payload[0].get("telegram_pin") is True,
     )
 
 
