@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.deepseek import MAX_TTS_CHARS
 from src.plugins.yawn_core.platform.capabilities import MediaKind
 from src.plugins.yawn_core.platform.message import OutboundText
@@ -43,7 +44,7 @@ def parse_outbound_command(text: str) -> tuple[str, str] | None:
     return None
 
 
-async def send_private_reply_output(  # noqa: PLR0911, PLR0913 - explicit command dispatcher
+async def send_private_reply_output(  # noqa: C901, PLR0911, PLR0913 - explicit command dispatcher
     bot: Bot,
     event: PrivateMessageEvent,
     scope: TelegramTextHistoryKey,
@@ -95,6 +96,9 @@ async def send_private_reply_output(  # noqa: PLR0911, PLR0913 - explicit comman
             except MediaSizeLimitError as error:
                 warning = str(error)
         return await notice(warning)
+
+    if not deepseek.config.deepseek_telegram_tts:
+        return await notice("Telegram 私聊语音生成未开启。")
 
     text = argument or previous_reply
     warning = f"请用 /语音 加上要朗读的文字（最多 {MAX_TTS_CHARS} 字）。"

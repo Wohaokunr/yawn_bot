@@ -388,6 +388,7 @@ Agent 可以在一个独立、无网络的 Python 容器里运行代码：数据
 | `DEEPSEEK_QQ_ASR` | `true` | 启用的 QQ 入口转写本轮语音，需要 OneBot 提供可识别的 WAV 或 Ogg Opus |
 | `DEEPSEEK_TELEGRAM_ASR` | `false` | 已授权 Telegram 私聊的语音转写，还需开启私聊媒体；关闭时不下载或转发这段音频，需重启生效 |
 | `DEEPSEEK_QQ_TTS` | `false` | 允许启用的 QQ 入口由 Agent 自行选择口述回复 |
+| `DEEPSEEK_TELEGRAM_TTS` | `false` | 已授权 Telegram 私聊的显式 `/语音`，还需启用私聊输出；关闭时不提交文字去生成语音，不影响导出或 QQ，需重启生效 |
 | `DEEPSEEK_DOCUMENT_MODE` | `text_recognition` | 设为 `rich_layout_recognition` 时，PDF、Word、PowerPoint 等保留可识别的图文布局 |
 
 QQ 联网继续使用下节的权限与次数预算。WebUI 管理员可以按本轮开启 DeepSeek 的内建联网、读链接和深度思考，相关用量在回复下方显示。工作台一次可添加三个文件，每个最大 16 MiB。会话闲置 30 分钟后过期，最长保留 45 分钟。进程重启会清空工作台会话。OCR、ASR 和 TTS 可以在「文件与语音」单独调用。

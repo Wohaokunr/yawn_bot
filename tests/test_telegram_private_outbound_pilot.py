@@ -54,10 +54,9 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
     async def request(_adapter: Any, setup: Request) -> Response:
         methods = (setup.url.path.rsplit("/", 1)[-1], setup)
         calls.append(methods)
-        if setup.files:
-            assert setup.data["chat_id"] == str(TELEGRAM_ID)
-        else:
-            assert setup.json["chat_id"] == str(TELEGRAM_ID)
+        payload = setup.data if setup.files else setup.json
+        assert payload is not None
+        assert payload["chat_id"] == str(TELEGRAM_ID)
         return Response(
             200,
             content=json.dumps(
@@ -79,6 +78,10 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
 
     monkeypatch.setattr(type(bot.adapter), "request", request)
     monkeypatch.setattr(outbound, "synthesize", synthesize)
+    deepseek = outbound.deepseek
+    assert not deepseek.DeepSeekConfig().deepseek_telegram_tts
+    monkeypatch.setattr(deepseek.config, "deepseek_telegram_tts", False)
+    monkeypatch.setattr(deepseek.config, "deepseek_qq_tts", True)
     monkeypatch.setattr(voice, "transcode_telegram_pcm_voice", transcode)
     matcher = boot.install_configured_telegram_private_pilot(
         register_private_text_pilot, environ=config, complete=complete
@@ -92,6 +95,13 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
         await dispatch("/语音 不应该朗读")
         assert not calls and not spoken
         config["YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND"] = "1"
+        await dispatch("/语音 不要发给语音服务")
+        assert not spoken and len(calls) == 1
+        assert calls[0][0] == "sendMessage"
+        assert calls[0][1].json["text"] == "Telegram 私聊语音生成未开启。"
+        calls.clear()
+        monkeypatch.setattr(deepseek.config, "deepseek_telegram_tts", True)
+        monkeypatch.setattr(deepseek.config, "deepseek_qq_tts", False)
         await bot.handle_event(Event.parse_event(_update(text="请答复")))
         await dispatch("/语音")
         assert spoken == ["已确认的一条回复"]

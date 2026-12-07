@@ -273,6 +273,8 @@ DEEPSEEK_QQ_ASR=true
 DEEPSEEK_TELEGRAM_ASR=false
 # 启用 DeepSeek 的 QQ 入口允许 Agent 自行选择语音回复
 DEEPSEEK_QQ_TTS=false
+# Telegram 私聊 /语音（还需启用私聊输出并授权用户；更改后重启 Bot）
+DEEPSEEK_TELEGRAM_TTS=false
 # 文档解析方式：text_recognition（文字）或 rich_layout_recognition（图文）
 DEEPSEEK_DOCUMENT_MODE=text_recognition
 
