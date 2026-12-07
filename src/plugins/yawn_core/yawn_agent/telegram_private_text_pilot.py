@@ -26,6 +26,7 @@ from .private_sticker_tool import (
     scoped_sticker_search,
     scoped_sticker_search_enabled,
 )
+from .progress_notice import scoped_sandbox_progress_sender
 from .telegram_private_agenda import (
     TASK_COMMAND,
     add_telegram_private_todo,
@@ -687,28 +688,34 @@ class TelegramPrivateTextPilot:
 
             return await auto_sticker.send(bot, sticker_event, item, can_send)
 
-        result = await run_telegram_private_text_with_history(
-            key,
-            self._history,
-            incoming.text,
-            self._tools,
-            now=now,
-            complete=self._complete,
-            may_use_tools=same_authorized_actor,
-            profile=turn_profile,
-            may_use_sandbox=allow_sandbox_tools
-            if self._sandbox_tools_enabled(key)
-            else None,
-            may_execute_sandbox=can_execute
-            if todo is None and sticker_query is None
-            else None,
-            record_sandbox_receipt=record_receipt,
-            todo_runner=todo,
-            affinity_catalog_runner=affinity_catalog,
-            schedule_preview_runner=preview_schedule,
-            sticker_search_runner=search_stickers if sticker_lookup else None,
-            sticker_instruction=sticker_instruction,
-        )
+        async def send_sandbox_progress(text: str) -> None:
+            await TelegramTextOutbound(bot).send_guarded_private_text(
+                OutboundText(incoming.chat, text), before_attempt=can_execute
+            )
+
+        with scoped_sandbox_progress_sender(send_sandbox_progress):
+            result = await run_telegram_private_text_with_history(
+                key,
+                self._history,
+                incoming.text,
+                self._tools,
+                now=now,
+                complete=self._complete,
+                may_use_tools=same_authorized_actor,
+                profile=turn_profile,
+                may_use_sandbox=allow_sandbox_tools
+                if self._sandbox_tools_enabled(key)
+                else None,
+                may_execute_sandbox=can_execute
+                if todo is None and sticker_query is None
+                else None,
+                record_sandbox_receipt=record_receipt,
+                todo_runner=todo,
+                affinity_catalog_runner=affinity_catalog,
+                schedule_preview_runner=preview_schedule,
+                sticker_search_runner=search_stickers if sticker_lookup else None,
+                sticker_instruction=sticker_instruction,
+            )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
