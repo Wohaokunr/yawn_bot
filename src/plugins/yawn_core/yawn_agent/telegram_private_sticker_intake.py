@@ -32,7 +32,10 @@ from .telegram_private_sticker_send import (
 )
 from .telegram_private_sticker_transcode import (
     MAX_TELEGRAM_WEBM_STICKER_BYTES,
+    MAX_TGS_BYTES,
+    tgs_renderer_available,
     transcode_static_sticker,
+    transcode_vector_sticker,
     transcode_video_sticker,
 )
 
@@ -49,7 +52,8 @@ if TYPE_CHECKING:
 
 COLLECT_STICKER_COMMAND = "/收藏表情"
 _HELP = (
-    "请回复你在本私聊发的单张原始照片、GIF 动图、静态贴纸或 WebM 视频贴纸，"
+    "请回复你在本私聊发的单张原始照片、GIF 动图、静态贴纸、"
+    "TGS 矢量贴纸或 WebM 视频贴纸，"
     "发送 /收藏表情 名称。"
     "可在名称后加「| 标签1 标签2」。"
 )
@@ -90,10 +94,10 @@ def _expected_media(attachment: Attachment) -> MediaKind | None:
         and attachment.sticker_format == "static"
     ):
         return MediaKind.PHOTO
-    if (
-        attachment.kind is AttachmentKind.STICKER
-        and attachment.sticker_format == "video"
-    ):
+    if attachment.kind is AttachmentKind.STICKER and attachment.sticker_format in {
+        "video",
+        "animated",
+    }:
         return MediaKind.ANIMATION
     if attachment.kind is AttachmentKind.PHOTO:
         return MediaKind.PHOTO
@@ -147,11 +151,22 @@ async def collect_telegram_private_sticker(  # noqa: C901, PLR0911, PLR0912 - ex
         or not 0 < attachment.size_bytes <= MAX_TELEGRAM_WEBM_STICKER_BYTES
     ):
         return "无法确认视频贴纸大小，或已超过 256 KiB，未收藏。"
+    is_vector = attachment.sticker_format == "animated"
+    if is_vector:
+        if (
+            attachment.size_bytes is None
+            or not 0 < attachment.size_bytes <= MAX_TGS_BYTES
+        ):
+            return "无法确认矢量贴纸大小，或已超过 64 KiB，未收藏。"
+        if not await tgs_renderer_available():
+            return "当前没有启用 TGS 矢量贴纸转换，未下载。"
     if not await before_attempt():
         return None
     default_name = "photo.jpg" if expected is MediaKind.PHOTO else "sticker.gif"
     if attachment.kind is AttachmentKind.STICKER:
-        default_name = "sticker.webm" if is_video else "sticker.webp"
+        default_name = {"animated": "sticker.tgs", "video": "sticker.webm"}.get(
+            attachment.sticker_format or "", "sticker.webp"
+        )
     try:
         data = await TelegramFileDownload(bot).download(
             attachment.file_id,
@@ -165,7 +180,10 @@ async def collect_telegram_private_sticker(  # noqa: C901, PLR0911, PLR0912 - ex
             return _TOO_LARGE
         if not await before_attempt():
             return None
-        encoder = transcode_video_sticker if is_video else transcode_static_sticker
+        encoder = {
+            "animated": transcode_vector_sticker,
+            "video": transcode_video_sticker,
+        }.get(attachment.sticker_format or "", transcode_static_sticker)
         encoded = await encoder(data)
         if encoded is None:
             return "暂时无法转换这张贴纸，未收藏。"
