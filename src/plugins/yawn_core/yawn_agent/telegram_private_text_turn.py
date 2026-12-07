@@ -89,6 +89,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
@@ -102,6 +104,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         may_use_tools=may_use_tools,
         profile=profile,
         may_use_sandbox=may_use_sandbox,
+        may_execute_sandbox=may_execute_sandbox,
+        record_sandbox_receipt=record_sandbox_receipt,
         todo_runner=todo_runner,
     )
 
@@ -117,6 +121,8 @@ async def _run_text_turn(  # noqa: PLR0913
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
@@ -138,6 +144,8 @@ async def _run_text_turn(  # noqa: PLR0913
                 complete,
                 may_use_tools=may_use_tools,
                 may_use_sandbox=may_use_sandbox,
+                may_execute_sandbox=may_execute_sandbox,
+                record_sandbox_receipt=record_sandbox_receipt,
                 todo_runner=todo_runner,
             ),
             timeout=_TIMEOUT,
@@ -208,11 +216,19 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     *,
     may_use_tools: Callable[[], Awaitable[bool]] | None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None,
+    may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
+    record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
     todo_runner: TodoToolRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
+    execution_authorized = (
+        computer_authorized
+        and may_execute_sandbox is not None
+        and await may_execute_sandbox()
+    )
     view = _tool_view(
-        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None
+        key, pool, computer=computer_authorized, execute_computer=execution_authorized,
+        may_add_todo=todo_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -240,6 +256,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         toolbox_runner=toolbox,
         telegram_computer_scope=key if computer_authorized else None,
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
+        before_computer_execute=may_execute_sandbox if execution_authorized else None,
+        record_computer_run=record_sandbox_receipt if execution_authorized else None,
         todo_runner=todo_runner,
     )
 
@@ -287,6 +305,7 @@ def _tool_view(
     pool: tuple[PrivateTool, ...],
     *,
     computer: bool = False,
+    execute_computer: bool = False,
     may_add_todo: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
@@ -315,6 +334,25 @@ def _tool_view(
         view[kits.name] = replace(
             kits, description="查看虚拟电脑的能力包目录；此操作不会执行能力。"
         )
+        if execute_computer:
+            code = TOOLS_BY_NAME["run_code"]
+            view[code.name] = replace(
+                code,
+                description=(
+                    "在本人隔离的虚拟电脑内运行离线 Python。"
+                    "发本轮生成的文件用 [文件:sandbox:路径]，"
+                    "图片用 [图片:sandbox:路径]。"
+                ),
+                properties={
+                    **code.properties,
+                    "language": {**code.properties["language"], "enum": ["python"]},
+                    "code": {**code.properties["code"], "description": "Python 代码"},
+                },
+            )
+            action = TOOLS_BY_NAME["computer_do"]
+            view[action.name] = replace(
+                action, description="在本人虚拟电脑内运行一个非联网的现有能力。"
+            )
     if may_add_todo and (todo := next((t for t in pool if t.name == "todos"), None)):
         view["todos"] = replace(
             todo,
