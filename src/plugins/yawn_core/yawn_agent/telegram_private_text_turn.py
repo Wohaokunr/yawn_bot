@@ -20,7 +20,6 @@ from .private_tools import (
     execute_private_tool,
 )
 from .private_turn_loop import private_tool_replies, run_private_turn_loop
-from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .tool_args import ERROR_INVALID_ARGS, ToolError
@@ -190,20 +189,10 @@ async def _messages(
         now=now,
         scope=PrivateContextScope(),
     )
-    reply_length = profile.reply_length if profile is not None else None
-    turn_style = (
-        {
-            TelegramReplyLength.BRIEF: "尽量简洁地回答，保留关键信息。",
-            TelegramReplyLength.DETAILED: "适当展开说明，并保留必要的上下文。",
-        }.get(reply_length, "")
-        if reply_length is not None
-        else ""
-    )
     messages = build_messages(
         {},
         context,
         PrivatePromptInput(user_input=current, history=history),
-        turn_style=turn_style,
         scope=PrivatePromptScope(
             platform_name="Telegram",
             persona_prompt=profile.persona_prompt if profile is not None else "",
