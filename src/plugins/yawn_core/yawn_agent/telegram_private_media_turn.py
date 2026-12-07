@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 _IMAGE_UNAVAILABLE = "暂时无法识别图片，请改用文字描述。"
 _ATTACHMENT_UNAVAILABLE = "暂时无法读取这份 Telegram 附件。"
 _DOCUMENTS_DISABLED = "Telegram 私聊文档读取未开启。"
+_VISION_DISABLED = "Telegram 私聊图片识别未开启。"
+_VISUAL_KINDS = {AttachmentKind.PHOTO, AttachmentKind.STICKER, AttachmentKind.ANIMATION}
 _MAX_MEDIA_TEXT = 3200
 
 
@@ -85,11 +87,13 @@ class TelegramPrivateMediaTurn:
         self,
         outbound_enabled: Callable[[], bool],
         documents_enabled: Callable[[], bool] = lambda: False,
+        vision_enabled: Callable[[], bool] = lambda: False,
     ) -> None:
         self._queue = PrivateAlbumQueue()
         self._inflight: dict[AlbumKey, _InflightAlbum] = {}
         self._outbound_enabled = outbound_enabled
         self._documents_enabled = documents_enabled
+        self._vision_enabled = vision_enabled
         self.album_export = TelegramPrivateAlbumExport()
 
     async def prepare(  # noqa: PLR0911, PLR0913 - turn data and live authorization
@@ -107,6 +111,8 @@ class TelegramPrivateMediaTurn:
                 bot, event, still_allowed, owner, describe=describe
             )
         kind = incoming.attachments[0].kind
+        if kind in _VISUAL_KINDS and not self._vision_enabled():
+            return TelegramMediaReply(notice=_VISION_DISABLED)
         document = kind is AttachmentKind.DOCUMENT
         if document and not self._documents_enabled():
             return TelegramMediaReply(notice=_DOCUMENTS_DISABLED)
@@ -132,17 +138,29 @@ class TelegramPrivateMediaTurn:
                 notice=prepared.notice if prepared else _ATTACHMENT_UNAVAILABLE
             )
         if prepared.image is not None:
-            if not await still_allowed():
-                return TelegramMediaReply()
-            description = await _caption(prepared.image)
-            if not description:
-                return TelegramMediaReply(notice=_IMAGE_UNAVAILABLE)
-            return _turn_text(incoming.text, description)
+            return await self._describe_image(
+                prepared.image, incoming.text, still_allowed
+            )
         return (
             _turn_text(incoming.text, prepared.text)
             if prepared.text
             else TelegramMediaReply(notice=_ATTACHMENT_UNAVAILABLE)
         )
+
+    async def _describe_image(
+        self,
+        image: MediaInput,
+        caption: str,
+        still_allowed: Callable[[], Awaitable[bool]],
+    ) -> TelegramMediaReply:
+        if not self._vision_enabled() or not await still_allowed():
+            return TelegramMediaReply()
+        description = await _caption(image)
+        if not self._vision_enabled():
+            return TelegramMediaReply()
+        if not description:
+            return TelegramMediaReply(notice=_IMAGE_UNAVAILABLE)
+        return _turn_text(caption, description)
 
     async def _album(
         self,
@@ -184,34 +202,49 @@ class TelegramPrivateMediaTurn:
         finally:
             del self._inflight[item.key]
         return (
-            await _describe_album(bot, parts, still_allowed, self._documents_enabled)
+            await self._describe_album(bot, parts, still_allowed)
             if describe
             else TelegramMediaReply(notice="私聊 Agent 暂时不可用。")
         )
 
+    async def _describe_album(
+        self,
+        bot: Bot,
+        parts: tuple[AlbumPart, ...],
+        still_allowed: Callable[[], Awaitable[bool]],
+    ) -> TelegramMediaReply:
+        if parts and parts[0].attachment.kind is AttachmentKind.DOCUMENT:
+            return await _describe_document_album(
+                bot, parts, still_allowed, self._documents_enabled
+            )
+        if not self._vision_enabled():
+            return TelegramMediaReply(notice=_VISION_DISABLED)
 
-async def _describe_album(
+        async def can_look() -> bool:
+            return self._vision_enabled() and await still_allowed()
+
+        return await _describe_photo_album(bot, parts, can_look)
+
+
+async def _describe_photo_album(
     bot: Bot,
     parts: tuple[AlbumPart, ...],
-    still_allowed: Callable[[], Awaitable[bool]],
-    documents_enabled: Callable[[], bool],
+    can_look: Callable[[], Awaitable[bool]],
 ) -> TelegramMediaReply:
-    if parts and parts[0].attachment.kind is AttachmentKind.DOCUMENT:
-        return await _describe_document_album(
-            bot, parts, still_allowed, documents_enabled
-        )
-    album = await prepare_telegram_private_photo_album(bot, parts)
+    album = await prepare_telegram_private_photo_album(bot, parts, before_read=can_look)
     if album.notice is not None:
         return TelegramMediaReply(notice=album.notice)
     descriptions = []
     for part in album.photos:
-        if not await still_allowed():
+        if not await can_look():
             return TelegramMediaReply()
         description = await _caption(part.image)
         if description:
             descriptions.append(
                 f"{part.caption.strip()[:150]}\n{description[:500]}".strip()
             )
+    if not await can_look():
+        return TelegramMediaReply()
     if descriptions:
         return _turn_text("", "\n\n".join(descriptions))
     return TelegramMediaReply(notice=_IMAGE_UNAVAILABLE)

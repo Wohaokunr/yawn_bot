@@ -268,6 +268,7 @@ class TelegramPrivateTextPilot:
         media_enabled: Callable[[], bool],
         outbound_enabled: Callable[[], bool],
         documents_enabled: Callable[[], bool] = lambda: False,
+        vision_enabled: Callable[[], bool] = lambda: False,
         sandbox_inbox_enabled: Callable[[], bool] = lambda: False,
         sandbox_tools_enabled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: (
             False
@@ -287,7 +288,9 @@ class TelegramPrivateTextPilot:
         self._tools = tuple(tools)
         self._session = session
         self._media_enabled = media_enabled
-        self._media = TelegramPrivateMediaTurn(outbound_enabled, documents_enabled)
+        self._media = TelegramPrivateMediaTurn(
+            outbound_enabled, documents_enabled, vision_enabled
+        )
         self._outbound_enabled = outbound_enabled
         self._sandbox_inbox_enabled = sandbox_inbox_enabled
         self._sandbox_tools_enabled = sandbox_tools_enabled
@@ -1032,6 +1035,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         session=session,
         media_enabled=lambda: settings().media_enabled,
         documents_enabled=lambda: settings().documents_enabled,
+        vision_enabled=lambda: settings().vision_enabled,
         outbound_enabled=lambda: settings().outbound_enabled,
         auto_sticker_enabled=lambda: settings().auto_sticker_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,

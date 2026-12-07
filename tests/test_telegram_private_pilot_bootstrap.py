@@ -567,7 +567,7 @@ async def test_registered_private_pilot_coalesces_photo_album(
         prompts.append(messages)
         return ChatCompletionMessage(role="assistant", content="收到两张图")
 
-    async def prepare_album(_bot: Any, parts: Any) -> Any:
+    async def prepare_album(_bot: Any, parts: Any, **_kwargs: Any) -> Any:
         return TelegramPreparedPhotoAlbum(
             photos=tuple(
                 TelegramPreparedAlbumPhoto(
@@ -597,11 +597,23 @@ async def test_registered_private_pilot_coalesces_photo_album(
     def update(number: int) -> dict[str, Any]:
         raw = _update(text=None)
         raw["message"].update(
-            message_id=number, media_group_id="example-album", caption=f"图片{number}"
+            message_id=number,
+            media_group_id=f"example-album-{number // 10}",
+            caption=f"图片{number}",
         )
         return raw
 
     try:
+        await asyncio.gather(
+            bot.adapter._Adapter__handle_update(bot, update(21)),
+            bot.adapter._Adapter__handle_update(bot, update(20)),
+        )
+        assert not prompts
+        assert [message["text"] for message in sent] == [
+            "Telegram 私聊图片识别未开启。"
+        ]
+        sent.clear()
+        config["YAWN_TELEGRAM_PRIVATE_PILOT_VISION"] = "1"
         await asyncio.gather(
             bot.adapter._Adapter__handle_update(bot, update(31)),
             bot.adapter._Adapter__handle_update(bot, update(30)),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from test_telegram_album_ingress import _bot
@@ -136,3 +137,27 @@ async def test_second_download_failure_does_not_expose_partial_album(wire: Any) 
     assert result is not None and result.notice == "暂时无法下载这份 Telegram 相册。"
     assert not result.photos
     assert [r.json["file_id"] for r in wire.metadata_requests] == ["file-1", "file-2"]
+
+
+@pytest.mark.asyncio
+async def test_photo_album_stops_before_next_download_if_revoked(wire: Any) -> None:
+    from src.plugins.yawn_core.platform.telegram_album import AlbumPart
+    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+        prepare_telegram_private_photo_album,
+    )
+
+    png = _png()
+    wire.body.parts = [png]
+    inputs = [_part(wire.bot, i, len(png)) for i in (1, 2)]
+    parts = tuple(
+        AlbumPart(
+            int(part.message.message_id), part.message.text, part.message.attachments[0]
+        )
+        for part in inputs
+    )
+    can_read = AsyncMock(side_effect=[True, False])
+    result = await prepare_telegram_private_photo_album(
+        wire.bot, parts, before_read=can_read
+    )
+    assert not result.photos and result.notice is None
+    assert [r.json["file_id"] for r in wire.metadata_requests] == ["file-1"]

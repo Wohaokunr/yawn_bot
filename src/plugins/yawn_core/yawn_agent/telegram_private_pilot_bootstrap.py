@@ -39,6 +39,7 @@ _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT"
 _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
 _MEDIA = "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA"
 _DOCUMENTS = "YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS"
+_VISION = "YAWN_TELEGRAM_PRIVATE_PILOT_VISION"
 _OUTBOUND = "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND"
 _SANDBOX_INBOX = "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_INBOX"
 _SANDBOX_TOOLS = "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS"
@@ -73,6 +74,7 @@ def _settings(environ: Mapping[str, str]) -> TelegramPrivatePilotSettings:
         ),
         media_enabled=environ.get(_MEDIA) == "1",
         documents_enabled=environ.get(_DOCUMENTS) == "1",
+        vision_enabled=environ.get(_VISION) == "1",
         outbound_enabled=environ.get(_OUTBOUND) == "1",
         auto_sticker_enabled=environ.get("YAWN_TELEGRAM_PRIVATE_AUTO_STICKER") == "1",
         sandbox_inbox_enabled=environ.get(_SANDBOX_INBOX) == "1",
