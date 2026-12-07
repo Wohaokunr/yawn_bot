@@ -301,6 +301,13 @@ def _workflow(name: str) -> Any:
     )
 
 
+def test_dot_work_branches_keep_pr_ci_without_duplicate_push_ci() -> None:
+    events = _workflow("ci.yml")["on"]
+    assert events["push"] == {"branches": ["**", "!dot/**"]}
+    assert events["pull_request"] == ""
+    assert events["workflow_call"] == ""
+
+
 def test_policy_matches_current_workflow_names_and_paths() -> None:
     ci = _workflow("ci.yml")
     license_check = _workflow("license-compliance.yml")

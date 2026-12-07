@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "**"
+      - "!dot/**"  # Dot work branches use pull_request CI; avoid two same-head runs.
   pull_request:
   workflow_call:
 

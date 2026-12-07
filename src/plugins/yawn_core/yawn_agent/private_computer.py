@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
+
+from src.plugins.yawn_core.platform.identity import Platform
+from src.plugins.yawn_core.platform.outbound import check_media_download
 
 from . import private_file_text
 from .log import dbg
@@ -28,14 +31,17 @@ from .sandbox_client import (
     SandboxError,
     cached_health,
     peek_health,
+    supports_feature,
     supports_language,
 )
 from .sandbox_policy import (
     SandboxPolicyError,
     load_settings,
     private_exposure_reason,
+    private_inbox_bytes,
     private_usage,
     record_private_inbox,
+    record_private_inbox_for_scope,
     reserve_private_run,
 )
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
@@ -47,6 +53,13 @@ from .tool_args import (
     ERROR_UPSTREAM,
     ToolError,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from .sandbox_inbox import Attachment, _Fetch
+    from .telegram_private_history import TelegramTextHistoryKey
+
 
 INBOX_DIR = "inbox"
 _MB = 1024 * 1024
@@ -672,6 +685,131 @@ async def read_for_send(
 # ── 收：私聊发来的附件放进 inbox/ ─────────────────────────────────────────
 
 
+async def _write_private_inbox_file(
+    client: SandboxClient,
+    workspace: str,
+    attachment: Attachment,
+    fetched: _Fetch,
+    *,
+    quota_mb: int,
+    overwrite: bool = True,
+) -> tuple[str, str, Any]:
+    from .sandbox_inbox import inbox_filename
+
+    name = inbox_filename(
+        attachment,
+        fetched.head(64),
+        digest=fetched.sha256(),
+        neutralize=False,
+    )
+    path = f"{INBOX_DIR}/{name}"
+    response = await client.write_file(
+        workspace, path, fetched.upload_source(), quota_mb=quota_mb, overwrite=overwrite
+    )
+    return name, path, response
+
+
+def telegram_inbox_scope(scope: TelegramTextHistoryKey) -> str:
+    """Injectively encode the trusted mapping within the runner's 48-character IDs."""
+    from .telegram_private_pilot_gate import TelegramPrivatePilotEnrollment
+
+    entry = TelegramPrivatePilotEnrollment(
+        str(scope.bot_id), scope.actor.user.platform_id, scope.actor.storage_user_id
+    )
+    return f"t{int(entry.bot_id):x}-{int(entry.user_id):x}-{entry.storage_user_id:x}"
+
+
+def _check_scoped_inbox_size(
+    workspace: str, name: str, size: int, *, file_cap: int, daily_cap: int
+) -> None:
+    from .sandbox_inbox import InboxError
+
+    if size > file_cap:
+        msg = f"「{name}」大小为 {size:,} 字节，超过虚拟电脑单件入箱上限 {file_cap:,} 字节。"
+        raise InboxError("too_large", msg)
+    if daily_cap:
+        used = private_inbox_bytes(workspace)
+        if used >= daily_cap or used + size > daily_cap:
+            msg = "今天这个 Telegram 账户的入箱额度不足。"
+            raise InboxError("daily_limit", msg)
+
+
+async def import_scoped_private_document(
+    scope: TelegramTextHistoryKey,
+    file_name: str,
+    *,
+    size_bytes: int | None,
+    load_bytes: Callable[[], Awaitable[bytes]],
+    before_attempt: Callable[[], Awaitable[bool]],
+) -> str | None:
+    """Accept only authorized, bounded bytes into the shared private inbox.
+
+    Platform callers authorize their exact identity and handle their own download.
+    This is a file write, not an Agent tool, shell invocation, or text extraction.
+    """
+    from .sandbox_inbox import Attachment, InboxError, _Fetch, effective_max_bytes
+
+    workspace = telegram_inbox_scope(scope)
+    if await before_attempt() is not True:
+        return None
+    settings = load_settings()
+    if not (settings.enabled and settings.private_enabled and settings.private_inbox):
+        raise InboxError("disabled", "管理员没有开放私聊附件入箱。")
+    attachment = Attachment("m1", "file", "current", {"name": file_name}, 1)
+    name = attachment.name or "document.bin"
+    if size_bytes is not None:
+        check_media_download(Platform.TELEGRAM, file_name=name, size_bytes=size_bytes)
+    health, error = await cached_health()
+    if private_exposure_reason(health, error) is not None or not supports_feature(
+        health, "upload_guard"
+    ):
+        raise InboxError("offline", "私聊虚拟电脑暂未就绪，未下载附件。")
+
+    _check_scoped_inbox_size(
+        workspace,
+        name,
+        size_bytes or 0,
+        file_cap=effective_max_bytes(settings, health, private=True),
+        daily_cap=settings.private_inbox_daily_mb * _MB,
+    )
+    if await before_attempt() is not True:
+        return None
+    data = await load_bytes()
+    if not data:
+        raise InboxError("unavailable", "这份附件是空的，未放入收件箱。")
+    if await before_attempt() is not True:
+        return None
+    settings = load_settings()
+    if not settings.private_inbox or private_exposure_reason(health, error):
+        raise InboxError("disabled", "私聊附件入箱已关闭。")
+    check_media_download(Platform.TELEGRAM, file_name=name, size_bytes=len(data))
+    _check_scoped_inbox_size(
+        workspace,
+        name,
+        len(data),
+        file_cap=effective_max_bytes(settings, health, private=True),
+        daily_cap=settings.private_inbox_daily_mb * _MB,
+    )
+
+    _, path, response = await _write_private_inbox_file(
+        SandboxClient(),
+        workspace,
+        attachment,
+        _Fetch(data, "telegram"),
+        quota_mb=settings.private_disk_quota_mb,
+        overwrite=False,
+    )
+    item = response.get("file") if isinstance(response, dict) else None
+    if (
+        not isinstance(item, dict)
+        or item.get("path") != path
+        or item.get("size") != len(data)
+    ):
+        raise SandboxError("bad_response", "虚拟电脑未确认附件已写入")
+    record_private_inbox_for_scope(workspace, len(data))
+    return f"{SANDBOX_REF_PREFIX}{path}"
+
+
 async def import_media(
     bot: Any, user_id: int, media: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -696,7 +834,6 @@ async def import_media(
         effective_max_bytes,
         fetch_deadline,
         fetch_file,
-        inbox_filename,
     )
 
     health, _error = await cached_health()
@@ -741,17 +878,11 @@ async def import_media(
                 ):
                     rows.append({**row, "failed": "今天放进电脑的附件总量到上限了"})
                     continue
-                name = inbox_filename(
-                    attachment,
-                    fetched.head(64),
-                    digest=fetched.sha256(),
-                    neutralize=False,
-                )
-                path = f"{INBOX_DIR}/{name}"
-                await client.write_file(
+                name, path, _response = await _write_private_inbox_file(
+                    client,
                     workspace,
-                    path,
-                    fetched.upload_source(),
+                    attachment,
+                    fetched,
                     quota_mb=settings.private_disk_quota_mb,
                 )
                 if media_type == "file" and size <= private_file_text.MAX_SOURCE_BYTES:
@@ -803,6 +934,8 @@ __all__ = [
     "computer_status",
     "execute_computer_tool",
     "import_media",
+    "import_scoped_private_document",
     "read_for_send",
+    "telegram_inbox_scope",
     "workspace_for_user",
 ]
