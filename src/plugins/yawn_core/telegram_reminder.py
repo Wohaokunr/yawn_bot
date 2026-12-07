@@ -24,7 +24,8 @@ from .platform.telegram import (
 
 _HELP = (
     "/定时提醒 创建 名称 | 每天 08:00 | 提醒内容\n"
-    "时间也可写 一次 2099-01-02 08:00（北京时间）；可写 @用户名，不支持全体提醒。\n"
+    "时间也可写 一次 2099-01-02 08:00（北京时间）。\n"
+    "可写 @用户名，正文以 @全体成员 加空格开头则尝试置顶。\n"
     "/定时提醒 列表 [页码]，或 查看/停用/启用/确认删除 编号。"
 )
 _MAX_ID_DIGITS = 18
@@ -32,6 +33,7 @@ _CREATE_FIELDS = 3
 _PAGE_SIZE = 10
 _MAX_PAGE = 30
 _MAX_TEXT_UNITS = 4096
+_PIN_PREFIX = "@全体成员"
 _NAMES = {"/定时提醒", "/提醒"}
 register_command_group(
     PluginCommandGroup(
@@ -116,6 +118,12 @@ async def _create(
     if len(fields) != _CREATE_FIELDS or not all(fields):
         return _HELP
     name, when, body = fields
+    first, *rest = body.split(maxsplit=1)
+    pin = first == _PIN_PREFIX
+    if pin and not rest:
+        return "请在 @全体成员 后填写提醒内容。"
+    if pin:
+        body = rest[0]
     if (
         len(name) > reminder._MAX_NAME_LENGTH
         or len(body.encode("utf-16-le")) // 2 > _MAX_TEXT_UNITS
@@ -131,6 +139,7 @@ async def _create(
         target_user_id=None,
         message=Message(MessageSegment.text(body)),
         telegram_bot_id=bot_id,
+        telegram_pin=pin,
     )
     return f"已创建本群提醒 [{row.id}] {row.name}。"
 
@@ -143,6 +152,8 @@ def _describe(row: ScheduledReminder) -> str:
         data = parts[0].get("data")
         if isinstance(data, dict) and isinstance(data.get("text"), str):
             content = data["text"]
+            if parts[0].get("telegram_pin") is True:
+                content = f"{_PIN_PREFIX} {content}"
     prefix = f"[{row.id}] {row.name}（{'启用' if row.enabled else '停用'}）\n"
     prefix += reminder._schedule_from_reminder(row).display + "\n"
     result = prefix + content

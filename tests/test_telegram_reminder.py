@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
+from nonebot.adapters.telegram.exception import ActionFailed
+from nonebot.drivers import Response
 from test_telegram_group_transport import (
     GROUP_ID,
     PKG,
@@ -96,6 +98,51 @@ async def test_group_reminder_dispatch_storage_and_due_send(
     role["status"] = "creator"
     assert "已删除" in await ask("/提醒 确认删除 1")
     assert "没有本群提醒" in await ask("/提醒 列表")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("can_pin", [True, False])
+async def test_group_all_reminder_pins_exact_sent_message_or_warns(
+    reminders: Any, monkeypatch: pytest.MonkeyPatch, *, can_pin: bool
+) -> None:
+    mod, _models, factory, ask, _role, bot = reminders
+    assert "填写提醒内容" in await ask("/提醒 创建 晨会 | 每天 08:00 | @全体成员")
+    assert "已创建本群提醒 [1]" in await ask(
+        "/提醒 创建 晨会 | 一次 2099-01-02 08:00 | @全体成员 晨会开始 @Alice"
+    )
+    assert "@全体成员 晨会开始 @Alice" in await ask("/提醒 查看 1")
+
+    original_request = bot.adapter.request
+
+    async def request(setup: Any) -> Any:
+        if setup.url.path.endswith("/pinChatMessage"):
+            if not can_pin:
+                raise ActionFailed
+            return Response(200, content='{"result":true}')
+        return await original_request(setup)
+
+    send = AsyncMock(side_effect=request)
+    monkeypatch.setattr(bot.adapter, "request", send)
+    monkeypatch.setattr(
+        mod, "get_bot", Mock(side_effect=AssertionError("no QQ fallback"))
+    )
+    scheduled = mod.scheduler.add_job.call_args
+    await scheduled.args[0](*scheduled.kwargs["args"])
+    requests = [call.args[0] for call in send.await_args_list]
+    assert [req.url.path.rsplit("/", 1)[-1] for req in requests] == (
+        ["sendMessage", "pinChatMessage"]
+        if can_pin
+        else ["sendMessage", "pinChatMessage", "sendMessage"]
+    )
+    assert all(req.json["chat_id"] == str(GROUP_ID) for req in requests)
+    assert requests[0].json["text"] == "晨会开始 @Alice"
+    expected_message_id = "11"
+    assert requests[1].json["message_id"] == expected_message_id
+    if not can_pin:
+        assert "未能置顶" in requests[2].json["text"]
+    async with factory() as db:
+        row = await db.get(mod.ScheduledReminder, 1)
+        assert not row.enabled and row.last_success_at and row.last_error is None
 
 
 @pytest.mark.asyncio
