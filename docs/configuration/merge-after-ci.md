@@ -6,6 +6,11 @@ edit branch or repository settings. To enable it, a maintainer must review and
 merge the workflow's own PR normally. Completion events from before it is
 installed are not replayed.
 
+The CI workflow tests `dot/**` branches on pull requests, not on branch pushes.
+This avoids a duplicate push run keeping a green PR temporarily unmergeable
+when its completion is processed. Open a pull request to start CI for a new Dot
+branch. Main and other branches retain push CI; all PR CI jobs stay unchanged.
+
 The worker reads the single linked PR and verifies its exact head SHA and
 available base snapshots for each workflow. It reads the main branch reference
 both during eligibility checks and just before the merge API request. If the

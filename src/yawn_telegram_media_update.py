@@ -13,8 +13,10 @@ from nonebot.adapters.telegram.model import (
     Animation,
     Audio,
     Document,
+    Message,
     PhotoSize,
     Sticker,
+    Update,
     Video,
     Voice,
 )
@@ -32,6 +34,9 @@ _PRIVATE_MEDIA = {
     **_MEDIA,
     "audio": TypeAdapter(Audio),
     "sticker": TypeAdapter(Sticker),
+}
+_EXPORT_MEDIA = {
+    kind: _MEDIA[kind] for kind in ("photo", "document", "animation", "video")
 }
 
 
@@ -54,6 +59,20 @@ def has_native_media(update: dict[str, Any]) -> bool:
     )
 
 
+def _validated_media(
+    message: object, validators: dict[str, TypeAdapter[Any]]
+) -> dict[str, object]:
+    saved: dict[str, object] = {}
+    if isinstance(message, dict):
+        for key, validator in validators.items():
+            if key in message:
+                try:
+                    saved[key] = validator.validate_python(message[key], strict=True)
+                except ValidationError:
+                    continue
+    return saved
+
+
 def parse_media_update(
     update: dict[str, Any], *, group_placeholders: bool = False
 ) -> Event:
@@ -65,19 +84,45 @@ def parse_media_update(
     caption/segment selection, replies and normal input validation.
     """
     message = update.get("message")
-    saved: dict[str, object] = {}
-    if isinstance(message, dict):
-        for key, validator in _validators(
-            message, group_placeholders=group_placeholders
-        ).items():
-            if key in message:
-                try:
-                    saved[key] = validator.validate_python(message[key], strict=True)
-                except ValidationError:
-                    continue
+    saved = (
+        _validated_media(
+            message, _validators(message, group_placeholders=group_placeholders)
+        )
+        if isinstance(message, dict)
+        else {}
+    )
     event = Event.parse_event(update)
     if isinstance(event, (PrivateMessageEvent, GroupMessageEvent)) and saved:
         model = event.telegram_model
         if model is not None and model.message is not None:
             model.message = model.message.model_copy(update=saved)
+    return event
+
+
+def parse_private_attachment_export_update(update: dict[str, Any]) -> Event:
+    """Restore a quoted attachment's typed metadata only for the export command."""
+    message = update.get("message")
+    raw_reply = message.get("reply_to_message") if isinstance(message, dict) else None
+    saved = _validated_media(raw_reply, _EXPORT_MEDIA)
+    event = Event.parse_event(update)
+    if not saved or not isinstance(event, PrivateMessageEvent):
+        return event
+    reply = event.reply_to_message
+    if (
+        isinstance(reply, PrivateMessageEvent)
+        and reply.chat.id == event.chat.id
+        and reply.from_.id == event.from_.id
+        and event.telegram_model is not None
+    ):
+        # The SDK deletes these fields while turning the quote into a file-ID
+        # segment. Restore only validated media, bound to that exact reply.
+        reply.telegram_model = Update(
+            update_id=event.telegram_model.update_id,
+            message=Message.model_construct(
+                message_id=reply.message_id,
+                date=reply.date,
+                chat=reply.chat,
+                from_=reply.from_,
+            ).model_copy(update=saved),
+        )
     return event
