@@ -40,10 +40,10 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
 
 _MAX_QUERY = 24
-_HELP = "用 /表情 名称 发送此私聊已启用的静态表情。"
+_HELP = "用 /表情 名称 发送此私聊已启用的表情。"
 
 
-def _pick_static_photo(
+def _pick_sticker_media(
     root: Path, query: str, limit: int
 ) -> tuple[Sticker, TelegramPrivateMediaFile]:
     rows = read_scoped_private_stickers(root)
@@ -63,13 +63,18 @@ def _pick_static_photo(
         msg = f"表情包超过 {limit} 字节上限，未发送。"
         raise StickerError("too_large", msg)
     kind = sniff_image(data)
-    if kind is not None and kind[0] in {".png", ".jpg"}:
+    if kind is not None:
+        ext = kind[0]
         info = image_info(data)
-        if info.known and not info.animated:
+        if info.known and ext in {".png", ".jpg"} and not info.animated:
             return item, TelegramPrivateMediaFile(
-                MediaKind.PHOTO, f"sticker{kind[0]}", data
+                MediaKind.PHOTO, f"sticker{ext}", data
             )
-    msg = "目前只支持静态 PNG 或 JPEG 表情，未发送。"
+        if info.known and ext == ".gif" and info.animated and data.endswith(b";"):
+            return item, TelegramPrivateMediaFile(
+                MediaKind.ANIMATION, "sticker.gif", data
+            )
+    msg = "仅支持静态 PNG、JPEG 或 GIF 动图，未发送。"
     raise StickerError("unsupported", msg)
 
 
@@ -124,8 +129,8 @@ async def send_telegram_private_sticker(
         / str(storage)
     )
     try:
-        item, photo = await asyncio.to_thread(
-            _pick_static_photo, root, query, policy.max_bytes
+        item, media = await asyncio.to_thread(
+            _pick_sticker_media, root, query, policy.max_bytes
         )
     except StickerError as error:
         return await notice(str(error))
@@ -136,10 +141,10 @@ async def send_telegram_private_sticker(
         current = load_settings()
         return (
             _sticker_enabled(current)
-            and len(photo.data) <= current.max_bytes
+            and len(media.data) <= current.max_bytes
             and item in await asyncio.to_thread(read_scoped_private_stickers, root)
         )
 
     return await deliver_telegram_private_media(
-        bot, event, (photo,), before_attempt=can_send
+        bot, event, (media,), before_attempt=can_send
     )
