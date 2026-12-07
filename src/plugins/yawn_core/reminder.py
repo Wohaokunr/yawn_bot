@@ -880,6 +880,7 @@ async def _create_reminder(  # noqa: PLR0913
     message: Message,
     telegram_bot_id: str | None = None,
     telegram_pin: bool = False,
+    telegram_mentions: list[tuple[int, int, int]] | None = None,
 ) -> ScheduledReminder:
     _validate_schedule_spec(schedule)
     group_count = await session.scalar(
@@ -913,6 +914,8 @@ async def _create_reminder(  # noqa: PLR0913
         payload[0]["telegram_bot_id"] = telegram_bot_id
         if telegram_pin:
             payload[0]["telegram_pin"] = True
+        if telegram_mentions:
+            payload[0]["telegram_mentions"] = [list(item) for item in telegram_mentions]
     reminder = ScheduledReminder(
         group_id=group_id,
         creator_user_id=creator_user_id,
@@ -1002,6 +1005,37 @@ async def _set_reminder_error(
         await session.commit()
 
 
+def _render_telegram_member_mentions(
+    text: str, stored: object, run_at: datetime
+) -> tuple[str, list[tuple[int, int, int]]]:
+    if not isinstance(stored, list):
+        return _render_countdown(text, run_at), []
+    parts: list[str] = []
+    mentions: list[tuple[int, int, int]] = []
+    previous = units = 0
+    span_length = 3
+    for value in stored:
+        if (
+            not isinstance(value, list)
+            or len(value) != span_length
+            or any(type(field) is not int for field in value)
+        ):
+            continue
+        start, end, user_id = cast("list[int]", value)
+        if not (previous <= start < end <= len(text) and user_id > 0):
+            continue
+        prefix = _render_countdown(text[previous:start], run_at)
+        label = _render_countdown(text[start:end], run_at)
+        parts.extend((prefix, label))
+        units += len(prefix.encode("utf-16-le")) // 2
+        width = len(label.encode("utf-16-le")) // 2
+        mentions.append((units, width, user_id))
+        units += width
+        previous = end
+    parts.append(_render_countdown(text[previous:], run_at))
+    return "".join(parts), mentions
+
+
 async def _send_telegram_reminder(
     destination: ChatIdentity,
     payload: list[dict[str, Any]],
@@ -1022,8 +1056,12 @@ async def _send_telegram_reminder(
     ):
         msg = "Telegram 提醒未找到原 Bot 或有效文本"
         raise TypeError(msg)
+    rendered, mentions = _render_telegram_member_mentions(
+        text, payload[0].get("telegram_mentions"), run_at
+    )
     await TelegramTextOutbound(bot).send_group_reminder(
-        OutboundText(destination, _render_countdown(text, run_at)),
+        OutboundText(destination, rendered),
+        mentions=mentions,
         pin=payload[0].get("telegram_pin") is True,
     )
 

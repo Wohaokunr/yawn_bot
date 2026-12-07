@@ -15,7 +15,12 @@ from nonebot.adapters.telegram.event import (
     PrivateMessageEvent,
 )
 from nonebot.adapters.telegram.exception import TelegramAdapterException
-from nonebot.adapters.telegram.model import LinkPreviewOptions, Sticker, User
+from nonebot.adapters.telegram.model import (
+    LinkPreviewOptions,
+    MessageEntity,
+    Sticker,
+    User,
+)
 
 from .capabilities import platform_capabilities
 from .command import CommandActor, GroupRole
@@ -356,11 +361,28 @@ class TelegramTextOutbound(TextOutbound):
         )
         return str(sent.message_id)
 
-    async def send_group_reminder(self, message: OutboundText, *, pin: bool) -> None:
+    async def send_group_reminder(
+        self,
+        message: OutboundText,
+        *,
+        pin: bool,
+        mentions: list[tuple[int, int, int]] | None = None,
+    ) -> None:
         if message.target.kind is not IdentityKind.GROUP:
             msg = "Telegram 提醒须发送到群聊"
             raise ValueError(msg)
-        message_id = await self.send_text(message)
+        chat_id = _outbound_chat_id(message.target)
+        entities = await self._reminder_member_entities(chat_id, mentions or [])
+        if entities:
+            sent = await self._bot.send_message(
+                chat_id=chat_id,
+                text=message.text,
+                entities=entities,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            message_id = str(sent.message_id)
+        else:
+            message_id = await self.send_text(message)
         if not pin:
             return
         try:
@@ -375,6 +397,36 @@ class TelegramTextOutbound(TextOutbound):
                 await self.send_text(OutboundText(message.target, warning))
             except TelegramAdapterException:
                 logger.warning(warning)
+
+    async def _reminder_member_entities(
+        self, chat_id: int, mentions: list[tuple[int, int, int]]
+    ) -> list[MessageEntity]:
+        entities = []
+        members: dict[int, User | None] = {}
+        for offset, length, user_id in mentions:
+            if user_id not in members:
+                try:
+                    member = await self._bot.get_chat_member(
+                        chat_id=chat_id, user_id=user_id
+                    )
+                except TelegramAdapterException:
+                    members[user_id] = None
+                else:
+                    members[user_id] = (
+                        member.user
+                        if member.user.id == user_id
+                        and member.status not in {"left", "kicked"}
+                        and getattr(member, "is_member", True)
+                        else None
+                    )
+            user = members[user_id]
+            if user is not None:
+                entities.append(
+                    MessageEntity(
+                        type="text_mention", offset=offset, length=length, user=user
+                    )
+                )
+        return entities
 
     async def send_guarded_private_text(
         self,

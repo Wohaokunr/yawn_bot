@@ -3,6 +3,7 @@
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import GroupMessageEvent
+from nonebot.adapters.telegram.model import User
 from nonebot.plugin import on_message
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
@@ -25,7 +26,7 @@ from .platform.telegram import (
 _HELP = (
     "/定时提醒 创建 名称 | 每天 08:00 | 提醒内容\n"
     "时间也可写 一次 2099-01-02 08:00（北京时间）。\n"
-    "可写 @用户名，正文以 @全体成员 加空格开头则尝试置顶。\n"
+    "可写 @用户名 或从群成员列表选人；正文以 @全体成员 加空格开头则尝试置顶。\n"
     "/定时提醒 列表 [页码]，或 查看/停用/启用/确认删除 编号。"
 )
 _MAX_ID_DIGITS = 18
@@ -34,6 +35,7 @@ _PAGE_SIZE = 10
 _MAX_PAGE = 30
 _MAX_TEXT_UNITS = 4096
 _PIN_PREFIX = "@全体成员"
+_MAX_MEMBER_MENTIONS = 12
 _NAMES = {"/定时提醒", "/提醒"}
 register_command_group(
     PluginCommandGroup(
@@ -107,12 +109,39 @@ async def _list(db: async_scoped_session, group_id: int, argument: str) -> str:
     return "\n".join(lines)
 
 
-async def _create(
+def _body_member_mentions(
+    event: GroupMessageEvent, body: str
+) -> list[tuple[int, int, int]]:
+    # The parsed body is the final part of the original text, after both separators
+    # and any pin prefix. Positions here are Python string indices, not Bot API units.
+    original = event.original_message
+    end = len(original.extract_plain_text().rstrip())
+    start = end - len(body)
+    offset = 0
+    mentions = []
+    for segment in original:
+        next_offset = offset + len(str(segment))
+        user = segment.data.get("user")
+        if (
+            segment.type == "text_mention"
+            and isinstance(user, User)
+            and user.id > 0
+            and not user.is_bot
+            and start <= offset < next_offset <= end
+        ):
+            mentions.append((offset - start, next_offset - start, user.id))
+        offset = next_offset
+    return mentions
+
+
+async def _create(  # noqa: PLR0913
     db: async_scoped_session,
     group_id: int,
     user_id: int,
     bot_id: str,
     tail: str,
+    *,
+    event: GroupMessageEvent,
 ) -> str:
     fields = [part.strip() for part in tail.split("|", 2)]
     if len(fields) != _CREATE_FIELDS or not all(fields):
@@ -129,6 +158,9 @@ async def _create(
         or len(body.encode("utf-16-le")) // 2 > _MAX_TEXT_UNITS
     ):
         return "名称最多 64 个字符；正文最多 4096 个 UTF-16 单元。"
+    mentions = _body_member_mentions(event, body)
+    if len(mentions) > _MAX_MEMBER_MENTIONS:
+        return f"每条提醒最多点名 {_MAX_MEMBER_MENTIONS} 位群成员。"
     row = await reminder._create_reminder(
         db,
         group_id=group_id,
@@ -140,6 +172,7 @@ async def _create(
         message=Message(MessageSegment.text(body)),
         telegram_bot_id=bot_id,
         telegram_pin=pin,
+        telegram_mentions=mentions,
     )
     return f"已创建本群提醒 [{row.id}] {row.name}。"
 
@@ -168,12 +201,14 @@ def _describe(row: ScheduledReminder) -> str:
     return result
 
 
-async def _manage(  # noqa: PLR0911 - explicit command outcomes
+async def _manage(  # noqa: PLR0911, PLR0913 - explicit command outcomes
     db: async_scoped_session,
     group_id: int,
     user_id: int,
     bot_id: str,
     argument: str,
+    *,
+    event: GroupMessageEvent,
 ) -> str:
     words = argument.split(maxsplit=1)
     action = words[0] if words else ""
@@ -181,7 +216,7 @@ async def _manage(  # noqa: PLR0911 - explicit command outcomes
     if action == "列表":
         return await _list(db, group_id, tail or "1")
     if action == "创建":
-        return await _create(db, group_id, user_id, bot_id, tail)
+        return await _create(db, group_id, user_id, bot_id, tail, event=event)
     if action not in {"查看", "停用", "启用", "确认删除"}:
         return _HELP
     if not tail.isascii() or not tail.isdigit() or len(tail) > _MAX_ID_DIGITS:
@@ -220,7 +255,9 @@ async def _handle(
             reply = "当前会话未开启定时提醒。"
         else:
             try:
-                reply = await _manage(session, group_id, user_id, bot.self_id, argument)
+                reply = await _manage(
+                    session, group_id, user_id, bot.self_id, argument, event=event
+                )
             except ValueError as exc:
                 reply = str(exc)
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, reply))
