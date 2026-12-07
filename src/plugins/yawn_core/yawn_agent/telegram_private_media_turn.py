@@ -18,8 +18,10 @@ from src.plugins.yawn_core.platform.telegram_album_ingress import (
 from src.plugins.yawn_core.platform.telegram_album_queue import PrivateAlbumQueue
 
 from .private_vision import PRIVATE_MEDIA_SCOPE
+from .telegram_private_album_export import TelegramPrivateAlbumExport
+from .telegram_private_attachment_export import _original
 from .telegram_private_media import prepare_telegram_private_media
-from .telegram_private_photo_album import take_telegram_private_photo_album
+from .telegram_private_photo_album import prepare_telegram_private_photo_album
 from .turn_media import caption_media
 
 if TYPE_CHECKING:
@@ -29,9 +31,10 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram.event import PrivateMessageEvent
 
     from src.plugins.yawn_core.platform.message import IncomingMessage
-    from src.plugins.yawn_core.platform.telegram_album import AlbumKey
+    from src.plugins.yawn_core.platform.telegram_album import AlbumKey, AlbumPart
 
     from .media_provider import MediaInput
+    from .telegram_private_history import TelegramTextHistoryKey
 
 _IMAGE_UNAVAILABLE = "暂时无法识别图片，请改用文字描述。"
 _ATTACHMENT_UNAVAILABLE = "暂时无法读取这份 Telegram 附件。"
@@ -68,19 +71,26 @@ def _turn_text(caption: str, extracted: str) -> TelegramMediaReply:
 
 
 class TelegramPrivateMediaTurn:
-    def __init__(self) -> None:
+    def __init__(self, outbound_enabled: Callable[[], bool]) -> None:
         self._queue = PrivateAlbumQueue()
-        self._inflight: set[AlbumKey] = set()
+        self._inflight: dict[AlbumKey, TelegramTextHistoryKey | None] = {}
+        self._outbound_enabled = outbound_enabled
+        self.album_export = TelegramPrivateAlbumExport()
 
-    async def prepare(
+    async def prepare(  # noqa: PLR0913 - turn data and live authorization
         self,
         bot: Bot,
         event: PrivateMessageEvent,
         incoming: IncomingMessage,
         still_allowed: Callable[[], Awaitable[bool]],
+        *,
+        owner: TelegramTextHistoryKey,
+        describe: bool,
     ) -> TelegramMediaReply:
         if event.media_group_id is not None:
-            return await self._album(bot, event, still_allowed)
+            return await self._album(
+                bot, event, still_allowed, owner, describe=describe
+            )
         asr_client = (
             deepseek.client()
             if incoming.attachments[0].kind is AttachmentKind.VOICE
@@ -112,31 +122,55 @@ class TelegramPrivateMediaTurn:
         bot: Bot,
         event: PrivateMessageEvent,
         still_allowed: Callable[[], Awaitable[bool]],
+        owner: TelegramTextHistoryKey,
+        *,
+        describe: bool,
     ) -> TelegramMediaReply:
         item = telegram_private_album_input(bot, event)
-        if item is None or not self._queue.add(item) or item.key in self._inflight:
+        if item is None or not self._queue.add(item):
             return TelegramMediaReply()
-        self._inflight.add(item.key)
+        eligible = owner if self._outbound_enabled() and _original(event) else None
+        if item.key in self._inflight:
+            if self._inflight[item.key] != eligible:
+                self._inflight[item.key] = None
+            return TelegramMediaReply()
+        self._inflight[item.key] = eligible
         try:
             await asyncio.sleep(ALBUM_WINDOW_SECONDS)
             if not await still_allowed():
                 return TelegramMediaReply()
-            album = await take_telegram_private_photo_album(bot, self._queue, item.key)
-            if album is None or album.notice is not None:
-                return TelegramMediaReply(
-                    notice=album.notice if album else _ATTACHMENT_UNAVAILABLE
-                )
-            descriptions = []
-            for part in album.photos:
-                if not await still_allowed():
-                    return TelegramMediaReply()
-                description = await _caption(part.image)
-                if description:
-                    descriptions.append(
-                        f"{part.caption.strip()[:150]}\n{description[:500]}".strip()
-                    )
-            if descriptions:
-                return _turn_text("", "\n\n".join(descriptions))
-            return TelegramMediaReply(notice=_IMAGE_UNAVAILABLE)
+            parts = self._queue.take_ready(item.key)
+            if parts is None:
+                return TelegramMediaReply(notice=_ATTACHMENT_UNAVAILABLE)
+            if self._outbound_enabled() and self._inflight[item.key] == owner:
+                self.album_export.remember(owner, item.key, parts)
+        except asyncio.CancelledError:
+            self._queue.discard(item.key)
+            raise
         finally:
-            self._inflight.discard(item.key)
+            del self._inflight[item.key]
+        if not describe:
+            return TelegramMediaReply(notice="私聊 Agent 暂时不可用。")
+        return await _describe_album(bot, parts, still_allowed)
+
+
+async def _describe_album(
+    bot: Bot,
+    parts: tuple[AlbumPart, ...],
+    still_allowed: Callable[[], Awaitable[bool]],
+) -> TelegramMediaReply:
+    album = await prepare_telegram_private_photo_album(bot, parts)
+    if album.notice is not None:
+        return TelegramMediaReply(notice=album.notice)
+    descriptions = []
+    for part in album.photos:
+        if not await still_allowed():
+            return TelegramMediaReply()
+        description = await _caption(part.image)
+        if description:
+            descriptions.append(
+                f"{part.caption.strip()[:150]}\n{description[:500]}".strip()
+            )
+    if descriptions:
+        return _turn_text("", "\n\n".join(descriptions))
+    return TelegramMediaReply(notice=_IMAGE_UNAVAILABLE)
