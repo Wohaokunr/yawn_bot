@@ -34,6 +34,7 @@ from .commands import (
     config,
 )
 from .provider import FanqieProvider, FanqieServiceUnavailable, RankGender, RankType
+from .telegram_download import download_command, send_public_chapters
 
 _COMMAND = "/番茄小说"
 _HELP = (
@@ -151,7 +152,12 @@ async def _handle(event: PrivateMessageEvent, bot: Bot) -> None:
 
     if not await allowed():
         return
-    reply = await _catalog(argument)
+    if download_command(argument):
+        reply = await send_public_chapters(bot, event, argument, allowed)
+        if reply is None:
+            return
+    else:
+        reply = await _catalog(argument)
     try:
         await TelegramTextOutbound(bot).send_guarded_private_text(
             OutboundText(incoming.chat, reply), before_attempt=allowed

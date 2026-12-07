@@ -1345,6 +1345,7 @@ class FanqieProvider:
         item_id: str,
         *,
         book_id: str = "",
+        public_page_only: bool = False,
     ) -> ChapterContent:
         """读取页面正文；免费预览按 App、镜像、helper 的顺序补全。"""
 
@@ -1359,6 +1360,8 @@ class FanqieProvider:
         except ValueError:
             state = {}
         chapter_data = _first_value(state, ("chapterData",))
+        if public_page_only and not _chapter_is_explicitly_free(chapter_data):
+            raise ChapterUnavailable("阅读页未明确标记为免费公开章节")
         if isinstance(chapter_data, dict):
             title = sanitize_text(chapter_data.get("title", "")) or f"章节 {item_id}"
             raw_content = chapter_data.get("content") or chapter_data.get(
@@ -1383,6 +1386,8 @@ class FanqieProvider:
                 raise ChapterUnavailable("章节字体映射缺失，未尝试绕过访问控制")
         is_preview = _chapter_looks_like_preview(content, chapter_data)
         if is_preview:
+            if public_page_only:
+                raise ChapterUnavailable("阅读页只返回预览，未下载全文")
             if not _chapter_is_explicitly_free(chapter_data):
                 raise ChapterUnavailable(
                     "该章节未被阅读页明确标记为免费，未调用第三方全文接口"
