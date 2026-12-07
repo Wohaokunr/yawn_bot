@@ -19,9 +19,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from .memory_hygiene import contains_pii, looks_like_instruction
 from .sticker_intake import check_image_shape, intake_image
 from .sticker_library import (
     STATUS_ACTIVE,
@@ -30,6 +34,8 @@ from .sticker_library import (
     all_stickers,
     available_stickers,
     is_available,
+    looks_like_placeholder,
+    read_scoped_private_stickers,
     search_text,
 )
 from .sticker_policy import (
@@ -47,10 +53,16 @@ from .tool_args import (
     ERROR_QUOTA,
     ERROR_UPSTREAM,
     ToolError,
+    validate_tool_arguments,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from pathlib import Path
+
     from .private_tools import PrivateToolContext
+    from .sticker_library import Sticker
+    from .telegram_private_history import TelegramTextHistoryKey
 
 ACTIONS = ("steal", "search", "mine", "rename", "remove", "protect", "unprotect", "stats")
 RECENT_SECONDS = 10 * 60
@@ -74,6 +86,16 @@ PROPERTIES: dict[str, Any] = {
     "new_name": {"type": "string", "minLength": 1, "maxLength": 16, "description": "rename 时的新名字"},
 }
 
+PRIVATE_SEARCH_PROPERTIES = {
+    "action": {**PROPERTIES["action"], "enum": ["search"]},
+    "query": PROPERTIES["query"],
+}
+
+_EXPLICIT_PRIVATE_SEARCH = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?:(?:搜索|查找|查|找)\s*(?:我的|我收藏的|本私聊的)"
+    r"(?:已批准的)?表情(?:包库|包|库)?|在(?:我的|本私聊的)表情(?:包库|包|库)?里(?:搜索|查找|找))"
+    r"(?:\s*[:：]\s*| +)(?P<query>.+)"
+)
 _recent: dict[int, list[tuple[float, dict[str, Any]]]] = {}
 
 
@@ -208,14 +230,17 @@ async def _steal(args: dict[str, Any], ctx: PrivateToolContext) -> dict[str, Any
     return payload
 
 
-def _search(args: dict[str, Any]) -> dict[str, Any]:
+def _search(
+    args: dict[str, Any], *, candidates: Iterable[Sticker] | None = None
+) -> dict[str, Any]:
     query = str(args.get("query") or "").strip().casefold()
     if not query:
         raise ToolError("search 要写 query", code=ERROR_INVALID_ARGS)
     # 名字/别名正好对上的排前面，其次标签，再其次说明和图上的字；同名只留一条。
     scored: list[tuple[int, int, str, tuple[str, ...]]] = []
     seen: set[str] = set()
-    for position, item in enumerate(available_stickers(None)):
+    source = available_stickers(None) if candidates is None else candidates
+    for position, item in enumerate(source):
         key = "".join(item.name.split()).casefold()
         if key in seen or query not in search_text(item).casefold():
             continue
@@ -225,11 +250,82 @@ def _search(args: dict[str, Any]) -> dict[str, Any]:
         scored.append((rank, position, item.name, item.tags[:3]))
     scored.sort()
     rows = [{"name": name, "tags": list(tags)} for _rank, _position, name, tags in scored[:SEARCH_LIMIT]]
-    return {
-        "action": "search",
-        "found": rows,
-        "next": "正文写 [表情:名字] 发" if rows else "没找到；别编名字",
-    }
+    if candidates is not None:
+        hint = "仅查询已批准的名称与标签，未发送表情。" if rows else "本私聊没找到匹配的已批准表情。"
+    else:
+        hint = "正文写 [表情:名字] 发" if rows else "没找到；别编名字"
+    return {"action": "search", "found": rows, "next": hint}
+
+
+def _safe_search_label(label: str, item: Sticker) -> bool:
+    return (
+        label.isprintable()
+        and not looks_like_placeholder(label, item.sticker_id)
+        and label.casefold() != item.file_name.rsplit("/", 1)[-1].casefold()
+        and "/" not in label
+        and "\\" not in label
+        and not contains_pii(label)
+        and not looks_like_instruction(label)
+    )
+
+
+def _scoped_search(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    candidates = (
+        replace(
+            item,
+            aliases=tuple(label for label in item.aliases if _safe_search_label(label, item)),
+            tags=tuple(label for label in item.tags if _safe_search_label(label, item)),
+            description="",
+            extra={},
+        )
+        for item in read_scoped_private_stickers(root)
+        if item.origin.get("via") != "group"
+        and item.origin.get("group_id") is None
+        and _safe_search_label(item.name, item)
+    )
+    return _search(args, candidates=candidates)
+
+
+def explicit_private_sticker_query(text: str) -> str | None:
+    """Bind the literal query from a direct request to search one's own library."""
+    match = _EXPLICIT_PRIVATE_SEARCH.fullmatch(text.strip())
+    query = match["query"].strip() if match is not None else ""
+    limit = PRIVATE_SEARCH_PROPERTIES["query"]["maxLength"]
+    return query if 0 < len(query) <= limit and query.isprintable() else None
+
+
+def scoped_sticker_search_enabled() -> bool:
+    from .telegram_private_sticker_send import _sticker_enabled
+
+    return _sticker_enabled(load_settings())
+
+
+async def scoped_sticker_search(
+    scope: TelegramTextHistoryKey,
+    args: Mapping[str, object],
+    *,
+    current_scope: Callable[[], Awaitable[TelegramTextHistoryKey | None]],
+) -> dict[str, Any]:
+    """Find approved labels through the original private query; never send media.
+
+    The caller supplies the currently authorized private scope, including the
+    opt-in for using its catalog. Results contain no file or origin details.
+    """
+    from .telegram_private_sticker_send import telegram_private_sticker_root
+
+    supplied = validate_tool_arguments("stickers", PRIVATE_SEARCH_PROPERTIES, ("action", "query"), dict(args))
+
+    async def require_scope() -> None:
+        if await current_scope() != scope or not scoped_sticker_search_enabled():
+            raise ToolError("当前私聊未获准查询表情包。", code=ERROR_PERMISSION)
+
+    await require_scope()
+    root = telegram_private_sticker_root(scope)
+    if root is None:
+        raise ToolError("当前私聊表情包不可用。", code=ERROR_PERMISSION)
+    result = await asyncio.to_thread(_scoped_search, root, supplied)
+    await require_scope()
+    return result
 
 
 def _mine(ctx: PrivateToolContext) -> dict[str, Any]:
@@ -277,6 +373,11 @@ def _stats(ctx: PrivateToolContext) -> dict[str, Any]:
 
 
 async def stickers_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[str, Any]:
+    if ctx.tool_view is not None:
+        if ctx.sticker_search_runner is None:
+            raise ToolError("当前私聊不能查询表情库。", code=ERROR_PERMISSION)
+        return await ctx.sticker_search_runner(args)
+
     action = str(args.get("action") or "")
     if action == "steal":
         return await _steal(args, ctx)
@@ -300,9 +401,13 @@ async def stickers_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[s
 __all__ = [
     "ACTIONS",
     "DESCRIPTION",
+    "PRIVATE_SEARCH_PROPERTIES",
     "PROPERTIES",
+    "explicit_private_sticker_query",
     "recent_media",
     "remember_media",
     "reset_for_tests",
+    "scoped_sticker_search",
+    "scoped_sticker_search_enabled",
     "stickers_tool",
 ]

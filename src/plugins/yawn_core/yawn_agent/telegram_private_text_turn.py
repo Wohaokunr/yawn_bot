@@ -12,6 +12,7 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
+from .private_sticker_tool import PRIVATE_SEARCH_PROPERTIES
 from .private_tool_catalog import request_tools
 from .private_tools import (
     TOOLS_BY_NAME,
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .private_tools import TodoToolRunner
+    from .private_tools import StickerSearchRunner, TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -92,6 +93,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -107,6 +109,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         may_execute_sandbox=may_execute_sandbox,
         record_sandbox_receipt=record_sandbox_receipt,
         todo_runner=todo_runner,
+        sticker_search_runner=sticker_search_runner,
     )
 
 
@@ -124,6 +127,7 @@ async def _run_text_turn(  # noqa: PLR0913
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -147,6 +151,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_execute_sandbox=may_execute_sandbox,
                 record_sandbox_receipt=record_sandbox_receipt,
                 todo_runner=todo_runner,
+                sticker_search_runner=sticker_search_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -219,6 +224,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
     todo_runner: TodoToolRunner | None,
+    sticker_search_runner: StickerSearchRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -229,6 +235,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     view = _tool_view(
         key, pool, computer=computer_authorized, execute_computer=execution_authorized,
         may_add_todo=todo_runner is not None,
+        may_search_stickers=sticker_search_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -259,6 +266,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         before_computer_execute=may_execute_sandbox if execution_authorized else None,
         record_computer_run=record_sandbox_receipt if execution_authorized else None,
         todo_runner=todo_runner,
+        sticker_search_runner=sticker_search_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -300,13 +308,14 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     return TelegramTextTurnResult(notice=_EMPTY)
 
 
-def _tool_view(
+def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
     key: TelegramTextHistoryKey,
     pool: tuple[PrivateTool, ...],
     *,
     computer: bool = False,
     execute_computer: bool = False,
     may_add_todo: bool = False,
+    may_search_stickers: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
@@ -362,6 +371,16 @@ def _tool_view(
                 "content": todo.properties["content"],
             },
             required=("action", "content"),
+        )
+    if may_search_stickers and (
+        leaf := next((t for t in pool if t.name == "stickers"), None)
+    ):
+        view["stickers"] = replace(
+            leaf,
+            description="按用户本轮明确给出的关键词查询本人已批准的表情名称和标签；不发送表情。",
+            properties=PRIVATE_SEARCH_PROPERTIES,
+            required=("action", "query"),
+            writes=False,
         )
     return view
 
