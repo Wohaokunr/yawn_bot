@@ -30,6 +30,7 @@ from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.matcher import Matcher  # noqa: TC002
 from nonebot.params import Arg, CommandArg
 from nonebot.plugin import PluginMetadata, on_command
+from nonebot.rule import is_type
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import async_scoped_session, get_session
 from sqlalchemy import func, select
@@ -152,6 +153,7 @@ _WEEKDAY_DISPLAY = {
 reminder_cmd = on_command(
     "定时提醒",
     aliases={"提醒"},
+    rule=is_type(MessageEvent),
     priority=3,
     block=True,
 )

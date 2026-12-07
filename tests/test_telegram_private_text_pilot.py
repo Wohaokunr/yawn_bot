@@ -82,6 +82,7 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         session: Any = None,
         profile_root: "Path | None" = None,
         agenda_root: "Path | None" = None,
+        reminders_root: Any = lambda: None,
     ) -> Any:
         return build_telegram_private_text_pilot(
             settings=settings if settings is not None else lambda: enabled,
@@ -91,6 +92,7 @@ def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             tools=available_tools(computer=False),
             profile_root=profile_root,
             agenda_root=agenda_root,
+            reminders_root=reminders_root,
         )
 
     return build, enable, sent, bot

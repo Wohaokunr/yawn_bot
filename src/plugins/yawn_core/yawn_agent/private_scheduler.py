@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from nonebot import get_driver, logger
@@ -178,7 +179,7 @@ async def run_tick(
     for user_id in store.known_user_ids():
         proactive_ok = not auto_paused(user_id)
         try:
-            firings = store.update(user_id, lambda rec: ps.collect_due(rec, now))
+            firings = ps.claim_due(partial(store.update, user_id), now)
         except Exception:  # noqa: BLE001
             dbg_exc(f"私聊调度读写用户 {user_id} 的提醒失败")
             firings = []
@@ -237,6 +238,42 @@ async def _affinity_nudges(user_id: int, now: datetime) -> list[str]:
         return []
 
 
+def _settle_record(
+    update: ps.ReminderRecordUpdate,
+    firing: ps.Firing,
+    result: str,
+    now: datetime,
+    retry_limit: int,
+) -> str:
+    return update(partial(ps.finish, firing=firing, result=result, now=now, retry_limit=retry_limit))
+
+
+async def run_scoped_private_notifications(
+    update: ps.ReminderRecordUpdate,
+    now: datetime,
+    before_attempt: Callable[[], Awaitable[bool]],
+    send: Callable[[str], Awaitable[bool]],
+) -> int:
+    """Process one authorized private record using the original reminder lifecycle.
+
+    An unconfirmed attempt isn't retried by this worker; that could duplicate a
+    notification the platform already accepted. The native port guards the wire.
+    """
+    if not await before_attempt():
+        return 0
+    sent = 0
+    for firing in ps.claim_due(update, now):
+        delivered = (
+            firing.mode == "notify"
+            and await before_attempt()
+            and await send(ps.notify_text(firing))
+        )
+        result = "sent" if delivered else "unconfirmed"
+        _settle_record(update, firing, result, now, retry_limit=0)
+        sent += int(delivered)
+    return sent
+
+
 async def _run_firing(
     user_id: int,
     firing: ps.Firing,
@@ -277,9 +314,8 @@ async def _run_firing(
         else:
             result = "failed"
     try:
-        final = store.update(
-            user_id,
-            lambda rec: ps.finish(rec, firing, result, now, retry_limit=int(settings.private_retry_limit)),
+        final = _settle_record(
+            partial(store.update, user_id), firing, result, now, int(settings.private_retry_limit)
         )
     except Exception:  # noqa: BLE001
         dbg_exc(f"私聊提醒结果写回失败 用户 {user_id}")
@@ -301,13 +337,23 @@ async def _send_private(user_id: int, text: str) -> bool:
 
 
 async def _tick() -> None:
+    now = now_beijing()
+    if private_agent_config.private_agent_enabled and private_agent_config.private_agent_proactive:
+        try:
+            from .telegram_private_reminders import (
+                run_configured_telegram_private_reminders,
+            )
+
+            await run_configured_telegram_private_reminders(now)
+        except Exception:  # noqa: BLE001
+            logger.exception("Telegram 私聊提醒调度 tick 失败")
     bots = [bot for bot in get_bots().values() if bot is not None]
     if not bots:
         return
     from .private_schedule_turn import bot_waker
 
     try:
-        await run_tick(now_beijing(), _send_private, wake=bot_waker(bots[0]))
+        await run_tick(now, _send_private, wake=bot_waker(bots[0]))
     except Exception:  # noqa: BLE001
         logger.exception("私聊 Agent 调度 tick 失败")
     try:
