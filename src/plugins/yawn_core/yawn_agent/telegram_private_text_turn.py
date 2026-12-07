@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
+    from .private_tools import TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -90,6 +91,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
+    todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -104,6 +106,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         may_use_sandbox=may_use_sandbox,
         may_execute_sandbox=may_execute_sandbox,
         record_sandbox_receipt=record_sandbox_receipt,
+        todo_runner=todo_runner,
     )
 
 
@@ -120,6 +123,7 @@ async def _run_text_turn(  # noqa: PLR0913
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None = None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None = None,
+    todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -142,6 +146,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_use_sandbox=may_use_sandbox,
                 may_execute_sandbox=may_execute_sandbox,
                 record_sandbox_receipt=record_sandbox_receipt,
+                todo_runner=todo_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -213,6 +218,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_use_sandbox: Callable[[], Awaitable[bool]] | None,
     may_execute_sandbox: Callable[[], Awaitable[bool]] | None,
     record_sandbox_receipt: Callable[[dict[str, Any] | None], None] | None,
+    todo_runner: TodoToolRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -221,7 +227,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         and await may_execute_sandbox()
     )
     view = _tool_view(
-        key, pool, computer=computer_authorized, execute_computer=execution_authorized
+        key, pool, computer=computer_authorized, execute_computer=execution_authorized,
+        may_add_todo=todo_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -251,6 +258,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
         before_computer_execute=may_execute_sandbox if execution_authorized else None,
         record_computer_run=record_sandbox_receipt if execution_authorized else None,
+        todo_runner=todo_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -298,8 +306,9 @@ def _tool_view(
     *,
     computer: bool = False,
     execute_computer: bool = False,
+    may_add_todo: bool = False,
 ) -> dict[str, PrivateTool]:
-    view = {}
+    view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
     if schema is not None:
         function = schema["function"]
@@ -344,6 +353,16 @@ def _tool_view(
             view[action.name] = replace(
                 action, description="在本人虚拟电脑内运行一个非联网的现有能力。"
             )
+    if may_add_todo and (todo := next((t for t in pool if t.name == "todos"), None)):
+        view["todos"] = replace(
+            todo,
+            description="添加这条消息明确给出的待办，content 使用原文指定的标题。",
+            properties={
+                "action": {**todo.properties["action"], "enum": ["add"]},
+                "content": todo.properties["content"],
+            },
+            required=("action", "content"),
+        )
     return view
 
 
