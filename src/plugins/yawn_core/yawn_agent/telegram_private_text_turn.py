@@ -12,6 +12,7 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
+from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES
 from .private_tool_catalog import request_tools
 from .private_tools import (
     TOOLS_BY_NAME,
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .private_tools import TodoToolRunner
+    from .private_tools import SchedulePreviewRunner, TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -90,6 +91,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    schedule_preview_runner: SchedulePreviewRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -103,6 +105,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         profile=profile,
         may_use_sandbox=may_use_sandbox,
         todo_runner=todo_runner,
+        schedule_preview_runner=schedule_preview_runner,
     )
 
 
@@ -118,6 +121,7 @@ async def _run_text_turn(  # noqa: PLR0913
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    schedule_preview_runner: SchedulePreviewRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -139,6 +143,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_use_tools=may_use_tools,
                 may_use_sandbox=may_use_sandbox,
                 todo_runner=todo_runner,
+                schedule_preview_runner=schedule_preview_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -209,10 +214,12 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_use_tools: Callable[[], Awaitable[bool]] | None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None,
     todo_runner: TodoToolRunner | None,
+    schedule_preview_runner: SchedulePreviewRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     view = _tool_view(
-        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None
+        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None,
+        may_preview_schedule=schedule_preview_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -241,6 +248,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         telegram_computer_scope=key if computer_authorized else None,
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
         todo_runner=todo_runner,
+        schedule_preview_runner=schedule_preview_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -288,6 +296,7 @@ def _tool_view(
     *,
     computer: bool = False,
     may_add_todo: bool = False,
+    may_preview_schedule: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
@@ -324,6 +333,16 @@ def _tool_view(
                 "content": todo.properties["content"],
             },
             required=("action", "content"),
+        )
+    if may_preview_schedule and (
+        leaf := next((t for t in pool if t.name == "schedules"), None)
+    ):
+        view["schedules"] = replace(
+            leaf,
+            description="只预览时间规则和下次触发时间（北京时间）；不会创建、执行或发送提醒。",
+            properties=PRIVATE_PREVIEW_PROPERTIES,
+            required=("action",),
+            writes=False,
         )
     return view
 

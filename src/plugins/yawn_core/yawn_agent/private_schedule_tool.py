@@ -13,7 +13,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from . import schedule_hub as hub
 from .log import dbg
@@ -40,7 +41,14 @@ from .tool_args import (
     ERROR_QUOTA,
     ERROR_UNSUPPORTED,
     ToolError,
+    validate_tool_arguments,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
+    from datetime import datetime
+
+    from .telegram_private_history import TelegramTextHistoryKey
 
 ACTIONS = ("list", "add", "preview", "edit", "pause", "resume", "cancel", "history", "confirm", "drop")
 _CODES = {
@@ -65,6 +73,8 @@ _RULE_KEYS = (
     "window_start",
     "window_end",
 )
+_PRIVATE_RULE_KEYS = (*_RULE_KEYS, "in_minutes", "max_runs")
+_PREVIEW_ZONE = ZoneInfo("Asia/Shanghai")
 _CLOCK = {"type": "string", "pattern": r"^([01]?\d|2[0-3])[:：][0-5]\d$"}
 TOOL_PROPERTIES: dict[str, Any] = {
     "action": {"type": "string", "enum": list(ACTIONS)},
@@ -96,6 +106,10 @@ TOOL_PROPERTIES: dict[str, Any] = {
     "include_finished": {"type": "boolean"},
     "confirm_id": {"type": "string", "maxLength": 12},
 }
+PRIVATE_PREVIEW_PROPERTIES = {
+    "action": {**TOOL_PROPERTIES["action"], "enum": ["preview"]},
+    **{name: TOOL_PROPERTIES[name] for name in _PRIVATE_RULE_KEYS},
+}
 TOOL_DESCRIPTION = (
     "他的全部定时事项一起管：私聊提醒（编号 p…）和他在各群设的群定时任务（编号 g…），群里设的私聊里也能查能改。"
     "list 列出（scope=managed 连他管的群里别人设的也看）；add 新建：不写 group 是私聊提醒，写 group 是给那个群设（到点在群里发/办）；"
@@ -114,7 +128,30 @@ def _unavailable() -> ToolError:
 
 
 def _rule_args(args: dict[str, Any]) -> dict[str, Any]:
-    return {key: args[key] for key in (*_RULE_KEYS, "in_minutes", "max_runs") if args.get(key) not in (None, "", [])}
+    return {key: args[key] for key in _PRIVATE_RULE_KEYS if args.get(key) not in (None, "", [])}
+
+
+async def scoped_schedule_preview(
+    scope: TelegramTextHistoryKey,
+    args: Mapping[str, object],
+    *,
+    now: datetime,
+    current_scope: Callable[[], Awaitable[TelegramTextHistoryKey | None]],
+) -> dict[str, Any]:
+    """Compute an existing schedule preview for a live private scope, with no store."""
+    from .private_organizer import preview_reminder
+
+    cleaned = validate_tool_arguments("schedules", PRIVATE_PREVIEW_PROPERTIES, ("action",), dict(args))
+    if await current_scope() != scope:
+        raise ToolError("当前私聊未获准预览提醒。", code=ERROR_PERMISSION)
+    if now.utcoffset() is None:
+        raise ToolError("提醒预览需要明确当前时区。", code=ERROR_INVALID_ARGS)
+    local_now = now.astimezone(_PREVIEW_ZONE).replace(tzinfo=None)
+    return {
+        **preview_reminder(_rule_args(cleaned), local_now),
+        "timezone": _PREVIEW_ZONE.key,
+        "note": "仅预览，未设置提醒，不会发送。",
+    }
 
 
 def group_schedule(args: dict[str, Any]) -> dict[str, Any]:
@@ -501,6 +538,12 @@ async def _group_op(action: str, task_id: int, args: dict[str, Any], ctx: Any) -
 
 
 async def schedules_tool(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    if getattr(ctx, "tool_view", None) is not None:
+        runner = getattr(ctx, "schedule_preview_runner", None)
+        if runner is None:
+            raise ToolError("当前私聊不能预览提醒。", code=ERROR_PERMISSION)
+        return await runner(args)
+
     from . import private_organizer as organizer
 
     action = str(args.get("action") or "list")
@@ -521,7 +564,7 @@ async def schedules_tool(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
                 return {"group": group.name, **hub.preview_group_draft(draft, ctx.now), "note": "还没设"}
             except hub.HubError as exc:
                 raise _error(exc) from exc
-        return organizer.reminders(ctx.user_id, _private_args(args, "preview"), ctx.now)
+        return organizer.preview_reminder(_rule_args(args), ctx.now)
     if not args.get("ref"):
         raise ToolError("要写编号 ref", code=ERROR_INVALID_ARGS, hint="先用 list 看编号（p3 / g12）")
     try:
@@ -540,4 +583,7 @@ async def schedules_tool(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
     return _done(action, {"where": "私聊", **result})
 
 
-__all__ = ["ACTIONS", "TOOL_DESCRIPTION", "TOOL_PROPERTIES", "group_schedule", "schedules_tool"]
+__all__ = [
+    "ACTIONS", "PRIVATE_PREVIEW_PROPERTIES", "TOOL_DESCRIPTION", "TOOL_PROPERTIES",
+    "group_schedule", "schedules_tool", "scoped_schedule_preview",
+]

@@ -20,6 +20,7 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 )
 
 from . import private_memory
+from .private_schedule_tool import scoped_schedule_preview
 from .telegram_private_agenda import (
     TASK_COMMAND,
     add_telegram_private_todo,
@@ -537,6 +538,14 @@ class TelegramPrivateTextPilot:
         async def allow_sandbox_tools() -> bool:
             return self._sandbox_tools_enabled(key) and await same_authorized_actor()
 
+        async def current_scope() -> TelegramTextHistoryKey | None:
+            return key if await same_authorized_actor() else None
+
+        async def preview_schedule(args: dict[str, Any]) -> dict[str, Any]:
+            return await scoped_schedule_preview(
+                key, args, now=now, current_scope=current_scope
+            )
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -550,6 +559,7 @@ class TelegramPrivateTextPilot:
             if self._sandbox_tools_enabled(key)
             else None,
             todo_runner=todo,
+            schedule_preview_runner=preview_schedule,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
