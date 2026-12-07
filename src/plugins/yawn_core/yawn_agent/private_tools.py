@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from random import randint
@@ -724,6 +724,9 @@ def tool_schemas(
     ]
 
 
+TodoToolRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
 @dataclass(slots=True)
 class PrivateToolContext:
     session: Any
@@ -776,6 +779,8 @@ class PrivateToolContext:
     media: list[dict[str, Any]] = field(default_factory=list)
     # Exact platform-scoped leaf definitions. Empty means no tools, not the QQ defaults.
     tool_view: Mapping[str, PrivateTool] | None = None
+    # A scoped turn supplies its authorized todo store instead of the QQ ledger.
+    todo_runner: TodoToolRunner | None = None
 
 
 def _match_groups(ctx: PrivateToolContext, raw: str | None) -> list[SharedGroup]:
@@ -2234,6 +2239,10 @@ async def _execute_extra(
     from . import private_organizer as organizer
     from . import private_services as services
 
+    if name == "todos" and ctx.tool_view is not None:
+        if ctx.todo_runner is None:
+            raise ToolError("当前私聊不能写入待办", code=ERROR_PERMISSION)
+        return await ctx.todo_runner(args)
     simple = {
         "notes": organizer.notes,
         "todos": organizer.todos,

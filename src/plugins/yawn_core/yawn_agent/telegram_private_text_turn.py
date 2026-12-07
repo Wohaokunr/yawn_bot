@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openai import APIError, APITimeoutError
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
+    from .private_tools import TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -82,6 +83,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     complete: TelegramCompletion | None,
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -93,6 +95,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         prior=history.prior(key),
         may_use_tools=may_use_tools,
         profile=profile,
+        todo_runner=todo_runner,
     )
 
 
@@ -106,6 +109,7 @@ async def _run_text_turn(  # noqa: PLR0913
     prior: tuple[DeliveredTextPair, ...],
     may_use_tools: Callable[[], Awaitable[bool]] | None = None,
     profile: TelegramTurnProfile | None = None,
+    todo_runner: TodoToolRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -125,6 +129,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 now,
                 complete,
                 may_use_tools=may_use_tools,
+                todo_runner=todo_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -193,8 +198,9 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     complete: TelegramCompletion,
     *,
     may_use_tools: Callable[[], Awaitable[bool]] | None,
+    todo_runner: TodoToolRunner | None,
 ) -> TelegramTextTurnResult:
-    view = _tool_view(key, pool)
+    view = _tool_view(key, pool, may_add_todo=todo_runner is not None)
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
     seen: set[str] = set()
@@ -219,6 +225,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         allowed_tools=frozenset(view),
         tool_view=view,
         toolbox_runner=toolbox,
+        todo_runner=todo_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -261,21 +268,33 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
 
 
 def _tool_view(
-    key: TelegramTextHistoryKey, pool: tuple[PrivateTool, ...]
+    key: TelegramTextHistoryKey,
+    pool: tuple[PrivateTool, ...],
+    *,
+    may_add_todo: bool = False,
 ) -> dict[str, PrivateTool]:
+    view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
-    if schema is None:
-        return {}
-    function = schema["function"]
-    params = function["parameters"]
-    return {
-        "toolbox": PrivateTool(
+    if schema is not None:
+        function = schema["function"]
+        params = function["parameters"]
+        view["toolbox"] = PrivateTool(
             name="toolbox",
             description=function["description"],
             properties=params["properties"],
             required=tuple(params["required"]),
         )
-    }
+    if may_add_todo and (todo := next((t for t in pool if t.name == "todos"), None)):
+        view["todos"] = replace(
+            todo,
+            description="添加这条消息明确给出的待办，content 使用原文指定的标题。",
+            properties={
+                "action": {**todo.properties["action"], "enum": ["add"]},
+                "content": todo.properties["content"],
+            },
+            required=("action", "content"),
+        )
+    return view
 
 
 async def _append_round(
