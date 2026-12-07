@@ -62,6 +62,11 @@ class TelegramTextTurnResult:
     text: str | None = None
     notice: str | None = None
     authorization_lost: bool = False
+    suggest_retry: bool = False
+
+
+def is_bounded_telegram_text(text: str) -> bool:
+    return bool(text.strip()) and len(text) <= _MAX_INPUT
 
 
 async def run_telegram_private_text_turn(
@@ -118,11 +123,11 @@ async def _run_text_turn(  # noqa: PLR0913
     if (
         chat.platform is not Platform.TELEGRAM
         or chat.kind is not IdentityKind.USER
-        or complete is None
-        or not text.strip()
-        or len(text) > _MAX_INPUT
+        or not is_bounded_telegram_text(text)
     ):
         return TelegramTextTurnResult(notice=_UNAVAILABLE)
+    if complete is None:
+        return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
     try:
         return await asyncio.wait_for(
             _turn(
@@ -136,9 +141,11 @@ async def _run_text_turn(  # noqa: PLR0913
             timeout=_TIMEOUT,
         )
     except (asyncio.TimeoutError, APITimeoutError):
-        return TelegramTextTurnResult(notice="私聊 Agent 回复超时，请稍后再试。")
+        return TelegramTextTurnResult(
+            notice="私聊 Agent 回复超时，请稍后再试。", suggest_retry=True
+        )
     except (OSError, APIError):
-        return TelegramTextTurnResult(notice=_UNAVAILABLE)
+        return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
 
 
 def _messages(
