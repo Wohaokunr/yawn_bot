@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
@@ -22,10 +22,15 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 from . import private_memory
 from .telegram_private_agenda import (
     TASK_COMMAND,
+    add_telegram_private_todo,
+    explicit_telegram_todo_title,
     format_telegram_private_agenda,
     update_telegram_tasks,
 )
-from .telegram_private_attachment_export import TelegramAttachmentExportNotice
+from .telegram_private_attachment_export import (
+    TelegramAttachmentExportNotice,
+    _original,
+)
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_media_turn import (
     TelegramMediaReply,
@@ -61,6 +66,7 @@ from .telegram_web_login import (
     send_telegram_web_code,
     telegram_space_address,
 )
+from .tool_args import ERROR_DUPLICATE, ERROR_INVALID_ARGS, ERROR_PERMISSION, ToolError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -189,13 +195,54 @@ async def _memory_notice(
     return notice if legacy_cleared else f"{notice} 旧文件未能清理。"
 
 
+@dataclass(slots=True, repr=False)
+class _AuthorizedTodoAdd:
+    root: Path
+    key: TelegramTextHistoryKey
+    now: datetime
+    message_id: int
+    title: str
+    still_allowed: Callable[[], Awaitable[bool]]
+    receipt: int | None = field(default=None, init=False)
+    attempted: bool = field(default=False, init=False)
+    replayed: bool = field(default=False, init=False)
+
+    async def __call__(self, args: dict[str, Any]) -> dict[str, Any]:
+        if args["content"] != self.title:
+            msg = "只能使用当前消息明确提供的待办标题。"
+            raise ToolError(msg, code=ERROR_INVALID_ARGS)
+        if self.attempted:
+            msg = "这条消息只允许尝试添加一条待办。"
+            raise ToolError(msg, code=ERROR_DUPLICATE)
+        if not await self.still_allowed():
+            msg = "当前私聊授权已失效。"
+            raise ToolError(msg, code=ERROR_PERMISSION)
+        self.attempted = True
+        try:
+            # A bounded local commit cannot outlive a cancelled turn.
+            self.receipt = add_telegram_private_todo(
+                self.root, self.key, self.now, args, source_message_id=self.message_id
+            )
+        except ToolError as exc:
+            self.replayed = exc.code == ERROR_DUPLICATE
+            raise
+        return {"added": {"id": self.receipt}}
+
+    def notice(self) -> str:
+        if self.receipt is not None:
+            return f"已添加待办 #{self.receipt}。"
+        if self.replayed:
+            return "这条消息已经添加过待办，没有重复添加。"
+        return "这条待办未添加。可以用 /待办 添加 内容。"
+
+
 class TelegramPrivateTextPilot:
     """Compose identity, tools, notices and delivery only when explicitly called.
 
     Authorization must be reevaluated using current platform mapping, private
     switch, guest policy and any pilot gates on each call. No default model,
-    global instance, or matcher registration is provided. Only a separately
-    configured memory command may persist a user-supplied note.
+    global instance, or matcher registration is provided. Persistent notes
+    and todos use their existing optional, private stores.
     """
 
     def __init__(  # noqa: PLR0913 - independent optional stores
@@ -399,8 +446,6 @@ class TelegramPrivateTextPilot:
 
         local_text = incoming.text.strip()
         if local_text == LOGIN_COMMAND:
-            from .telegram_private_attachment_export import _original
-
             if not _original(event):
                 return None
             return await send_telegram_web_code(
@@ -425,6 +470,16 @@ class TelegramPrivateTextPilot:
                 return await self._reply_local(
                     bot, incoming, key, same_authorized_actor, _RETRY_HELP
                 )
+            if self._agenda_root is not None and explicit_telegram_todo_title(
+                retry_text
+            ):
+                return await self._reply_local(
+                    bot,
+                    incoming,
+                    key,
+                    same_authorized_actor,
+                    "为避免重复添加，/重试 不会重新执行待办。可以用 /待办 查看。",
+                )
             incoming = replace(incoming, text=retry_text)
         elif local_text.startswith("/"):
             command = (
@@ -443,15 +498,30 @@ class TelegramPrivateTextPilot:
                 text=local_text,
                 now=now,
             )
-        return await self._reply_text(bot, incoming, key, now, same_authorized_actor)
+        todo = None
+        if (
+            (agenda_root := self._agenda_root) is not None
+            and local_text != _RETRY_COMMAND
+            and event.message_id > 0
+            and _original(event)
+            and (title := explicit_telegram_todo_title(local_text)) is not None
+        ):
+            todo = _AuthorizedTodoAdd(
+                agenda_root, key, now, event.message_id, title, same_authorized_actor
+            )
+        return await self._reply_text(
+            bot, incoming, key, now, same_authorized_actor, todo=todo
+        )
 
-    async def _reply_text(
+    async def _reply_text(  # noqa: PLR0913 - optional intent bound to original event
         self,
         bot: Bot,
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         now: datetime,
         same_authorized_actor: Callable[[], Awaitable[bool]],
+        *,
+        todo: _AuthorizedTodoAdd | None = None,
     ) -> tuple[str, ...] | None:
         turn_profile = None
         if self._profile_root is not None and self._complete is not None:
@@ -479,11 +549,17 @@ class TelegramPrivateTextPilot:
             may_use_sandbox=allow_sandbox_tools
             if self._sandbox_tools_enabled(key)
             else None,
+            todo_runner=todo,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
             return None
+        if todo is not None:
+            # Use the actual receipt and keep these titles out of future context.
+            return await self._reply_local(
+                bot, incoming, key, same_authorized_actor, todo.notice()
+            )
         return await self._deliver_result(
             bot, incoming, key, result, same_authorized_actor
         )
