@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram import Bot
 
-from src.plugins.yawn_core.platform.capabilities import MediaKind
+from src.plugins.yawn_core.platform.capabilities import MediaKind, platform_capabilities
 from src.plugins.yawn_core.platform.identity import Platform
 from src.plugins.yawn_core.platform.outbound import (
     MediaSizeLimitError,
@@ -112,6 +112,24 @@ def _matches_file(data: bytes, kind: str, proof: _Artifact, *, as_photo: bool) -
     return info.known and not info.animated and info.kind in {"png", "jpeg"}
 
 
+def _oversize_notice(error: MediaSizeLimitError, kind: MediaKind) -> str:
+    document_limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
+        MediaKind.DOCUMENT
+    )
+    if (
+        kind is MediaKind.PHOTO
+        and document_limit is not None
+        and error.size_bytes <= document_limit
+    ):
+        recovery = "你可以说：把刚才的图片复制成新产物，作为文件原样发给我。"
+    else:
+        recovery = (
+            "你可以说：把刚才的文件按每份 20 MiB 分卷，按顺序发给我。"
+            "下载后按 .part001、.part002 的顺序拼回。"
+        )
+    return f"{error} 原文件还在你的虚拟电脑里。{recovery} 不会自动压缩或重发。"
+
+
 async def _send_native_artifact(
     bot: Bot,
     plan: OutboundMediaPlan,
@@ -167,7 +185,9 @@ def telegram_private_artifact_sender(
                 workspace, item.value, max_bytes=proof.size
             )
         except MediaSizeLimitError as error:
-            return NativeArtifactReceipt("not_sent", notice=str(error))
+            return NativeArtifactReceipt(
+                "not_sent", notice=_oversize_notice(error, kind)
+            )
         except ToolError:
             return NativeArtifactReceipt("not_sent")
         if not _matches_file(

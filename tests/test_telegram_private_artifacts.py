@@ -190,11 +190,33 @@ async def test_oversize_is_reported_before_read_and_modified_length_never_upload
     large = await sender(test.delivery.OutItem("image", ref))
     assert large.status == "not_sent" and large.notice is not None
     assert "chart.png" in large.notice and "上限 10 MiB" in large.notice
+    assert "原文件还在" in large.notice and "作为文件原样发给我" in large.notice
     assert not test.runner and not test.calls
     test.contents[_OUT] = (b"changed", "text")
     stale = await sender(test.delivery.OutItem("file", f"sandbox:{_OUT}"))
     assert stale.status == "not_sent" and not test.calls
     assert len(test.runner) == 1
+
+
+@pytest.mark.asyncio
+async def test_large_document_suggests_split_without_reading_or_resending(
+    artifact_fixture: SimpleNamespace,
+) -> None:
+    test = artifact_fixture
+    document_size = 51 * 1024 * 1024
+    sender = test.sender(_receipt(_row(size=document_size)))
+    result = await test.delivery.deliver(
+        100,
+        f"[文件:sandbox:{_OUT}]",
+        send_text=test.text,
+        send_artifact=sender,
+        sleep=AsyncMock(),
+    )
+    (notice,) = result.delivered
+    assert "report.txt" in notice and "上限 50 MiB" in notice
+    assert "20 MiB 分卷" in notice and "按 .part001、.part002" in notice
+    assert "原文件还在" in notice and "不会自动压缩或重发" in notice
+    assert not test.runner and not test.calls
 
 
 @pytest.mark.asyncio
