@@ -14,6 +14,7 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageEvent
 from nonebot.exception import RejectedException
 from nonebot.matcher import Matcher
 from nonebot.params import Arg, CommandArg
+from nonebot.rule import is_type
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import select
 
@@ -40,12 +41,14 @@ from .state import cancel_job, delete_job, deliver_job, retry_job, submit_job
 fanqie_cmd = on_command(
     "番茄小说",
     aliases={"番茄下载", "下载小说"},
+    rule=is_type(MessageEvent),
     priority=5,
     block=True,
 )
 task_cmd = on_command(
     "番茄任务",
     aliases={"小说任务"},
+    rule=is_type(MessageEvent),
     priority=5,
     block=True,
 )
@@ -100,20 +103,23 @@ def _book_choice_prompt(
     results: list[BookSummary],
     *,
     ranked: bool = False,
+    interactive: bool = True,
 ) -> str:
-    lines = ["请选择小说编号："]
+    lines = ["请选择小说编号：" if interactive else "番茄公开榜单：" if ranked else "番茄公开搜索结果："]
     for index, book in enumerate(results, 1):
         if ranked:
             rank = book.rank or index
             lines.append(
                 f"{index}. #{rank}《{book.title}》｜作者：{book.author}｜"
                 f"阅读：{_format_count(book.read_count)}｜字数：{_format_count(book.word_count)}"
+                + ("" if interactive else f"｜ID：{book.book_id}")
             )
         else:
             lines.append(
                 f"{index}. 《{book.title}》｜作者：{book.author}｜ID：{book.book_id}"
             )
-    lines.append("发送“取消”退出。")
+    if interactive:
+        lines.append("发送“取消”退出。")
     return "\n".join(lines)
 
 
