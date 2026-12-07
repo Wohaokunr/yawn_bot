@@ -42,7 +42,7 @@ def _event(
 @pytest.mark.parametrize(
     ("kind", "expected"),
     [
-        ("audio", "暂不支持读取音频文件；可改发语音消息或文字。"),
+        ("audio", "这种音频格式不支持转写，可改发 WAV、Ogg Opus 或语音消息。"),
         ("video", "暂不支持理解视频内容；可改发截图或文字。"),
     ],
 )
