@@ -1,4 +1,4 @@
-"""Explicit local collection of a photo supplied by the authorized private actor."""
+"""Explicit collection of a photo or GIF supplied by the private actor."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from nonebot.adapters.telegram.event import PrivateMessageEvent
 
+from src.plugins.yawn_core.platform.capabilities import MediaKind
 from src.plugins.yawn_core.platform.message import AttachmentKind
 from src.plugins.yawn_core.platform.outbound import MediaSizeLimitError
 from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
@@ -23,10 +24,12 @@ from .sticker_library import (
     clean_name,
     scoped_sticker_intake_ready,
 )
-from .sticker_meta import image_info
 from .sticker_policy import load_settings
 from .telegram_private_attachment_export import _original, _quoted_attachment
-from .telegram_private_sticker_send import telegram_private_sticker_root
+from .telegram_private_sticker_send import (
+    sticker_media_for_telegram,
+    telegram_private_sticker_root,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -34,16 +37,18 @@ if TYPE_CHECKING:
 
     from nonebot.adapters.telegram import Bot
 
+    from src.plugins.yawn_core.platform.message import Attachment
+
     from .sticker_policy import StickerSettings
     from .telegram_private_history import TelegramTextHistoryKey
 
 COLLECT_STICKER_COMMAND = "/收藏表情"
 _HELP = (
-    "请回复你在本私聊发的单张原始照片，发送 /收藏表情 名称。"
+    "请回复你在本私聊发的单张原始照片或 GIF 动图，发送 /收藏表情 名称。"
     "可在名称后加「| 标签1 标签2」。"
 )
 _MAX_LABEL_INPUT = 120
-_TOO_LARGE = "照片超过表情库的大小上限，未收藏。"
+_TOO_LARGE = "附件超过表情库的大小上限，未收藏。"
 
 
 def _labels(text: str) -> tuple[str, str] | None:
@@ -73,6 +78,17 @@ def _allowed_settings(scope: TelegramTextHistoryKey) -> StickerSettings | None:
     return None
 
 
+def _expected_media(attachment: Attachment) -> MediaKind | None:
+    if attachment.kind is AttachmentKind.PHOTO:
+        return MediaKind.PHOTO
+    if attachment.kind in {AttachmentKind.ANIMATION, AttachmentKind.DOCUMENT} and (
+        attachment.mime_type == "image/gif"
+        or (attachment.file_name or "").lower().endswith(".gif")
+    ):
+        return MediaKind.ANIMATION
+    return None
+
+
 async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local feedback
     bot: Bot,
     event: PrivateMessageEvent,
@@ -98,7 +114,7 @@ async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local fe
         or not isinstance(quoted, PrivateMessageEvent)
         or quoted.media_group_id is not None
         or attachment is None
-        or attachment.kind is not AttachmentKind.PHOTO
+        or (expected := _expected_media(attachment)) is None
     ):
         return _HELP
     settings = _allowed_settings(scope)
@@ -111,27 +127,36 @@ async def collect_telegram_private_sticker(  # noqa: PLR0911 - distinct local fe
         return _TOO_LARGE
     if not await before_attempt():
         return None
+    default_name = "photo.jpg" if expected is MediaKind.PHOTO else "sticker.gif"
     try:
         data = await TelegramFileDownload(bot).download(
-            attachment.file_id, file_name="photo.jpg", size_bytes=attachment.size_bytes
+            attachment.file_id,
+            file_name=attachment.file_name or default_name,
+            size_bytes=attachment.size_bytes,
         )
     except (TelegramFileDownloadError, MediaSizeLimitError):
-        return "暂时无法读取这张照片，未收藏。"
+        return "暂时无法读取这个附件，未收藏。"
     if not await before_attempt():
         return None
     settings = _allowed_settings(scope)
     if settings is None:
         return "这个私聊目前不可收藏表情。"
-    return await _store_collection(data, root, labels, settings)
+    return await _store_collection(data, root, labels, settings, expected=expected)
 
 
 async def _store_collection(
-    data: bytes, root: Path, labels: tuple[str, str], settings: StickerSettings
+    data: bytes,
+    root: Path,
+    labels: tuple[str, str],
+    settings: StickerSettings,
+    *,
+    expected: MediaKind,
 ) -> str:
     if len(data) > settings.max_bytes:
         return _TOO_LARGE
-    if not image_info(data).static_photo:
-        return "只能收藏静态 PNG 或 JPEG 照片，这张未保存。"
+    media = sticker_media_for_telegram(data)
+    if media is None or media.kind is not expected:
+        return "只能收藏静态 PNG、JPEG 照片或 GIF 动图，这份未保存。"
     name, tags = labels
     try:
         result = await intake_image(
@@ -149,5 +174,5 @@ async def _store_collection(
     except OSError:
         return "暂时无法写入你的私聊表情库。"
     if not result.created:
-        return "这张照片已在你的私聊表情库里；原状态未改变。"
+        return "此表情已在你的私聊表情库里；原状态未改变。"
     return "已收藏到你的私聊表情库，待审核，通过后才能发送。"
