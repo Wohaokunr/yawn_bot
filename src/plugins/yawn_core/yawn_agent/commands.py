@@ -32,7 +32,7 @@ from ..session_interaction import (
     resolve_choice,
     resolve_session_intent,
 )
-from ..data_models.agent_memory import AgentMemory, AgentPrivacy
+from ..data_models.agent_memory import AgentPrivacy
 from ..data_models.group_agent_config import GroupAgentConfig
 from .config_store import (
     agent_runtime_enabled,
@@ -43,7 +43,12 @@ from .conversation import close_group_conversations
 from .context import now_beijing
 from .emotion import emotion_public_state
 from .log import dbg
-from .memory import delete_group_memories, delete_member_memories, list_memories
+from .memory import (
+    delete_group_memories,
+    list_member_profile,
+    list_memories,
+    set_member_privacy,
+)
 from .idle_warmup import (
     WARMUP_QUIET_HOURS,
     effective_idle_threshold_minutes,
@@ -837,23 +842,9 @@ async def handle_agent_profile(
             "Agent画像 需要 QQ 号作为参数，例如 /Agent画像 12345"
         )
     user_id = int(raw_user_id) if raw_user_id.isdigit() else int(event.get_user_id())
-    privacy = await session.get(AgentPrivacy, (int(event.group_id), user_id))
-    if privacy is not None and privacy.opted_out:
+    rows = await list_member_profile(session, int(event.group_id), user_id)
+    if rows is None:
         await agent_profile.finish("该成员已退出 Agent 记忆")
-    now = now_beijing()
-    stmt = (
-        select(AgentMemory)
-        .where(
-            AgentMemory.group_id == int(event.group_id),
-            AgentMemory.subject_user_id == user_id,
-            AgentMemory.memory_type.in_(("core", "profile")),
-            AgentMemory.visibility.in_(("group", "public")),
-            AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now),
-        )
-        .order_by(AgentMemory.salience.desc())
-        .limit(10)
-    )
-    rows = (await session.execute(stmt)).scalars().all()
     dbg(f"群 {event.group_id} /Agent画像 查询成员 {user_id}: {len(rows)} 条画像")
     if not rows:
         await agent_profile.finish("暂无该成员的人物画像")
@@ -1463,11 +1454,7 @@ async def handle_agent_privacy_input(
         )
         return
 
-    if privacy is None:
-        privacy = AgentPrivacy(group_id=group_id, user_id=user_id)
-        session.add(privacy)
-    privacy.opted_out = True
-    count = await delete_member_memories(session, group_id, user_id)
+    count = await set_member_privacy(session, group_id, user_id, opted_out=True)
     dbg(f"群 {group_id} 用户 {user_id} 已隐私退出并清除 {count} 条相关数据")
     await agent_privacy.finish(
         f"已退出本群 Agent 记忆；后续消息不会被保存。已删除 {count} 条相关数据。"

@@ -1802,6 +1802,44 @@ async def list_memories(
     ][:limit]
 
 
+async def list_member_profile(
+    session: Any, group_id: int, user_id: int
+) -> list[AgentMemory] | None:
+    """Return visible profile entries; None means the subject has opted out."""
+    privacy = await session.get(AgentPrivacy, (group_id, user_id))
+    if privacy is not None and privacy.opted_out:
+        return None
+    now = now_beijing()
+    rows = await session.scalars(
+        select(AgentMemory)
+        .where(
+            AgentMemory.group_id == group_id,
+            AgentMemory.subject_user_id == user_id,
+            AgentMemory.memory_type.in_(("core", "profile")),
+            AgentMemory.visibility.in_(("group", "public")),
+            AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now),
+        )
+        .order_by(AgentMemory.salience.desc())
+        .limit(10)
+    )
+    return list(rows.all())
+
+
+async def set_member_privacy(
+    session: Any, group_id: int, user_id: int, *, opted_out: bool
+) -> int:
+    """Update participation; exit and deletion commit together."""
+    privacy = await session.get(AgentPrivacy, (group_id, user_id))
+    if privacy is None:
+        privacy = AgentPrivacy(group_id=group_id, user_id=user_id)
+        session.add(privacy)
+    privacy.opted_out = opted_out
+    if opted_out:
+        return await delete_member_memories(session, group_id, user_id)
+    await session.commit()
+    return 0
+
+
 async def _delete_group_memories_locked(session: Any, group_id: int) -> int:
     media_rows = (
         (

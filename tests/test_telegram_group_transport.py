@@ -310,6 +310,15 @@ async def group_harness(
             ("group_gift_receipt", "GroupGiftReceipt"),
             ("group_quest_claim", "GroupQuestClaim"),
             ("affinity_event", "AffinityEvent"),
+            ("agent_audit", "AgentAudit"),
+            ("agent_bot_bond", "AgentBotBond"),
+            ("agent_media_asset", "AgentMediaAsset"),
+            ("agent_media_cache", "AgentMediaCache"),
+            ("agent_memory", "AgentMemory"),
+            ("agent_memory", "AgentPrivacy"),
+            ("agent_memory", "AgentRelation"),
+            ("group_agent_config", "GroupAgentConfig"),
+            ("group_agent_message", "GroupAgentMessage"),
         )
     }
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -1019,3 +1028,99 @@ async def test_group_personal_affinity_commands_only_offer_private_navigation(
     assert "已关闭" in await ask("/群管理 关闭 签到")
     for command in private_commands:
         assert await ask(f"/{command}") == "当前会话未开启「签到」。"
+
+
+@pytest.mark.asyncio
+async def test_group_agent_memory_queries_and_confirmed_privacy(
+    group_harness: Any,
+) -> None:
+    models, factory, ask, role, _ = group_harness
+    assert "尚未" in await ask("/Agent记忆")
+    async with factory() as db:
+        tg_user = await db.scalar(
+            select(models["BotUser"].user_id).where(
+                models["BotUser"].platform == "telegram"
+            )
+        )
+        tg_group = await db.scalar(
+            select(models["BotGroup"].group_id).where(
+                models["BotGroup"].platform == "telegram"
+            )
+        )
+        db.add(models["BotGroup"](group_id=GROUP_ID, group_name="同号 QQ 群"))
+        await db.flush()
+        db.add_all(
+            [
+                models["GroupFeature"](
+                    group_id=tg_group, feature="group_agent", enabled=True
+                ),
+                models["AgentMemory"](
+                    group_id=tg_group,
+                    subject_user_id=tg_user,
+                    memory_type="profile",
+                    memory_key="兴趣",
+                    content="喜欢画画",
+                ),
+                models["AgentMemory"](
+                    group_id=GROUP_ID,
+                    subject_user_id=TELEGRAM_ID,
+                    memory_type="profile",
+                    memory_key="QQ-only",
+                    content="QQ-only",
+                ),
+                models["AgentMemory"](
+                    group_id=tg_group,
+                    subject_user_id=tg_user,
+                    memory_type="profile",
+                    visibility="private",
+                    memory_key="private",
+                    content="private",
+                ),
+                models["GroupAgentMessage"](
+                    group_id=tg_group, bot_id=-70, message_id=17, user_id=tg_user
+                ),
+                models["AgentRelation"](
+                    group_id=tg_group,
+                    subject_user_id=tg_user,
+                    object_user_id=-64,
+                    relation_type="同学",
+                ),
+            ]
+        )
+        await db.commit()
+
+    for command in ("/Agent画像@YawnBot", f"/Agent画像 {TELEGRAM_ID}", "/Agent记忆"):
+        reply = await ask(command)
+        assert "喜欢画画" in reply
+        assert "private" not in reply and "QQ-only" not in reply
+    assert "找不到本群成员" in await ask("/Agent画像 909")
+    assert "仅本群管理员" in await ask("/Agent清理")
+    assert await ask("确认退出并删除") == ""
+    assert "请另发" in await ask("/Agent隐私 退出")
+    assert await ask("确认退出并删除", sender_id=301) == ""
+    assert "已退出本群" in await ask("确认退出并删除")
+    assert "已退出" in await ask("/Agent画像")
+    assert "没有可查看的记忆" in await ask("/Agent记忆")
+    async with factory() as db:
+        assert (await db.get(models["AgentPrivacy"], (tg_group, tg_user))).opted_out
+        assert await db.scalar(select(models["AgentRelation"])) is None
+        assert await db.scalar(select(models["GroupAgentMessage"])) is None
+        assert (await db.scalar(select(models["AgentMemory"]))).content == "QQ-only"
+        db.add(
+            models["AgentMemory"](
+                group_id=tg_group, memory_key="复测", content="同群新记忆"
+            )
+        )
+        await db.commit()
+
+    assert "已恢复" in await ask("/Agent隐私 恢复")
+    role["status"] = "administrator"
+    assert "请另发" in await ask("/Agent清理 确认清理")
+    role["status"] = "member"
+    assert "已无权" in await ask("确认清理")
+    assert "同群新记忆" in await ask("/Agent记忆")
+    role["status"] = "administrator"
+    assert "请另发" in await ask("/Agent清理")
+    assert "已清理" in await ask("确认清理")
+    async with factory() as db:
+        assert (await db.scalar(select(models["AgentMemory"]))).content == "QQ-only"
