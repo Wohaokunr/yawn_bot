@@ -100,7 +100,7 @@ def parse_media_update(
 
 
 def parse_private_attachment_export_update(update: dict[str, Any]) -> Event:
-    """Restore a quoted attachment's typed metadata only for the export command."""
+    """Restore typed metadata for an explicitly requested private attachment."""
     message = update.get("message")
     raw_reply = message.get("reply_to_message") if isinstance(message, dict) else None
     saved = _validated_media(raw_reply, _EXPORT_MEDIA)
