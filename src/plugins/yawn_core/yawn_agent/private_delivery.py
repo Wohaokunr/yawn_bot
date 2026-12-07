@@ -13,6 +13,7 @@
 
 发不出去的媒体退回成一句文字说明（“图表没发出去：…”），不让整轮沉默，也不假装发了。
 返回实际送达部分的文字（媒体写成 ``[图片]`` 之类的占位），由调用方写进历史。
+原生文字协议复用同一规划和回执，不转发 QQ 媒体，保留富文本由协议端自行渲染。
 
 **打断**：传入 ``private_rhythm.InterruptWatch`` 时，逐条发送（包括条与条之间的停顿）
 期间他又发来新消息，剩下的文字和表情包就不发了，也不出现在返回的 ``delivered`` 里，
@@ -28,7 +29,7 @@ import contextlib
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
@@ -42,7 +43,15 @@ from .private_rhythm import (
     private_rhythm_settings,
 )
 from .speech_format import normalize_qq_text
-from .speech_rhythm import RhythmPlan, parse_rhythm_markup, plan_text_rhythm
+from .speech_rhythm import _TAG_RE as _RHYTHM_TAG_RE
+from .speech_rhythm import (
+    RHYTHM_AUTO,
+    RhythmPlan,
+    normalize_rhythm,
+    parse_rhythm_markup,
+    plan_text_rhythm,
+    single_rhythm,
+)
 from .sticker_library import (
     available_stickers,
     match_stickers,
@@ -60,6 +69,9 @@ from .sticker_policy import (
     private_scope,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 MAX_MESSAGES = 6
 MEDIA_PAUSE_SECONDS = 0.6
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -71,6 +83,16 @@ _MEDIA_RE = re.compile(
     re.IGNORECASE,
 )
 _KIND = {"图片": "image", "image": "image", "文件": "file", "file": "file"}
+# 原生文本不解析 Markdown，仅保护结构和代码例子，实际渲染、分片交给协议端。
+_NATIVE_RICH_RE = re.compile(
+    r"(?:`|</?[A-Za-z]|~~~|\]\(|\*\*|^[ \t]*(?:#{1,6}[ \t]|[>|]|[-+*][ \t]|\d+[.)][ \t]))",
+    re.MULTILINE,
+)
+_CODE_LITERAL_RE = re.compile(
+    r"^(?P<fence>(?P<marker>[`~])(?P=marker){2,})[^\n]*\n"
+    r".*?(?:^(?P=fence)(?P=marker)*[ \t]*(?=\r?\n|\Z)|\Z)|`[^`\n]*`",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,9 +226,35 @@ def _tokens(part: str) -> list[tuple[str, str]]:
     return tokens
 
 
-def plan_private_reply(text: str) -> tuple[RhythmPlan, list[OutItem]]:
-    """模型最终正文 → 要依次发的消息（文字按节奏分条，媒体各自一条）。"""
+def _without_private_media(text: str) -> str:
+    # 不把 QQ 标记当原生出站能力；代码里同样的拼写是字面文本。
+    def prose(value: str) -> str:
+        return "".join(text for kind, text in _tokens(value) if kind == "text")
 
+    pieces: list[str] = []
+    start = 0
+    for code in _CODE_LITERAL_RE.finditer(text):
+        pieces.extend((prose(text[start : code.start()]), code[0]))
+        start = code.end()
+    pieces.append(prose(text[start:]))
+    return "".join(pieces)
+
+
+def plan_private_reply(
+    text: str, *, text_only: bool = False
+) -> tuple[RhythmPlan, list[OutItem]]:
+    """模型正文 → 共用发送节奏；原生文字模式不生成媒体，也不做 QQ 清洗。"""
+
+    if text_only:
+        text = text.strip()
+        leading = _RHYTHM_TAG_RE.match(text)
+        body = _without_private_media(text[leading.end() :] if leading else text).strip()
+        if _NATIVE_RICH_RE.search(body):
+            declared = normalize_rhythm(leading[1]) if leading else RHYTHM_AUTO
+            return single_rhythm(body, source="structured", declared=declared), [
+                OutItem("text", body)
+            ]
+        text = f"{leading[0]}{body}" if leading else body
     markup = parse_rhythm_markup(text)
     plan = plan_text_rhythm(
         markup.text,
@@ -218,9 +266,9 @@ def plan_private_reply(text: str) -> tuple[RhythmPlan, list[OutItem]]:
     items: list[OutItem] = []
     for part, delay in zip(plan.parts, plan.delays, strict=False):
         first = True
-        for kind, value in _tokens(part):
+        for kind, value in (("text", part),) if text_only else _tokens(part):
             if kind == "text":
-                cleaned = _clean(value)
+                cleaned = value.strip() if text_only else _clean(value)
                 if not cleaned:
                     continue
                 value = cleaned
@@ -284,6 +332,23 @@ class Delivery:
     def text(self) -> str:
         return "\n".join(self.delivered)
 
+    def confirm_text(self, parts: tuple[str, ...]) -> None:
+        self.delivered.extend(parts)
+        self.text_parts += len(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class TextDeliveryReceipt:
+    """一个计划片的真实回执。未完成或未知时停止，不能补发这一片。
+
+    delivered 只列协议端确认的可读源文本，不是计划原文、HTML 或消息 ID。
+    完整送达一个片时才设 complete=True，可明确返回已确认的部分前缀。
+    """
+
+    delivered: tuple[str, ...] = ()
+    complete: bool = False
+    delivery_unknown: bool = False
+
 
 Sender = Any  # async (Message) -> None
 
@@ -321,8 +386,9 @@ async def _sticker_segment(
 async def deliver(
     user_id: int,
     text: str,
-    send: Sender,
+    send: Sender = None,
     *,
+    send_text: Callable[[str], Awaitable[TextDeliveryReceipt]] | None = None,
     upload_file: Any = None,
     today: str = "",
     sleep: Any = asyncio.sleep,
@@ -334,13 +400,16 @@ async def deliver(
 
     ``interrupt`` 触发后（他发了新消息）剩下的文字/表情包不再发送，图片/文件按
     ``PRIVATE_AGENT_INTERRUPT_KEEP_MEDIA`` 决定是否照发；第一条永远会发。
+    原生协议传 ``send_text`` 代替 ``send``：授权、分片、格式化、确认均由协议端负责；
+    不访问 QQ 媒体、语音或按用户号统计的旧状态。
     """
 
-    from .private_computer import read_for_send
-
-    plan, items = plan_private_reply(text)
+    if (send is None) == (send_text is None):
+        msg = "请选择一个私聊发送器"
+        raise ValueError(msg)
+    plan, items = plan_private_reply(text, text_only=send_text is not None)
     result = Delivery([], rhythm=plan.rhythm, planned=len(items))
-    if speak and items and all(item.kind == "text" for item in items):
+    if send_text is None and speak and items and all(item.kind == "text" for item in items):
         from .deepseek_turn import synthesize
         from .outbound import (
             DELIVERY_CONFIRMED_SUCCESS,
@@ -359,18 +428,19 @@ async def deliver(
                 _after_delivery(user_id, result, pipeline)
                 return result
 
-    budget = [private_sticker_left(user_id, today) if today else 0]
+    budget = [private_sticker_left(user_id, today) if send_text is None and today else 0]
     picked_ids: list[str] = []
     delivered_ids: list[str] = []
-    keep_media = keep_media_on_interrupt()
+    keep_media = send_text is None and keep_media_on_interrupt()
     for index, item in enumerate(items):
         if index and interrupt is not None and not result.interrupted:
             if await interrupt.pause(item.delay, sleep):
                 result.interrupted = True
-                dbg(
-                    f"私聊用户 {user_id} 分条发到第 {len(result.delivered)} 条时发来新消息，"
-                    "剩下的不发了"
-                )
+                if send_text is None:
+                    dbg(
+                        f"私聊用户 {user_id} 分条发到第 {len(result.delivered)} 条时发来新消息，"
+                        "剩下的不发了"
+                    )
             delay = 0.0
         else:
             delay = item.delay
@@ -381,6 +451,21 @@ async def deliver(
             continue
         if result.interrupted:
             delay = min(delay, MEDIA_PAUSE_SECONDS)
+        if send_text is not None:
+            if delay:
+                await sleep(delay)
+            try:
+                receipt = await send_text(item.value)
+            except Exception:  # noqa: BLE001 - no confirmation after a transport error
+                result.delivery_unknown = True
+                break
+            result.confirm_text(receipt.delivered)
+            result.delivery_unknown = receipt.delivery_unknown
+            if not receipt.complete or receipt.delivery_unknown:
+                break
+            continue
+        from .private_computer import read_for_send
+
         message: Message | None = None
         record = _placeholder(item)
         note: str | None = None
@@ -431,10 +516,11 @@ async def deliver(
                 f"私聊用户 {user_id} 第 {len(result.delivered) + 1} 条发送失败，停止后续"
             )
             break
-        result.delivered.append(record)
         if item.kind == "text":
-            result.text_parts += 1
-        elif item.kind == "sticker":
+            result.confirm_text((record,))
+            continue
+        result.delivered.append(record)
+        if item.kind == "sticker":
             result.stickers += 1
             if picked_ids:
                 delivered_ids.append(picked_ids[-1])
@@ -447,9 +533,10 @@ async def deliver(
             note_private_sent(user_id, delivered_ids)
         except Exception:  # noqa: BLE001
             dbg_exc("私聊表情包计数失败(忽略)")
-    if result.dropped:
-        dbg(f"私聊用户 {user_id} 回复里有 {result.dropped} 个媒体没发出去")
-    _after_delivery(user_id, result, pipeline)
+    if send_text is None:
+        if result.dropped:
+            dbg(f"私聊用户 {user_id} 回复里有 {result.dropped} 个媒体没发出去")
+        _after_delivery(user_id, result, pipeline)
     return result
 
 
@@ -519,6 +606,7 @@ def file_uploader(bot: Any, user_id: int) -> Any:
 __all__ = [
     "Delivery",
     "OutItem",
+    "TextDeliveryReceipt",
     "deliver",
     "file_uploader",
     "plain_text",

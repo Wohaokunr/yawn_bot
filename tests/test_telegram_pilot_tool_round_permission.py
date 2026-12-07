@@ -38,7 +38,10 @@ async def test_revoked_guest_cannot_run_tool_or_send_followup_to_model(
         nonlocal consent
         assert tool_choice == "auto"
         calls.append(messages)
-        if messages[-1]["content"] != "申请工具":
+        if (
+            next(m["content"] for m in reversed(messages) if m["role"] == "user")
+            != "申请工具"
+        ):
             return ChatCompletionMessage(role="assistant", content="已收到。")
         consent = False
         return ChatCompletionMessage.model_validate(
@@ -65,11 +68,16 @@ async def test_revoked_guest_cannot_run_tool_or_send_followup_to_model(
         await runner.handle(bot, Event.parse_event(_update("申请工具")), now=_NOW)
         is None
     )
-    assert [request[-1]["content"] for request in calls] == ["先前内容", "申请工具"]
+    assert [
+        next(m["content"] for m in reversed(request) if m["role"] == "user")
+        for request in calls
+    ] == ["先前内容", "申请工具"]
     assert len(sent) == 1
 
     consent = True
     assert await runner.handle(
         bot, Event.parse_event(_update("恢复后的内容")), now=_NOW
     ) == ("2",)
-    assert calls[-1] == [{"role": "user", "content": "恢复后的内容"}]
+    assert [m for m in calls[-1] if m["role"] != "system"] == [
+        {"role": "user", "content": "恢复后的内容"}
+    ]

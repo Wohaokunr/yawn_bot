@@ -23,7 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
@@ -81,6 +83,8 @@ from .private_prompt import (
     PRIVATE_RULES,
     PRIVATE_SAFETY,
     PRIVATE_SCHEDULED_TURN,
+    PRIVATE_SHARED_ROLE,
+    PRIVATE_SHARED_RULES,
     PRIVATE_TEAM,
     PRIVATE_TOOLKITS,
     PRIVATE_TURN_HEADER,
@@ -186,10 +190,28 @@ def _history_window(user_id: int | None, history: list[dict[str, str]]) -> Any:
     return private_agent_history(history, anchor_user_id=user_id)
 
 
+@dataclass(slots=True)
+class PrivatePromptInput:
+    """A transcript supplied by a platform adapter, without a Bot or database."""
+
+    user_input: str
+    history: list[dict[str, str]]
+    time_note: str = ""
+    user_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PrivatePromptScope:
+    """Prompt-facing capabilities within an existing, isolated private turn."""
+
+    platform_name: str
+    persona_prompt: str = ""
+
+
 def build_messages(
     persona: dict[str, Any],
     context: Any,
-    request: PrivateTurnRequest,
+    request: PrivateTurnRequest | PrivatePromptInput,
     *,
     computer: bool = False,
     tasks: bool = False,
@@ -200,6 +222,7 @@ def build_messages(
     spans_out: list[dict[str, Any]] | None = None,
     meta_out: dict[str, Any] | None = None,
     anchor: bool = True,
+    scope: PrivatePromptScope | None = None,
 ) -> list[dict[str, Any]]:
     """按“越稳定越靠前”拼一轮请求（服务商的前缀缓存只认从头开始完全相同的部分）::
 
@@ -217,40 +240,47 @@ def build_messages(
 
     from .private_cache import layer_digest
 
+    section = partial(apply_section, scoped_only=True) if scope else apply_section
     core = ContentBuilder()
-    core.add("private.role", apply_section("private.role", PRIVATE_ROLE))
-    core.add(
-        "private.persona",
-        private_persona_prompt(persona),
+    role = (
+        f"你在 {scope.platform_name} 私聊里和一位用户一对一聊天。" + PRIVATE_SHARED_ROLE
+        if scope
+        else PRIVATE_ROLE
     )
-    if persona_scope_needed(persona):
+    core.add("private.role", section("private.role", role))
+    core.add("private.persona", scope.persona_prompt if scope else private_persona_prompt(persona))
+    if scope is None and persona_scope_needed(persona):
         core.add(
             "private.persona_scope",
-            apply_section("private.persona_scope", "\n" + PRIVATE_PERSONA_SCOPE),
+            section("private.persona_scope", "\n" + PRIVATE_PERSONA_SCOPE),
         )
-    core.add("private.rules", apply_section("private.rules", "\n" + PRIVATE_RULES))
+    rules = PRIVATE_RULES
+    if scope:
+        rules = PRIVATE_SHARED_RULES + "只能使用本轮实际提供的工具；没有对应工具时，不要假称已执行。"
+    core.add("private.rules", section("private.rules", "\n" + rules))
     if allow_silence:
         core.add(
             "private.turn_taking",
-            apply_section("private.turn_taking", "\n" + PRIVATE_TURN_TAKING),
+            section("private.turn_taking", "\n" + PRIVATE_TURN_TAKING),
         )
     if computer:
-        core.add("private.media", apply_section("private.media", "\n" + PRIVATE_MEDIA))
+        core.add("private.media", section("private.media", "\n" + PRIVATE_MEDIA))
         core.add(
-            "private.toolkits", apply_section("private.toolkits", "\n" + PRIVATE_TOOLKITS)
+            "private.toolkits", section("private.toolkits", "\n" + PRIVATE_TOOLKITS)
         )
     if tasks:
         core.add(
             "private.delegation",
-            apply_section("private.delegation", "\n" + PRIVATE_DELEGATION),
+            section("private.delegation", "\n" + PRIVATE_DELEGATION),
         )
-        core.add("private.team", apply_section("private.team", "\n" + PRIVATE_TEAM))
-    core.add(
-        "private.context_guide",
-        apply_section("private.context_guide", "\n" + PRIVATE_CONTEXT_GUIDE),
-    )
-    core.add("private.rhythm", apply_section("private.rhythm", "\n" + rhythm_style(persona)))
-    core.add("private.safety", apply_section("private.safety", "\n" + PRIVATE_SAFETY))
+        core.add("private.team", section("private.team", "\n" + PRIVATE_TEAM))
+    if scope is None:
+        core.add(
+            "private.context_guide",
+            section("private.context_guide", "\n" + PRIVATE_CONTEXT_GUIDE),
+        )
+        core.add("private.rhythm", section("private.rhythm", "\n" + rhythm_style(persona)))
+    core.add("private.safety", section("private.safety", "\n" + PRIVATE_SAFETY))
     core_text, core_spans = _stripped(core)
 
     if isinstance(context, str):
@@ -261,56 +291,56 @@ def build_messages(
     if stable_json:
         profile.add(
             "private.context_header",
-            apply_section("private.context_header", PRIVATE_CONTEXT_HEADER),
+            section("private.context_header", PRIVATE_CONTEXT_HEADER),
         )
-        profile.add("private.context", apply_section("private.context", stable_json))
+        profile.add("private.context", section("private.context", stable_json))
     profile_text, profile_spans = _stripped(profile)
 
     turn = ContentBuilder()
     if volatile_json:
         turn.add(
             "private.turn_header",
-            apply_section("private.turn_header", PRIVATE_TURN_HEADER),
+            section("private.turn_header", PRIVATE_TURN_HEADER),
         )
-        turn.add("private.turn_context", apply_section("private.turn_context", volatile_json))
+        turn.add("private.turn_context", section("private.turn_context", volatile_json))
     if request.time_note:
         turn.add(
             "private.time_note",
-            apply_section("private.time_note", "\n" + request.time_note),
+            section("private.time_note", "\n" + request.time_note),
         )
     if tasks and just_finished:
         turn.add(
             "private.just_finished",
-            apply_section("private.just_finished", "\n" + PRIVATE_JUST_FINISHED),
+            section("private.just_finished", "\n" + PRIVATE_JUST_FINISHED),
         )
     payload = getattr(context, "payload", None)
     payload = payload if isinstance(payload, dict) else {}
     if payload.get("last_reply_cut"):
         # 上一条分条被他打断：没发的不在历史里，告诉模型说到哪了（本轮层，不碰前缀）。
         turn.add(
-            "private.reply_cut", apply_section("private.reply_cut", "\n" + PRIVATE_REPLY_CUT)
+            "private.reply_cut", section("private.reply_cut", "\n" + PRIVATE_REPLY_CUT)
         )
     if payload.get("recent_rhythm"):
         turn.add(
             "private.rhythm_mix",
-            apply_section("private.rhythm_mix", "\n" + PRIVATE_RHYTHM_MIX),
+            section("private.rhythm_mix", "\n" + PRIVATE_RHYTHM_MIX),
         )
     if payload.get("offer_waiting"):
         # 上次主动问他要不要帮忙、还没表态：说明怎么接（本轮层，不碰前缀）。
         turn.add(
             "private.offer_waiting",
-            apply_section("private.offer_waiting", "\n" + PRIVATE_OFFER_WAITING),
+            section("private.offer_waiting", "\n" + PRIVATE_OFFER_WAITING),
         )
     if round_note:
         section_id, note = round_note
-        turn.add(section_id, apply_section(section_id, "\n" + note))
+        turn.add(section_id, section(section_id, "\n" + note))
     if turn_style:
         turn.add(
-            "private.turn_style", apply_section("private.turn_style", "\n" + turn_style)
+            "private.turn_style", section("private.turn_style", "\n" + turn_style)
         )
     turn_text, turn_spans = _stripped(turn)
 
-    window = _history_window(_anchor_user(request) if anchor else None, request.history)
+    window = _history_window(_anchor_user(request) if anchor and scope is None else None, request.history)
     history = list(window.messages)
     if not history or history[-1].get("role") != "user":
         history.append({"role": "user", "content": request.user_input})
@@ -325,7 +355,8 @@ def build_messages(
     if turn_text:
         spans.extend(span.as_dict(len(messages)) for span in turn_spans)
         messages.append({"role": "system", "content": turn_text})
-    remember_manifest(messages, spans)
+    if scope is None:
+        remember_manifest(messages, spans)
     if spans_out is not None:
         spans_out.extend(spans)
     if meta_out is not None:
@@ -487,9 +518,12 @@ def _record_usage(
         )
 
 
-def _anchor_user(request: PrivateTurnRequest) -> int | None:
+def _anchor_user(request: PrivateTurnRequest | PrivatePromptInput) -> int | None:
+    user_id = request.user_id
+    if user_id is None:
+        return None
     try:
-        return int(request.user_id)
+        return int(user_id)
     except (TypeError, ValueError):
         return None
 

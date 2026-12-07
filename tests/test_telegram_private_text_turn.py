@@ -78,9 +78,13 @@ async def test_model_can_open_use_and_answer_without_history(run: Any) -> None:
 
     async def complete(messages: Any, tools: Any, *, tool_choice: str) -> Any:
         choices.append(tool_choice)
-        assert messages[0] == {"role": "user", "content": "计算 29 + 13"}
+        transcript = [entry for entry in messages if entry["role"] != "system"]
+        assert transcript[0] == {"role": "user", "content": "计算 29 + 13"}
         if len(choices) == 1:
-            assert len(messages) == 1
+            assert len(transcript) == 1
+            assert "Telegram 私聊" in messages[0]["content"]
+            assert "不是客服也不是搜索框" in messages[0]["content"]
+            assert "QQ群" not in messages[0]["content"]
             assert [tool["function"]["name"] for tool in tools] == [
                 "open_tools",
                 "use_tool",
@@ -175,12 +179,13 @@ async def test_regular_turn_uses_shared_history_without_qq_anchor(
 
     async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
         assert tool_choice == "none"
-        assert [entry["role"] for entry in messages] == ["user", "assistant", "user"]
-        assert messages[0]["content"] == "较早的一问"
-        assert "中间省略" in messages[1]["content"]
-        assert "不该带上" not in messages[1]["content"]
+        history = [entry for entry in messages if entry["role"] != "system"]
+        assert [entry["role"] for entry in history] == ["user", "assistant", "user"]
+        assert history[0]["content"] == "较早的一问"
+        assert "中间省略" in history[1]["content"]
+        assert "不该带上" not in history[1]["content"]
         assert "其它 Bot" not in json.dumps(messages, ensure_ascii=False)
-        assert messages[-1]["content"] == "完整的本轮消息"
+        assert history[-1]["content"] == "完整的本轮消息"
         return ChatCompletionMessage(role="assistant", content="收到。")
 
     result = await run_telegram_private_text_with_history(

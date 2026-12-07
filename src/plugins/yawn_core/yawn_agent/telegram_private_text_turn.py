@@ -12,7 +12,6 @@ from openai import APIError, APITimeoutError
 
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
-from .private_cache import private_agent_history
 from .private_tool_catalog import request_tools
 from .private_tools import PrivateTool, PrivateToolContext, execute_private_tool
 from .private_turn_loop import private_tool_replies, run_private_turn_loop
@@ -121,7 +120,7 @@ async def _run_text_turn(  # noqa: PLR0913
         return await asyncio.wait_for(
             _turn(
                 key,
-                _messages(text, prior, profile),
+                await _messages(key, text, prior, profile, now=now),
                 tuple(available),
                 now,
                 complete,
@@ -137,32 +136,53 @@ async def _run_text_turn(  # noqa: PLR0913
         return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
 
 
-def _messages(
+async def _messages(
+    key: TelegramTextHistoryKey,
     current: str,
     prior: tuple[DeliveredTextPair, ...],
     profile: TelegramTurnProfile | None,
+    *,
+    now: datetime,
 ) -> list[ChatCompletionMessageParam]:
-    messages: list[ChatCompletionMessageParam] = []
-    if profile is not None and profile.persona_prompt:
-        messages.append({"role": "system", "content": profile.persona_prompt})
-    reply_length = profile.reply_length if profile is not None else None
-    if reply_length is TelegramReplyLength.BRIEF:
-        messages.append({"role": "system", "content": "尽量简洁地回答，保留关键信息。"})
-    elif reply_length is TelegramReplyLength.DETAILED:
-        messages.append(
-            {"role": "system", "content": "适当展开说明，并保留必要的上下文。"}
-        )
+    from .private_agent import PrivatePromptInput, PrivatePromptScope, build_messages
+    from .private_context import PrivateContextScope, build_private_context
+
     history: list[dict[str, str]] = []
     for pair in prior:
         history.append({"role": "user", "content": pair.user})
         history.append({"role": "assistant", "content": pair.assistant})
     history.append({"role": "user", "content": current})
-    for entry in private_agent_history(history).messages:
-        if entry["role"] == "assistant":
-            messages.append({"role": "assistant", "content": entry["content"]})
-        elif entry["role"] == "user":
-            messages.append({"role": "user", "content": entry["content"]})
-    return messages
+
+    # Same Agent context and prompt assembly as QQ. No QQ session, account
+    # preferences, group data, or explicit Telegram notes enter the model.
+    context = await build_private_context(
+        None,
+        key.actor.storage_user_id,
+        bot_id=key.bot_id,
+        nickname=None,
+        now=now,
+        scope=PrivateContextScope(),
+    )
+    reply_length = profile.reply_length if profile is not None else None
+    turn_style = (
+        {
+            TelegramReplyLength.BRIEF: "尽量简洁地回答，保留关键信息。",
+            TelegramReplyLength.DETAILED: "适当展开说明，并保留必要的上下文。",
+        }.get(reply_length, "")
+        if reply_length is not None
+        else ""
+    )
+    messages = build_messages(
+        {},
+        context,
+        PrivatePromptInput(user_input=current, history=history),
+        turn_style=turn_style,
+        scope=PrivatePromptScope(
+            platform_name="Telegram",
+            persona_prompt=profile.persona_prompt if profile is not None else "",
+        ),
+    )
+    return cast("list[ChatCompletionMessageParam]", messages)
 
 
 async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit

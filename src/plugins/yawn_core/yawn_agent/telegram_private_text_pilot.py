@@ -612,15 +612,11 @@ class TelegramPrivateTextPilot:
         remember: bool = True,
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
+        if result.text:
+            return await self._deliver_agent_text(
+                outbound, incoming, key, result.text, still_allowed, remember=remember
+            )
         try:
-            if result.text:
-                sent = await outbound.send_private_markdown(
-                    OutboundText(incoming.chat, result.text),
-                    before_attempt=still_allowed,
-                )
-                if sent and remember:
-                    self._history.record_delivered(key, incoming.text, result.text)
-                return sent
             if result.notice:
                 content = (
                     f"{result.notice} {_RETRY_HELP}"
@@ -636,6 +632,43 @@ class TelegramPrivateTextPilot:
             # Partial text is not a completed turn and never enters history.
             self._history.clear_scope(key.bot_id, key.actor.user)
         return None
+
+    async def _deliver_agent_text(  # noqa: PLR0913 - platform receipt and scoped history
+        self,
+        outbound: TelegramTextOutbound,
+        incoming: IncomingMessage,
+        key: TelegramTextHistoryKey,
+        text: str,
+        still_allowed: Callable[[], Awaitable[bool]],
+        *,
+        remember: bool,
+    ) -> tuple[str, ...] | None:
+        from .private_delivery import TextDeliveryReceipt, deliver
+
+        ids: list[str] = []
+        revoked = False
+
+        async def send_text(source: str) -> TextDeliveryReceipt:
+            nonlocal revoked
+            try:
+                sent = await outbound.send_private_markdown(
+                    OutboundText(incoming.chat, source), before_attempt=still_allowed
+                )
+            except TelegramOutboundAuthorizationError:
+                revoked = True
+                self._history.clear_scope(key.bot_id, key.actor.user)
+                return TextDeliveryReceipt()
+            ids.extend(sent)
+            return TextDeliveryReceipt(
+                delivered=(source,) if sent else (), complete=bool(sent)
+            )
+
+        delivery = await deliver(key.actor.storage_user_id, text, send_text=send_text)
+        if revoked:
+            return None
+        if remember and delivery.delivered and not delivery.delivery_unknown:
+            self._history.record_delivered(key, incoming.text, delivery.text)
+        return tuple(ids) or None
 
 
 def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilot dependencies

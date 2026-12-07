@@ -164,6 +164,69 @@ async def test_deliver_without_upload_api_and_stops_on_send_failure(fake_client)
     assert result.files == 0
 
 
+@pytest.mark.asyncio
+async def test_shared_text_sender_keeps_rhythm_without_qq_media_or_stats(monkeypatch) -> None:
+    def qq_only(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("原生文本不接触旧 QQ 发送或状态")
+
+    for name in ("_clean", "private_sticker_left", "keep_media_on_interrupt", "_after_delivery"):
+        monkeypatch.setattr(delivery, name, qq_only)
+    monkeypatch.setattr(computer, "read_for_send", qq_only)
+    sent: list[str] = []
+    delays: list[float] = []
+
+    async def send_text(text: str):
+        sent.append(text)
+        return delivery.TextDeliveryReceipt((text,), complete=True)
+
+    async def sleep(seconds: float):
+        delays.append(seconds)
+
+    result = await delivery.deliver(
+        USER,
+        "【节奏:分条】先说完[表情:开心]|||再接上[图片:sandbox:out/a.png][文件:sandbox:out/b.zip]",
+        send_text=send_text,
+        today="2026-11-01",
+        upload_file=qq_only,
+        speak=True,
+        sleep=sleep,
+    )
+    assert sent == result.delivered == ["先说完", "再接上"]
+    assert len(delays) == 1 and delays[0] > 0
+    assert result.rhythm == "split" and result.planned == result.text_parts == 2
+    assert not (result.stickers or result.images or result.files or result.delivery_unknown)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["rejected", "partial-unknown", "exception"])
+async def test_shared_text_sender_reports_only_confirmed_prefix_and_never_replays(stop) -> None:
+    attempted: list[str] = []
+
+    async def send_text(text: str):
+        attempted.append(text)
+        if len(attempted) == 1:
+            return delivery.TextDeliveryReceipt((text,), complete=True)
+        if stop == "exception":
+            raise TimeoutError
+        if stop == "partial-unknown":
+            return delivery.TextDeliveryReceipt(("第二条前缀",), delivery_unknown=True)
+        return delivery.TextDeliveryReceipt()
+
+    result = await delivery.deliver(
+        USER,
+        "【节奏:分条】第一条|||第二条未完全送达|||第三条不发送",
+        send_text=send_text,
+        sleep=_no_sleep,
+    )
+    assert attempted == ["第一条", "第二条未完全送达"]
+    assert result.delivered == (
+        ["第一条", "第二条前缀"] if stop == "partial-unknown" else ["第一条"]
+    )
+    assert result.delivery_unknown == (stop != "rejected")
+    assert result.text_parts == len(result.delivered)
+    assert result.planned == 3
+
+
 async def _no_sleep(_seconds):
     return None
 

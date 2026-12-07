@@ -81,7 +81,10 @@ async def test_entering_legacy_dialogue_during_generation_discards_pilot_reply(
     )
 
     async def complete(messages: Any, tools: Any, *, tool_choice: str) -> Any:
-        assert messages[-1]["content"] == "待生成文本"
+        assert (
+            next(m["content"] for m in reversed(messages) if m["role"] == "user")
+            == "待生成文本"
+        )
         assert not tools and tool_choice == "none"
         assert "已进入" in (await chat.ask("/对话"))[0]
         return ChatCompletionMessage(role="assistant", content="不应重复回复")

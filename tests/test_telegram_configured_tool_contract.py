@@ -125,7 +125,7 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
     assert "calc" in tool["args"] and "fortune" not in tool["args"]
     assert "error" in json.loads(denial["messages"][-1]["content"])
     assert "tools" not in denial and "tool_choice" not in denial
-    assert followup["messages"] == [
+    assert [m for m in followup["messages"] if m["role"] != "system"] == [
         {"role": "user", "content": "查看文字工具"},
         {"role": "assistant", "content": "这个工具当前不可用。"},
         {"role": "user", "content": "继续"},
