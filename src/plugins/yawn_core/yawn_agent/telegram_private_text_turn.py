@@ -24,6 +24,7 @@ from .telegram_private_profile import TelegramReplyLength
 from .telegram_private_tool_execution import run_telegram_private_text_tool
 from .telegram_private_tool_filter import telegram_private_toolbox_schema
 from .tool_args import ERROR_INVALID_ARGS, ToolError
+from .tool_handlers.affinity import AFFINITY_CATALOG_VIEWS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
         ChatCompletionToolParam,
     )
 
-    from .private_tools import TodoToolRunner
+    from .private_tools import AffinityCatalogRunner, TodoToolRunner
     from .private_turn_loop import PrivateTurnRound
     from .telegram_private_history import (
         DeliveredTextPair,
@@ -90,6 +91,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -103,6 +105,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         profile=profile,
         may_use_sandbox=may_use_sandbox,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
     )
 
 
@@ -118,6 +121,7 @@ async def _run_text_turn(  # noqa: PLR0913
     profile: TelegramTurnProfile | None = None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None = None,
     todo_runner: TodoToolRunner | None = None,
+    affinity_catalog_runner: AffinityCatalogRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -139,6 +143,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 may_use_tools=may_use_tools,
                 may_use_sandbox=may_use_sandbox,
                 todo_runner=todo_runner,
+                affinity_catalog_runner=affinity_catalog_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -209,10 +214,12 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     may_use_tools: Callable[[], Awaitable[bool]] | None,
     may_use_sandbox: Callable[[], Awaitable[bool]] | None,
     todo_runner: TodoToolRunner | None,
+    affinity_catalog_runner: AffinityCatalogRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     view = _tool_view(
-        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None
+        key, pool, computer=computer_authorized, may_add_todo=todo_runner is not None,
+        may_read_affinity=affinity_catalog_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -241,6 +248,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         telegram_computer_scope=key if computer_authorized else None,
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
         todo_runner=todo_runner,
+        affinity_catalog_runner=affinity_catalog_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -288,6 +296,7 @@ def _tool_view(
     *,
     computer: bool = False,
     may_add_todo: bool = False,
+    may_read_affinity: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
@@ -324,6 +333,21 @@ def _tool_view(
                 "content": todo.properties["content"],
             },
             required=("action", "content"),
+        )
+    if may_read_affinity and (
+        leaf := next((t for t in pool if t.name == "affinity"), None)
+    ):
+        view["affinity"] = replace(
+            leaf,
+            description="查询公开的好感商店基础价和门槛，或各级权益；不查询个人余额和背包。",
+            properties={
+                "action": {
+                    **leaf.properties["action"],
+                    "enum": list(AFFINITY_CATALOG_VIEWS),
+                }
+            },
+            required=("action",),
+            writes=False,
         )
     return view
 

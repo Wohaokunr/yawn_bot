@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ... import affinity
 from ... import affinity_bond as bond
@@ -17,16 +17,59 @@ from ... import affinity_economy as economy
 from ... import affinity_perks as perks
 from ... import affinity_store as store
 from ...affinity_policy import load_policy
+from ...permission import check_feature_permission
 from ..context import now_beijing
-from ..tool_args import ERROR_PERMISSION, ToolError
+from ..tool_args import ERROR_INVALID_ARGS, ERROR_PERMISSION, ToolError
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 from .checkin import _actor, _ensure_feature  # pyright: ignore[reportPrivateUsage]
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from ...affinity_policy import AffinityPolicy
+    from ..telegram_private_history import TelegramTextHistoryKey
 
 FAMILY = "checkin"
 NAMES = frozenset(["my_affinity", "affinity_action", "affinity_moment"])
 
 AFFINITY_VIEWS = ("overview", "perks", "gifts", "shop", "bag", "quests", "bond", "weekly", "badges")
 AFFINITY_ACTIONS = ("gift", "buy", "use", "nickname", "interact", "fortune")
+AFFINITY_CATALOG_VIEWS = ("shop", "perks")
+
+
+def _level_catalog(policy: AffinityPolicy) -> list[dict[str, str]]:
+    return [
+        {"level": row.level, "unlocks": perks.unlock_summary(row)}
+        for row in policy.levels
+    ]
+
+
+async def scoped_affinity_catalog(
+    session: AsyncSession,
+    scope: TelegramTextHistoryKey,
+    args: Mapping[str, object],
+    *,
+    current_scope: Callable[[], Awaitable[TelegramTextHistoryKey | None]],
+) -> dict[str, Any]:
+    """Read the original shared public catalog, never account affinity or holdings.
+
+    The caller must resolve its existing live private authorization. The tool
+    cannot supply a Bot, identity, wallet, or group, and this path never falls
+    through to the personalized QQ views or any state-changing action.
+    """
+    action = args.get("action")
+    if args.keys() != {"action"} or action not in AFFINITY_CATALOG_VIEWS:
+        raise ToolError("这里只能查看公开的好感商店或等级权益。", code=ERROR_INVALID_ARGS)
+    if await current_scope() != scope or not await check_feature_permission(
+        scope.actor.storage_user_id, None, "checkin", session
+    ):
+        raise ToolError("当前私聊未获准查看好感玩法。", code=ERROR_PERMISSION)
+    policy = load_policy()
+    if action == "shop":
+        return {"enabled": policy.enabled, "shop": economy.shop_catalog(policy) if policy.enabled else []}
+    return {"enabled": policy.enabled, "all_levels": _level_catalog(policy) if policy.enabled else []}
 
 
 async def overview_payload(session: Any, user_id: int, view: str, *, now: Any) -> dict[str, Any]:
@@ -44,7 +87,7 @@ async def overview_payload(session: Any, user_id: int, view: str, *, now: Any) -
             upcoming.pop("to_next", None)
             payload["next_level_unlocks"] = upcoming
     if view == "perks":
-        payload["all_levels"] = [{"level": row.level, "unlocks": perks.unlock_summary(row)} for row in pol.levels]
+        payload["all_levels"] = _level_catalog(pol)
     if view in {"overview", "gifts"}:
         fav = economy.favorite_gift(now, pol)
         lvl_perks = pol.perks(level.name)
@@ -191,4 +234,7 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
     return ToolHandlerResult(payload, mutated_db=True, needs_commit=True, immediate_commit=True)
 
 
-__all__ = ["AFFINITY_ACTIONS", "AFFINITY_VIEWS", "action_payload", "handle", "moment_payload", "overview_payload"]
+__all__ = [
+    "AFFINITY_ACTIONS", "AFFINITY_CATALOG_VIEWS", "AFFINITY_VIEWS", "action_payload",
+    "handle", "moment_payload", "overview_payload", "scoped_affinity_catalog",
+]

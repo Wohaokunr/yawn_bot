@@ -607,6 +607,7 @@ AFFINITY_TOOLS: tuple[PrivateTool, ...] = (
     ),
 )
 AFFINITY_NAMES = frozenset(tool.name for tool in AFFINITY_TOOLS)
+AffinityCatalogRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 # 表情包（private_sticker_tool）：私聊里偷/收藏他发来的表情包、找表情包、看他存过的。
 STICKER_TOOLS: tuple[PrivateTool, ...] = (
     PrivateTool(
@@ -775,6 +776,7 @@ class PrivateToolContext:
     available: frozenset[str] | None = None
     # A platform may narrow the domain input/output around the same toolbox.
     toolbox_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    affinity_catalog_runner: AffinityCatalogRunner | None = None
     # 本轮已经用 open_tools 展开过的工具族/工具（重复展开直接给短答，省上下文）
     opened: set[str] = field(default_factory=set)
     # 本轮已成功执行过的只读调用（工具名+参数）：一模一样的再来一次就不重复执行、不重复塞结果
@@ -1675,6 +1677,11 @@ async def execute_private_tool(  # noqa: PLR0915
 
 
 async def _affinity_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[str, Any]:
+    if ctx.tool_view is not None:
+        if ctx.affinity_catalog_runner is None:
+            raise ToolError("当前私聊不能查询好感目录", code=ERROR_PERMISSION)
+        return await ctx.affinity_catalog_runner(args)
+
     from .tool_handlers.affinity import action_payload, overview_payload
 
     action = str(args.get("action") or "overview")
