@@ -84,6 +84,34 @@ class Window:
     dropped: int = 0
 
 
+def private_agent_history(
+    history: list[dict[str, str]], *, anchor_user_id: int | None = None
+) -> Window:
+    """Apply the existing private Agent's history policy to an isolated history.
+
+    Only callers that own the legacy per-user anchor supply its key. An adapter
+    with a Bot-scoped store passes its own records without using that QQ key.
+    """
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+
+    return anchored_window(
+        anchor_user_id,
+        history,
+        budget=int(getattr(private_agent_config, "private_agent_history_chars", 6000)),
+        max_count=max(
+            int(getattr(private_agent_config, "private_agent_history_messages", 40))
+            - 4,
+            2,
+        ),
+        drop_ratio=float(
+            getattr(private_agent_config, "private_agent_history_drop_ratio", 0.4)
+        ),
+        message_chars=int(
+            getattr(private_agent_config, "private_agent_history_message_chars", 1500)
+        ),
+    )
+
+
 def _fit_start(sizes: list[int], budget: int, max_count: int) -> int:
     """从新往旧装，返回在字符与条数预算内的最早起点（至少保留最后一条）。"""
 
@@ -143,9 +171,9 @@ def anchored_window(
             for strict in (True, False):
                 for index in range(len(items) - 1, -1, -1):
                     distance = len(items) - index
-                    if (distance > tail if strict else distance == tail) and _anchor_key(
-                        items, index
-                    ) == key:
+                    if (
+                        distance > tail if strict else distance == tail
+                    ) and _anchor_key(items, index) == key:
                         start = index
                         break
                 if start is not None:
@@ -247,7 +275,12 @@ class _Stats:
 
 _STATS: dict[str, _Stats] = {}
 # 渐进式工具披露的用量（进程内）：展开了哪些族、经 use_tool 调了什么、直达工具、参数被纠正几次。
-_TOOL_USE: dict[str, dict[str, int]] = {"open": {}, "use": {}, "direct": {}, "fixed": {}}
+_TOOL_USE: dict[str, dict[str, int]] = {
+    "open": {},
+    "use": {},
+    "direct": {},
+    "fixed": {},
+}
 
 
 def record_tool(kind: str, name: str) -> None:

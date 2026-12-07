@@ -92,7 +92,7 @@ from .private_tools import (
     execute_private_tool,
     has_write_result,
 )
-from .private_turn_loop import run_private_turn_loop
+from .private_turn_loop import private_tool_replies, run_private_turn_loop
 from .prompt_sections import (
     ContentBuilder,
     Span,
@@ -115,7 +115,6 @@ MAX_PARTS = 4
 # 分条之间的停顿（秒），像真人打字。
 PART_PAUSE_SECONDS = 0.8
 # 历史最多带多少条（ai_chat 已经按 20 条截断，这里再按字符兜底）。
-HISTORY_CHAR_BUDGET = 6000
 COMPLETION_TIMEOUT = 60.0
 # 模型没给回复时（超时/空回复/上游报错）同一轮重试一次前等多久。
 # 和上一条回复的相似度超过这个就算“复读”（只看 12 字以上的回复）。
@@ -182,19 +181,9 @@ def _trim_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def _history_window(user_id: int | None, history: list[dict[str, str]]) -> Any:
-    from .private_cache import anchored_window
+    from .private_cache import private_agent_history
 
-    config = private_agent_config
-    return anchored_window(
-        user_id,
-        history,
-        budget=int(getattr(config, "private_agent_history_chars", HISTORY_CHAR_BUDGET)),
-        max_count=max(
-            int(getattr(config, "private_agent_history_messages", 40)) - 4, 2
-        ),
-        drop_ratio=float(getattr(config, "private_agent_history_drop_ratio", 0.4)),
-        message_chars=int(getattr(config, "private_agent_history_message_chars", 1500)),
-    )
+    return private_agent_history(history, anchor_user_id=user_id)
 
 
 def build_messages(
@@ -678,9 +667,10 @@ async def _run_tools(
     if deepseek.in_qq_turn() and reasoning is not None:
         assistant["reasoning_content"] = reasoning
     messages.append(assistant)
-    for call in messages[-1]["tool_calls"]:
-        name = call["function"]["name"]
-        args = _parse_args(call["function"]["arguments"])
+
+
+    async def execute(name: str, raw: str) -> str:
+        args = _parse_args(raw)
         key = None if args.get("__invalid__") else _call_key(name, args)
         if args.get("__invalid__"):
             payload: dict[str, Any] = {
@@ -706,13 +696,10 @@ async def _run_tools(
         record_call(name, args)
         shown = inner_name(name, args)
         dbg(f"私聊用户 {ctx.user_id} 工具 {shown} ok={payload.get('ok')}")
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": call["id"],
-                "content": tool_content(payload),
-            }
-        )
+        return tool_content(payload)
+
+    async for reply in private_tool_replies(assistant["tool_calls"], execute):
+        messages.append(dict(reply))  # noqa: PERF401 - retain completed replies on failure
     if ctx.mutated:
         # 写操作立刻落库：后面模型失败、退回纯对话时签到/记忆不能跟着丢。
         await ctx.session.commit()

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from random import randint
@@ -78,14 +79,16 @@ class PrivateTool:
     required: tuple[str, ...] = ()
     writes: bool = False
 
-    def schema(self) -> dict[str, Any]:
+    def schema(self, *, scoped_only: bool = False) -> dict[str, Any]:
         # 描述登记为 ptool.<名字>：WebUI 私聊提示词页可按全局/本人改。
         return {
             "type": "function",
             "function": {
                 "name": self.name,
                 "description": apply_section(
-                    f"{PRIVATE_TOOL_SECTION_PREFIX}{self.name}", self.description
+                    f"{PRIVATE_TOOL_SECTION_PREFIX}{self.name}",
+                    self.description,
+                    scoped_only=scoped_only,
                 ),
                 "parameters": {
                     "type": "object",
@@ -763,12 +766,16 @@ class PrivateToolContext:
     stop_tools: bool = False
     # 这一轮这位用户能用的工具名（渐进式披露：use_tool 只能调这些）；None 不限（测试、子智能体）
     available: frozenset[str] | None = None
+    # A platform may narrow the domain input/output around the same toolbox.
+    toolbox_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     # 本轮已经用 open_tools 展开过的工具族/工具（重复展开直接给短答，省上下文）
     opened: set[str] = field(default_factory=set)
     # 本轮已成功执行过的只读调用（工具名+参数）：一模一样的再来一次就不重复执行、不重复塞结果
     seen_calls: set[str] = field(default_factory=set)
     # 他这条消息带的媒体段（图片/文件…），stickers.steal 取图用；不进提示词
     media: list[dict[str, Any]] = field(default_factory=list)
+    # Exact platform-scoped leaf definitions. Empty means no tools, not the QQ defaults.
+    tool_view: Mapping[str, PrivateTool] | None = None
 
 
 def _match_groups(ctx: PrivateToolContext, raw: str | None) -> list[SharedGroup]:
@@ -1545,7 +1552,7 @@ async def execute_private_tool(  # noqa: PLR0915
         payload = await execute_private_tool(inner, inner_args, ctx)
         return catalog.annotate_failure(inner, payload, ctx)
     name, raw_args = resolve_alias(name, raw_args)
-    tool = TOOLS_BY_NAME.get(name)
+    tool = (TOOLS_BY_NAME if ctx.tool_view is None else ctx.tool_view).get(name)
     if tool is None:
         return {
             "ok": False,
@@ -2238,6 +2245,8 @@ async def _execute_extra(
     if name in simple:
         return simple[name](ctx.user_id, args, ctx.now)
     if name == "toolbox":
+        if ctx.toolbox_runner is not None:
+            return ctx.toolbox_runner(args)
         return services.toolbox(ctx, args)
     if name == "bot_status" and not ctx.is_superuser:
         raise ToolError("只有超级管理员能用", code=ERROR_PERMISSION)

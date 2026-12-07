@@ -129,7 +129,7 @@ async def test_mapped_private_turn_calls_tool_then_sends_and_remembers(
                 }
             )
         if messages[-1]["role"] == "tool":
-            assert json.loads(messages[-1]["content"])["result"] == 5  # noqa: PLR2004
+            assert json.loads(messages[-1]["content"])["result"]["result"] == 5  # noqa: PLR2004
             return ChatCompletionMessage(role="assistant", content="# 答案 5")
         assert messages[:-1] == [
             {"role": "user", "content": "计算 2+3"},

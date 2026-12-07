@@ -6,9 +6,31 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
-    from openai.types.chat import ChatCompletionMessage
+    from openai.types.chat import (
+        ChatCompletionMessage,
+        ChatCompletionMessageFunctionToolCallParam,
+        ChatCompletionToolMessageParam,
+    )
+
+
+async def private_tool_replies(
+    calls: Iterable[ChatCompletionMessageFunctionToolCallParam],
+    execute: Callable[[str, str], Awaitable[str]],
+) -> AsyncIterator[ChatCompletionToolMessageParam]:
+    """Run the existing Agent's tool round against the caller's authorized port.
+
+    Calls remain sequential and replies always match the original call IDs.
+    The platform supplies the scoped dispatcher, not a second tool round.
+    """
+    for call in calls:
+        function = call["function"]
+        yield {
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "content": await execute(function["name"], function["arguments"]),
+        }
 
 
 @dataclass(frozen=True, slots=True)

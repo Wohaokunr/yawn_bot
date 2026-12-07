@@ -32,7 +32,7 @@ async def test_revoked_guest_cannot_run_tool_or_send_followup_to_model(
     def unexpected_tool(*_args: Any, **_kwargs: Any) -> Any:
         pytest.fail("revoked Telegram pilot dispatched a tool")
 
-    monkeypatch.setattr(turn, "run_telegram_private_tool_wrapper", unexpected_tool)
+    monkeypatch.setattr(turn, "execute_private_tool", unexpected_tool)
 
     async def complete(messages: Any, _tools: Any, *, tool_choice: str) -> Any:
         nonlocal consent
@@ -50,7 +50,7 @@ async def test_revoked_guest_cannot_run_tool_or_send_followup_to_model(
                         "type": "function",
                         "function": {
                             "name": "open_tools",
-                            "arguments": json.dumps({"family": "toolbox"}),
+                            "arguments": json.dumps({"tool": "toolbox"}),
                         },
                     }
                 ],
