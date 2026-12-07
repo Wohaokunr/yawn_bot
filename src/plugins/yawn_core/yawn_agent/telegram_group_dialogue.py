@@ -90,6 +90,9 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
         wake_enabled=bool(config.explicit_wakeup_enabled),
     )
     if trigger.source is None:
+        from .telegram_group_proactive import consider_active_interjection
+
+        await consider_active_interjection(bot, event, incoming, admission)
         return
 
     async def allowed() -> bool:
