@@ -21,10 +21,11 @@ import asyncio
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from .speech_rhythm import strip_rhythm_markup
 
@@ -68,6 +69,7 @@ _PHASE_LINES: dict[str, tuple[str, ...]] = {
 _LOOKUP_FAMILIES = frozenset({"history", "memory", "profile", "member", "group", "essence", "file", "notice", "checkin"})
 _ADMIN_HINT = re.compile(r"mute|kick|recall|notice|essence|card|title|admin|folder|file", re.IGNORECASE)
 _ROTATION: dict[int, int] = {}
+_SCOPED_ROTATION: dict[str, int] = {}
 # 只保留像人话的开场白：去掉 Markdown/代码/链接，太长或像在提问的都不用。
 _PREAMBLE_REJECT = re.compile(r"```|https?://|[{}<>\[\]`]|^\s*[-*#]")
 
@@ -159,17 +161,28 @@ def clean_preamble(text: str | None) -> str | None:
     return value
 
 
-def progress_text(progress: TurnProgress | None, group_id: int) -> str:
+_RotationKey = TypeVar("_RotationKey", int, str)
+
+
+def _rotation_index(entries: dict[_RotationKey, int], key: _RotationKey) -> int:
+    if len(entries) >= _ROTATION_LIMIT:
+        entries.clear()
+    index = entries.get(key, -1) + 1
+    entries[key] = index
+    return index
+
+
+def progress_text(progress: TurnProgress | None, group_id: int | str) -> str:
     """按当前阶段挑一句提示；同一个群轮换，不连着用同一句。"""
 
     if progress is not None and progress.preamble:
         return progress.preamble
     phase = progress.phase if progress is not None else "thinking"
     lines = _PHASE_LINES.get(phase) or _PHASE_LINES["thinking"]
-    if len(_ROTATION) >= _ROTATION_LIMIT:
-        _ROTATION.clear()
-    index = _ROTATION.get(group_id, -1) + 1
-    _ROTATION[group_id] = index
+    if isinstance(group_id, str):
+        index = _rotation_index(_SCOPED_ROTATION, group_id)
+    else:
+        index = _rotation_index(_ROTATION, group_id)
     self_name = (progress.self_name if progress is not None else "") or "我"
     return lines[index % len(lines)].format(self=self_name)
 
@@ -277,6 +290,57 @@ def start_wait_notice(
             debug_exception(f"群 {group_id} 等待提示发送失败(忽略)")
 
     WAIT_NOTICE_TASK.set(asyncio.create_task(_notice()))
+
+
+_SCOPED_SANDBOX_SENDER: ContextVar[Callable[[str], Awaitable[None]] | None] = (
+    ContextVar("scoped_private_sandbox_progress", default=None)
+)
+
+
+@contextmanager
+def scoped_sandbox_progress_sender(
+    send: Callable[[str], Awaitable[None]],
+) -> Iterator[None]:
+    """Bind the native transport to the current private turn without changing QQ."""
+    sent = False
+
+    async def once(text: str) -> None:
+        nonlocal sent
+        if not sent:
+            sent = True
+            await send(text)
+
+    token = _SCOPED_SANDBOX_SENDER.set(once)
+    try:
+        yield
+    finally:
+        _SCOPED_SANDBOX_SENDER.reset(token)
+
+
+@asynccontextmanager
+async def watch_scoped_sandbox_progress(key: str | None) -> AsyncIterator[None]:
+    """A slow admitted run may emit one paced notice, never after the run ends."""
+    send = _SCOPED_SANDBOX_SENDER.get() if key is not None else None
+    delay = wait_notice_delay() if send is not None else 0.0
+    if send is None or key is None or delay <= 0 or wait_notice_mode() == "off":
+        yield
+        return
+    progress = TurnProgress()
+    progress.enter_tool("run_python", family="sandbox")
+
+    async def notice() -> None:
+        await asyncio.sleep(delay)
+        with suppress(Exception):  # progress failures do not affect the runner
+            await send(progress_text(progress, key))
+
+    task = asyncio.create_task(notice())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
 
 
 __all__ = [

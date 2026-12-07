@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -382,12 +383,19 @@ async def test_shared_agent_dispatches_only_the_currently_admitted_execution(
 
 
 @pytest.mark.asyncio
-async def test_configured_matcher_sends_file_from_original_verified_runner(
-    pilot: Any, chat: Any, execution: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("slow", [False, True])
+async def test_configured_matcher_sends_file_from_original_verified_runner(  # noqa: PLR0915 - ordered real-route run, notice and result
+    pilot: Any,
+    chat: Any,
+    execution: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    slow: bool,
 ) -> None:
     from openai.types.chat import ChatCompletionMessage
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import private_computer
     from src.plugins.yawn_core.yawn_agent import (
         telegram_private_pilot_bootstrap as boot,
     )
@@ -401,6 +409,19 @@ async def test_configured_matcher_sends_file_from_original_verified_runner(
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
     original_request = type(bot.adapter).request
     outbound = []
+    notices = []
+    notice_received = asyncio.Event()
+    original_run = private_computer.SandboxClient.run
+    monkeypatch.setenv("AGENT_AI_WAIT_NOTICE_MODE", "text")
+    monkeypatch.setenv("AGENT_AI_WAIT_NOTICE_DELAY", "0.01" if slow else "60")
+
+    async def run_with_pause(client: Any, *args: Any, **kwargs: Any) -> Any:
+        if slow:
+            await asyncio.wait_for(notice_received.wait(), timeout=3)
+        return await original_run(client, *args, **kwargs)
+
+    monkeypatch.setattr(private_computer.SandboxClient, "run", run_with_pause)
+
     artifact = b"5\n"
     artifact_path = "out/result.txt"
     execution.receipts.append(
@@ -418,7 +439,14 @@ async def test_configured_matcher_sends_file_from_original_verified_runner(
 
     async def wire_send(adapter: Any, request: Any) -> Response:
         if not request.url.path.endswith("/sendDocument"):
-            return await original_request(adapter, request)
+            response = await original_request(adapter, request)
+            if (
+                request.url.path.endswith("/sendMessage")
+                and request.json["text"] != "只读"
+            ):
+                notices.append(request.json)
+                notice_received.set()
+            return response
         outbound.append(request)
         return Response(
             200,
@@ -490,3 +518,9 @@ async def test_configured_matcher_sends_file_from_original_verified_runner(
     (sent,) = outbound
     assert sent.data["chat_id"] == str(TELEGRAM_ID)
     assert sent.files[0][1][1] == artifact
+    if slow:
+        (notice,) = notices
+        assert notice["chat_id"] == str(TELEGRAM_ID)
+        assert "代码" in notice["text"] or "稍等" in notice["text"]
+    else:
+        assert not notices

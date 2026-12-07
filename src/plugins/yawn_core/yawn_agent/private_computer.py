@@ -27,6 +27,7 @@ from src.plugins.yawn_core.platform.outbound import check_media_download
 
 from . import private_file_text
 from .log import dbg
+from .progress_notice import watch_scoped_sandbox_progress
 from .sandbox_client import (
     SandboxClient,
     SandboxError,
@@ -363,14 +364,18 @@ async def _execute(
                     await require_offline_private_runner(scoped_client)
                 await _require_scoped_execution(scope)
             submitted = True
-            result = await client.run(
-                scope.workspace,
-                code,
-                limits=limits,
-                meta=meta,
-                language=language,
-                network=False if scoped_client is not None else settings.private_network,
+            progress_key = (
+                f"telegram-sandbox:{scope.workspace}" if scoped_client is not None else None
             )
+            async with watch_scoped_sandbox_progress(progress_key):
+                result = await client.run(
+                    scope.workspace,
+                    code,
+                    limits=limits,
+                    meta=meta,
+                    language=language,
+                    network=False if scoped_client is not None else settings.private_network,
+                )
             if scoped_client is not None:
                 _verify_scoped_run(result, scope.workspace)
             status = str(result.get("status") or "")
