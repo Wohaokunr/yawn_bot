@@ -168,13 +168,14 @@ async def authorize_telegram_private_pilot(
         actor = await resolve_telegram_private_agent_identity(event, session)
         if actor is None or not settings.permits_mapping(bot.self_id, sid, actor):
             return None
-        if guest_allowed is None:
-            return actor
-        allowed = await asyncio.wait_for(
-            guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
-        )
+        if guest_allowed is not None:
+            allowed = await asyncio.wait_for(
+                guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
+            )
+            if allowed is not True:
+                actor = None
     except (asyncio.TimeoutError, SQLAlchemyError):
         # Unavailable policy is not permission. Returning a denial also lets
         # the pilot discard the temporary history for this exact scope.
         return None
-    return actor if allowed is True else None
+    return actor
