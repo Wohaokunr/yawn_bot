@@ -374,6 +374,12 @@ class Adapter(TelegramAdapter):
             and self._has_capture_grant(bot, group_id)
         )
 
+    def allows_group_context(self, bot: Bot, group_id: int) -> bool:
+        return (
+            os.getenv("TELEGRAM_GROUP_AGENT_CONTEXT") == "1"
+            and self.allows_group_dialogue(bot, group_id)
+        )
+
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (
             not isinstance(event, GroupMessageEvent)
@@ -518,7 +524,7 @@ class Adapter(TelegramAdapter):
         chat_id: int,
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
-    ) -> None:
+    ) -> int | None:
         key = _numeric_chat_id(chat_id)
         if key is None or not key.startswith("-") or bot.adapter is not self:
             msg = "Invalid Telegram group Agent target"
@@ -527,7 +533,7 @@ class Adapter(TelegramAdapter):
         async def allowed() -> bool:
             return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
 
-        await self._send_paced(
+        result = await self._send_paced(
             bot,
             "send_message",
             _TEXT_API,
@@ -539,6 +545,17 @@ class Adapter(TelegramAdapter):
             },
             before_attempt=allowed,
         )
+        chat = result.get("chat") if isinstance(result, dict) else None
+        receipt = result.get("message_id") if isinstance(result, dict) else None
+        if (
+            isinstance(chat, dict)
+            and chat.get("id") == chat_id
+            and chat.get("type") in {"group", "supergroup"}
+            and type(receipt) is int
+            and receipt > 0
+        ):
+            return receipt
+        return None
 
     async def send_guarded_private_text(  # noqa: PLR0913 - private transport options
         self,

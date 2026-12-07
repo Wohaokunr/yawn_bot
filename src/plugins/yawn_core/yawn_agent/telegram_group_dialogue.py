@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from nonebot import logger, on_message
 from nonebot.adapters.telegram import Bot  # noqa: TC002 - matcher dependency
 from nonebot.adapters.telegram.event import GroupMessageEvent
 from nonebot.adapters.telegram.exception import TelegramAdapterException
 from nonebot_plugin_orm import get_session
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.plugins.yawn_core.platform.telegram import (
     incoming_from_telegram,
@@ -22,11 +24,12 @@ from src.yawn_telegram_adapter import Adapter
 from .collector import is_pending_trigger_expired
 from .context import build_current_turn, now_beijing
 from .dialogue_native_text import process_native_group_text
-from .dialogue_support import contains_word
+from .dialogue_support import contains_word, persist_bot_reply
 from .group_trigger import EXPLICIT_WAKE_WORDS, decide_explicit_group_trigger
 from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
 from .telegram_group_capture import group_agent_admission
+from .telegram_group_context import telegram_group_text_context
 
 _TEXT_LIMIT = 4000
 
@@ -60,7 +63,7 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
         if admission is None:
             return
 
-    user, _group, canonical_bot, config = admission
+    user, group, canonical_bot, config = admission
     reply = event.reply_to_message
     username = f"@{bot.username.casefold()}" if bot.username else ""
     mentioned = any(
@@ -106,9 +109,27 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
     async def send(text: str) -> None:
         body = strip_rhythm_markup(text).strip()[:_TEXT_LIMIT]
         if body:
-            await adapter.send_guarded_group_agent_text(
+            receipt = await adapter.send_guarded_group_agent_text(
                 bot, chat_id=event.chat.id, text=body, before_attempt=allowed
             )
+            if (
+                receipt is not None
+                and adapter.allows_group_context(bot, event.chat.id)
+                and await allowed()
+            ):
+                try:
+                    async with get_session() as session:
+                        await persist_bot_reply(
+                            session,
+                            canonical_bot,
+                            group,
+                            receipt,
+                            body,
+                            config.raw_retention_days,
+                        )
+                        await session.commit()
+                except SQLAlchemyError:
+                    logger.warning("Telegram 群聊 Agent 回复已发送，历史未保存。")
 
     current = build_current_turn(
         message_id=event.message_id,
@@ -124,6 +145,17 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
     async def within_queue_window() -> bool:
         return not is_pending_trigger_expired(queued_at) and await allowed()
 
+    async def load_context(model: str) -> dict[str, Any]:
+        if not adapter.allows_group_context(bot, event.chat.id):
+            return {"group": {"name": "Telegram"}}
+        async with get_session() as session:
+            context = await telegram_group_text_context(
+                session, group, canonical_bot, current, model=model
+            )
+        if not adapter.allows_group_context(bot, event.chat.id):
+            return {"group": {"name": "Telegram"}}
+        return context
+
     try:
         await process_native_group_text(
             config,
@@ -131,6 +163,9 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
             bot_id=canonical_bot,
             allowed=within_queue_window,
             send=send,
+            load_context=load_context
+            if adapter.allows_group_context(bot, event.chat.id)
+            else None,
         )
     except TelegramOutboundAuthorizationError:
         return

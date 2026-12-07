@@ -9,19 +9,21 @@ from . import dialogue as shared
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from typing import Any
 
     from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
 
     from .context import CurrentTurn
 
 
-async def process_native_group_text(
+async def process_native_group_text(  # noqa: PLR0913 - explicit text and context ports
     config: GroupAgentConfig,
     current: CurrentTurn,
     *,
     bot_id: int,
     allowed: Callable[[], Awaitable[bool]],
     send: Callable[[str], Awaitable[None]],
+    load_context: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
 ) -> None:
     """Use the existing group prompt, model and loop with only a native text port."""
     group_id = int(config.group_id)
@@ -31,6 +33,14 @@ async def process_native_group_text(
         normalized = shared.NormalizedMessage(
             current.content, [], trigger_source=current.trigger
         )
+        model = shared.resolve_llm_request("agent_dialogue").model
+        context = (
+            await load_context(model)
+            if load_context
+            else {"group": {"name": "Telegram"}}
+        )
+        if load_context is not None and not await allowed():
+            return
         turn = shared._DialogueTurn(
             bot=None,
             normalized=normalized,
@@ -41,8 +51,8 @@ async def process_native_group_text(
             bot_id=bot_id,
             actor_user_id=current.user_id,
             message_id=current.message_id,
-            model=shared.resolve_llm_request("agent_dialogue").model,
-            context={"group": {"name": "Telegram"}},
+            model=model,
+            context=context,
             capabilities=shared.BotGroupCapabilities(
                 role="admin", can_manage=False, actions=frozenset()
             ),
