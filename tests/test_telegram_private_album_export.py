@@ -223,8 +223,9 @@ async def test_expired_or_changed_account_never_reuses_candidates(
 @pytest.mark.parametrize(
     ("sizes", "message"),
     [
-        ((11 * 1024 * 1024, 4), "10 MiB"),
-        ((8 * 1024 * 1024,) * 3, "20 MiB"),
+        ((11 * 1024 * 1024, 4), "无法上传「photo-1.jpg」.*10 MiB"),
+        ((21 * 1024 * 1024, 4), "无法下载「photo-1.jpg」.*20 MiB"),
+        ((8 * 1024 * 1024,) * 3, "本地内存上限 20 MiB"),
         ((None, 4), "无法确认"),
     ],
 )
@@ -303,8 +304,16 @@ async def test_authorization_revoked_after_downloads_blocks_album_at_wire(
 
 
 @pytest.mark.asyncio
-async def test_explicit_native_reply_sends_one_album_in_original_order(  # noqa: PLR0915
-    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, clock: Any
+@pytest.mark.parametrize(
+    "over_budget", [False, True], ids=["within-budget", "over-budget"]
+)
+async def test_registered_album_reply_checks_budget_then_sends_native_order(  # noqa: PLR0915
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Any,
+    *,
+    over_budget: bool,
 ) -> None:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
@@ -343,11 +352,21 @@ async def test_explicit_native_reply_sends_one_album_in_original_order(  # noqa:
     calls: list[tuple[str, Request]] = []
     ordinary_ready = asyncio.Event()
     release_ordinary = asyncio.Event()
+    photos = [
+        _photo(index, size=8 * 1024 * 1024 if over_budget else None) for index in (0, 1)
+    ]
+    if over_budget:
+        third = _photo(0, size=8 * 1024 * 1024)
+        third["message_id"] = _IDS[-1] + 1
+        third["photo"][0]["file_id"] = "photo_2"
+        photos.append(third)
 
     async def ordinary(
         _bot: object, parts: tuple[Any, ...]
     ) -> TelegramPreparedPhotoAlbum:
-        assert tuple(part.message_id for part in parts) == _IDS
+        assert [part.message_id for part in parts] == [
+            photo["message_id"] for photo in photos
+        ]
         ordinary_ready.set()
         await release_ordinary.wait()
         return TelegramPreparedPhotoAlbum(notice="普通照片处理路径")
@@ -372,13 +391,25 @@ async def test_explicit_native_reply_sends_one_album_in_original_order(  # noqa:
         await bot.adapter._Adapter__handle_update(bot, deepcopy(raw))
 
     ingests = asyncio.gather(
-        *(dispatch({"update_id": index, "message": _photo(index)}) for index in (1, 0))
+        *(
+            dispatch({"update_id": index, "message": photo})
+            for index, photo in reversed(list(enumerate(photos)))
+        )
     )
     try:
         await asyncio.wait_for(ordinary_ready.wait(), timeout=5)
         assert not calls
         download.assert_not_awaited()
-        await dispatch(_command(_photo(0)))
+        await dispatch(_command(photos[0]))
+        if over_budget:
+            assert [method for method, _ in calls] == ["sendMessage"]
+            notice = calls[0][1].json["text"]
+            assert "合计 25,165,824 字节" in notice
+            assert "本地内存上限 20 MiB（20,971,520 字节）" in notice
+            assert "/发回附件" in notice
+            assert "下载上限" not in notice
+            download.assert_not_awaited()
+            return
         assert [item[0] for item in calls] == ["sendMediaGroup"]
         request_data = calls[0][1]
         assert request_data.data is not None and request_data.files is not None

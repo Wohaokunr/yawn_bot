@@ -48,6 +48,10 @@ if TYPE_CHECKING:
 
 _MAX_CANDIDATES = 64
 _RETENTION_SECONDS = 30.0
+# The current multipart sender holds each photo in memory until the upload.
+# This is a local per-album budget, not the Bot API's per-file download limit.
+_EXPORT_BUDGET_MIB = 20
+_EXPORT_BUDGET_BYTES = _EXPORT_BUDGET_MIB * 1024 * 1024
 _HELP = "请在 30 秒内回复你在本私聊发的照片相册中的一张图，再发送 /发回相册。"
 
 
@@ -202,14 +206,19 @@ def _photo_plan(
     items = []
     for index, ref in enumerate(refs, 1):
         name = f"photo-{index}.jpg"
-        if ref.size_bytes is None or ref.size_bytes <= 0:
+        size = ref.size_bytes
+        if size is None or size <= 0:
             msg = f"无法确认「{name}」的大小，未发回相册。"
             raise TelegramAttachmentExportNotice(msg)
-        items.append(OutboundMediaItem(MediaKind.PHOTO, name, ref.size_bytes))
+        check_media_download(Platform.TELEGRAM, file_name=name, size_bytes=size)
+        items.append(OutboundMediaItem(MediaKind.PHOTO, name, size))
     plan = OutboundMediaPlan(target, tuple(items))
-    check_media_download(
-        Platform.TELEGRAM,
-        file_name="照片相册",
-        size_bytes=sum(item.size_bytes for item in plan.items),
-    )
+    total = sum(item.size_bytes for item in plan.items)
+    if total > _EXPORT_BUDGET_BYTES:
+        msg = (
+            f"这组 {len(plan.items)} 张照片合计 {total:,} 字节，超过整组发回的"
+            f"本地内存上限 {_EXPORT_BUDGET_MIB} MiB（{_EXPORT_BUDGET_BYTES:,} 字节）。"
+            "回复其中一张并发送 /发回附件，可单独发回。"
+        )
+        raise TelegramAttachmentExportNotice(msg)
     return plan
