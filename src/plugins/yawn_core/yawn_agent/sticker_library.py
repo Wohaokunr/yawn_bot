@@ -16,9 +16,11 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from .context import now_beijing
@@ -493,6 +495,12 @@ def _load_payload(path: Path) -> tuple[Any, bool]:
         return [], False
 
 
+def _sticker_rows(payload: Any) -> list[Any]:
+    if isinstance(payload, dict):
+        payload = payload.get("stickers", payload.get("reactions", []))
+    return payload if isinstance(payload, list) else []
+
+
 def _parse_state(
     payload: Any, *, root: Path | None = None, approved_only: bool = False
 ) -> _State:
@@ -502,10 +510,9 @@ def _parse_state(
     if isinstance(payload, dict):
         packs_raw = payload.get("packs") or []
         blocked_raw = payload.get("blocked") or []
-        payload = payload.get("stickers", payload.get("reactions", []))
     root = root if root is not None else library_root()
     seen: set[str] = set()
-    for raw in payload if isinstance(payload, list) else []:
+    for raw in _sticker_rows(payload):
         if not isinstance(raw, dict) or (
             approved_only and raw.get("status") != STATUS_ACTIVE
         ):
@@ -671,29 +678,98 @@ def available_stickers(group_id: int | None) -> list[Sticker]:
     return _available_stickers(_library.state(), library_root(), group_id)
 
 
-def read_scoped_private_stickers(root: Path) -> list[Sticker]:
-    """Reuse the sticker index for an explicit private scope, never the QQ cache."""
-    index = root / INDEX_NAME
+def _private_index_stamp(root: Path) -> tuple[int, int, int, int, int] | None:
     try:
-        if root.resolve(strict=True) != root or index.is_symlink() or not index.is_file():
-            return []
+        if root.resolve(strict=True) != root:
+            return None
+        entry = (root / INDEX_NAME).lstat()
     except (OSError, RuntimeError):
-        return []
-    payload, ok = _load_payload(index)
-    if not ok:
-        return []
+        return None
+    if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+        return None
+    return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns
+
+
+def _scoped_private_entries(
+    payload: Any, root: Path, *, include_disabled: bool = False
+) -> list[Sticker]:
     state = _parse_state(payload, root=root, approved_only=True)
     return [
-        item for item in _available_stickers(state, root, None)
+        item
+        for item in _available_stickers(
+            state, root, None, include_disabled=include_disabled
+        )
         if item.sha256 not in state.blocked
     ]
 
 
-def _available_stickers(state: _State, root: Path, group_id: int | None) -> list[Sticker]:
+def read_scoped_private_stickers(
+    root: Path, *, include_disabled: bool = False
+) -> list[Sticker]:
+    """Reuse the sticker index for an explicit private scope, never the QQ cache."""
+    if _private_index_stamp(root) is None:
+        return []
+    payload, ok = _load_payload(root / INDEX_NAME)
+    if not ok:
+        return []
+    try:
+        return _scoped_private_entries(payload, root, include_disabled=include_disabled)
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
+_scoped_sticker_write_lock = threading.Lock()
+
+
+def disable_scoped_private_sticker(root: Path, expected: Sticker) -> bool:
+    """Disable one still-approved entry in an authorized service-owned scope."""
+    with _scoped_sticker_write_lock:
+        stamp = _private_index_stamp(root)
+        if stamp is None:
+            return False
+        index = root / INDEX_NAME
+        payload, ok = _load_payload(index)
+        temporary: Path | None = None
+        try:
+            if not ok or expected not in _scoped_private_entries(payload, root):
+                return False
+            for raw in _sticker_rows(payload):
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("status") == STATUS_ACTIVE
+                    and _parse_entry(raw, root) == expected
+                ):
+                    raw["enabled"] = False
+                    break
+            else:
+                return False
+            # Keep all index fields and unselected rows unchanged. Writers in this
+            # process serialize; don't overwrite an observed external index edit.
+            with NamedTemporaryFile(
+                mode="w", dir=root, encoding="utf-8", delete=False
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump(payload, stream, ensure_ascii=False, allow_nan=False)
+            if _private_index_stamp(root) != stamp:
+                return False
+            temporary.replace(index)
+        except (OSError, ValueError, RuntimeError):
+            return False
+        finally:
+            if temporary is not None:
+                with contextlib.suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+    return True
+
+
+def _available_stickers(
+    state: _State, root: Path, group_id: int | None, *, include_disabled: bool = False
+) -> list[Sticker]:
     packs = {pack.pack_id: pack for pack in state.packs}
     output: list[Sticker] = []
     for item in state.stickers:
-        if not item.available_in(group_id) or not pack_allows(item, group_id, packs):
+        eligible = replace(item, enabled=True) if include_disabled else item
+        if not eligible.available_in(group_id) or not pack_allows(item, group_id, packs):
             continue
         if not (root / item.file_name).is_file():
             continue
@@ -1462,6 +1538,7 @@ __all__ = [
     "delete_sticker",
     "delete_tag",
     "digest_of",
+    "disable_scoped_private_sticker",
     "find_by_sha256",
     "forget_member",
     "get_sticker",
