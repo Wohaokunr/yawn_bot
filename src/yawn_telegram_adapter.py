@@ -54,10 +54,12 @@ if TYPE_CHECKING:
 _PRIVATE_ATTACHMENT_DESCRIPTION = (
     "Telegram private attachment command (content omitted)"
 )
+_PRIVATE_INBOX_DESCRIPTION = "Telegram private inbox command (content omitted)"
 _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
     "/发回附件": _PRIVATE_ATTACHMENT_DESCRIPTION,
+    "/文件入箱": _PRIVATE_INBOX_DESCRIPTION,
     "/网页登录": "Telegram private WebUI command (content omitted)",
 }
 
@@ -402,7 +404,8 @@ class Adapter(TelegramAdapter):
             try:
                 event = (
                     parse_private_attachment_export_update(update)
-                    if description == _PRIVATE_ATTACHMENT_DESCRIPTION
+                    if description
+                    in {_PRIVATE_ATTACHMENT_DESCRIPTION, _PRIVATE_INBOX_DESCRIPTION}
                     else Event.parse_event(update)
                 )
                 if not isinstance(event, PrivateMessageEvent):

@@ -227,10 +227,9 @@ class _Store:
                 self._write_json(self.usage_path(), data)
             return int(data["private"][key])
 
-    def add_private_inbox(self, user_id: int, size: int) -> int:
+    def add_private_inbox(self, key: str, size: int) -> int:
         with self._lock:
             data = self._load_usage()
-            key = str(int(user_id))
             data["private_inbox"][key] = max(
                 int(data["private_inbox"].get(key, 0)) + size, 0
             )
@@ -544,8 +543,16 @@ def private_usage(user_id: int) -> dict[str, int]:
     }
 
 
+def private_inbox_bytes(scope_key: str) -> int:
+    return int(_store.usage()["private_inbox"].get(scope_key, 0))
+
+
+def record_private_inbox_for_scope(scope_key: str, size: int) -> int:
+    return _store.add_private_inbox(scope_key, size)
+
+
 def record_private_inbox(user_id: int, size: int) -> int:
-    return _store.add_private_inbox(user_id, size)
+    return record_private_inbox_for_scope(str(int(user_id)), size)
 
 
 def reset_state_for_tests() -> None:
@@ -567,10 +574,12 @@ __all__ = [
     "load_settings",
     "member_usage",
     "private_exposure_reason",
+    "private_inbox_bytes",
     "private_usage",
     "quota_status",
     "record_inbox_usage",
     "record_private_inbox",
+    "record_private_inbox_for_scope",
     "reserve_private_run",
     "reserve_run",
     "save_settings",

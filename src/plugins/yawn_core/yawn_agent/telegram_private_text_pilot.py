@@ -44,6 +44,10 @@ from .telegram_private_profile import (
     valid_telegram_private_note,
     write_telegram_private_note,
 )
+from .telegram_private_sandbox_inbox import (
+    SANDBOX_INBOX_COMMAND,
+    put_telegram_private_document_in_inbox,
+)
 from .telegram_private_sticker_intake import (
     COLLECT_STICKER_COMMAND,
     collect_telegram_private_sticker,
@@ -205,6 +209,7 @@ class TelegramPrivateTextPilot:
         session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
         media_enabled: Callable[[], bool],
         outbound_enabled: Callable[[], bool],
+        sandbox_inbox_enabled: Callable[[], bool] = lambda: False,
         sticker_intake_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
@@ -217,6 +222,7 @@ class TelegramPrivateTextPilot:
         self._media_enabled = media_enabled
         self._media = TelegramPrivateMediaTurn(outbound_enabled)
         self._outbound_enabled = outbound_enabled
+        self._sandbox_inbox_enabled = sandbox_inbox_enabled
         self._sticker_intake_enabled = sticker_intake_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
@@ -230,6 +236,7 @@ class TelegramPrivateTextPilot:
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
+            or (stripped == SANDBOX_INBOX_COMMAND and self._sandbox_inbox_enabled())
             or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
             or (
                 self._sticker_intake_enabled()
@@ -424,7 +431,13 @@ class TelegramPrivateTextPilot:
                     bot, event, key, command, same_authorized_actor
                 )
             return await self._handle_local(
-                bot, incoming, key, same_authorized_actor, text=local_text, now=now
+                bot,
+                incoming,
+                key,
+                same_authorized_actor,
+                event=event,
+                text=local_text,
+                now=now,
             )
         return await self._reply_text(bot, incoming, key, now, same_authorized_actor)
 
@@ -527,9 +540,21 @@ class TelegramPrivateTextPilot:
         key: TelegramTextHistoryKey,
         still_allowed: Callable[[], Awaitable[bool]],
         *,
+        event: PrivateMessageEvent,
         text: str,
         now: datetime,
     ) -> tuple[str, ...] | None:
+        if text == SANDBOX_INBOX_COMMAND:
+
+            async def allow_inbox() -> bool:
+                return self._sandbox_inbox_enabled() and await still_allowed()
+
+            notice = await put_telegram_private_document_in_inbox(
+                bot, event, key, before_attempt=allow_inbox
+            )
+            if notice is None:
+                return None
+            return await self._reply_local(bot, incoming, key, allow_inbox, notice)
         if text == _AGENDA_COMMAND and self._agenda_root is not None:
             notice = await asyncio.to_thread(
                 format_telegram_private_agenda, self._agenda_root, key
@@ -663,6 +688,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         session=session,
         media_enabled=lambda: settings().media_enabled,
         outbound_enabled=lambda: settings().outbound_enabled,
+        sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
         sticker_intake_enabled=lambda: (
             (snapshot := settings()).enrollment is not None
             and snapshot.sticker_intake_enabled
