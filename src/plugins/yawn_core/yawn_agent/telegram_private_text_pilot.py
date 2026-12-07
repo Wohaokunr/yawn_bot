@@ -26,6 +26,11 @@ from .telegram_private_agenda import (
     update_telegram_tasks,
 )
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
+from .telegram_private_media_turn import (
+    TelegramMediaReply,
+    TelegramPrivateMediaTurn,
+    private_media_input,
+)
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
@@ -54,6 +59,7 @@ if TYPE_CHECKING:
     from .telegram_private_text_turn import TelegramCompletion, TelegramTextTurnResult
 
 _MAX_ACTIVE = 64
+_MEDIA_PREP_TIMEOUT = 75.0
 _MAX_BOT_ID_DIGITS = 16
 _AGENDA_COMMAND = "/我的日程"
 _READ_NOTE = "/我的记忆"
@@ -61,6 +67,15 @@ _SAVE_NOTE = "/记住"
 _CLEAR_NOTE = "/忘记"
 _RETRY_COMMAND = "/重试"
 _RETRY_HELP = "请回复你在本私聊里发送的原始纯文字消息，并发送 /重试。"
+
+
+def _valid_bot_id(bot_id: str) -> bool:
+    return (
+        0 < len(bot_id) <= _MAX_BOT_ID_DIGITS
+        and bot_id.isascii()
+        and bot_id.isdecimal()
+        and not bot_id.startswith("0")
+    )
 
 
 def _quoted_retry_text(
@@ -173,6 +188,7 @@ class TelegramPrivateTextPilot:
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
         session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+        media_enabled: Callable[[], bool],
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
@@ -181,6 +197,8 @@ class TelegramPrivateTextPilot:
         self._complete = complete
         self._tools = tuple(tools)
         self._session = session
+        self._media_enabled = media_enabled
+        self._media = TelegramPrivateMediaTurn()
         self._profile_root = profile_root
         self._agenda_root = agenda_root
         self._memory_root = memory_root
@@ -203,6 +221,64 @@ class TelegramPrivateTextPilot:
             or (self._memory_root is not None and _memory_command(stripped) is not None)
         )
 
+    def _select_incoming(self, event: PrivateMessageEvent) -> IncomingMessage | None:
+        incoming = incoming_from_telegram(event)
+        if incoming is not None:
+            return incoming if self.accepts_text(incoming.text) else None
+        return private_media_input(event) if self._media_enabled() else None
+
+    def accepts_event(self, event: PrivateMessageEvent) -> bool:
+        return self._select_incoming(event) is not None
+
+    async def _handle_media(
+        self,
+        bot: Bot,
+        incoming: IncomingMessage,
+        event: PrivateMessageEvent,
+        now: datetime,
+        authorize: Callable[[], Awaitable[TelegramPrivateAgentIdentity | None]],
+    ) -> tuple[str, ...] | None:
+        actor = await authorize()
+        if actor is None or actor.user != incoming.sender:
+            return None
+        key = TelegramTextHistoryKey(int(bot.self_id), actor)
+        self._history.retain_authorized_mapping(key)
+
+        async def still_allowed() -> bool:
+            return self._media_enabled() and await authorize() == actor
+
+        if self._complete is None:
+            return await self._reply_local(
+                bot, incoming, key, still_allowed, "私聊 Agent 暂时不可用。"
+            )
+        try:
+            result = await asyncio.wait_for(
+                self._media.prepare(bot, event, incoming, still_allowed),
+                timeout=_MEDIA_PREP_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            result = TelegramMediaReply(notice="附件读取超时，请稍后再试。")
+        if result.notice is not None:
+            return await self._reply_local(
+                bot, incoming, key, still_allowed, result.notice
+            )
+        if not result.text or not await still_allowed():
+            return None
+        response = await run_telegram_private_text_with_history(
+            key,
+            self._history,
+            result.text,
+            (),
+            now=now,
+            complete=self._complete,
+            may_use_tools=still_allowed,
+        )
+        reply = response.text or response.notice
+        if reply is None or response.authorization_lost:
+            return None
+        # Media input, transcriptions and their replies never enter text history.
+        return await self._reply_local(bot, incoming, key, still_allowed, reply)
+
     async def handle(
         self,
         bot: Bot,
@@ -214,32 +290,35 @@ class TelegramPrivateTextPilot:
         """Handle private text, leaving unrelated commands to their current routes."""
         if not isinstance(bot, Bot) or not isinstance(event, PrivateMessageEvent):
             return None
-        incoming = incoming_from_telegram(event)
-        if incoming is None or not self.accepts_text(incoming.text):
+        incoming = self._select_incoming(event)
+        if incoming is None:
             return None
         bot_id = bot.self_id
-        if not (
-            0 < len(bot_id) <= _MAX_BOT_ID_DIGITS
-            and bot_id.isascii()
-            and bot_id.isdecimal()
-            and not bot_id.startswith("0")
-        ):
-            return None
-        scope = (int(bot_id), event.chat.id)
-        if scope in self._active or len(self._active) >= _MAX_ACTIVE:
+        if not _valid_bot_id(bot_id):
             return None
 
         async def authorize() -> TelegramPrivateAgentIdentity | None:
             if reserved_for_legacy is not None and reserved_for_legacy():
                 return None
             actor = await self._authorize(bot, event)
-            if reserved_for_legacy is not None and reserved_for_legacy():
-                return None
-            return actor
+            reserved = reserved_for_legacy is not None and reserved_for_legacy()
+            return None if reserved else actor
 
+        async def respond(message: IncomingMessage) -> tuple[str, ...] | None:
+            if message.attachments:
+                return await self._handle_media(bot, message, event, now, authorize)
+            return await self._reply(bot, event, message, now, authorize)
+
+        # Album parts must reach the bounded coalescer concurrently.
+        if incoming.attachments and event.media_group_id is not None:
+            return await respond(incoming)
+
+        scope = (int(bot_id), event.chat.id)
+        if scope in self._active or len(self._active) >= _MAX_ACTIVE:
+            return None
         self._active.add(scope)
         try:
-            return await self._reply(bot, event, incoming, now, authorize)
+            return await respond(incoming)
         finally:
             self._active.discard(scope)
 
@@ -452,6 +531,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         complete=complete,
         tools=tools,
         session=session,
+        media_enabled=lambda: settings().media_enabled,
         profile_root=profile_root,
         agenda_root=agenda_root,
         memory_root=memory_root,

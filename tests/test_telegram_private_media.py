@@ -82,3 +82,26 @@ async def test_private_media_download_failure_exposes_only_safe_notice(
     assert result is not None
     assert result.notice == "暂时无法下载这份 Telegram 附件。"
     assert result.image is None and result.text is None
+
+
+@pytest.mark.asyncio
+async def test_private_voice_does_not_transcribe_when_access_changes_during_download(
+    wire: Any,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+        prepare_telegram_private_media,
+    )
+
+    voice = AsyncMock()
+    access = AsyncMock(return_value=False)
+    payload = b"OggSOpusHead"
+    wire.body.parts = [payload]
+    result = await prepare_telegram_private_media(
+        wire.bot,
+        _event("voice", size=len(payload)),
+        asr_client=voice,
+        can_transcribe=access,
+    )
+    assert result is None
+    access.assert_awaited_once()
+    voice.asr.assert_not_awaited()

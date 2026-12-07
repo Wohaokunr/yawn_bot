@@ -10,8 +10,12 @@ from nonebot.exception import SkippedException
 
 from src.plugins.yawn_core.command_identity import command_storage_ids
 from src.plugins.yawn_core.permission import check_feature_permission
+from src.plugins.yawn_core.platform.command import CommandActor
 from src.plugins.yawn_core.platform.event_access import command_actor
 from src.plugins.yawn_core.platform.identity import Platform
+from src.plugins.yawn_core.platform.telegram import (
+    incoming_with_attachments_from_telegram,
+)
 
 if TYPE_CHECKING:
     from nonebot_plugin_orm import async_scoped_session
@@ -29,7 +33,10 @@ class TelegramPrivateAgentIdentity:
 
 
 async def resolve_telegram_private_agent_identity(
-    event: object, session: AsyncSession | async_scoped_session
+    event: object,
+    session: AsyncSession | async_scoped_session,
+    *,
+    allow_media: bool = False,
 ) -> TelegramPrivateAgentIdentity | None:
     """Resolve for the current turn, without creating or changing any records.
 
@@ -40,6 +47,10 @@ async def resolve_telegram_private_agent_identity(
     if not isinstance(event, PrivateMessageEvent):
         return None
     actor = command_actor(event)
+    if actor is None and allow_media:
+        media = incoming_with_attachments_from_telegram(event)
+        if media is not None and media.attachments and not media.forwarded:
+            actor = CommandActor(media.sender, media.chat)
     if (
         actor is None
         or actor.sender.platform is not Platform.TELEGRAM

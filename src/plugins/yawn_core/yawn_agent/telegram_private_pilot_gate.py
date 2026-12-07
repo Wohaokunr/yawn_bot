@@ -67,6 +67,7 @@ class TelegramPrivatePilotSettings:
     private_agent_auto_reply: bool = False
     allowed_bot_users: frozenset[tuple[str, str]] = frozenset()
     enrollment: frozenset[TelegramPrivatePilotEnrollment] | None = None
+    media_enabled: bool = False
 
     @classmethod
     def from_private_agent(
@@ -165,7 +166,9 @@ async def authorize_telegram_private_pilot(
     try:
         if not await telegram_private_allowed(session, int(bot.self_id), int(sid)):
             return None
-        actor = await resolve_telegram_private_agent_identity(event, session)
+        actor = await resolve_telegram_private_agent_identity(
+            event, session, allow_media=settings.media_enabled
+        )
         if actor is None or not settings.permits_mapping(bot.self_id, sid, actor):
             return None
         if guest_allowed is not None:

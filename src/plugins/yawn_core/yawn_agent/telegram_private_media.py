@@ -31,6 +31,8 @@ from .telegram_private_sticker import telegram_private_sticker_input
 from .telegram_private_voice import transcribe_telegram_private_voice
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from nonebot.adapters.telegram import Bot
     from nonebot.adapters.telegram.event import Event
 
@@ -68,7 +70,11 @@ class TelegramPreparedMedia:
 
 
 async def prepare_telegram_private_media(
-    bot: Bot, event: Event, *, asr_client: DeepSeekClient | None = None
+    bot: Bot,
+    event: Event,
+    *,
+    asr_client: DeepSeekClient | None = None,
+    can_transcribe: Callable[[], Awaitable[bool]] | None = None,
 ) -> TelegramPreparedMedia | None:
     """Explicitly prepare an already-authorized private attachment.
 
@@ -88,7 +94,7 @@ async def prepare_telegram_private_media(
                 file_name=attachment.file_name,
                 size_bytes=attachment.size_bytes,
             )
-        return await _prepare(bot, event, kind, asr_client)
+        return await _prepare(bot, event, kind, asr_client, can_transcribe)
     except MediaSizeLimitError as error:
         return TelegramPreparedMedia(kind, notice=str(error))
     except TelegramFileDownloadError:
@@ -126,7 +132,11 @@ def _prepare_without_download(event: Event) -> TelegramPreparedMedia | None:
 
 
 async def _prepare(
-    bot: Bot, event: Event, kind: AttachmentKind, asr_client: DeepSeekClient | None
+    bot: Bot,
+    event: Event,
+    kind: AttachmentKind,
+    asr_client: DeepSeekClient | None,
+    can_transcribe: Callable[[], Awaitable[bool]] | None,
 ) -> TelegramPreparedMedia | None:
     if kind is AttachmentKind.DOCUMENT:
         document = await read_telegram_private_document(bot, event)
@@ -144,7 +154,7 @@ async def _prepare(
         return _prepare_image(file, event)
     voice = (
         await transcribe_telegram_private_voice(file, client=asr_client)
-        if asr_client is not None
+        if asr_client is not None and (can_transcribe is None or await can_transcribe())
         else None
     )
     return (
