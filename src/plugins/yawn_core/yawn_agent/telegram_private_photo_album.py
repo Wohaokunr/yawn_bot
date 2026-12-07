@@ -59,6 +59,13 @@ async def take_telegram_private_photo_album(
     parts = queue.take_ready(key)
     if parts is None:
         return None
+    return await prepare_telegram_private_photo_album(bot, parts)
+
+
+async def prepare_telegram_private_photo_album(
+    bot: Bot, parts: tuple[AlbumPart, ...]
+) -> TelegramPreparedPhotoAlbum:
+    """Prepare the photos from an already-authorized, single-use batch."""
     notice = _preflight(parts)
     if notice is not None:
         return TelegramPreparedPhotoAlbum(notice=notice)

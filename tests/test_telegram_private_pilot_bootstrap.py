@@ -545,8 +545,7 @@ async def test_registered_private_pilot_coalesces_photo_album(
         prompts.append(messages)
         return ChatCompletionMessage(role="assistant", content="收到两张图")
 
-    async def take(_bot: Any, queue: Any, key: Any) -> Any:
-        parts = queue.take_ready(key)
+    async def prepare_album(_bot: Any, parts: Any) -> Any:
         return TelegramPreparedPhotoAlbum(
             photos=tuple(
                 TelegramPreparedAlbumPhoto(
@@ -559,14 +558,14 @@ async def test_registered_private_pilot_coalesces_photo_album(
                         data=part.caption.encode(),
                     ),
                 )
-                for part in (parts or ())
+                for part in parts
             )
         )
 
     async def caption(image: Any) -> str:
         return f"描述：{image.data.decode()}"
 
-    monkeypatch.setattr(route, "take_telegram_private_photo_album", take)
+    monkeypatch.setattr(route, "prepare_telegram_private_photo_album", prepare_album)
     monkeypatch.setattr(route, "_caption", caption)
     matcher = boot.install_configured_telegram_private_pilot(
         register_private_text_pilot, environ=config, complete=complete

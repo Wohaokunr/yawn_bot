@@ -25,6 +25,7 @@ from .telegram_private_agenda import (
     format_telegram_private_agenda,
     update_telegram_tasks,
 )
+from .telegram_private_attachment_export import TelegramAttachmentExportNotice
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_media_turn import (
     TelegramMediaReply,
@@ -32,6 +33,7 @@ from .telegram_private_media_turn import (
     private_media_input,
 )
 from .telegram_private_outbound_turn import (
+    ALBUM_COMMAND,
     parse_outbound_command,
     send_private_reply_output,
 )
@@ -203,7 +205,7 @@ class TelegramPrivateTextPilot:
         self._tools = tuple(tools)
         self._session = session
         self._media_enabled = media_enabled
-        self._media = TelegramPrivateMediaTurn()
+        self._media = TelegramPrivateMediaTurn(outbound_enabled)
         self._outbound_enabled = outbound_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
@@ -219,7 +221,8 @@ class TelegramPrivateTextPilot:
             or stripped == _RETRY_COMMAND
             or (
                 self._outbound_enabled()
-                and parse_outbound_command(stripped) is not None
+                and (command := parse_outbound_command(stripped)) is not None
+                and (command[0] != ALBUM_COMMAND or self._media_enabled())
             )
             or (
                 self._agenda_root is not None
@@ -248,22 +251,34 @@ class TelegramPrivateTextPilot:
         now: datetime,
         authorize: Callable[[], Awaitable[TelegramPrivateAgentIdentity | None]],
     ) -> tuple[str, ...] | None:
+        bot_id = int(bot.self_id)
         actor = await authorize()
         if actor is None or actor.user != incoming.sender:
+            self._media.album_export.clear_scope(bot_id, incoming.sender)
             return None
-        key = TelegramTextHistoryKey(int(bot.self_id), actor)
+        key = TelegramTextHistoryKey(bot_id, actor)
         self._history.retain_authorized_mapping(key)
+        self._media.album_export.retain_authorized_mapping(key)
 
         async def still_allowed() -> bool:
             return self._media_enabled() and await authorize() == actor
 
-        if self._complete is None:
+        if self._complete is None and (
+            event.media_group_id is None or not self._outbound_enabled()
+        ):
             return await self._reply_local(
                 bot, incoming, key, still_allowed, "私聊 Agent 暂时不可用。"
             )
         try:
             result = await asyncio.wait_for(
-                self._media.prepare(bot, event, incoming, still_allowed),
+                self._media.prepare(
+                    bot,
+                    event,
+                    incoming,
+                    still_allowed,
+                    owner=key,
+                    describe=self._complete is not None,
+                ),
                 timeout=_MEDIA_PREP_TIMEOUT,
             )
         except asyncio.TimeoutError:
@@ -344,9 +359,11 @@ class TelegramPrivateTextPilot:
         actor = await authorize()
         if actor is None or actor.user != incoming.sender:
             self._history.clear_scope(bot_id, incoming.sender)
+            self._media.album_export.clear_scope(bot_id, incoming.sender)
             return None
         key = TelegramTextHistoryKey(bot_id, actor)
         self._history.retain_authorized_mapping(key)
+        self._media.album_export.retain_authorized_mapping(key)
 
         async def same_authorized_actor() -> bool:
             return await authorize() == actor
@@ -417,14 +434,24 @@ class TelegramPrivateTextPilot:
         command: tuple[str, str],
         still_allowed: Callable[[], Awaitable[bool]],
     ) -> tuple[str, ...] | None:
-        prior = self._history.prior(key)
+        is_album = command[0] == ALBUM_COMMAND
 
         async def can_send() -> bool:
-            return self._outbound_enabled() and await still_allowed()
+            allowed = (
+                self._outbound_enabled()
+                and (not is_album or self._media_enabled())
+                and await still_allowed()
+            )
+            if is_album and not allowed:
+                self._media.album_export.clear_scope(key.bot_id, key.actor.user)
+            return allowed
 
         if not await can_send():
             return None
         try:
+            if is_album:
+                return await self._reply_album(bot, event, key, can_send)
+            prior = self._history.prior(key)
             return await send_private_reply_output(
                 bot,
                 event,
@@ -436,6 +463,23 @@ class TelegramPrivateTextPilot:
         except TelegramOutboundAuthorizationError:
             self._history.clear_scope(key.bot_id, key.actor.user)
             return None
+
+    async def _reply_album(
+        self,
+        bot: Bot,
+        event: PrivateMessageEvent,
+        key: TelegramTextHistoryKey,
+        can_send: Callable[[], Awaitable[bool]],
+    ) -> tuple[str, ...] | None:
+        try:
+            return await self._media.album_export.send(
+                bot, event, key, before_attempt=can_send
+            )
+        except TelegramAttachmentExportNotice as exc:
+            sent = await TelegramTextOutbound(bot).send_guarded_private_text(
+                OutboundText(key.actor.user, str(exc)), before_attempt=can_send
+            )
+            return (sent,)
 
     async def _handle_local(  # noqa: PLR0913 - explicitly scoped command
         self,

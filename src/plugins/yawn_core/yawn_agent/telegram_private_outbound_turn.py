@@ -29,12 +29,13 @@ if TYPE_CHECKING:
 VOICE_COMMAND = "/语音"
 EXPORT_COMMAND = "/导出回复"
 ATTACHMENT_COMMAND = "/发回附件"
+ALBUM_COMMAND = "/发回相册"
 
 
 def parse_outbound_command(text: str) -> tuple[str, str] | None:
     name, _, arg = text.partition(" ")
     if name == VOICE_COMMAND or (
-        name in {EXPORT_COMMAND, ATTACHMENT_COMMAND} and not arg
+        name in {EXPORT_COMMAND, ATTACHMENT_COMMAND, ALBUM_COMMAND} and not arg
     ):
         return name, arg.strip()
     return None

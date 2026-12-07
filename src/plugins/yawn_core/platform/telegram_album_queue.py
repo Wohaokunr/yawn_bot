@@ -58,6 +58,10 @@ class PrivateAlbumQueue:
         self._entries[item.key] = _Entry(now + _RETENTION_SECONDS, buffer)
         return True
 
+    def discard(self, key: AlbumKey) -> None:
+        """Forget a cancelled collection so a new owner cannot inherit its parts."""
+        self._entries.pop(key, None)
+
     def take_ready(self, key: AlbumKey) -> tuple[AlbumPart, ...] | None:
         """Take at most one ordered bundle for the authorized key."""
         self._expire(self._clock())
