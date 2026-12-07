@@ -1,4 +1,4 @@
-"""Prepare a downloaded Telegram private photo for the Agent's image inputs."""
+"""Prepare downloaded private Telegram images for the existing vision input."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 _MAX_SIDE = 8192
 _MAX_PIXELS = 32 * 1024 * 1024
 _PHOTO_MIME = {"jpeg": "image/jpeg", "png": "image/png"}
+_ANIMATION_MIME = {"gif": "image/gif"}
 
 
 def telegram_private_photo_input(file: TelegramPrivateFile) -> MediaInput | None:
@@ -30,21 +31,35 @@ def telegram_private_photo_input(file: TelegramPrivateFile) -> MediaInput | None
     """
     if file.kind is not AttachmentKind.PHOTO:
         return None
-    check_media_download(Platform.TELEGRAM, file_name=None, size_bytes=len(file.data))
-    info = image_info(file.data)
-    mime = _PHOTO_MIME.get(info.kind)
+    return _image_input(file.data, _PHOTO_MIME, animated=False)
+
+
+def telegram_private_animation_input(file: TelegramPrivateFile) -> MediaInput | None:
+    """Use the same GIF image payload supported by QQ, not MP4 video."""
+    if file.kind is not AttachmentKind.ANIMATION:
+        return None
+    return _image_input(file.data, _ANIMATION_MIME, animated=True)
+
+
+def _image_input(
+    data: bytes, formats: dict[str, str], *, animated: bool
+) -> MediaInput | None:
+    check_media_download(Platform.TELEGRAM, file_name=None, size_bytes=len(data))
+    info = image_info(data)
+    mime = formats.get(info.kind)
     if (
         mime is None
         or not info.known
-        or info.animated
+        or info.animated != animated
+        or (animated and not data.endswith(b";"))  # GIF trailer; skip truncated files.
         or max(info.width, info.height) > _MAX_SIDE
         or info.width * info.height > _MAX_PIXELS
     ):
         return None
     return MediaInput(
         kind="image",
-        content_hash=hashlib.sha256(file.data).hexdigest(),
+        content_hash=hashlib.sha256(data).hexdigest(),
         mime_type=mime,
         local_path=None,
-        data=file.data,
+        data=data,
     )

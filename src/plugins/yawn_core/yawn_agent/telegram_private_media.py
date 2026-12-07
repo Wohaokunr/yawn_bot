@@ -26,7 +26,10 @@ from src.plugins.yawn_core.platform.telegram_visual_fallback import (
 )
 
 from .telegram_private_document import read_telegram_private_document
-from .telegram_private_photo import telegram_private_photo_input
+from .telegram_private_photo import (
+    telegram_private_animation_input,
+    telegram_private_photo_input,
+)
 from .telegram_private_sticker import telegram_private_sticker_input
 from .telegram_private_voice import transcribe_telegram_private_voice
 
@@ -150,7 +153,7 @@ async def _prepare(
     file = await download_telegram_private_file(bot, event)
     if file is None:
         return None
-    if kind in {AttachmentKind.PHOTO, AttachmentKind.STICKER}:
+    if kind in {AttachmentKind.PHOTO, AttachmentKind.STICKER, AttachmentKind.ANIMATION}:
         return _prepare_image(file, event)
     voice = (
         await transcribe_telegram_private_voice(file, client=asr_client)
@@ -169,8 +172,12 @@ async def _prepare(
 def _prepare_image(
     file: TelegramPrivateFile, event: Event
 ) -> TelegramPreparedMedia | None:
-    if file.kind is AttachmentKind.STICKER:
-        image = telegram_private_sticker_input(file)
+    if file.kind in {AttachmentKind.STICKER, AttachmentKind.ANIMATION}:
+        image = (
+            telegram_private_sticker_input(file)
+            if file.kind is AttachmentKind.STICKER
+            else telegram_private_animation_input(file)
+        )
         return (
             TelegramPreparedMedia(file.kind, image=image)
             if image is not None
