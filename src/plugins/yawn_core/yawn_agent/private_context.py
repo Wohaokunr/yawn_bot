@@ -33,7 +33,7 @@ from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.user_group import UserGroup
 from .bot_bond import bond_summary
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
-from .private_memory import fact_view, list_facts
+from .private_memory import EXPLICIT_NOTE_KEY, PRIVATE_SCOPE, fact_view, list_facts
 
 # 每一层上下文的字符上限（JSON）：长期资料一份、本轮资料一份。
 CONTEXT_CHAR_BUDGET = 2400
@@ -73,6 +73,22 @@ class SharedGroup:
     name: str
     agent_readable: bool
     nickname: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateContextScope:
+    """只启用调用方已授权的数据，不继承旧版 QQ 私聊的数据源。
+
+    调用方须从当前已核验的 Bot 和私聊身份得出记忆分区和 canonical user_id。
+    仅当用户允许在对话中使用该分区时才提供 memory_scope；默认不读取任何记忆。
+    """
+
+    memory_scope: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.memory_scope in ("", PRIVATE_SCOPE):
+            msg = "需要独立的私聊记忆分区"
+            raise ValueError(msg)
 
 
 @dataclass(slots=True)
@@ -793,6 +809,23 @@ def _affinity_today(user_id: int, points: int, now: datetime, first_seen: dateti
         return {}
 
 
+def _base_private_payload(nickname: str | None, now: datetime) -> dict[str, Any]:
+    return {
+        "now": f"{now:%Y-%m-%d %H:%M}",
+        "user": {"name": _safe_text(nickname, 30) or "这位用户"},
+    }
+
+
+def _include_private_facts(
+    payload: dict[str, Any], private_facts: list[dict[str, Any]]
+) -> None:
+    if private_facts:
+        payload["told_you_in_private"] = [
+            {"what": item["label"], "content": item["content"]}
+            for item in private_facts
+        ]
+
+
 async def build_private_context(
     session: Any,
     user_id: int,
@@ -800,8 +833,24 @@ async def build_private_context(
     bot_id: int | None,
     nickname: str | None,
     now: datetime,
+    scope: PrivateContextScope | None = None,
 ) -> PrivateContext:
-    """组装私聊上下文。只读，不写库。"""
+    """用同一格式组装私聊上下文；scope 缺省时保留原 QQ 数据源。"""
+
+    if scope is not None:
+        payload = _base_private_payload(nickname, now)
+        memory_scope = scope.memory_scope
+        if memory_scope is not None:
+            rows = await list_facts(session, user_id, now=now, memory_scope=memory_scope)
+            # 显式命令保存的笔记只供本人查看，不用于模型上下文。
+            private_facts = [
+                fact_view(row) for row in rows if row.memory_key != EXPLICIT_NOTE_KEY
+            ]
+            _include_private_facts(payload, private_facts)
+            if call_them := resolve_call_them(private_facts, {}, []):
+                payload["user"]["call_them"] = call_them
+        payload["time_of_day"] = time_of_day(now)
+        return PrivateContext(payload=_fit(payload), queries=int(memory_scope is not None))
 
     user = await session.get(BotUser, user_id)
     groups = await shared_groups(session, user_id)
@@ -846,17 +895,11 @@ async def build_private_context(
     profile, conflicts = merge_with_private(profile, private_facts)
     _record_injected(profile, now)
 
-    payload: dict[str, Any] = {
-        "now": f"{now:%Y-%m-%d %H:%M}",
-        "user": {
-            "name": _safe_text(nickname or (user.nickname if user else None), 30)
-            or "这位用户",
-        },
-        "relationship": {
-            "level": snap.level.name,
-            "how_to_treat": affinity.level_tone(snap.level.name),
-            **_affinity_extras(user_id, snap.points, now),
-        },
+    payload = _base_private_payload(nickname or (user.nickname if user else None), now)
+    payload["relationship"] = {
+        "level": snap.level.name,
+        "how_to_treat": affinity.level_tone(snap.level.name),
+        **_affinity_extras(user_id, snap.points, now),
     }
     if user is not None and user.first_interaction_at:
         payload["user"]["known_since"] = f"{user.first_interaction_at:%Y-%m-%d}"
@@ -870,11 +913,7 @@ async def build_private_context(
             "checked_today": sum(1 for item in statuses if item.checked_today),
             "best_streak_days": best.streak_days,
         }
-    if private_facts:
-        payload["told_you_in_private"] = [
-            {"what": item["label"], "content": item["content"]}
-            for item in private_facts
-        ]
+    _include_private_facts(payload, private_facts)
     if bonds:
         payload["bonds_in_groups"] = bonds
     name_by_id = {item.group_id: item.name for item in groups}

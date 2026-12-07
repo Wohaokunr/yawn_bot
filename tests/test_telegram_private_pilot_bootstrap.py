@@ -261,12 +261,11 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
             matcher.destroy()
 
     fallback = [{"role": "user", "content": "测试回复偏好"}]
-    assert prompts == [fallback] * 5 + [
-        [
-            {"role": "system", "content": "尽量简洁地回答，保留关键信息。"},
-            *fallback,
-        ]
-    ]
+    assert [[row for row in prompt if row["role"] == "user"] for prompt in prompts] == [
+        fallback
+    ] * 6
+    assert all("尽量简洁地回答" not in str(prompt) for prompt in prompts[:-1])
+    assert "尽量简洁地回答，保留关键信息。" in str(prompts[-1])
     assert [message["text"] for message in sent] == ["收到"] * 6
 
 
@@ -417,7 +416,12 @@ async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 -
         assert "parse_mode" not in sent[-1]
         assert json.loads(sent[-1]["link_preview_options"])["is_disabled"]
         await dispatch("普通消息")
-        assert prompts == [[{"role": "user", "content": "普通消息"}]]
+        (prompt,) = prompts
+        assert [entry for entry in prompt if entry["role"] != "system"] == [
+            {"role": "user", "content": "普通消息"}
+        ]
+        assert "新内容" not in str(prompt)
+        assert "reader@example.test" not in str(prompt)
         sent_before = len(sent)
         config[_ENROLLMENT] = f"{bot.self_id}:{user.platform_id}:{_STORAGE_ID - 1}"
         await bot.handle_event(event)
@@ -469,7 +473,11 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
     prepared: list[Any] = []
 
     async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
-        assert not tools or messages[-1]["content"] == "普通消息"
+        assert (
+            not tools
+            or next(m["content"] for m in reversed(messages) if m["role"] == "user")
+            == "普通消息"
+        )
         prompts.append(messages)
         return ChatCompletionMessage(
             role="assistant", content="```py\n" + "x" * 4500 + "\n```"
@@ -499,7 +507,9 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
         await bot.adapter._Adapter__handle_update(bot, deepcopy(update))
         assert len(prepared) == 1
         assert len(sent) > 1 and all(m["parse_mode"] == "HTML" for m in sent)
-        assert "离线文档测试内容" in prompts[-1][-1]["content"]
+        assert "离线文档测试内容" in next(
+            m["content"] for m in reversed(prompts[-1]) if m["role"] == "user"
+        )
         assert (
             "".join(
                 m["text"].strip().removeprefix("<pre>").removesuffix("</pre>")
@@ -512,7 +522,9 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
         assert len(prepared) == len(prompts) == 1
         config[_ENROLLMENT] = f"{bot.self_id}:{native}:{_STORAGE_ID}"
         await bot.handle_event(Event.parse_event(_update("普通消息")))
-        assert prompts[-1] == [{"role": "user", "content": "普通消息"}]
+        assert [m for m in prompts[-1] if m["role"] != "system"] == [
+            {"role": "user", "content": "普通消息"}
+        ]
     finally:
         matcher.destroy()
 
@@ -594,7 +606,7 @@ async def test_registered_private_pilot_coalesces_photo_album(
             bot.adapter._Adapter__handle_update(bot, update(30)),
         )
         assert len(prompts) == len(sent) == 1
-        text = prompts[0][-1]["content"]
+        text = next(m["content"] for m in reversed(prompts[0]) if m["role"] == "user")
         assert text.index("描述：图片30") < text.index("描述：图片31")
         assert sent[0]["text"] == "收到两张图"
     finally:
