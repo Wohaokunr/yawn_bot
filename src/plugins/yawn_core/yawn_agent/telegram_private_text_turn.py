@@ -102,6 +102,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     affinity_catalog_runner: AffinityCatalogRunner | None = None,
     schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
+    sticker_instruction: str = "",
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -120,6 +121,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         affinity_catalog_runner=affinity_catalog_runner,
         schedule_preview_runner=schedule_preview_runner,
         sticker_search_runner=sticker_search_runner,
+        sticker_instruction=sticker_instruction,
     )
 
 
@@ -140,6 +142,7 @@ async def _run_text_turn(  # noqa: PLR0913
     affinity_catalog_runner: AffinityCatalogRunner | None = None,
     schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
+    sticker_instruction: str = "",
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -154,7 +157,14 @@ async def _run_text_turn(  # noqa: PLR0913
         return await asyncio.wait_for(
             _turn(
                 key,
-                await _messages(key, text, prior, profile, now=now),
+                await _messages(
+                    key,
+                    text,
+                    prior,
+                    profile,
+                    now=now,
+                    sticker_instruction=sticker_instruction,
+                ),
                 tuple(available),
                 now,
                 complete,
@@ -177,13 +187,14 @@ async def _run_text_turn(  # noqa: PLR0913
         return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
 
 
-async def _messages(
+async def _messages(  # noqa: PLR0913 - optional shared turn menu
     key: TelegramTextHistoryKey,
     current: str,
     prior: tuple[DeliveredTextPair, ...],
     profile: TelegramTurnProfile | None,
     *,
     now: datetime,
+    sticker_instruction: str,
 ) -> list[ChatCompletionMessageParam]:
     from .private_agent import PrivatePromptInput, PrivatePromptScope, build_messages
     from .private_context import PrivateContextScope, build_private_context
@@ -208,6 +219,7 @@ async def _messages(
         {},
         context,
         PrivatePromptInput(user_input=current, history=history),
+        turn_style=sticker_instruction,
         scope=PrivatePromptScope(
             platform_name="Telegram",
             persona_prompt=profile.persona_prompt if profile is not None else "",
@@ -239,7 +251,10 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         and await may_execute_sandbox()
     )
     view = _tool_view(
-        key, pool, computer=computer_authorized, execute_computer=execution_authorized,
+        key,
+        pool,
+        computer=computer_authorized,
+        execute_computer=execution_authorized,
         may_add_todo=todo_runner is not None,
         may_read_affinity=affinity_catalog_runner is not None,
         may_preview_schedule=schedule_preview_runner is not None,

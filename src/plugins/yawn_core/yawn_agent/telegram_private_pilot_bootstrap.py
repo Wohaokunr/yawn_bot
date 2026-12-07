@@ -72,6 +72,7 @@ def _settings(environ: Mapping[str, str]) -> TelegramPrivatePilotSettings:
         ),
         media_enabled=environ.get(_MEDIA) == "1",
         outbound_enabled=environ.get(_OUTBOUND) == "1",
+        auto_sticker_enabled=environ.get("YAWN_TELEGRAM_PRIVATE_AUTO_STICKER") == "1",
         sandbox_inbox_enabled=environ.get(_SANDBOX_INBOX) == "1",
         sandbox_tools_enabled=environ.get(_SANDBOX_TOOLS) == "1",
         sandbox_execution_enabled=environ.get(_SANDBOX_EXECUTION) == "1",

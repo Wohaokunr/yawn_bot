@@ -86,6 +86,13 @@ def _pick_sticker_media(
         msg = "这个私聊里没有可用的这个表情。"
         raise StickerError("not_found", msg)
     item = matches[0]
+    return item, load_telegram_sticker_media(root, item, limit)
+
+
+def load_telegram_sticker_media(
+    root: Path, item: Sticker, limit: int
+) -> TelegramPrivateMediaFile:
+    """Read one already-selected approved sticker for native delivery."""
     try:
         file = sticker_path(item, root=root)
         with file.open("rb") as stream:
@@ -98,7 +105,7 @@ def _pick_sticker_media(
         raise StickerError("too_large", msg)
     media = sticker_media_for_telegram(data)
     if media is not None:
-        return item, media
+        return media
     msg = "仅支持静态 PNG、JPEG 或 GIF 动图，未发送。"
     raise StickerError("unsupported", msg)
 

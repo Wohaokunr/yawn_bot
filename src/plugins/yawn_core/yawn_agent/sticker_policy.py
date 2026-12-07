@@ -269,7 +269,8 @@ _USAGE_MAPS = ("groups", "collects", "steals", "hours", "stickers", "sender_stea
 
 
 class _Store:
-    def __init__(self) -> None:
+    def __init__(self, state_dir: Path | None = None) -> None:
+        self._state_dir = state_dir
         self._lock = threading.RLock()
         self._settings: StickerSettings | None = None
         self._settings_mtime: float | None = None
@@ -284,17 +285,14 @@ class _Store:
     def settings_path() -> Path:
         return STATE_DIR / "settings.json"
 
-    @staticmethod
-    def usage_path() -> Path:
-        return STATE_DIR / "usage.json"
+    def usage_path(self) -> Path:
+        return (self._state_dir or STATE_DIR) / "usage.json"
 
-    @staticmethod
-    def stats_path() -> Path:
-        return STATE_DIR / "stats.json"
+    def stats_path(self) -> Path:
+        return (self._state_dir or STATE_DIR) / "stats.json"
 
-    @staticmethod
-    def history_path() -> Path:
-        return STATE_DIR / "history.json"
+    def history_path(self) -> Path:
+        return (self._state_dir or STATE_DIR) / "history.json"
 
     @staticmethod
     def misses_path() -> Path:
@@ -868,29 +866,31 @@ def _uses(stats: dict[str, Any], item: Sticker) -> int:
     return int(row.get("uses", 0)) if isinstance(row, dict) else 0
 
 
-def sendable_now(group_id: int, stickers: list[Sticker] | tuple[Sticker, ...], settings: StickerSettings | None = None) -> list[Sticker]:
+def sendable_now(group_id: int, stickers: list[Sticker] | tuple[Sticker, ...], settings: StickerSettings | None = None, *, state: _Store | None = None) -> list[Sticker]:
     """去掉“这张刚在本群发过”（同图间隔）和“这张今天发够了”（单张每日上限）的。"""
 
     settings = settings or effective_settings(group_id or None)
+    state = state or _store
     capped = [item for item in stickers if item.daily_cap > 0]
-    today = _store.sticker_sent_today() if capped else {}
+    today = state.sticker_sent_today() if capped else {}
     output: list[Sticker] = []
     for item in stickers:
         if item.daily_cap > 0 and today.get(item.sticker_id, 0) >= item.daily_cap:
             continue
-        if _store.sticker_cooling(int(group_id), item.sticker_id, settings.sticker_cooldown_minutes):
+        if state.sticker_cooling(int(group_id), item.sticker_id, settings.sticker_cooldown_minutes):
             continue
         output.append(item)
     return output
 
 
-def pick_sticker(
+def pick_sticker(  # noqa: PLR0913 - scoped state retains the existing algorithm
     group_id: int,
     candidates: list[Sticker],
     *,
     rng: random.Random | None = None,
     settings: StickerSettings | None = None,
     strict: bool = False,
+    state: _Store | None = None,
 ) -> Sticker | None:
     """同一个名字/情绪有好几张时挑一张：避开本群最近发过的，再在用得少的里按权重随机。
 
@@ -900,7 +900,7 @@ def pick_sticker(
 
     if not candidates:
         return None
-    allowed = sendable_now(group_id, candidates, settings)
+    allowed = sendable_now(group_id, candidates, settings, state=state)
     if not allowed:
         if strict:
             return None
@@ -909,9 +909,9 @@ def pick_sticker(
         return allowed[0]
     # 权重 0 的只有模型点名（没有别的候选）时才用。
     weighted = [item for item in allowed if item.weight > 0] or allowed
-    recent = set(recent_sent(group_id))
+    recent = set(recent_sent(group_id) if state is None else state.recent(group_id))
     fresh = [item for item in weighted if item.sticker_id not in recent] or weighted
-    stats = stats_snapshot()
+    stats = stats_snapshot() if state is None else state.stats()
     fewest = min(_uses(stats, item) for item in fresh)
     pool = [item for item in fresh if _uses(stats, item) <= fewest + 2]
     weights = [max(item.weight, 1) for item in pool]
@@ -954,13 +954,14 @@ def _strategy_order(items: list[Sticker], strategy: str, stats: dict[str, Any], 
     return ordered
 
 
-def menu_plan(
+def menu_plan(  # noqa: PLR0913 - scoped state retains the existing algorithm
     group_id: int,
     stickers: tuple[Sticker, ...] | list[Sticker],
     *,
     size: int,
     seed: str = "",
     settings: StickerSettings | None = None,
+    state: _Store | None = None,
 ) -> list[dict[str, Any]]:
     """菜单每一项和它为什么在这（置顶 / 新图 / 最爱 / 轮到）；WebUI 预览用，``menu_entries`` 取其中的名字和说明。
 
@@ -970,11 +971,11 @@ def menu_plan(
 
     settings = settings or effective_settings(group_id or None)
     now = now_beijing()
-    recent = set(recent_sent(group_id))
+    recent = set(recent_sent(group_id) if state is None else state.recent(group_id))
     rng = random.Random(f"{group_id}:{now.strftime('%Y%m%d%H')}:{seed}")
-    pool = [item for item in sendable_now(group_id, stickers, settings) if item.weight > 0]
+    pool = [item for item in sendable_now(group_id, stickers, settings, state=state) if item.weight > 0]
     rng.shuffle(pool)
-    stats = stats_snapshot()
+    stats = stats_snapshot() if state is None else state.stats()
     pinned = [item for item in pool if item.pinned]
     boosted = [item for item in pool if not item.pinned and (item.weight >= 3 or _created_within(item, settings.new_boost_days, now))]
     boosted.sort(key=lambda item: item.sticker_id in recent)
@@ -1018,17 +1019,18 @@ def menu_plan(
     return chosen
 
 
-def menu_entries(
+def menu_entries(  # noqa: PLR0913 - scoped state retains the existing algorithm
     group_id: int,
     stickers: tuple[Sticker, ...] | list[Sticker],
     *,
     size: int,
     seed: str = "",
     settings: StickerSettings | None = None,
+    state: _Store | None = None,
 ) -> list[tuple[str, str]]:
     """给模型看的菜单 ``[(名字, 一句说明)]``；挑选规则见 :func:`menu_plan`。"""
 
-    return [(row["name"], row["hint"]) for row in menu_plan(group_id, stickers, size=size, seed=seed, settings=settings)]
+    return [(row["name"], row["hint"]) for row in menu_plan(group_id, stickers, size=size, seed=seed, settings=settings, state=state)]
 
 
 __all__ = [
