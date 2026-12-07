@@ -570,3 +570,35 @@ async def test_persona_uses_the_shared_compiler_without_qq_fallback(
         "角色：" not in m["content"] for m in messages_seen[-1] if m["role"] == "system"
     )
     assert [message["text"] for message in sent] == ["收到"] * 4
+
+
+@pytest.mark.asyncio
+async def test_shared_agent_delivery_keeps_telegram_code_and_confirmed_history(
+    pilot: Any,
+) -> None:
+    import re
+    from html import unescape
+
+    build, enable, sent, bot = pilot
+    await enable()
+    body = "a < b & c ||| 【节奏:整段】 [表情:示例]\n" * 170
+    reply = "```text\n" + body + "```"
+    transcript: list[Any] = []
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        transcript.append([m for m in messages if m["role"] != "system"])
+        return ChatCompletionMessage(
+            role="assistant", content=reply if len(transcript) == 1 else "收到。"
+        )
+
+    runner = build(complete)
+    ids = await runner.handle(bot, Event.parse_event(_update("请发代码")), now=_NOW)
+    assert ids is not None and len(ids) > 1
+    assert all(row["parse_mode"] == "HTML" for row in sent)
+    assert "".join(
+        unescape(block)
+        for part in sent
+        for block in re.findall(r"<pre>(.*?)</pre>", part["text"], flags=re.DOTALL)
+    ) == body.rstrip("\n")
+    assert await runner.handle(bot, Event.parse_event(_update("继续")), now=_NOW)
+    assert "||| 【节奏:整段】 [表情:示例]" in transcript[-1][1]["content"]

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from html import unescape
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -190,3 +192,99 @@ async def test_second_html_send_uncertain_never_replays_first_chunk(
         await sender.send_private_markdown(_reply(source + "\n" + "x" * 3500))
     assert tuple(attempted) == (*expected[:-1], expected[-1] + "\n")
     assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+async def test_shared_private_delivery_preserves_real_telegram_long_markdown(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]], fence: str
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.private_delivery import (
+        TextDeliveryReceipt,
+        deliver,
+    )
+
+    sender, seen = wire
+    code = "\n".join(
+        f'print("<&🦊> ||| 【节奏:分条】 [图片:sandbox:literal.png]")  # {line:04d}'
+        for line in range(130)
+    )
+    source = (
+        "# [参考](https://example.com/?a=1&b=2)\n\n"
+        "> HTML <b>literal</b> & content\n"
+        f"{fence}py\n{code}\n{fence}"
+    )
+    planned: list[str] = []
+
+    async def authorized() -> bool:
+        return True
+
+    async def send_text(text: str) -> TextDeliveryReceipt:
+        planned.append(text)
+        ids = await sender.send_private_markdown(
+            _reply(text), before_attempt=authorized
+        )
+        return TextDeliveryReceipt((text,) if ids else (), complete=bool(ids))
+
+    result = await deliver(-12, f"【节奏:分条】{source}", send_text=send_text)
+    assert planned == result.delivered == [source]
+    assert result.planned == 1 and not result.delivery_unknown
+    assert len(seen) > 1 and all(item["parse_mode"] == "HTML" for item in seen)
+    wire_text = "".join(item["text"] for item in seen)
+    assert '<b><a href="https://example.com/?a=1&amp;b=2">参考</a></b>' in wire_text
+    assert (
+        "<blockquote>HTML &lt;b&gt;literal&lt;/b&gt; &amp; content</blockquote>"
+        in wire_text
+    )
+    pre_blocks = re.findall(r"<pre>(.*?)</pre>", wire_text, re.DOTALL)
+    assert "".join(map(unescape, pre_blocks)) == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["revoked", "unknown"])
+async def test_shared_private_delivery_stops_during_a_native_markdown_part(
+    wire: tuple[TelegramTextOutbound, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+) -> None:
+    from src.plugins.yawn_core.platform.telegram_rate_limit import (
+        TelegramOutboundAuthorizationError,
+    )
+    from src.plugins.yawn_core.yawn_agent.private_delivery import (
+        TextDeliveryReceipt,
+        deliver,
+    )
+
+    sender, seen = wire
+    source, expected = _long_reply()
+    original = TelegramAdapter.request
+    attempted: list[str] = []
+    revoked = False
+
+    async def request(adapter: TelegramAdapter, setup: Request) -> Response:
+        assert setup.json and setup.json["parse_mode"] == "HTML"
+        attempted.append(setup.json["text"])
+        if stop == "unknown" and len(attempted) > 1:
+            raise TimeoutError
+        return await original(adapter, setup)
+
+    async def authorized() -> bool:
+        return stop != "revoked" or not seen
+
+    async def send_text(text: str) -> TextDeliveryReceipt:
+        nonlocal revoked
+        try:
+            ids = await sender.send_private_markdown(
+                _reply(text), before_attempt=authorized
+            )
+        except TelegramOutboundAuthorizationError:
+            revoked = True
+            return TextDeliveryReceipt()
+        return TextDeliveryReceipt((text,) if ids else (), complete=bool(ids))
+
+    monkeypatch.setattr(TelegramAdapter, "request", request)
+    result = await deliver(-12, source, send_text=send_text)
+    assert attempted == list(expected[:1] if stop == "revoked" else expected)
+    assert revoked is (stop == "revoked")
+    assert result.delivery_unknown is (stop == "unknown")
+    assert len(seen) == 1 and result.delivered == [] and result.planned == 1
