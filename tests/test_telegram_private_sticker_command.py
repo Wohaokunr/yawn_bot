@@ -1,4 +1,4 @@
-"""Explicit sticker commands send only a preapproved static private catalog asset."""
+"""Explicit sticker commands send only a preapproved private catalog asset."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 from nonebot.drivers import Response
+from test_telegram_animation_transcode import _GIF
 from test_telegram_media_upload import _message, _success, clock, wire
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import TELEGRAM_ID, _update
@@ -43,18 +44,19 @@ def _index(
     *,
     catalog_packs: list[dict[str, object]] | None = None,
     fields: dict[str, object] | None = None,
+    filename: str = "wave.png",
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     item = {
         "id": "wave",
-        "file": "wave.png",
+        "file": filename,
         "name": _QUERY,
         "aliases": ["你好"],
         "status": "active",
         "enabled": True,
         **(fields or {}),
     }
-    (root / "wave.png").write_bytes(data)
+    (root / filename).write_bytes(data)
     path = root / "index.json"
     path.write_text(
         json.dumps({"stickers": [item], "packs": catalog_packs or []}), encoding="utf-8"
@@ -99,8 +101,16 @@ def _command() -> PrivateMessageEvent:
 
 
 @pytest.mark.asyncio
-async def test_scoped_alias_sends_exactly_one_photo_through_registered_pilot(
-    pilot: Any, chat: Any, assets: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "asset",
+    [(_PNG, "wave.png", "sendPhoto"), (_GIF, "wave.gif", "sendAnimation")],
+)
+async def test_scoped_alias_sends_exactly_one_asset_through_registered_pilot(
+    pilot: Any,
+    chat: Any,
+    assets: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asset: tuple[bytes, str, str],
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent import (
@@ -108,6 +118,7 @@ async def test_scoped_alias_sends_exactly_one_photo_through_registered_pilot(
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
+    data, filename, api = asset
     _, enable, _, bot = pilot
     bot.adapter.driver = nonebot.get_driver()
     await enable()
@@ -119,7 +130,7 @@ async def test_scoped_alias_sends_exactly_one_photo_through_registered_pilot(
         "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
         enroll: f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}",
     }
-    _index(_directory(assets, _scope(bot.self_id)))
+    _index(_directory(assets, _scope(bot.self_id)), data, filename=filename)
     _index(assets / "reactions", b"not the Telegram photo")
     requests: list[Request] = []
 
@@ -145,9 +156,9 @@ async def test_scoped_alias_sends_exactly_one_photo_through_registered_pilot(
         config["YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND"] = "1"
         await dispatch()
         (sent,) = requests
-        assert sent.url.path.endswith("/sendPhoto")
+        assert sent.url.path.endswith(f"/{api}")
         assert sent.data is not None and sent.data["chat_id"] == str(TELEGRAM_ID)
-        assert sent.files is not None and sent.files[0][1][1] == _PNG
+        assert sent.files is not None and sent.files[0][1][1] == data
         config[enroll] = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID + 1}"
         await dispatch()
         assert requests == [sent]
@@ -311,10 +322,8 @@ async def test_noncommand_sources_cannot_fetch_the_scoped_catalog(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "data", [b"GIF89a not approved as a photo", _PNG + bytes(65536)]
-)
-async def test_non_photo_or_oversize_assets_only_get_a_notice(
+@pytest.mark.parametrize("data", [b"GIF89a invalid", _GIF[:-1], _PNG + bytes(65536)])
+async def test_unsupported_or_oversize_assets_only_get_a_notice(
     wire: Any, assets: Path, monkeypatch: pytest.MonkeyPatch, data: bytes
 ) -> None:
     from src.plugins.yawn_core.yawn_agent import telegram_private_sticker_send as output
