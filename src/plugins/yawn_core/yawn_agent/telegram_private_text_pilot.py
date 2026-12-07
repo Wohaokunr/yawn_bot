@@ -27,6 +27,7 @@ from .telegram_private_agenda import (
     format_telegram_private_agenda,
     update_telegram_tasks,
 )
+from .telegram_private_artifacts import telegram_private_artifact_sender
 from .telegram_private_attachment_export import (
     TelegramAttachmentExportNotice,
     _original,
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
 
     from src.plugins.yawn_core.platform.message import IncomingMessage
 
+    from .private_delivery import NativeArtifactReceipt, OutItem
     from .private_tools import PrivateTool
     from .telegram_private_agent_identity import TelegramPrivateAgentIdentity
     from .telegram_private_pilot_gate import TelegramPrivatePilotSettings
@@ -261,6 +263,9 @@ class TelegramPrivateTextPilot:
         sandbox_tools_enabled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: (
             False
         ),
+        sandbox_execution_enabled: Callable[
+            [TelegramTextHistoryKey], bool
+        ] = lambda _key: False,
         sticker_intake_enabled: Callable[[], bool] = lambda: False,
         profile_root: Path | None = None,
         agenda_root: Path | None = None,
@@ -275,6 +280,7 @@ class TelegramPrivateTextPilot:
         self._outbound_enabled = outbound_enabled
         self._sandbox_inbox_enabled = sandbox_inbox_enabled
         self._sandbox_tools_enabled = sandbox_tools_enabled
+        self._sandbox_execution_enabled = sandbox_execution_enabled
         self._sticker_intake_enabled = sticker_intake_enabled
         self._profile_root = profile_root
         self._agenda_root = agenda_root
@@ -538,6 +544,19 @@ class TelegramPrivateTextPilot:
         async def allow_sandbox_tools() -> bool:
             return self._sandbox_tools_enabled(key) and await same_authorized_actor()
 
+        async def can_execute() -> bool:
+            return (
+                not incoming.forwarded
+                and self._sandbox_execution_enabled(key)
+                and await allow_sandbox_tools()
+            )
+
+        verified_run: dict[str, Any] | None = None
+
+        def record_receipt(receipt: dict[str, Any] | None) -> None:
+            nonlocal verified_run
+            verified_run = receipt
+
         async def current_scope() -> TelegramTextHistoryKey | None:
             return key if await same_authorized_actor() else None
 
@@ -559,6 +578,8 @@ class TelegramPrivateTextPilot:
             may_use_sandbox=allow_sandbox_tools
             if self._sandbox_tools_enabled(key)
             else None,
+            may_execute_sandbox=can_execute if todo is None else None,
+            record_sandbox_receipt=record_receipt,
             todo_runner=todo,
             affinity_catalog_runner=affinity_catalog,
         )
@@ -572,7 +593,16 @@ class TelegramPrivateTextPilot:
                 bot, incoming, key, same_authorized_actor, todo.notice()
             )
         return await self._deliver_result(
-            bot, incoming, key, result, same_authorized_actor
+            bot,
+            incoming,
+            key,
+            result,
+            same_authorized_actor,
+            send_artifact=telegram_private_artifact_sender(
+                bot, incoming, key, verified_run, before_attempt=can_execute
+            )
+            if verified_run is not None
+            else None,
         )
 
     async def _reply_outbound(
@@ -707,11 +737,19 @@ class TelegramPrivateTextPilot:
         still_allowed: Callable[[], Awaitable[bool]],
         *,
         remember: bool = True,
+        send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
     ) -> tuple[str, ...] | None:
         outbound = TelegramTextOutbound(bot)
         if result.text:
             return await self._deliver_agent_text(
-                outbound, incoming, key, result.text, still_allowed, remember=remember
+                outbound,
+                incoming,
+                key,
+                result.text,
+                still_allowed,
+                remember=remember,
+                send_artifact=send_artifact,
             )
         try:
             if result.notice:
@@ -739,6 +777,8 @@ class TelegramPrivateTextPilot:
         still_allowed: Callable[[], Awaitable[bool]],
         *,
         remember: bool,
+        send_artifact: Callable[[OutItem], Awaitable[NativeArtifactReceipt]]
+        | None = None,
     ) -> tuple[str, ...] | None:
         from .private_delivery import TextDeliveryReceipt, deliver
 
@@ -760,8 +800,21 @@ class TelegramPrivateTextPilot:
                 delivered=(source,) if sent else (), complete=bool(sent)
             )
 
-        delivery = await deliver(key.actor.storage_user_id, text, send_text=send_text)
-        if revoked:
+        async def record_artifact(item: OutItem) -> NativeArtifactReceipt:
+            assert send_artifact is not None
+            receipt = await send_artifact(item)
+            if receipt.status == "confirmed" and receipt.message_id:
+                ids.append(receipt.message_id)
+            return receipt
+
+        delivery = await deliver(
+            key.actor.storage_user_id,
+            text,
+            send_text=send_text,
+            send_artifact=record_artifact if send_artifact is not None else None,
+        )
+        if revoked or delivery.authorization_lost:
+            self._history.clear_scope(key.bot_id, key.actor.user)
             return None
         if remember and delivery.delivered and not delivery.delivery_unknown:
             self._history.record_delivered(key, incoming.text, delivery.text)
@@ -831,6 +884,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         outbound_enabled=lambda: settings().outbound_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
         sandbox_tools_enabled=sandbox_tools_enabled,
+        sandbox_execution_enabled=lambda _key: settings().sandbox_execution_enabled,
         sticker_intake_enabled=lambda: (
             (snapshot := settings()).enrollment is not None
             and snapshot.sticker_intake_enabled
