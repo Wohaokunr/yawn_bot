@@ -13,6 +13,7 @@ from openai import APIError, APITimeoutError
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
 from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES
+from .private_sticker_tool import PRIVATE_SEARCH_PROPERTIES
 from .private_tool_catalog import request_tools
 from .private_tools import (
     TOOLS_BY_NAME,
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from .private_tools import (
         AffinityCatalogRunner,
         SchedulePreviewRunner,
+        StickerSearchRunner,
         TodoToolRunner,
     )
     from .private_turn_loop import PrivateTurnRound
@@ -99,6 +101,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     todo_runner: TodoToolRunner | None = None,
     affinity_catalog_runner: AffinityCatalogRunner | None = None,
     schedule_preview_runner: SchedulePreviewRunner | None = None,
+    sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -116,6 +119,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         todo_runner=todo_runner,
         affinity_catalog_runner=affinity_catalog_runner,
         schedule_preview_runner=schedule_preview_runner,
+        sticker_search_runner=sticker_search_runner,
     )
 
 
@@ -135,6 +139,7 @@ async def _run_text_turn(  # noqa: PLR0913
     todo_runner: TodoToolRunner | None = None,
     affinity_catalog_runner: AffinityCatalogRunner | None = None,
     schedule_preview_runner: SchedulePreviewRunner | None = None,
+    sticker_search_runner: StickerSearchRunner | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -160,6 +165,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 todo_runner=todo_runner,
                 affinity_catalog_runner=affinity_catalog_runner,
                 schedule_preview_runner=schedule_preview_runner,
+                sticker_search_runner=sticker_search_runner,
             ),
             timeout=_TIMEOUT,
         )
@@ -224,6 +230,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     todo_runner: TodoToolRunner | None,
     affinity_catalog_runner: AffinityCatalogRunner | None,
     schedule_preview_runner: SchedulePreviewRunner | None,
+    sticker_search_runner: StickerSearchRunner | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -236,6 +243,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         may_add_todo=todo_runner is not None,
         may_read_affinity=affinity_catalog_runner is not None,
         may_preview_schedule=schedule_preview_runner is not None,
+        may_search_stickers=sticker_search_runner is not None,
     )
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -268,6 +276,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         todo_runner=todo_runner,
         affinity_catalog_runner=affinity_catalog_runner,
         schedule_preview_runner=schedule_preview_runner,
+        sticker_search_runner=sticker_search_runner,
     )
 
     async def execute(name: str, args: object) -> dict[str, Any]:
@@ -318,6 +327,7 @@ def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
     may_add_todo: bool = False,
     may_read_affinity: bool = False,
     may_preview_schedule: bool = False,
+    may_search_stickers: bool = False,
 ) -> dict[str, PrivateTool]:
     view: dict[str, PrivateTool] = {}
     schema = telegram_private_toolbox_schema(key.actor.user, pool)
@@ -397,6 +407,16 @@ def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
             description="只预览时间规则和下次触发时间（北京时间）；不会创建、执行或发送提醒。",
             properties=PRIVATE_PREVIEW_PROPERTIES,
             required=("action",),
+            writes=False,
+        )
+    if may_search_stickers and (
+        leaf := next((t for t in pool if t.name == "stickers"), None)
+    ):
+        view["stickers"] = replace(
+            leaf,
+            description="按用户本轮明确给出的关键词查询本人已批准的表情名称和标签；不发送表情。",
+            properties=PRIVATE_SEARCH_PROPERTIES,
+            required=("action", "query"),
             writes=False,
         )
     return view
