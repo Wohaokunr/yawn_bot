@@ -6,15 +6,20 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Literal
+from zoneinfo import ZoneInfo
 
+from .private_organizer import todos_for_record
 from .telegram_private_profile import (
     TelegramPrivateRecord,
     provision_telegram_private_record,
     read_telegram_private_record,
+    update_telegram_agenda_record,
 )
+from .tool_args import ERROR_INVALID_ARGS, ERROR_QUOTA, ToolError
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Any
 
     from .telegram_private_history import TelegramTextHistoryKey
 
@@ -22,6 +27,10 @@ _UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]
 _MAX_ITEMS = 32
 _MAX_TITLE = 160
 _MAX_ITEM_ID = 2**31 - 1
+_MAX_ID_DIGITS = len(str(_MAX_ITEM_ID))
+_BEIJING = ZoneInfo("Asia/Shanghai")
+TASK_COMMAND = "/待办"
+_TASK_HELP = "用 /待办 查看，/待办 添加 内容 或 /待办 完成 编号。"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -135,6 +144,10 @@ def format_telegram_private_agenda(root: Path, scope: TelegramTextHistoryKey) ->
     items = load_telegram_private_agenda(root, scope)
     if items is None:
         return "暂时无法读取你的 Telegram 日程。"
+    return _format_agenda_items(items)
+
+
+def _format_agenda_items(items: tuple[TelegramAgendaItem, ...]) -> str:
     pending = [item for item in items if not item.done]
     if not pending:
         return "你没有待办任务或提醒。"
@@ -143,7 +156,90 @@ def format_telegram_private_agenda(root: Path, scope: TelegramTextHistoryKey) ->
     for item in pending[:limit]:
         label = "提醒" if item.kind == "reminder" else "任务"
         due = f"（{item.due_at:%Y-%m-%d %H:%M} UTC）" if item.due_at else ""
-        lines.append(f"• {label}：{item.title}{due}")
+        marker = f" #{item.item_id}" if item.kind == "task" else ""
+        lines.append(f"• {label}{marker}：{item.title}{due}")
     if len(pending) > limit:
         lines.append(f"还有 {len(pending) - limit} 项未显示。")
     return "\n".join(lines)
+
+
+def _todo_record(items: tuple[TelegramAgendaItem, ...]) -> dict[str, Any]:
+    return {
+        "next_id": max((item.item_id for item in items), default=0) + 1,
+        "todos": [
+            {"id": item.item_id, "content": item.title, "done": item.done}
+            for item in items
+            if item.kind == "task"
+        ],
+    }
+
+
+def _parse_task_action(text: str) -> dict[str, Any] | None:
+    words = text.split(maxsplit=2)
+    if len(words) != 3:  # noqa: PLR2004 - command, action and argument
+        return None
+    _, action, arg = words
+    if action == "添加" and arg.isprintable():
+        return {"action": "add", "content": arg}
+    if (
+        action == "完成"
+        and arg.isascii()
+        and arg.isdecimal()
+        and len(arg) <= _MAX_ID_DIGITS
+    ):
+        return {"action": "done", "id": int(arg)}
+    return None
+
+
+def update_telegram_tasks(
+    root: Path, scope: TelegramTextHistoryKey, now: datetime, text: str
+) -> str:
+    """Run explicit Telegram task commands through the same organizer as QQ."""
+    local_now = now.astimezone(_BEIJING)
+    if text == TASK_COMMAND:
+        items = load_telegram_private_agenda(root, scope)
+        if items is None:
+            return "暂无可读取的日程。可以用 /待办 添加 内容 创建第一条待办。"
+        record = _todo_record(items)
+        result = todos_for_record(
+            record, {"action": "list", "limit": _MAX_ITEMS}, local_now
+        )
+        by_id = {item.item_id: item for item in items if item.kind == "task"}
+        return _format_agenda_items(tuple(by_id[row["id"]] for row in result["todos"]))
+    args = _parse_task_action(text)
+    if args is None:
+        return _TASK_HELP
+    reply = ""
+
+    def change(record: dict[str, Any]) -> dict[str, Any]:
+        nonlocal reply
+        items = _parse_items(record.get("items"))
+        if items is None:
+            msg = "现有日程无法读取，未修改任何内容。"
+            raise ToolError(msg, code=ERROR_INVALID_ARGS)
+        shared = _todo_record(items)
+        if args["action"] == "add":
+            if len(items) >= _MAX_ITEMS or shared["next_id"] > _MAX_ITEM_ID:
+                msg = "日程已满，不能再添加待办。"
+                raise ToolError(msg, code=ERROR_QUOTA)
+            added = todos_for_record(shared, args, local_now)["added"]
+            task = TelegramAgendaItem(
+                added["id"], "task", added["content"], None, done=False
+            )
+            reply = f"已添加待办 #{task.item_id}：{task.title}"
+            return {**record, "items": [*record["items"], _agenda_row(task)]}
+        done_id = todos_for_record(shared, args, local_now)["todo"]["id"]
+        reply = f"已完成待办 #{done_id}。"
+        return {
+            **record,
+            "items": [
+                {**row, "done": True} if row["id"] == done_id else row
+                for row in record["items"]
+            ],
+        }
+
+    try:
+        saved = update_telegram_agenda_record(root, scope, change)
+    except ToolError as exc:
+        return str(exc)
+    return reply if saved else "暂时无法保存待办，请稍后再试。"

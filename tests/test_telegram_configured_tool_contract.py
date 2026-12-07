@@ -15,7 +15,9 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 
 
 def _provider_response(message: ChatCompletionMessage) -> SimpleNamespace:
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason=None)]
+    )
 
 
 def _tool_call(call_id: str, name: str, args: dict[str, Any]) -> SimpleNamespace:
@@ -81,11 +83,21 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
     provider = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=provider_create))
     )
-    monkeypatch.setattr(
-        boot.llm,
-        "resolve_llm_request",
-        lambda task: SimpleNamespace(provider=task, model="synthetic", extra_body={}),
-    )
+
+    def resolve(task: Any) -> SimpleNamespace:
+        assert task == "agent_dialogue"
+        return SimpleNamespace(
+            provider="synthetic",
+            model="synthetic",
+            extra_body={},
+            reasoning_kwargs={},
+        )
+
+    def unexpected_observer(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("Telegram private prompts cannot enter shared payload observers")
+
+    monkeypatch.setattr(boot.llm, "resolve_llm_request", resolve)
+    monkeypatch.setattr(boot.llm, "_observe", unexpected_observer)
     monkeypatch.setattr(boot.llm, "get_client", lambda _provider: provider)
     matcher = boot.install_configured_telegram_private_pilot(
         register_private_text_pilot, environ=config
@@ -111,7 +123,7 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
     assert schema["name"] == "toolbox"
     assert "calc" in operations and "fortune" not in operations
     assert "error" in json.loads(denial["messages"][-1]["content"])
-    assert denial["tool_choice"] == "none"
+    assert "tools" not in denial and "tool_choice" not in denial
     assert followup["messages"] == [
         {"role": "user", "content": "查看文字工具"},
         {"role": "assistant", "content": "这个工具当前不可用。"},

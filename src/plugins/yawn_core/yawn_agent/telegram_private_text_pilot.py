@@ -19,7 +19,11 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
 
-from .telegram_private_agenda import format_telegram_private_agenda
+from .telegram_private_agenda import (
+    TASK_COMMAND,
+    format_telegram_private_agenda,
+    update_telegram_tasks,
+)
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
@@ -149,7 +153,13 @@ class TelegramPrivateTextPilot:
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
-            or (self._agenda_root is not None and stripped == _AGENDA_COMMAND)
+            or (
+                self._agenda_root is not None
+                and (
+                    stripped == _AGENDA_COMMAND
+                    or stripped.split(maxsplit=1)[:1] == [TASK_COMMAND]
+                )
+            )
             or (self._memory_root is not None and _memory_command(stripped) is not None)
         )
 
@@ -222,7 +232,7 @@ class TelegramPrivateTextPilot:
             incoming = replace(incoming, text=retry_text)
         elif local_text.startswith("/"):
             return await self._handle_local(
-                bot, incoming, key, same_authorized_actor, local_text
+                bot, incoming, key, same_authorized_actor, text=local_text, now=now
             )
         return await self._reply_text(bot, incoming, key, now, same_authorized_actor)
 
@@ -263,17 +273,28 @@ class TelegramPrivateTextPilot:
             bot, incoming, key, result, same_authorized_actor
         )
 
-    async def _handle_local(
+    async def _handle_local(  # noqa: PLR0913 - explicitly scoped command
         self,
         bot: Bot,
         incoming: IncomingMessage,
         key: TelegramTextHistoryKey,
         still_allowed: Callable[[], Awaitable[bool]],
+        *,
         text: str,
+        now: datetime,
     ) -> tuple[str, ...] | None:
         if text == _AGENDA_COMMAND and self._agenda_root is not None:
             notice = await asyncio.to_thread(
                 format_telegram_private_agenda, self._agenda_root, key
+            )
+        elif self._agenda_root is not None and text.split(maxsplit=1)[:1] == [
+            TASK_COMMAND
+        ]:
+            if not await still_allowed():
+                self._history.clear_scope(key.bot_id, key.actor.user)
+                return None
+            notice = await asyncio.to_thread(
+                update_telegram_tasks, self._agenda_root, key, now, text
             )
         elif self._memory_root is not None and (command := _memory_command(text)):
             if not await still_allowed():

@@ -207,60 +207,63 @@ def _todo_key(item: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def todos(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+def todos_for_record(
+    record: dict[str, Any], args: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Apply organizer rules to the caller's already scoped personal record."""
     action = str(args.get("action") or "list")
     today = now.date()
-
-    def run(record: dict[str, Any]) -> dict[str, Any]:
-        items = record["todos"]
-        if action == "add":
-            _check_room(record, "todos", "待办")
-            new_item: dict[str, Any] = {
-                "id": store.next_id(record),
-                "content": clean_text(args.get("content"), limit=120),
-                "priority": str(args.get("priority") or "normal"),
-                "done": False,
-                "at": fmt(now),
-            }
-            if args.get("due"):
-                new_item["due"] = parse_day(args["due"]).isoformat()
-            items.append(new_item)
-            pending = sum(1 for t in items if not t.get("done"))
-            return {"added": _todo_view(new_item, today), "pending": pending}
-        if action == "list":
-            include_done = bool(args.get("include_done"))
-            shown = [t for t in items if include_done or not t.get("done")]
-            shown.sort(key=_todo_key)
-            return {
-                "todos": [_todo_view(t, today) for t in shown[: int(args.get("limit") or 20)]],
-                "pending": sum(1 for t in items if not t.get("done")),
-                "done": sum(1 for t in items if t.get("done")),
-            }
-        if action == "clear_done":
-            before = len(items)
-            record["todos"] = [t for t in items if not t.get("done")]
-            return {"cleared": before - len(record["todos"])}
-        item_id = _require_id(args)
-        item = store.find(record, "todos", item_id)
-        if item is None:
-            raise _not_found("待办", item_id)
-        if action == "done":
-            item["done"] = True
-            item["done_at"] = fmt(now)
-        elif action == "undo":
-            item["done"] = False
-            item.pop("done_at", None)
-        elif action == "delete":
-            items.remove(item)
-            return {"deleted": item_id}
-        else:
-            raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
-        return {
-            "todo": _todo_view(item, today),
-            "pending": sum(1 for t in items if not t.get("done")),
+    items = record["todos"]
+    if action == "add":
+        _check_room(record, "todos", "待办")
+        new_item: dict[str, Any] = {
+            "id": store.next_id(record),
+            "content": clean_text(args.get("content"), limit=120),
+            "priority": str(args.get("priority") or "normal"),
+            "done": False,
+            "at": fmt(now),
         }
+        if args.get("due"):
+            new_item["due"] = parse_day(args["due"]).isoformat()
+        items.append(new_item)
+        pending = sum(1 for t in items if not t.get("done"))
+        return {"added": _todo_view(new_item, today), "pending": pending}
+    if action == "list":
+        include_done = bool(args.get("include_done"))
+        shown = [t for t in items if include_done or not t.get("done")]
+        shown.sort(key=_todo_key)
+        return {
+            "todos": [_todo_view(t, today) for t in shown[: int(args.get("limit") or 20)]],
+            "pending": sum(1 for t in items if not t.get("done")),
+            "done": sum(1 for t in items if t.get("done")),
+        }
+    if action == "clear_done":
+        before = len(items)
+        record["todos"] = [t for t in items if not t.get("done")]
+        return {"cleared": before - len(record["todos"])}
+    item_id = _require_id(args)
+    item = store.find(record, "todos", item_id)
+    if item is None:
+        raise _not_found("待办", item_id)
+    if action == "done":
+        item["done"] = True
+        item["done_at"] = fmt(now)
+    elif action == "undo":
+        item["done"] = False
+        item.pop("done_at", None)
+    elif action == "delete":
+        items.remove(item)
+        return {"deleted": item_id}
+    else:
+        raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
+    return {
+        "todo": _todo_view(item, today),
+        "pending": sum(1 for t in items if not t.get("done")),
+    }
 
-    return store.update(user_id, run)
+
+def todos(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    return store.update(user_id, lambda record: todos_for_record(record, args, now))
 
 
 # ── 提醒 ─────────────────────────────────────────────────

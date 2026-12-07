@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from datetime import datetime, timezone
@@ -9,7 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nonebot_plugin_orm import get_session
-from openai import omit
 
 from src.plugins.yawn_core import llm
 
@@ -84,20 +84,22 @@ async def _complete(
     *,
     tool_choice: str,
 ) -> ChatCompletionMessage | None:
-    request = llm.resolve_llm_request("core_chat")
-    client = llm.get_client(request.provider)
-    if client is None:
-        msg = "Telegram pilot AI provider is not configured"
-        raise OSError(msg)
-    reply = await client.chat.completions.create(
-        model=request.model,
-        messages=messages,
-        tools=tools or omit,
-        tool_choice="auto" if tools and tool_choice == "auto" else "none",
-        max_tokens=llm.ai_config.ai_max_tokens,
-        extra_body=request.extra_body,
+    result = await llm.complete_with_tools_result(
+        messages,
+        tools,
+        task="agent_dialogue",
+        max_tokens=llm.NO_OUTPUT_LIMIT,
+        tool_choice=tool_choice,
+        observe_payload=False,
     )
-    return reply.choices[0].message if reply.choices else None
+    if result.message is not None:
+        return result.message
+    if result.error_kind == "timeout":
+        raise asyncio.TimeoutError
+    if result.error_kind == "empty":
+        return None
+    msg = "Telegram private Agent model is unavailable"
+    raise OSError(msg)
 
 
 def _utc_now() -> datetime:
@@ -114,7 +116,8 @@ def install_configured_telegram_private_pilot(
 
     Reads local operator settings for each check. This list is the local
     guest-admission source; WebUI credentials and QQ matches never grant access.
-    Agenda and profile are read-only; an optional private note is user-managed.
+    An optional private task list and note are user-managed.
+    Reminders and profile are read-only.
     No scheduler is installed.
     """
     if not _settings(environ).pilot_enabled:
