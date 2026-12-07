@@ -21,6 +21,11 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
 
 from . import private_memory
 from .private_schedule_tool import scoped_schedule_preview
+from .private_sticker_tool import (
+    explicit_private_sticker_query,
+    scoped_sticker_search,
+    scoped_sticker_search_enabled,
+)
 from .telegram_private_agenda import (
     TASK_COMMAND,
     add_telegram_private_todo,
@@ -500,6 +505,14 @@ class TelegramPrivateTextPilot:
                     same_authorized_actor,
                     "为避免重复添加，/重试 不会重新执行待办。可以用 /待办 查看。",
                 )
+            if explicit_private_sticker_query(retry_text) is not None:
+                return await self._reply_local(
+                    bot,
+                    incoming,
+                    key,
+                    same_authorized_actor,
+                    "请重新发送你的表情包查询。",
+                )
             incoming = replace(incoming, text=retry_text)
         elif local_text.startswith("/"):
             command = (
@@ -518,19 +531,27 @@ class TelegramPrivateTextPilot:
                 text=local_text,
                 now=now,
             )
+        original_text = local_text != _RETRY_COMMAND and _original(event)
         todo = None
         if (
             (agenda_root := self._agenda_root) is not None
-            and local_text != _RETRY_COMMAND
             and event.message_id > 0
-            and _original(event)
+            and original_text
             and (title := explicit_telegram_todo_title(local_text)) is not None
         ):
             todo = _AuthorizedTodoAdd(
                 agenda_root, key, now, event.message_id, title, same_authorized_actor
             )
         return await self._reply_text(
-            bot, incoming, key, now, same_authorized_actor, todo=todo
+            bot,
+            incoming,
+            key,
+            now,
+            same_authorized_actor,
+            todo=todo,
+            sticker_query=explicit_private_sticker_query(local_text)
+            if original_text
+            else None,
         )
 
     async def _reply_reminder(  # noqa: PLR0913 - original event and authorization
@@ -568,6 +589,7 @@ class TelegramPrivateTextPilot:
         same_authorized_actor: Callable[[], Awaitable[bool]],
         *,
         todo: _AuthorizedTodoAdd | None = None,
+        sticker_query: str | None = None,
     ) -> tuple[str, ...] | None:
         turn_profile = None
         if self._profile_root is not None and self._complete is not None:
@@ -610,6 +632,29 @@ class TelegramPrivateTextPilot:
                 key, args, now=now, current_scope=current_scope
             )
 
+        sticker_lookup = (
+            sticker_query is not None
+            and self._outbound_enabled()
+            and scoped_sticker_search_enabled()
+        )
+
+        async def allow_sticker_lookup() -> bool:
+            return (
+                self._outbound_enabled()
+                and scoped_sticker_search_enabled()
+                and await same_authorized_actor()
+            )
+
+        async def search_stickers(args: dict[str, Any]) -> dict[str, Any]:
+            if args["query"] != sticker_query:
+                msg = "只能查询这条消息明确指定的表情关键词。"
+                raise ToolError(msg, code=ERROR_INVALID_ARGS)
+
+            async def current_scope() -> TelegramTextHistoryKey | None:
+                return key if await allow_sticker_lookup() else None
+
+            return await scoped_sticker_search(key, args, current_scope=current_scope)
+
         result = await run_telegram_private_text_with_history(
             key,
             self._history,
@@ -622,11 +667,14 @@ class TelegramPrivateTextPilot:
             may_use_sandbox=allow_sandbox_tools
             if self._sandbox_tools_enabled(key)
             else None,
-            may_execute_sandbox=can_execute if todo is None else None,
+            may_execute_sandbox=can_execute
+            if todo is None and sticker_query is None
+            else None,
             record_sandbox_receipt=record_receipt,
             todo_runner=todo,
             affinity_catalog_runner=affinity_catalog,
             schedule_preview_runner=preview_schedule,
+            sticker_search_runner=search_stickers if sticker_lookup else None,
         )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
@@ -642,7 +690,8 @@ class TelegramPrivateTextPilot:
             incoming,
             key,
             result,
-            same_authorized_actor,
+            allow_sticker_lookup if sticker_lookup else same_authorized_actor,
+            remember=sticker_query is None,
             send_artifact=telegram_private_artifact_sender(
                 bot, incoming, key, verified_run, before_attempt=can_execute
             )
