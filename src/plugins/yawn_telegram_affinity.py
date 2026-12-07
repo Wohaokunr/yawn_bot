@@ -9,7 +9,7 @@ from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import GroupMessageEvent, PrivateMessageEvent
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 require("yawn_core")
@@ -108,27 +108,26 @@ async def _board(ctx: _Context) -> str:
     # 只合计请求者已加入、允许签到的 Telegram 群中的活跃 Telegram 成员。
     # 不读取其他成员的全局好感、平台 ID、签到余额或私聊历史。
     groups = await ctx.groups()
-    total = func.sum(UserGroup.group_affinity)
-    rows = (
-        await ctx.db.execute(
-            select(BotUser.nickname, total)
-            .join(UserGroup, UserGroup.user_id == BotUser.user_id)
-            .where(
-                UserGroup.group_id.in_(groups),
-                UserGroup.is_active.is_(True),
-                UserGroup.group_affinity > 0,
-                BotUser.platform == Platform.TELEGRAM.value,
-            )
-            .group_by(BotUser.user_id, BotUser.nickname)
-            .order_by(total.desc(), BotUser.user_id)
-            .limit(10)
-        )
-    ).all()
-    if not rows:
+    ranked = await affinity.rank_group_affinity(
+        ctx.db, groups, platform=Platform.TELEGRAM
+    )
+    if not ranked:
         return "你可签到的 Telegram 群还没有好感排行。"
+    names = dict(
+        (
+            await ctx.db.execute(
+                select(BotUser.user_id, BotUser.nickname).where(
+                    BotUser.user_id.in_([user_id for user_id, _ in ranked]),
+                    BotUser.platform == Platform.TELEGRAM.value,
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
     return "你可签到的 Telegram 群 · 好感榜\n" + "\n".join(
-        f"{rank}. {name or 'Telegram 成员'} · {points} 点"
-        for rank, (name, points) in enumerate(rows, 1)
+        f"{rank}. {names.get(user_id) or 'Telegram 成员'} · {points} 点"
+        for rank, (user_id, points) in enumerate(ranked, 1)
     )
 
 
@@ -587,8 +586,7 @@ def _group_shop() -> str:
         return "好感玩法当前未开启。"
     lines = [
         f"· {item.name}：{item.price} 积分（基础价）｜本群好感需达「{item.min_level}」"
-        for item in policy.shop
-        if item.enabled
+        for item in economy.enabled_shop_items(policy)
     ]
     if not lines:
         return "本群好感商店暂无可兑换道具。"

@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.sqlite import insert
 
-from .affinity import MAX_AFFINITY, level_for
-from .affinity_economy import MAX_COUNT, favorite_gift, price_after_discount
+from .affinity import MAX_AFFINITY, add_local_group_affinity
+from .affinity_economy import MAX_COUNT, quote_gift
 from .affinity_policy import AffinityPolicy, Gift
 from .data_models.bot_group import BotGroup
 from .data_models.bot_user import BotUser
@@ -105,10 +105,9 @@ async def _settle(
     points = (
         await db.execute(select(UserGroup.group_affinity).where(*member))
     ).scalar_one()
-    level = level_for(points)
-    if level.index < policy.level_index(gift.min_level):
+    quote = quote_gift(gift, points, count, req.now, policy)
+    if not quote.unlocked:
         return f"本群好感尚未达到「{gift.min_level}」，未扣分。"
-    perks = policy.perks(level.name)
     used, earned = (
         await db.execute(
             select(
@@ -121,20 +120,16 @@ async def _settle(
             )
         )
     ).one()
-    if used + count > perks.gift_daily:
+    if used + count > quote.daily_limit:
         return "超过今天在本群的送礼次数，未扣分。"
-    favorite = favorite_gift(req.now, policy)
-    multiplier = (
-        policy.favorite_multiplier if favorite and favorite.key == gift.key else 1
-    )
     gain = min(
-        gift.affinity * count * multiplier,
+        quote.base_gain,
         policy.gift_affinity_daily_cap - earned,
         MAX_AFFINITY - points,
     )
     if gain <= 0:
         return "本群礼物好感已达上限，未扣分。"
-    cost = price_after_discount(gift.price * count, perks.shop_discount_pct)
+    cost = quote.cost
     debit = (
         update(CheckinUser)
         .where(
@@ -147,11 +142,7 @@ async def _settle(
     )
     if await db.scalar(debit) is None:
         return "本群签到积分不足或尚未签到，未扣分。"
-    await db.execute(
-        update(UserGroup)
-        .where(*member)
-        .values(group_affinity=UserGroup.group_affinity + gain)
-    )
+    await add_local_group_affinity(db, req.group, req.user, gain)
     await db.execute(
         update(GroupGiftReceipt)
         .where(

@@ -205,9 +205,9 @@ async def test_group_gift_concurrent_quota_rollback_and_replay(
             assert (await db.get(wallet, (gid, uid))).points == 910
             assert (await db.get(member, (gid, uid))).group_affinity == 6
             (await db.get(member, (gid, uid))).group_affinity = 600
-        expected = gifts.price_after_discount(
-            80, policy.perks("挚友").shop_discount_pct
-        )
+        expected = importlib.import_module(
+            PKG + "affinity_economy"
+        ).price_after_discount(80, policy.perks("挚友").shop_discount_pct)
         assert f"花了 {expected} 本群签到积分" in await send(23, "手写信", days=2)
         await _verify_competing_debits(sessions, gifts, send, gid, uid)
     finally:
