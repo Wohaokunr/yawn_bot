@@ -1,8 +1,12 @@
 """Admin controls for existing Telegram private access records."""
 
+import asyncio
+import hashlib
+import os
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from nonebot_plugin_orm import get_session
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -10,8 +14,34 @@ from sqlalchemy import select
 from src.plugins.yawn_core.data_models.telegram_private_access import (
     TelegramPrivateAccess,
 )
+from src.plugins.yawn_core.platform.command import CommandActor
+from src.plugins.yawn_core.platform.identity import ChatIdentity, IdentityKind, Platform
 from src.plugins.yawn_core.telegram_private_access import (
     telegram_private_access_enabled,
+    telegram_private_allowed,
+)
+from src.plugins.yawn_core.yawn_agent.sticker_library import (
+    Sticker,
+    StickerError,
+    approve_scoped_pending_sticker,
+    digest_of,
+    read_scoped_pending_stickers,
+    sniff_image,
+)
+from src.plugins.yawn_core.yawn_agent.sticker_policy import load_settings
+from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+    resolve_telegram_private_command_actor,
+)
+from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    TelegramTextHistoryKey,
+)
+from src.plugins.yawn_core.yawn_agent.telegram_private_media_delivery import (
+    TelegramPrivateMediaFile,
+)
+from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import _settings
+from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
+    load_telegram_sticker_media,
+    telegram_private_sticker_root,
 )
 
 from .config import API_PATH
@@ -82,3 +112,98 @@ async def set_telegram_private_access(
         payload = _view(row)
         await db.commit()
     return ok(payload)
+
+
+async def _review_root(bot_id: int, user_id: int) -> Path:
+    settings = _settings(os.environ)
+    pair = (str(bot_id), str(user_id))
+    if not settings.sticker_intake_enabled or pair not in settings.allowed_bot_users:
+        raise HTTPException(404, "没有这条 Telegram 表情收藏授权")
+    user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, pair[1])
+    async with get_session() as db:
+        if not await telegram_private_allowed(db, bot_id, user_id):
+            raise HTTPException(404, "没有这条 Telegram 表情收藏授权")
+        actor = await resolve_telegram_private_command_actor(
+            CommandActor(user, user), db
+        )
+    if actor is None or not settings.permits_mapping(*pair, actor):
+        raise HTTPException(404, "没有这条 Telegram 表情收藏授权")
+    root = telegram_private_sticker_root(TelegramTextHistoryKey(bot_id, actor))
+    if root is None or settings != _settings(os.environ):
+        raise HTTPException(404, "没有这条 Telegram 表情收藏授权")
+    return root
+
+
+def _review_ref(item: Sticker) -> str:
+    fields = f"{item.sticker_id}\0{item.file_name}\0{item.sha256}"
+    return hashlib.sha256(fields.encode()).hexdigest()
+
+
+async def _review_item(root: Path, ref: str) -> Sticker:
+    items = await asyncio.to_thread(read_scoped_pending_stickers, root)
+    item = next((row for row in items if _review_ref(row) == ref), None)
+    if item is None:
+        raise HTTPException(404, "没有这条待审核表情")
+    return item
+
+
+@router.get("/telegram-private-access/{bot_id}/{user_id}/stickers")
+async def telegram_sticker_review_queue(
+    bot_id: int, user_id: int, _admin: AdminReadSession
+) -> dict[str, Any]:
+    root = await _review_root(bot_id, user_id)
+    rows = await asyncio.to_thread(read_scoped_pending_stickers, root)
+    return ok(
+        {
+            "platform": "telegram",
+            "items": [
+                {"ref": _review_ref(item), "name": item.name, "tags": list(item.tags)}
+                for item in rows[:_PAGE_SIZE]
+            ],
+        }
+    )
+
+
+async def _review_media(root: Path, item: Sticker) -> TelegramPrivateMediaFile:
+    try:
+        media = await asyncio.to_thread(
+            load_telegram_sticker_media, root, item, load_settings().max_bytes
+        )
+    except StickerError:
+        raise HTTPException(404, "这个表情不能预览") from None
+    if not item.sha256 or digest_of(media.data) != item.sha256:
+        raise HTTPException(409, "这个表情的文件已变更")
+    return media
+
+
+@router.get("/telegram-private-access/{bot_id}/{user_id}/stickers/{ref}")
+async def telegram_sticker_review_preview(
+    bot_id: int, user_id: int, ref: str, _admin: AdminReadSession
+) -> Response:
+    root = await _review_root(bot_id, user_id)
+    item = await _review_item(root, ref)
+    media = await _review_media(root, item)
+    if (detected := sniff_image(media.data)) is None:
+        raise HTTPException(404, "这个表情不能预览")
+    return Response(
+        media.data,
+        media_type=detected[1],
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/telegram-private-access/{bot_id}/{user_id}/stickers/{ref}/approve")
+async def approve_telegram_sticker(
+    bot_id: int, user_id: int, ref: str, _admin: AdminWriteSession
+) -> dict[str, Any]:
+    root = await _review_root(bot_id, user_id)
+    item = await _review_item(root, ref)
+    await _review_media(root, item)
+    if await _review_root(bot_id, user_id) != root or not await asyncio.to_thread(
+        approve_scoped_pending_sticker, root, item
+    ):
+        raise HTTPException(409, "表情审核状态已变更，请刷新")
+    return ok({"approved": True})
