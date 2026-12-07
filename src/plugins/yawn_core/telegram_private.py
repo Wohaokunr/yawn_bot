@@ -5,13 +5,18 @@ from typing import Literal
 
 from nonebot.adapters import Event
 from nonebot.adapters.telegram import Bot
+from nonebot.adapters.telegram.event import (
+    ChatMemberUpdatedEvent,
+    GroupMessageEvent,
+    PrivateMessageEvent,
+)
 from nonebot.adapters.telegram.event import Event as TelegramEvent
-from nonebot.adapters.telegram.event import GroupMessageEvent, PrivateMessageEvent
 from nonebot.exception import IgnoredException
 from nonebot.message import event_preprocessor
 from nonebot.plugin import on_message
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
+from sqlalchemy.exc import SQLAlchemyError
 
 from .command_access import resolve_command_access_context
 from .help_panel import render_telegram_help
@@ -21,9 +26,16 @@ from .platform.telegram import (
     incoming_from_telegram,
     parse_telegram_command,
 )
+from .telegram_private_access import (
+    record_telegram_private_block,
+    record_telegram_private_start,
+    telegram_private_access_enabled,
+    telegram_private_allowed,
+)
 
 _IGNORED_UPDATE = "Telegram accepts supported private and group text messages only"
 _PING = "/yawn_ping"
+_START_REQUIRED = "Telegram private start handled or required"
 _MAX_REPLY_TEXT = 4096
 _HelpCommand = Literal["help", "actions"]
 TELEGRAM_HELP_COMMANDS: dict[str, _HelpCommand] = {
@@ -46,6 +58,8 @@ class _PrivateCommand:
 
 @event_preprocessor
 async def filter_unsupported_telegram_updates(event: Event) -> None:
+    if isinstance(event, ChatMemberUpdatedEvent) and telegram_private_access_enabled():
+        return
     if isinstance(event, TelegramEvent) and (
         not isinstance(event, (PrivateMessageEvent, GroupMessageEvent))
         or incoming_from_telegram(event) is None
@@ -65,6 +79,56 @@ def _parse_private_command(
         return None
     parsed = parse_telegram_command(incoming.text, bot.username)
     return _PrivateCommand(incoming, *parsed) if parsed else None
+
+
+async def enforce_telegram_private_start(
+    bot: Bot, event: Event, session: async_scoped_session
+) -> None:
+    if not telegram_private_access_enabled():
+        return
+
+    if isinstance(event, ChatMemberUpdatedEvent):
+        model = event.telegram_model
+        member = event.new_chat_member
+        if (
+            model is not None
+            and model.my_chat_member is not None
+            and event.chat.type == "private"
+            and member.status == "kicked"
+            and str(member.user.id) == bot.self_id
+            and event.from_.id == event.chat.id
+        ):
+            await record_telegram_private_block(
+                session, int(bot.self_id), event.chat.id, event.date
+            )
+        return
+
+    if not isinstance(event, PrivateMessageEvent):
+        return
+    incoming = incoming_from_telegram(event)
+    if incoming is None:
+        return
+    bot_id, user_id = int(bot.self_id), event.from_.id
+    command = parse_telegram_command(incoming.text, bot.username)
+    try:
+        if command is not None and command[0] == "/start":
+            active = await record_telegram_private_start(
+                session, bot_id, user_id, event.date
+            )
+            text = (
+                "已开通私聊。发送 /帮助 查看可用功能。"
+                if active
+                else "暂未开通。解除屏蔽后请重试；如已被撤销，请联系管理员。"
+            )
+        elif await telegram_private_allowed(session, bot_id, user_id):
+            return
+        else:
+            text = "请先发送 /start 开通私聊。"
+    except SQLAlchemyError:
+        await session.rollback()
+        text = "暂时无法确认私聊资格，请稍后再试。"
+    await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))
+    raise IgnoredException(_START_REQUIRED)
 
 
 def _is_ping(event: PrivateMessageEvent, bot: Bot) -> bool:

@@ -10,6 +10,8 @@ from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import PrivateMessageEvent
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
+
 from .telegram_private_agent_identity import (
     resolve_telegram_private_agent_identity,
 )
@@ -161,16 +163,19 @@ async def authorize_telegram_private_pilot(
     ):
         return None
     try:
+        if not await telegram_private_allowed(session, int(bot.self_id), int(sid)):
+            return None
         actor = await resolve_telegram_private_agent_identity(event, session)
         if actor is None or not settings.permits_mapping(bot.self_id, sid, actor):
             return None
-        if guest_allowed is None:
-            return actor
-        allowed = await asyncio.wait_for(
-            guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
-        )
+        if guest_allowed is not None:
+            allowed = await asyncio.wait_for(
+                guest_allowed(actor), timeout=_GUEST_POLICY_TIMEOUT_SECONDS
+            )
+            if allowed is not True:
+                actor = None
     except (asyncio.TimeoutError, SQLAlchemyError):
         # Unavailable policy is not permission. Returning a denial also lets
         # the pilot discard the temporary history for this exact scope.
         return None
-    return actor if allowed is True else None
+    return actor

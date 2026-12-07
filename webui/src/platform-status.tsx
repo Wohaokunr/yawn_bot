@@ -2,6 +2,7 @@ import { Alert, Card, Flex, Spin, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { AdminEmpty, PageHeader } from "./shared";
+import TelegramPrivateAccess from "./telegram-private-access";
 import TelegramSettings from "./telegram-settings";
 
 const platformNames = { qq: "QQ", telegram: "Telegram" };
@@ -119,6 +120,7 @@ export default function PlatformStatusPage(): React.JSX.Element {
         ? status.platforms.map((row) => <PlatformCard key={row.platform} row={row} />)
         : <AdminEmpty description="暂无平台状态" />)}
       <TelegramSettings />
+      <TelegramPrivateAccess />
     </Flex>
   );
 }

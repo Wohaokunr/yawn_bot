@@ -59,6 +59,7 @@ from .self_service_routes import router as self_service_router
 from .service import BEIJING_TZ, overview
 from .sticker_admin_routes import router as sticker_admin_router
 from .stickers import router as stickers_router
+from .telegram_private_access import router as telegram_private_access_router
 from .users import router as users_router
 from .web_search import router as web_search_router
 from .werewolf_admin import router as werewolf_admin_router
@@ -139,6 +140,7 @@ def register(app: FastAPI, *, include_spa: bool = True) -> None:
     app.include_router(overview_router)
     app.include_router(platform_status_router)
     app.include_router(environment_router)
+    app.include_router(telegram_private_access_router)
     app.include_router(guest_access_router)
     app.include_router(groups_router)
     app.include_router(users_router)
