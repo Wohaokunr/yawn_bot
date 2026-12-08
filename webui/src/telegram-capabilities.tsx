@@ -5,6 +5,8 @@ import { QueryErrorAlert, useApiQuery, useUnsavedChanges } from "./shared";
 import type { EnvironmentEntry, EnvironmentPatchResult, EnvironmentSnapshot } from "./types";
 
 const FIELDS = [
+  ["DEEPSEEK_TELEGRAM_GROUP", "群聊使用 DeepSeek 模型", "true"],
+  ["DEEPSEEK_TELEGRAM_PRIVATE", "私聊使用 DeepSeek 模型", "true"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS", "私聊文档", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_VISION", "私聊图片识别", "1"],
   ["DEEPSEEK_TELEGRAM_ASR", "私聊语音转写", "true"],

@@ -20,14 +20,24 @@ __all__ = ["capture_db", "core"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deepseek_enabled", [False, True])
 async def test_registered_group_mentions_replies_wake_and_current_admission(  # noqa: PLR0915
-    capture_db: Any, monkeypatch: pytest.MonkeyPatch
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch, *, deepseek_enabled: bool
 ) -> None:
-    from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core import deepseek
+    from src.plugins.yawn_core.llm import LLMToolCompletionResult, resolve_llm_request
     from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
 
     _, db, models, _ = capture_db
     adapter, bot = _bot()
+    monkeypatch.setattr(deepseek, "api_key", lambda: "synthetic-key")
+    monkeypatch.setattr(deepseek.config, "deepseek_telegram_group", deepseek_enabled)
+    monkeypatch.setattr(deepseek.config, "deepseek_qq_group", True)
+    expected_model = (
+        deepseek.MODEL
+        if deepseek_enabled
+        else resolve_llm_request("agent_dialogue").model
+    )
     monkeypatch.setattr(bot.adapter, "_capture_target", (bot.self_id, GROUP_ID))
     monkeypatch.setattr(bot.adapter, "_startup_check_groups", (GROUP_ID,))
     monkeypatch.setattr(
@@ -48,6 +58,9 @@ async def test_registered_group_mentions_replies_wake_and_current_admission(  # 
         messages: Any, tools: Any, **kwargs: Any
     ) -> LLMToolCompletionResult:
         assert tools == [] and kwargs["task"] == "agent_dialogue"
+        assert deepseek.in_dialogue_turn("telegram") is deepseek_enabled
+        assert not deepseek.in_qq_turn()
+        assert resolve_llm_request("agent_dialogue").model == expected_model
         assert "禁止复用的 QQ 内容" not in str(messages)
         assert any(m["role"] == "system" for m in messages)
         observed.append(messages[-1]["content"])

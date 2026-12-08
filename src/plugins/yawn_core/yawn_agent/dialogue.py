@@ -1242,8 +1242,7 @@ async def _run_tool_round(
         "content": content or None,
         "tool_calls": [],
     }
-    if deepseek.in_qq_turn() and reasoning is not None:
-        assistant["reasoning_content"] = reasoning
+    deepseek.add_tool_reasoning(assistant, reasoning)
     turn.messages.append(assistant)
     state = _RoundState()
     progress = current_progress()

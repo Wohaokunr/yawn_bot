@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
+    from contextlib import AbstractContextManager
 
 BASE_URL = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
@@ -34,6 +35,7 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _MIN_WAV_HEADER = 44
 TRANSCRIPT_PREFIX = "〔本轮语音转写〕\n"
 ParseMode = Literal["text_recognition", "rich_layout_recognition"]
+DialoguePlatform = Literal["qq", "telegram"]
 _IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _DOCUMENTS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".bmp", ".tif", ".tiff"}
 _USER_DATA = {".txt", ".md", ".csv", ".json", ".xlsx", ".xls", ".epub", ".mobi"}
@@ -44,6 +46,8 @@ class DeepSeekConfig(BaseModel):
     deepseek_webui_enabled: bool = False
     deepseek_qq_group: bool = False
     deepseek_qq_private: bool = False
+    deepseek_telegram_group: bool = False
+    deepseek_telegram_private: bool = False
     deepseek_qq_documents: bool = True
     deepseek_qq_asr: bool = True
     deepseek_telegram_asr: bool = False
@@ -53,8 +57,8 @@ class DeepSeekConfig(BaseModel):
 
 
 config = get_plugin_config(DeepSeekConfig)
-_qq_owner: ContextVar[asyncio.Task[Any] | None] = ContextVar(
-    "deepseek_qq_owner", default=None
+_dialogue_owner: ContextVar[tuple[asyncio.Task[Any], DialoguePlatform] | None] = (
+    ContextVar("deepseek_dialogue_owner", default=None)
 )
 _slots = asyncio.Semaphore(4)
 
@@ -73,18 +77,38 @@ def api_key() -> str | None:
 
 
 @contextmanager
-def qq_turn(*, enabled: bool) -> Iterator[None]:
+def dialogue_turn(platform: DialoguePlatform, *, enabled: bool) -> Iterator[None]:
+    """Route only this task's agent dialogue, never a spawned background task."""
     owner = asyncio.current_task() if enabled and api_key() else None
-    token = _qq_owner.set(owner)
+    token = _dialogue_owner.set((owner, platform) if owner is not None else None)
     try:
         yield
     finally:
-        _qq_owner.reset(token)
+        _dialogue_owner.reset(token)
+
+
+def qq_turn(*, enabled: bool) -> AbstractContextManager[None]:
+    return dialogue_turn("qq", enabled=enabled)
+
+
+def in_dialogue_turn(platform: DialoguePlatform | None = None) -> bool:
+    owner = _dialogue_owner.get()
+    return (
+        owner is not None
+        and owner[0] is asyncio.current_task()
+        and (platform is None or owner[1] == platform)
+    )
 
 
 def in_qq_turn() -> bool:
-    owner = _qq_owner.get()
-    return owner is not None and owner is asyncio.current_task()
+    # QQ-only attachment and speech paths must not activate for Telegram.
+    return in_dialogue_turn("qq")
+
+
+def add_tool_reasoning(assistant: dict[str, Any], reasoning: object) -> None:
+    """DeepSeek needs its own reasoning field back when continuing a tool round."""
+    if in_dialogue_turn() and reasoning is not None:
+        assistant["reasoning_content"] = reasoning
 
 
 class DeepSeekError(Exception):
