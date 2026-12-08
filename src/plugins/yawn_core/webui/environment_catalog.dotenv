@@ -312,6 +312,8 @@ YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_INBOX=0
 YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS=0
 # 已 /start 且已获准的 Telegram 私聊可收到主动提议
 YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS=0
+# Telegram 私聊只可由本人二次确认后转告到同一 Bot 预先授权的群；默认关闭。
+YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY=0
 
 # 私聊交给 Agent（同一份人设、跨群关系、签到/记忆工具）；关闭后私聊退回原来的纯对话
 PRIVATE_AGENT_ENABLED=true
