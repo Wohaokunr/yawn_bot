@@ -5,6 +5,7 @@ export type FeatureSource = FeatureState["source"] | "agent_config";
 
 export interface GroupRow {
   groupId: string;
+  platform: string;
   groupName?: string | null;
   firstSeenAt: string | null;
   lastActiveAt?: string | null;
@@ -96,6 +97,7 @@ export interface MemberOverride {
 
 export interface UserRow {
   userId: string;
+  platform: string;
   nickname?: string | null;
   firstInteractionAt: string | null;
   lastInteractionAt?: string | null;

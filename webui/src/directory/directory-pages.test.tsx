@@ -23,6 +23,7 @@ const features = [
 ];
 const group = {
   groupId: "100",
+  platform: "qq",
   groupName: "猫猫群",
   firstSeenAt: NOW,
   lastActiveAt: NOW,
@@ -74,7 +75,12 @@ function route(path: string, init?: RequestInit) {
   const method = init?.method ?? "GET";
   const url = new URL(path, "http://x");
   if (url.pathname === "/groups/summary") return envelope({ total: 1, agentEnabled: 1, active24h: 1, active7d: 1, withOverrides: 1, checkinsToday: 1, members: 3 });
-  if (url.pathname === "/groups" && method === "GET") return envelope([group], 1);
+  if (url.pathname === "/groups" && method === "GET") {
+    if (url.searchParams.get("platform") === "telegram") {
+      return envelope([{ ...group, groupId: "-1", groupName: "另一个平台的群", platform: "telegram" }], 1);
+    }
+    return envelope([group], 1);
+  }
   if (url.pathname === "/groups/batch/features") return envelope({ updated: 1, feature: "rpg" });
   if (url.pathname === "/groups/100" && method === "GET") return envelope({ ...group, features });
   if (url.pathname === "/groups/100/overview") {
@@ -99,7 +105,12 @@ function route(path: string, init?: RequestInit) {
   if (url.pathname.startsWith("/groups/100/members/11/features")) return envelope(method === "GET" ? features : features[0]);
   if (url.pathname.startsWith("/groups/100/features/")) return envelope(features[0]);
   if (url.pathname === "/users/summary") return envelope({ total: 1, active24h: 1, active7d: 1, withOverrides: 0, withMemberOverrides: 1, checkinsToday: 1, privateAgentPaused: 0 });
-  if (url.pathname === "/users") return envelope([{ userId: "11", nickname: "小明", firstInteractionAt: NOW, lastInteractionAt: NOW, affinity: 120, affinityLevel: "熟悉", groupCount: 1, overrideCount: 0, memberOverrideCount: 1 }], 1);
+  if (url.pathname === "/users") {
+    const row = { userId: "11", nickname: "小明", platform: "qq", firstInteractionAt: NOW, lastInteractionAt: NOW, affinity: 120, affinityLevel: "熟悉", groupCount: 1, overrideCount: 0, memberOverrideCount: 1 };
+    return envelope(url.searchParams.get("platform") === "telegram"
+      ? [{ ...row, userId: "-1", nickname: "新访客", platform: "telegram" }]
+      : [row], 1);
+  }
   if (url.pathname === "/users/11") return envelope(profile);
   return envelope([]);
 }
@@ -162,7 +173,7 @@ describe("群组列表", () => {
   it("搜索不用回车，停顿后自动查询", async () => {
     renderAt("/groups");
     await screen.findByText("猫猫群");
-    fireEvent.change(screen.getByLabelText("搜群名或群号"), { target: { value: "猫" } });
+    fireEvent.change(screen.getByLabelText("搜群名或编号"), { target: { value: "猫" } });
     await waitFor(() => expect(calls("/groups?").some(([path]) => String(path).includes("search=%E7%8C%AB"))).toBe(true), { timeout: 2000 });
     expect(screen.getByTestId("location").textContent).toContain("groups.q=");
   });
@@ -172,6 +183,20 @@ describe("群组列表", () => {
     await screen.findByText("猫猫群");
     expect(calls("/groups?").some(([path]) => String(path).includes("sort=members") && String(path).includes("overrides=any"))).toBe(true);
     expect(screen.getByText("清除 1 个筛选")).toBeInTheDocument();
+  });
+
+  it("切换平台保留其他筛选、回到第一页并显示行平台", async () => {
+    renderAt("/groups?groups.page=2&groups.overrides=group");
+    const qq = await screen.findByText("猫猫群");
+    expect(within(qq.closest("tr")!).getByText("QQ")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "按平台筛选" }));
+    fireEvent.click(await screen.findByText("Telegram"));
+    const telegram = await screen.findByText("另一个平台的群");
+    expect(within(telegram.closest("tr")!).getByText("Telegram")).toBeInTheDocument();
+    const lastPath = String(calls("/groups?").at(-1)?.[0]);
+    const params = new URL(lastPath, "http://x").searchParams;
+    expect(Object.fromEntries(params)).toMatchObject({ page: "1", platform: "telegram", overrides: "group" });
+    expect(screen.getByTestId("location")).toHaveTextContent("groups.platform=telegram");
   });
 
   it("点整行进入群概览", async () => {
@@ -215,6 +240,17 @@ describe("群详情", () => {
 });
 
 describe("用户页", () => {
+  it("从 URL 恢复用户平台，清除筛选时回到默认请求", async () => {
+    renderAt("/users?users.platform=telegram&users.active=7d");
+    const visitor = await screen.findByText("新访客");
+    expect(within(visitor.closest("tr")!).getByText("Telegram")).toBeInTheDocument();
+    expect(String(calls("/users?").at(-1)?.[0])).toContain("platform=telegram&activity=7d");
+    fireEvent.click(screen.getByText("清除 2 个筛选"));
+    const qq = await screen.findByText("小明");
+    expect(within(qq.closest("tr")!).getByText("QQ")).toBeInTheDocument();
+    expect(String(calls("/users?").at(-1)?.[0])).not.toContain("platform=");
+  });
+
   it("标题改为用户并说明私聊开关只管私聊；URL 打开档案", async () => {
     renderAt("/users?user=11&user.tab=groups");
     expect(await screen.findByRole("heading", { name: "用户" })).toBeInTheDocument();

@@ -32,15 +32,15 @@ const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
 describe("URL 状态解析", () => {
   it("群列表：非法值回落到默认，合法值保留", () => {
-    const filters = parseGroupFilters(new URLSearchParams("groups.agent=maybe&groups.sort=evil&groups.page=-3&groups.active=7d&groups.overrides=member&groups.q=猫"));
-    expect(filters).toEqual({ q: "猫", agent: "", overrides: "member", active: "7d", sort: "active", page: 1 });
+    const filters = parseGroupFilters(new URLSearchParams("groups.agent=maybe&groups.platform=unknown&groups.sort=evil&groups.page=-3&groups.active=7d&groups.overrides=member&groups.q=猫"));
+    expect(filters).toEqual({ q: "猫", platform: "", agent: "", overrides: "member", active: "7d", sort: "active", page: 1 });
   });
 
   it("群列表：默认值不写进 URL，查询串带上筛选", () => {
     const params = groupFiltersToParams({ q: "", agent: "on", overrides: "", active: "", sort: "active", page: 1 });
-    expect(params).toEqual({ "groups.q": "", "groups.agent": "on", "groups.overrides": null, "groups.active": null, "groups.sort": null, "groups.page": null });
-    const query = new URLSearchParams(groupListQuery({ q: "猫", agent: "off", overrides: "any", active: "dormant", sort: "members", page: 2 }));
-    expect(Object.fromEntries(query)).toEqual({ page: "2", pageSize: "20", sort: "members", search: "猫", agent: "off", overrides: "any", active: "dormant" });
+    expect(params).toEqual({ "groups.q": "", "groups.platform": null, "groups.agent": "on", "groups.overrides": null, "groups.active": null, "groups.sort": null, "groups.page": null });
+    const query = new URLSearchParams(groupListQuery({ q: "猫", platform: "telegram", agent: "off", overrides: "any", active: "dormant", sort: "members", page: 2 }));
+    expect(Object.fromEntries(query)).toEqual({ page: "2", pageSize: "20", sort: "members", search: "猫", platform: "telegram", agent: "off", overrides: "any", active: "dormant" });
   });
 
   it("成员与用户筛选", () => {
@@ -49,8 +49,9 @@ describe("URL 状态解析", () => {
     expect(members.overrides).toBe(true);
     expect(new URLSearchParams(memberListQuery(members)).get("overrides")).toBe("true");
     expect(parseMemberFilters(new URLSearchParams("members.role=root")).role).toBe("");
-    const users = parseUserFilters(new URLSearchParams("users.overrides=private&users.sort=groups"));
+    const users = parseUserFilters(new URLSearchParams("users.overrides=private&users.sort=groups&users.platform=qq"));
     expect(new URLSearchParams(userListQuery(users)).get("overrides")).toBe("private");
+    expect(new URLSearchParams(userListQuery(users)).get("platform")).toBe("qq");
     expect(users.sort).toBe("groups");
   });
 

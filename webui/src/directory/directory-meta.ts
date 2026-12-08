@@ -50,6 +50,17 @@ export const ACTIVITY_OPTIONS: { value: ActivityWindow; label: string }[] = [
   { value: "dormant", label: "30 天以上没动静" },
 ];
 
+export const PLATFORM_OPTIONS = [
+  { value: "", label: "不限平台" },
+  { value: "qq", label: "QQ" },
+  { value: "telegram", label: "Telegram" },
+] as const;
+export type PlatformFilter = (typeof PLATFORM_OPTIONS)[number]["value"];
+
+export function directoryPlatformLabel(platform: string): string {
+  return PLATFORM_OPTIONS.find(({ value }) => value && value === platform)?.label ?? "未知平台";
+}
+
 export const GROUP_SORT_OPTIONS = [
   { value: "active", label: "最近活跃" },
   { value: "members", label: "成员最多" },
@@ -105,6 +116,7 @@ function positiveInt(value: string | null): number {
 
 export interface GroupFilters {
   q: string;
+  platform: PlatformFilter;
   agent: "" | "on" | "off";
   overrides: GroupOverrideFilter;
   active: ActivityWindow;
@@ -116,6 +128,7 @@ export function parseGroupFilters(params: URLSearchParams): GroupFilters {
   const agent = params.get("groups.agent");
   return {
     q: (params.get("groups.q") ?? "").slice(0, 120),
+    platform: pick(params.get("groups.platform"), PLATFORM_OPTIONS, ""),
     agent: agent === "on" || agent === "off" ? agent : "",
     overrides: pick(params.get("groups.overrides"), GROUP_OVERRIDE_OPTIONS, ""),
     active: pick(params.get("groups.active"), ACTIVITY_OPTIONS, ""),
@@ -127,6 +140,7 @@ export function parseGroupFilters(params: URLSearchParams): GroupFilters {
 export function groupFiltersToParams(filters: Partial<GroupFilters>): Record<string, string | null> {
   return {
     "groups.q": filters.q ?? null,
+    "groups.platform": filters.platform || null,
     "groups.agent": filters.agent || null,
     "groups.overrides": filters.overrides || null,
     "groups.active": filters.active || null,
@@ -138,6 +152,7 @@ export function groupFiltersToParams(filters: Partial<GroupFilters>): Record<str
 export function groupListQuery(filters: GroupFilters, pageSize = 20): string {
   const query = new URLSearchParams({ page: String(filters.page), pageSize: String(pageSize), sort: filters.sort });
   if (filters.q) query.set("search", filters.q);
+  if (filters.platform) query.set("platform", filters.platform);
   if (filters.agent) query.set("agent", filters.agent);
   if (filters.overrides) query.set("overrides", filters.overrides);
   if (filters.active) query.set("active", filters.active);
@@ -194,6 +209,7 @@ export function memberListQuery(filters: MemberFilters, pageSize = 20): string {
 
 export interface UserFilters {
   q: string;
+  platform: PlatformFilter;
   overrides: UserOverrideFilter;
   activity: ActivityWindow;
   sort: UserSort;
@@ -203,6 +219,7 @@ export interface UserFilters {
 export function parseUserFilters(params: URLSearchParams): UserFilters {
   return {
     q: (params.get("users.q") ?? "").slice(0, 120),
+    platform: pick(params.get("users.platform"), PLATFORM_OPTIONS, ""),
     overrides: pick(params.get("users.overrides"), USER_OVERRIDE_OPTIONS, ""),
     activity: pick(params.get("users.active"), ACTIVITY_OPTIONS, ""),
     sort: pick(params.get("users.sort"), USER_SORT_OPTIONS, "recent"),
@@ -213,6 +230,7 @@ export function parseUserFilters(params: URLSearchParams): UserFilters {
 export function userFiltersToParams(filters: Partial<UserFilters>): Record<string, string | null> {
   return {
     "users.q": filters.q ?? null,
+    "users.platform": filters.platform || null,
     "users.overrides": filters.overrides || null,
     "users.active": filters.activity || null,
     "users.sort": filters.sort && filters.sort !== "recent" ? filters.sort : null,
@@ -223,6 +241,7 @@ export function userFiltersToParams(filters: Partial<UserFilters>): Record<strin
 export function userListQuery(filters: UserFilters, pageSize = 20): string {
   const query = new URLSearchParams({ page: String(filters.page), pageSize: String(pageSize), sort: filters.sort });
   if (filters.q) query.set("search", filters.q);
+  if (filters.platform) query.set("platform", filters.platform);
   if (filters.overrides) query.set("overrides", filters.overrides);
   if (filters.activity) query.set("activity", filters.activity);
   return query.toString();
