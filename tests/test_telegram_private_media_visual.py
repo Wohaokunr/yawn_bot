@@ -209,6 +209,12 @@ async def test_registered_private_gif_uses_shared_caption_and_dialogue(  # noqa:
         await dispatch(forwarded)
         assert not wire.metadata_requests and not image_calls and not dialogue_calls
 
+        await dispatch(gif)
+        assert sent[-1]["text"] == "Telegram 私聊图片识别未开启。"
+        assert not wire.metadata_requests and not wire.data_requests
+        assert not image_calls and not dialogue_calls
+
+        config["YAWN_TELEGRAM_PRIVATE_PILOT_VISION"] = "1"
         await dispatch(_visual_update("animation", size=len(_GIF)))
         assert sent[-1]["text"] == "[未能识别动图]"
         assert not wire.metadata_requests and not image_calls

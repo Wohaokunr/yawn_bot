@@ -347,6 +347,7 @@ async def test_registered_album_reply_checks_budget_then_sends_native_order(  # 
             f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}"
         ),
         "YAWN_TELEGRAM_PRIVATE_PILOT_MEDIA": "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_VISION": "1",
         "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
     }
     calls: list[tuple[str, Request]] = []
@@ -362,7 +363,7 @@ async def test_registered_album_reply_checks_budget_then_sends_native_order(  # 
         photos.append(third)
 
     async def ordinary(
-        _bot: object, parts: tuple[Any, ...]
+        _bot: object, parts: tuple[Any, ...], **_kwargs: Any
     ) -> TelegramPreparedPhotoAlbum:
         assert [part.message_id for part in parts] == [
             photo["message_id"] for photo in photos

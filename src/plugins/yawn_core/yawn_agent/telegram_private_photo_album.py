@@ -79,11 +79,14 @@ async def take_telegram_private_photo_album(
 
 
 async def prepare_telegram_private_photo_album(
-    bot: Bot, parts: tuple[AlbumPart, ...]
+    bot: Bot,
+    parts: tuple[AlbumPart, ...],
+    *,
+    before_read: Callable[[], Awaitable[bool]] | None = None,
 ) -> TelegramPreparedAlbum:
     """Prepare the photos from an already-authorized, single-use batch."""
     return await _prepare_album(
-        parts, AttachmentKind.PHOTO, lambda: _prepare_photos(bot, parts)
+        parts, AttachmentKind.PHOTO, lambda: _prepare_photos(bot, parts, before_read)
     )
 
 
@@ -160,11 +163,15 @@ def _preflight(parts: tuple[AlbumPart, ...], kind: AttachmentKind) -> str | None
 
 
 async def _prepare_photos(
-    bot: Bot, parts: tuple[AlbumPart, ...]
+    bot: Bot,
+    parts: tuple[AlbumPart, ...],
+    before_read: Callable[[], Awaitable[bool]] | None,
 ) -> TelegramPreparedPhotoAlbum:
     downloader = TelegramFileDownload(bot)
     photos = []
     for index, part in enumerate(parts, 1):
+        if before_read is not None and not await before_read():
+            return TelegramPreparedPhotoAlbum()
         attachment = part.attachment
         data = await downloader.download(
             attachment.file_id,
