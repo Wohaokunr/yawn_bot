@@ -286,6 +286,9 @@ TELEGRAM_GROUP_AGENT_CONTEXT=0
 # Telegram 群只读资料工具；更新环境文件后重启 Bot
 TELEGRAM_GROUP_AGENT_READ_TOOLS=0
 
+# Telegram 私聊文档的本地摘录；另需私聊媒体授权，更新环境文件后重启 Bot
+YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS=0
+
 # 私聊交给 Agent（同一份人设、跨群关系、签到/记忆工具）；关闭后私聊退回原来的纯对话
 PRIVATE_AGENT_ENABLED=true
 # 好友私聊不用先发 /对话，直接由 Agent 回复；成员发 /退出 后不再自动回复他，/对话 恢复
