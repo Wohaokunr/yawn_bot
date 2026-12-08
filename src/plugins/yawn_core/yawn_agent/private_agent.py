@@ -697,9 +697,7 @@ async def _run_tools(
     from .private_tool_catalog import inner_name, record_call
 
     assistant = _assistant_with_calls(message)
-    reasoning = getattr(message, "reasoning_content", None)
-    if deepseek.in_qq_turn() and reasoning is not None:
-        assistant["reasoning_content"] = reasoning
+    deepseek.add_tool_reasoning(assistant, getattr(message, "reasoning_content", None))
     messages.append(assistant)
 
 

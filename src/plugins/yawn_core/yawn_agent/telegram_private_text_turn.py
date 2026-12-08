@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openai import APIError, APITimeoutError
 
+from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.platform.identity import IdentityKind, Platform
 
 from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES
@@ -329,13 +330,16 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
             return False
         return await _append_round(messages, execute, message, seen, names=names)
 
-    reply = (
-        await run_private_turn_loop(
-            max_tool_rounds=_TOOL_ROUNDS,
-            complete=complete_round,
-            run_tools=apply_tools,
-        )
-    ).strip()
+    with deepseek.dialogue_turn(
+        "telegram", enabled=deepseek.config.deepseek_telegram_private
+    ):
+        reply = (
+            await run_private_turn_loop(
+                max_tool_rounds=_TOOL_ROUNDS,
+                complete=complete_round,
+                run_tools=apply_tools,
+            )
+        ).strip()
     if authorization_lost:
         return TelegramTextTurnResult(authorization_lost=True)
     if reply and len(reply) <= _MAX_REPLY:
@@ -495,7 +499,13 @@ async def _append_round(
         return json.dumps(result, ensure_ascii=True, allow_nan=False)
 
     seen.update(ids)
-    messages.append({"role": "assistant", "content": None, "tool_calls": request_calls})
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": request_calls,
+    }
+    deepseek.add_tool_reasoning(assistant, getattr(result, "reasoning_content", None))
+    messages.append(cast("ChatCompletionMessageParam", assistant))
     messages.extend(
         [reply async for reply in private_tool_replies(request_calls, execute_scoped)]
     )

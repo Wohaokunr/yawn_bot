@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from typing import TYPE_CHECKING
 
+from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
 
 from . import dialogue as shared
@@ -32,7 +33,16 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
 ) -> None:
     """Use the existing group prompt, model and loop with only a native text port."""
     group_id = int(config.group_id)
-    async with shared.group_lock(group_id, bot_id), tool_session() as session:
+    async with (
+        shared.group_lock(group_id, bot_id),
+        tool_session() as session,
+        AsyncExitStack() as stack,
+    ):
+        stack.enter_context(
+            deepseek.dialogue_turn(
+                "telegram", enabled=deepseek.config.deepseek_telegram_group
+            )
+        )
         if not await allowed():
             return
         if group_reader is not None:

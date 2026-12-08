@@ -267,6 +267,10 @@ DEEPSEEK_WEBUI_ENABLED=false
 DEEPSEEK_QQ_GROUP=false
 # QQ 私聊主对话选用 deepseek-flash
 DEEPSEEK_QQ_PRIVATE=false
+# Telegram 群聊使用 deepseek-flash；默认继续使用原 Agent 模型
+DEEPSEEK_TELEGRAM_GROUP=false
+# Telegram 私聊使用 deepseek-flash；默认继续使用原 Agent 模型
+DEEPSEEK_TELEGRAM_PRIVATE=false
 # 启用 DeepSeek 的 QQ 入口允许发送本轮文档给模型
 DEEPSEEK_QQ_DOCUMENTS=true
 # 启用 DeepSeek 的 QQ 入口允许转写本轮语音
