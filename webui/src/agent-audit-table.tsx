@@ -4,7 +4,10 @@ import { AUDIT_OUTCOME_META, auditOutcome, auditOutcomeLabel } from "./agent-met
 import { formatTime } from "./shared";
 import type { AgentAudit } from "./types";
 
-export function AgentAuditTable({ data }: { data: AgentAudit[] }): React.JSX.Element {
+export function AgentAuditTable({
+  data,
+  showPlatform = false,
+}: { data: AgentAudit[]; showPlatform?: boolean }): React.JSX.Element {
   return (
     <Table
       rowKey="id"
@@ -14,6 +17,12 @@ export function AgentAuditTable({ data }: { data: AgentAudit[] }): React.JSX.Ele
       columns={[
         { title: "时间", dataIndex: "createdAt", render: formatTime },
         { title: "群", dataIndex: "groupId" },
+        ...(showPlatform ? [{
+          title: "群平台",
+          dataIndex: "platform",
+          render: (value: AgentAudit["platform"]) =>
+            value === "qq" ? <Tag>QQ</Tag> : value === "telegram" ? <Tag>Telegram</Tag> : "未知",
+        }] : []),
         { title: "工具", dataIndex: "toolName" },
         {
           title: "结果",

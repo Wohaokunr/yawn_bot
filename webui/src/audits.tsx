@@ -1,5 +1,6 @@
-import { Card, Select, Table, Tag, Typography } from "antd";
+import { Card, Select, Table, Tabs, Tag, Typography } from "antd";
 import { useCallback, useState } from "react";
+import { AgentAuditsPanel } from "./agent-panels/AgentAuditsPanel";
 import { api } from "./api";
 import { formatTime, PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
 import type { WebAudit } from "./types";
@@ -12,7 +13,7 @@ const RESULT_OPTIONS = [
   { value: "failed", label: "失败" },
 ];
 
-export function WebAuditsPage(): React.JSX.Element {
+function WebAuditLog(): React.JSX.Element {
   const [page, setPage] = useState(1);
   const [result, setResult] = useState("");
   const load = useCallback(
@@ -22,23 +23,19 @@ export function WebAuditsPage(): React.JSX.Element {
   );
   const query = useApiQuery(load);
 
-  return <>
-    <PageHeader
-      title="操作审计"
-      subtitle="持久化记录 WebUI 配置修改与删除操作"
-      extra={(
-        <Select
-          value={result}
-          onChange={(value) => {
-            setResult(value);
-            setPage(1);
-          }}
-          options={RESULT_OPTIONS}
-          style={{ width: 120 }}
-        />
-      )}
-    />
-    <Card>
+  return (
+    <Card extra={(
+      <Select
+        aria-label="按 WebUI 操作结果筛选"
+        value={result}
+        onChange={(value) => {
+          setResult(value);
+          setPage(1);
+        }}
+        options={RESULT_OPTIONS}
+        style={{ width: 120 }}
+      />
+    )}>
       {query.error && !query.data
         ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
         : (
@@ -80,5 +77,15 @@ export function WebAuditsPage(): React.JSX.Element {
           />
         )}
     </Card>
+  );
+}
+
+export function WebAuditsPage(): React.JSX.Element {
+  return <>
+    <PageHeader title="操作审计" subtitle="查看 WebUI 操作记录和群 Agent 工具调用" />
+    <Tabs defaultActiveKey="web" items={[
+      { key: "web", label: "WebUI 操作记录", children: <WebAuditLog /> },
+      { key: "agent", label: "群 Agent 审计", children: <AgentAuditsPanel /> },
+    ]} />
   </>;
 }

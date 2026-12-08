@@ -710,6 +710,7 @@ export interface PrivacyItem {
 export interface AgentAudit {
   id: string;
   groupId: string;
+  platform?: string | null;
   actorUserId?: string | null;
   traceId?: string | null;
   toolName: string;
