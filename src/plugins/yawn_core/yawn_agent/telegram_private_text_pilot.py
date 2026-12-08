@@ -33,6 +33,7 @@ from .telegram_private_agenda import (
     add_telegram_private_todo,
     explicit_telegram_todo_title,
     format_telegram_private_agenda,
+    telegram_todo_command,
     update_telegram_tasks,
 )
 from .telegram_private_artifacts import telegram_private_artifact_sender
@@ -349,6 +350,7 @@ class TelegramPrivateTextPilot:
                 and (
                     stripped == _AGENDA_COMMAND
                     or stripped.split(maxsplit=1)[:1] == [TASK_COMMAND]
+                    or telegram_todo_command(stripped) is not None
                 )
             )
             or (self._memory_root is not None and _memory_command(stripped) is not None)
@@ -546,6 +548,22 @@ class TelegramPrivateTextPilot:
                 if notice is not None
                 else None
             )
+        if (
+            self._agenda_root is not None
+            and _original(event)
+            and not incoming.forwarded
+        ):
+            todo_command = telegram_todo_command(local_text)
+            if todo_command is not None and getattr(event, "edit_date", None) is None:
+                return await self._handle_local(
+                    bot,
+                    incoming,
+                    key,
+                    same_authorized_actor,
+                    event=event,
+                    text=todo_command,
+                    now=now,
+                )
         if local_text == _RETRY_COMMAND:
             retry_text = _quoted_retry_text(event, incoming)
             if retry_text is None:
@@ -932,7 +950,12 @@ class TelegramPrivateTextPilot:
                 self._history.clear_scope(key.bot_id, key.actor.user)
                 return None
             notice = await asyncio.to_thread(
-                update_telegram_tasks, self._agenda_root, key, now, text
+                update_telegram_tasks,
+                self._agenda_root,
+                key,
+                now,
+                text,
+                source_message_id=event.message_id,
             )
         elif self._memory_root is not None and (command := _memory_command(text)):
             if not await still_allowed():
