@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
-from typing import Any
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from nonebot import message as nb_message
@@ -22,6 +23,9 @@ from test_telegram_group_transport import (
 from test_telegram_private_shared_todo import _call, _proposal
 from test_telegram_private_transport import TELEGRAM_ID, core, request_adapter
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 __all__ = ["capture_db", "core"]
 
 
@@ -31,6 +35,7 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
     from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
 
     _, db, models, _ = capture_db
     adapter_type, bot = _bot()
@@ -42,11 +47,14 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
     monkeypatch.setattr(nb_message, "_event_preprocessors", set())
     monkeypatch.setattr(nb_message, "_run_preprocessors", set())
     monkeypatch.setenv("TELEGRAM_GROUP_AGENT_DIALOGUE", "1")
+    context_flag = "TELEGRAM_GROUP_AGENT_CONTEXT"
+    monkeypatch.delenv(context_flag, raising=False)
+    history_tool = "get_recent_group_messages"
     flag = "TELEGRAM_GROUP_AGENT_READ_TOOLS"
     monkeypatch.delenv(flag, raising=False)
 
     @asynccontextmanager
-    async def session() -> Any:
+    async def session() -> AsyncIterator[Any]:
         yield db
 
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
@@ -89,6 +97,16 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         elif "默认关闭" in user:
             assert not names
             reply = ChatCompletionMessage(role="assistant", content="工具未开")
+        elif "查历史" in user:
+            assert names == {"get_group_info", "get_group_member", history_tool}
+            reply = _proposal(
+                _call("history", history_tool, {"keyword": "脉冲"}),
+                _call("my", history_tool, {"user_id": TELEGRAM_ID, "count": 1}),
+            )
+        elif "撤掉上下文" in user:
+            assert history_tool in names
+            monkeypatch.delenv(context_flag)
+            reply = _proposal(_call("history-denied", history_tool, {}))
         elif "撤掉权限" in user:
             assert names == {"get_group_info", "get_group_member"}
             monkeypatch.delenv(flag)
@@ -131,9 +149,60 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
     assert results[4]["error_code"] == "permission"
     assert api[-3:] == ["getChatMember", "sendMessage", "sendMessage"]
 
+    # The stored-message reader must use the same receiver, member and retention
+    # scope as prompt history. Native user IDs (not negative DB keys) filter it.
+    monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv(context_flag, "1")
+    now = now_beijing()
+    base = {"bot_id": -4, "group_id": -8, "user_id": -5, "received_at": now}
+    db.add_all(
+        [
+            models["GroupAgentMessage"](
+                **(base | overrides), message_id=mid, normalized_text=text
+            )
+            for mid, text, overrides in (
+                (2, "脉冲 B", {}),
+                (1, "脉冲 A", {}),
+                (3, "脉冲 其他机器人", {"bot_id": -7}),
+                (4, "脉冲 其他群", {"group_id": GROUP_ID}),
+                (5, "脉冲 已退出", {"user_id": -3}),
+                (6, "脉冲 带附件", {"media_refs": [{"file_id": "opaque"}]}),
+                (7, "脉冲 已转发", {"forward_tree": [{"user_id": -5}]}),
+                (8, "脉冲 已过期", {"expires_at": now - timedelta(days=1)}),
+                (9, "脉冲 QQ", {"user_id": TELEGRAM_ID}),
+                (24, "脉冲 当前消息", {}),
+                (1000, "脉冲 未来", {}),
+            )
+        ]
+    )
+    db.add(models["AgentPrivacy"](group_id=-8, user_id=-3, opted_out=True))
+    await db.commit()
+    await dispatch("查历史", 24)
+    assert results[5]["result"] == {
+        "count": 2,
+        "items": [
+            {
+                "message_id": i,
+                "user_id": TELEGRAM_ID,
+                "name": str(TELEGRAM_ID),
+                "text": text,
+            }
+            for i, text in ((1, "脉冲 A"), (2, "脉冲 B"))
+        ],
+    }
+    assert results[6]["result"] == {
+        "count": 1,
+        "items": results[5]["result"]["items"][-1:],
+    }
+    await dispatch("撤掉上下文", 25)
+    assert results[7]["error_code"] == "permission"
+    assert api[-2:] == ["sendMessage", "sendMessage"]
+
     rows = (await db.scalars(select(models["AgentAudit"]))).all()
     assert all((row.group_id, row.actor_user_id) == (-8, -5) for row in rows)
     assert [row.tool_name for row in rows if row.result == "success"] == [
         "get_group_info",
         "get_group_member",
+        history_tool,
+        history_tool,
     ]

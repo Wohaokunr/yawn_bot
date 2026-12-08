@@ -36,7 +36,7 @@ from .telegram_group_proactive import (
     route_native_group_participation,
     start_native_short_conversation,
 )
-from .telegram_group_reader import telegram_group_reader
+from .telegram_group_reader import telegram_group_history_reader, telegram_group_reader
 
 _TEXT_LIMIT = 4000
 
@@ -174,7 +174,21 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
 
     reader = (
         telegram_group_reader(
-            bot, event.chat.id, group, tools_allowed, session_factory=get_session
+            bot,
+            event.chat.id,
+            group,
+            tools_allowed,
+            session_factory=get_session,
+            recent_messages=telegram_group_history_reader(
+                get_session,
+                group,
+                canonical_bot,
+                event.message_id,
+                allowed=tools_allowed,
+                context_allowed=lambda: adapter.allows_group_context(
+                    bot, event.chat.id
+                ),
+            ),
         )
         if await tools_allowed()
         else None

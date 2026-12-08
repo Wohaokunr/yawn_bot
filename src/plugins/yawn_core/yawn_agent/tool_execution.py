@@ -20,14 +20,21 @@ class NativeGroupReader:
     allowed: Callable[[], Awaitable[bool]]
     group_info: Callable[[], Awaitable[dict[str, Any]]]
     group_member: Callable[[int], Awaitable[dict[str, Any]]]
+    recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None
 
     @property
     def tools(self) -> frozenset[str]:
-        return frozenset({"get_group_info", "get_group_member"})
+        names = {"get_group_info", "get_group_member"}
+        if self.recent_messages is not None:
+            names.add("get_recent_group_messages")
+        return frozenset(names)
 
     @property
     def actions(self) -> frozenset[str]:
-        return frozenset({"get_group_info", "get_group_member_info"})
+        actions = {"get_group_info", "get_group_member_info"}
+        if self.recent_messages is not None:
+            actions.add("get_group_msg_history")
+        return frozenset(actions)
 
 
 @dataclass(slots=True)

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from nonebot.adapters.telegram.exception import TelegramAdapterException
 
 from .telegram_group_capture import _allowed_member, _mapped_user
+from .telegram_group_context import telegram_group_history_items
 from .tool_execution import NativeGroupReader
 
 if TYPE_CHECKING:
@@ -17,13 +18,43 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def telegram_group_reader(
+def telegram_group_history_reader(  # noqa: PLR0913 - verified identity and grants
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    group_id: int,
+    bot_id: int,
+    before_id: int,
+    *,
+    allowed: Callable[[], Awaitable[bool]],
+    context_allowed: Callable[[], bool],
+) -> Callable[[int], Awaitable[list[dict[str, Any]]]] | None:
+    if not context_allowed():
+        return None
+
+    async def require_history() -> None:
+        if not context_allowed() or not await allowed():
+            msg = "当前 Telegram 群的历史查询已关闭"
+            raise PermissionError(msg)
+
+    async def read(limit: int) -> list[dict[str, Any]]:
+        await require_history()
+        async with session_factory() as session:
+            items = await telegram_group_history_items(
+                session, group_id, bot_id, before_id, limit
+            )
+        await require_history()
+        return items
+
+    return read
+
+
+def telegram_group_reader(  # noqa: PLR0913 - bound Telegram room and read grants
     bot: Bot,
     chat_id: int,
     group_key: int,
     allowed: Callable[[], Awaitable[bool]],
     *,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> NativeGroupReader:
     async def require_allowed() -> None:
         if not await allowed():
@@ -76,4 +107,4 @@ def telegram_group_reader(
             "title": getattr(member, "custom_title", None),
         }
 
-    return NativeGroupReader(allowed, group_info, group_member)
+    return NativeGroupReader(allowed, group_info, group_member, recent_messages)
