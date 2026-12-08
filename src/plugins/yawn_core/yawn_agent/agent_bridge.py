@@ -41,13 +41,18 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..private_chat_bridge import private_agent_config
 from ..superuser import bypasses_group_policy, skips_daily_limits
 from .context import now_beijing
 from .log import dbg, dbg_exc
 from .memory_hygiene import looks_like_instruction
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..platform.identity import ChatIdentity
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 MAX_HANDOFFS = 20
@@ -270,20 +275,45 @@ def check_relay_quota(user_id: int, group_id: int, now: datetime | None = None) 
     if skips_daily_limits(user_id):
         # 超级管理员不计每日/每群每小时转告额度（仍要他确认每一句）
         return
+    _check_daily_relays(lambda: _today_count(_load_bridge(user_id)["relays"], now))
+    _check_hourly_relays(lambda: _group_recent(group_id))
+
+
+def _check_daily_relays(count: Callable[[], int]) -> None:
     daily = int(_cfg("agent_bridge_relay_daily", 10))
-    if daily and _today_count(_load_bridge(user_id)["relays"], now) >= daily:
+    if daily and count() >= daily:
         raise BridgeError(
             f"今天已经替他在群里说了 {daily} 次",
             code="quota",
             hint="照实告诉他今天的次数用完了，可以自己去群里说",
         )
+def _check_hourly_relays(count: Callable[[], int]) -> None:
     hourly = int(_cfg("agent_bridge_relay_group_hourly", 6))
-    if hourly and _group_recent(group_id) >= hourly:
+    if hourly and count() >= hourly:
         raise BridgeError(
             "这个群这一小时替人转告的消息太多了",
             code="quota",
             hint="过一会儿再发，或者让他自己去群里说",
         )
+
+
+def reserve_scoped_relay(scope: RelayScope) -> None:
+    """Reuse relay limits without reading QQ's per-user store or reply index."""
+    now = now_beijing()
+    cutoff = time.monotonic() - 3600
+    _scoped_relay_attempts[:] = [
+        row for row in _scoped_relay_attempts
+        if row[0].date() == now.date() or row[1] > cutoff
+    ]
+    _check_daily_relays(lambda: sum(
+        timestamp.date() == now.date() and item.actor == scope.actor and item.bot_id == scope.bot_id
+        for timestamp, _, item in _scoped_relay_attempts
+    ))
+    _check_hourly_relays(lambda: sum(
+        stamp > cutoff and item.group == scope.group and item.bot_id == scope.bot_id
+        for _, stamp, item in _scoped_relay_attempts
+    ))
+    _scoped_relay_attempts.append((now, time.monotonic(), scope))
 
 
 def relay_text(kind: str, name: str, text: str) -> str:
@@ -667,6 +697,15 @@ async def capture_group_reply(bot: Any, event: Any, normalized: Any) -> bool:
 # ── 待确认（私聊里发到群里之前）────────────────────────────────────────
 
 
+class RelayScope(NamedTuple):
+    """A receiving bot and exact native and mapped identities for a relay."""
+    bot_id: str
+    actor: ChatIdentity
+    user_id: int
+    group: ChatIdentity
+    group_id: int
+
+
 @dataclass(slots=True)
 class PendingRelay:
     id: str
@@ -681,9 +720,13 @@ class PendingRelay:
     expires: float
     handoff_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    scope: RelayScope | None = None
+    request_message_id: int = 0
+    preview_message_id: int = 0
 
 
 _pending: dict[str, PendingRelay] = {}
+_scoped_relay_attempts: list[tuple[datetime, float, RelayScope]] = []
 
 
 def _arrivals(user_id: int) -> int:
@@ -714,15 +757,26 @@ def create_pending(
     text: str,
     summary: str,
     handoff_id: str | None = None,
+    scope: RelayScope | None = None,
+    request_message_id: int = 0,
 ) -> tuple[PendingRelay, bool]:
     """返回（待确认, 是否沿用了已有的同一件事）。同一件事沿用原来的计数，避免确认循环。"""
 
     _gc()
-    for item in _pending.values():
-        if item.user_id == int(user_id) and item.group_id == int(group_id) and item.kind == kind and item.text == text:
-            return item, True
-    mine = sorted((item for item in _pending.values() if item.user_id == int(user_id)), key=lambda item: item.created)
-    for stale in mine[: max(0, len(mine) - MAX_PENDING_PER_USER + 1)]:
+    if scope is not None and (
+        (scope.user_id, scope.group_id) != (user_id, group_id)
+        or kind != "post" or request_message_id <= 0 or handoff_id is not None
+    ):
+        raise BridgeError("转告申请没有绑定到本人的当前群。")
+    mine = sorted(pending_for(user_id, scope=scope), key=lambda item: item.created)
+    if scope is None:
+        for item in mine:
+            if item.group_id == int(group_id) and item.kind == kind and item.text == text:
+                return item, True
+    elif mine and request_message_id <= mine[-1].request_message_id:
+        return mine[-1], True
+    limit = MAX_PENDING_PER_USER if scope is None else 1
+    for stale in mine[: max(0, len(mine) - limit + 1)]:
         _pending.pop(stale.id, None)
     now = time.monotonic()
     item = PendingRelay(
@@ -733,10 +787,12 @@ def create_pending(
         kind=kind,
         text=text,
         summary=summary,
-        arrival=_arrivals(user_id),
+        arrival=_arrivals(user_id) if scope is None else 0,
         created=now,
         expires=now + confirm_seconds(),
         handoff_id=handoff_id,
+        scope=scope,
+        request_message_id=request_message_id,
     )
     _pending[item.id] = item
     return item, False
@@ -746,15 +802,36 @@ def replied_since(item: PendingRelay) -> bool:
     return _arrivals(item.user_id) > item.arrival
 
 
-def pending_for(user_id: int) -> list[PendingRelay]:
+def pending_for(user_id: int, *, scope: RelayScope | None = None) -> list[PendingRelay]:
     _gc()
-    return sorted((item for item in _pending.values() if item.user_id == int(user_id)), key=lambda item: item.created, reverse=True)
+    return sorted(
+        (item for item in _pending.values() if item.user_id == int(user_id) and item.scope == scope),
+        key=lambda item: item.created,
+        reverse=True,
+    )
 
 
-def take_pending(user_id: int, pending_id: str | None) -> PendingRelay:
-    """取出要执行的待确认；没等到他回话时抛 ``needs_reply``（不弹出）。"""
+def note_relay_preview(item: PendingRelay, receipt: int) -> None:
+    """Only a newer, successfully sent native preview can be confirmed later."""
+    _gc()
+    if item.scope is not None and _pending.get(item.id) is item and receipt > item.request_message_id:
+        item.preview_message_id = receipt
 
-    mine = pending_for(user_id)
+
+def take_pending(
+    user_id: int, pending_id: str | None, *,
+    scope: RelayScope | None = None,
+    reply_to: int = 0,
+    message_id: int = 0,
+) -> PendingRelay:
+    """Keep QQ reply tracking; native delivery requires the quoted preview receipt."""
+    mine = pending_for(user_id, scope=scope)
+    if scope is not None:
+        for item in mine:
+            if 0 < item.preview_message_id == reply_to < message_id:
+                _pending.pop(item.id)
+                return item
+        raise BridgeError("请引用这个 Bot 最近发给你的转告预览再确认，预览可能已过期。", code="not_found")
     raw = str(pending_id or "").strip()
     item = next((row for row in mine if row.id == raw), None)
     if item is None and not raw and len(mine) == 1:
@@ -977,6 +1054,7 @@ def user_detail(user_id: int) -> dict[str, Any]:
 def reset_for_tests() -> None:
     global _index_cache  # noqa: PLW0603
     _pending.clear()
+    _scoped_relay_attempts.clear()
     _friends.clear()
     _group_sent.clear()
     _delivery_tasks.clear()

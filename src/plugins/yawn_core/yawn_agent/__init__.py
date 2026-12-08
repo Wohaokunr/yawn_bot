@@ -38,6 +38,7 @@ from . import (
     telegram_group_manage,
     telegram_group_memory,
     telegram_private_offers,
+    telegram_private_relay,
     tools,
 )
 

@@ -246,7 +246,7 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
     return policy
 
 
-def load(group_id: int) -> dict[str, Any]:
+def load(group_id: int, *, strict: bool = False) -> dict[str, Any]:
     path = _path(group_id)
     with _LOCK:
         try:
@@ -254,8 +254,17 @@ def load(group_id: int) -> dict[str, Any]:
         except FileNotFoundError:
             return _empty()
         except (OSError, ValueError):
+            if strict:
+                raise
             dbg_exc(f"群管代办：读取 {path} 失败，按空记录处理")
             return _empty()
+    if strict and (
+        not isinstance(raw, dict)
+        or not isinstance(policy := raw.get("policy"), dict)
+        or any(type(policy.get(key, True)) is not bool for key in ("enabled", "private_enabled", "allow_relay"))
+    ):
+        msg = "Invalid group moderation policy"
+        raise ValueError(msg)
     record = _empty()
     if isinstance(raw, dict):
         record["policy"] = normalize_policy(raw.get("policy"))
@@ -288,8 +297,10 @@ def update(group_id: int, fn: Callable[[dict[str, Any]], T]) -> T:
         return result
 
 
-def policy_for(group_id: int) -> dict[str, Any]:
-    return load(group_id)["policy"]
+def policy_for(group_id: int, *, strict: bool = False) -> dict[str, Any]:
+    if not strict:
+        return load(group_id)["policy"]
+    return load(group_id, strict=True)["policy"]
 
 
 def set_policy(group_id: int, changes: dict[str, Any], *, actor: str) -> dict[str, Any]:

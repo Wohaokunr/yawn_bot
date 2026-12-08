@@ -56,6 +56,7 @@ _PRIVATE_ATTACHMENT_DESCRIPTION = (
 )
 _PRIVATE_INBOX_DESCRIPTION = "Telegram private inbox command (content omitted)"
 _PRIVATE_STICKER_DESCRIPTION = "Telegram private sticker collection (content omitted)"
+_PRIVATE_RELAY_COMMANDS = frozenset({"/转告到群", "/确认转告", "/取消转告"})
 _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
@@ -96,6 +97,8 @@ def _private_command_description(update: dict[str, Any]) -> str | None:
     ):
         return None
     words = text.split(maxsplit=1)
+    if words and words[0].partition("@")[0] in _PRIVATE_RELAY_COMMANDS:
+        return "Telegram private group relay (content omitted)"
     return _PRIVATE_COMMAND_DESCRIPTIONS.get(words[0]) if words else None
 
 
@@ -373,6 +376,17 @@ class Adapter(TelegramAdapter):
             os.getenv("TELEGRAM_GROUP_AGENT_DIALOGUE") == "1"
             and self._has_capture_grant(bot, group_id)
         )
+
+    def current_group_agent_target(self, bot: Bot) -> int | None:
+        """Return only this bot's single live, operator-bound startup grant."""
+        target = self._capture_target
+        if (
+            target is not None
+            and bot.adapter is self
+            and self.allows_group_dialogue(bot, target[1])
+        ):
+            return target[1]
+        return None
 
     def allows_group_context(self, bot: Bot, group_id: int) -> bool:
         return (
