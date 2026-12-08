@@ -10,6 +10,7 @@ import {
 } from "../shared";
 import type { AgentMemoryStatus, MemoryItem } from "../types";
 import { MemberPicker } from "../relations/MemberPicker";
+import { PLATFORM_OPTIONS, type PlatformFilter } from "../directory/directory-meta";
 import { MEMORY_TYPE_META, memoryTypeLabel } from "../agent-meta";
 import { MemoryEditDrawer, type MemoryFormValues } from "./MemoryEditDrawer";
 
@@ -26,15 +27,17 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
   const [searchParams, setSearchParams] = useSearchParams();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("");
+  const selectedPlatform = readOnly ? "" : platformFilter;
   const [editing, setEditing] = useState<MemoryItem | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createForm] = Form.useForm();
 
   const query = useApiQuery({
-    queryKey: ["agent-memories", groupId, page, search],
+    queryKey: ["agent-memories", groupId, page, search, selectedPlatform, readOnly],
     fetcher: (signal) => api<MemoryItem[]>(
-      `/agent/groups/${groupId}/memories?page=${page}&pageSize=20&search=${encodeURIComponent(search)}`,
+      `/agent/groups/${groupId}/memories?page=${page}&pageSize=20&search=${encodeURIComponent(search)}${selectedPlatform ? `&platform=${selectedPlatform}` : ""}`,
       { signal },
     ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
     invalidation: {
@@ -55,7 +58,8 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
   const status = readOnly ? null : statusQuery.data;
   const platform = readOnly || query.stale ? undefined : query.data?.platform;
   const telegram = platform === "telegram";
-  const title = <>公开/群级记忆 {telegram ? <Tag color="blue">Telegram</Tag> : platform === "qq" ? <Tag>QQ</Tag> : null}</>;
+  const platformTag = telegram ? <Tag color="blue">Telegram</Tag> : platform === "qq" ? <Tag>QQ</Tag> : null;
+  const title = <>公开/群级记忆 {platformTag}</>;
 
   const openProfile = (userId: string): void => {
     const next = new URLSearchParams(searchParams);
@@ -184,7 +188,7 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
       {status?.lastError && <Alert type="error" showIcon closable message={`最近整理失败（连续 ${status.consecutiveFailures} 次）`} description={status.lastError} className="section-alert" />}
       {status?.rebuildRequired && <Alert type="warning" showIcon message="派生记忆正在重建" description="系统会按连续批次处理保留期内原始消息；手工记忆不会被覆盖。" className="section-alert" />}
     </>}
-    <Card title={title} extra={readOnly ? undefined : <Space><Button type="primary" disabled={query.stale || !query.data} onClick={() => { setCreating(true); createForm.resetFields(); }}>新增记忆</Button><Popconfirm title="立即整理本群记忆？" description="含 LLM 摘要，将在后台运行数十秒。" onConfirm={compact}><Button loading={status?.inFlight} disabled={query.stale}>立即整理</Button></Popconfirm><Popconfirm title="重建全部自动派生记忆？" description="保留手工记忆，清除自动摘要/画像/关系后从短期消息重新生成。" onConfirm={rebuild}><Button disabled={query.stale}>重建派生记忆</Button></Popconfirm><Button disabled={query.stale} onClick={exportData}>导出 JSON</Button><Popconfirm title="清理整个群的消息、记忆、关系和媒体缓存？" description="此操作还会重置上下文游标，且不可撤销。" onConfirm={removeGroup}><DangerActionButton disabled={query.stale}>清理全群 Agent 数据</DangerActionButton></Popconfirm></Space>}><Input.Search className="table-search" placeholder="搜索 key 或内容" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} />{
+    <Card title={title} extra={readOnly ? undefined : <Space><Button type="primary" disabled={query.stale || !query.data} onClick={() => { setCreating(true); createForm.resetFields(); }}>新增记忆</Button><Popconfirm title="立即整理本群记忆？" description="含 LLM 摘要，将在后台运行数十秒。" onConfirm={compact}><Button loading={status?.inFlight} disabled={query.stale}>立即整理</Button></Popconfirm><Popconfirm title="重建全部自动派生记忆？" description="保留手工记忆，清除自动摘要/画像/关系后从短期消息重新生成。" onConfirm={rebuild}><Button disabled={query.stale}>重建派生记忆</Button></Popconfirm><Button disabled={query.stale} onClick={exportData}>导出 JSON</Button><Popconfirm title="清理整个群的消息、记忆、关系和媒体缓存？" description="此操作还会重置上下文游标，且不可撤销。" onConfirm={removeGroup}><DangerActionButton disabled={query.stale}>清理全群 Agent 数据</DangerActionButton></Popconfirm></Space>}><Space wrap>{!readOnly && <Select aria-label="记忆平台" value={platformFilter} options={[...PLATFORM_OPTIONS]} onChange={(value) => { setPlatformFilter(value); setPage(1); }} />}<Input.Search className="table-search" placeholder="搜索 key 或内容" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} /></Space>{
       query.error && !query.data
         ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
         : <Table
@@ -205,6 +209,7 @@ export function MemoriesPanel({ groupId, readOnly = false }: { groupId: string; 
             { title: "置信度", width: 150, render: (_, row: MemoryItem) => <Progress percent={Math.round(row.confidence * 100)} size="small" /> },
             { title: "更新时间", dataIndex: "updatedAt", width: 180, render: formatTime },
           ] : [
+            { title: "平台", width: 100, render: () => platformTag ?? "—" },
             { title: "记忆", render: (_, row: MemoryItem) => <><Text strong>{row.key}</Text><br /><Tag color={MEMORY_TYPE_META[row.type]?.color}>{memoryTypeLabel(row.type)}</Tag><Text type="secondary"> · {row.visibility} · {memorySourceLabel(row.sourceKind)}</Text></> },
             { title: "召回", width: 110, render: (_, row: MemoryItem) => <Text type="secondary" title={row.lastAccessedAt ? `最后召回 ${formatTime(row.lastAccessedAt)}` : "尚未被召回"}>{row.accessCount ?? 0} 次</Text> },
             { title: "成员", dataIndex: "subjectUserId", render: (value?: string) => value ? <Button type="link" size="small" style={{ padding: 0 }} disabled={query.stale} onClick={() => openProfile(value)}>{value}</Button> : "群级" },

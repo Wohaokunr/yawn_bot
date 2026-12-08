@@ -1,14 +1,13 @@
 # ruff: noqa: F401, FAST002, TID252
 """Split Agent WebUI route module."""
 
-
 from __future__ import annotations
 
 import asyncio
 import json
 import time
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, status
 from nonebot import get_bots, logger
@@ -101,6 +100,7 @@ from .service import (
 
 router = APIRouter(prefix=API_PATH)
 
+
 @router.get("/agent/groups/{group_id}/messages")
 async def get_agent_messages(  # noqa: PLR0913,PLR0917
     group_id: int,
@@ -110,6 +110,9 @@ async def get_agent_messages(  # noqa: PLR0913,PLR0917
     search: str = Query(default="", max_length=120),
     role: str = Query(default="", max_length=24),
     message_id: int | None = Query(default=None, alias="messageId"),
+    platform_filter: Annotated[
+        Literal["qq", "telegram"] | None, Query(alias="platform")
+    ] = None,
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
     now = now_beijing()
@@ -132,6 +135,8 @@ async def get_agent_messages(  # noqa: PLR0913,PLR0917
         )
     async with get_session() as db:
         platform = (await require_group(db, group_id)).platform
+        if platform_filter is not None and platform != platform_filter:
+            return ok([], {**page_meta(page, page_size, 0), "platform": platform})
         # 隐私退出是读路径级别的：管理台同样不得回看其消息。
         opted_out = set(
             (

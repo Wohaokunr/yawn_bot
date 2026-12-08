@@ -7,7 +7,7 @@ import asyncio
 import json
 import time
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, status
 from nonebot import get_bots, logger
@@ -115,6 +115,8 @@ def _reject_instruction_content(content: str) -> None:
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "记忆内容看起来是给机器人的指令，请改到人设配置中",
         )
+
+
 _bg_tasks: set[asyncio.Task[Any]] = set()
 
 
@@ -127,7 +129,13 @@ async def get_memories(
     search: str = Query(default="", max_length=120),
     memory_type: str = Query(default="", alias="type", max_length=24),
     subject_user_id: int | None = Query(default=None, alias="subjectUserId"),
+    platform_filter: Annotated[
+        Literal["qq", "telegram"] | None, Query(alias="platform")
+    ] = None,
 ) -> dict[str, Any]:
+    guest_view = _is_guest_view(_session)
+    if guest_view and platform_filter is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "访客视图不支持平台筛选。")
     page, page_size = page_params(page, page_size)
     clauses = [
         AgentMemory.group_id == group_id,
@@ -148,6 +156,8 @@ async def get_memories(
         clauses.append(AgentMemory.subject_user_id == subject_user_id)
     async with get_session() as db:
         platform = (await require_group(db, group_id)).platform
+        if platform_filter is not None and platform != platform_filter:
+            return ok([], {**page_meta(page, page_size, 0), "platform": platform})
         opted_out = set(
             (
                 await db.execute(
@@ -181,7 +191,6 @@ async def get_memories(
             .scalars()
             .all()
         )
-    guest_view = _is_guest_view(_session)
     serializer = serialize_guest_memory if guest_view else serialize_memory
     paging: dict[str, Any] = {**page_meta(page, page_size, total)}
     if not guest_view:
@@ -421,9 +430,7 @@ async def trigger_memory_rebuild(
     return ok({"started": True, "rebuild": True})
 
 
-async def _check_memory_members(
-    db: Any, group: BotGroup, member_ids: set[int]
-) -> None:
+async def _check_memory_members(db: Any, group: BotGroup, member_ids: set[int]) -> None:
     if group.platform != Platform.TELEGRAM.value:
         if any(user_id < 0 for user_id in member_ids):
             raise HTTPException(

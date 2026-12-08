@@ -47,6 +47,16 @@ afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => apiMock.mockReset());
 
 describe("AgentMessagesPanel query lifecycle", () => {
+  it("sets the platform on the current group request and shows a row label", async () => {
+    apiMock.mockImplementation((path?: string) => Promise.resolve({ data: path?.endsWith("&platform=qq") ? [] : [row(1)], meta: { total: 0, platform: "telegram" } }));
+    render(<MemoryRouter><AgentMessagesPanel groupId="100" /></MemoryRouter>);
+    expect(await screen.findByRole("cell", { name: "Telegram" })).toBeVisible();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "消息平台" }));
+    fireEvent.click(await screen.findByText("QQ"));
+    await waitFor(() => expect(screen.queryByText("第 1 页消息")).not.toBeInTheDocument());
+    expect(apiMock.mock.calls.some(([path]) => String(path).includes("/agent/groups/100/messages?page=1") && String(path).endsWith("&platform=qq"))).toBe(true);
+  });
+
   it("keeps previous rows non-actionable while paging and aborts the obsolete slow page request", async () => {
     let page2Aborted = false;
     let page2Started = false;
@@ -73,7 +83,7 @@ describe("AgentMessagesPanel query lifecycle", () => {
 
     render(<MemoryRouter><AgentMessagesPanel groupId="100" /></MemoryRouter>);
     await screen.findByText("第 1 页消息");
-    expect(screen.getByText("Telegram")).toBeVisible();
+    expect(screen.getByRole("cell", { name: "Telegram" })).toBeVisible();
     expect(screen.getByRole("button", { name: "调试" })).not.toBeDisabled();
 
     fireEvent.click(screen.getByTitle("2"));
