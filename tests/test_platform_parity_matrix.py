@@ -89,10 +89,9 @@ def test_verified_matrix_rows_point_to_executable_tests() -> None:
             for path in _LINK.findall(evidence)
         )
         tracked = any(ref in evidence for ref in ("[group]", "[bridge]", "[parity]"))
-        if state.startswith(("✅", "⛔")):
+        if state.startswith(("✅", "🟡", "⛔")):
+            # A tracking issue documents a gap, but cannot prove the supported slice.
             assert has_test, label
-        elif state.startswith("🟡"):
-            assert has_test or tracked, label
         elif state.startswith("❌"):
             assert tracked, label
 

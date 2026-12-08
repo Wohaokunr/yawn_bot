@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_
@@ -14,6 +15,7 @@ from src.plugins.yawn_core.private_chat_bridge import private_memory_query
 from src.plugins.yawn_core.superuser import is_superuser
 
 from . import private_offers
+from .private_organizer import list_reminders_for_record
 from .private_persona import scoped_custom_persona
 from .telegram_private_agenda import load_telegram_private_agenda
 from .telegram_private_profile import (
@@ -34,7 +36,12 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
     from .telegram_private_personal import PersonalTools
 
-READ_VIEWS = frozenset({"my_data", "my_persona", "offers", "bot_status"})
+READ_VIEWS = frozenset({"my_data", "my_persona", "offers", "bot_status", "reminders"})
+
+_REMINDER_LIST = re.compile(
+    r"(?:请|帮我)?(?:查看|列出)(?:我的|本人)?(?:私聊)?提醒(?:列表)?[。？?]?"
+)
+_REMINDER_LIMIT = 12
 
 
 def _offer_settings(personal: PersonalTools) -> OfferSettings | None:
@@ -67,6 +74,11 @@ def permits_view(personal: PersonalTools, name: str) -> bool:
         )
     if name == "my_persona":
         return personal.profile_root is not None
+    if name == "reminders":
+        return (
+            _REMINDER_LIST.fullmatch(personal.text) is not None
+            and personal.reminders_root() is not None
+        )
     return name == "offers" and _offer_settings(personal) is not None
 
 
@@ -76,6 +88,7 @@ def available_views(personal: PersonalTools) -> Iterator[tuple[str, str, list[st
         ("my_data", "只看本 Bot 私聊的数据类别和条数，不导出原文。", ["summary"]),
         ("my_persona", "查看本人在本 Bot 的私聊人设，不改设置。", ["view"]),
         ("offers", "查看私聊主动提议设置或次数，不返回原话。", ["status", "history"]),
+        ("reminders", "只查本人此 Bot 的待发提醒标题及时间，不返回正文。", ["list"]),
     )
     for name, description, actions in definitions:
         if permits_view(personal, name):
@@ -175,9 +188,43 @@ async def read_view(
         return await asyncio.to_thread(_persona, personal.profile_root, personal.key)
     if name == "my_data" and args == {"action": "summary"}:
         return await _data(personal, db, now)
+    if name == "reminders" and args == {"action": "list"}:
+        return await _reminders(personal)
     if name == "offers" and args in ({"action": "status"}, {"action": "history"}):
         return await _offers(personal, args["action"], now)
     raise _unavailable()
+
+
+async def _reminders(personal: PersonalTools) -> dict[str, Any]:
+    root = personal.reminders_root()
+    if root is None:
+        raise _unavailable()
+    record = await asyncio.to_thread(
+        read_telegram_private_record,
+        root,
+        personal.key,
+        TelegramPrivateRecord.REMINDERS,
+    )
+    if root != personal.reminders_root():
+        raise _unavailable()
+    if record is None or not isinstance(record.get("reminders"), list):
+        record = {"reminders": []}
+    result = list_reminders_for_record(record)
+    titles = {
+        item["id"]: str(item.get("title") or "提醒")[:40]
+        for item in record["reminders"]
+    }
+    return {
+        "total": result["total"],
+        "reminders": [
+            {
+                "id": row["id"],
+                "title": titles[row["id"]],
+                "due": row.get("due"),
+            }
+            for row in result["reminders"][:_REMINDER_LIMIT]
+        ],
+    }
 
 
 async def _offers(

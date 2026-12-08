@@ -270,3 +270,68 @@ async def test_offer_settings_and_statistics_never_expose_reminders_or_history_c
         assert not (await ask("重试", "offers", {"action": "status"}))["ok"]
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_model_lists_original_reminders_only_on_owners_explicit_request(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateRecord,
+        provision_telegram_private_record,
+    )
+
+    monkeypatch.setattr(private_agent_config, "private_agent_proactive", True)
+    matcher, ask, captured = await _client(
+        pilot,
+        chat,
+        monkeypatch,
+        tmp_path,
+        settings={
+            "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_REMINDERS": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_REMINDERS_ROOT": str(tmp_path),
+        },
+    )
+    text = "查看我的私聊提醒"
+    try:
+        for scope, title in (
+            (_scope("12"), "本人报告"),
+            (_scope("13"), "其他机器人的报告"),
+            (_scope("12", TELEGRAM_ID + 1), "他人报告"),
+            (_scope("12", canonical=_STORAGE_ID - 1), "旧绑定报告"),
+        ):
+            same = {
+                "id": 1,
+                "title": title,
+                "content": "私密提醒正文",
+                "due": "2099-12-07 18:00",
+                "repeat": "none",
+            }
+            assert provision_telegram_private_record(
+                tmp_path,
+                scope,
+                TelegramPrivateRecord.REMINDERS,
+                {
+                    "reminders": [
+                        same,
+                        {**same, "id": 2, "title": "已发出的报告", "done": True},
+                    ]
+                },
+            )
+        assert not (await ask("今天心情不错", "reminders", {"action": "list"}))["ok"]
+        found = await ask(text, "reminders", {"action": "list"})
+        assert found["result"] == {
+            "total": 1,
+            "reminders": [{"id": 1, "title": "本人报告", "due": "2099-12-07 18:00"}],
+        }
+        assert "私密提醒正文" not in str(captured)
+        assert not (await ask(text, "reminders", {"action": "cancel", "id": 1}))["ok"]
+        assert not (
+            await ask(text, "reminders", {"action": "list", "user_id": TELEGRAM_ID + 1})
+        )["ok"]
+        monkeypatch.setattr(private_agent_config, "private_agent_proactive", False)
+        assert not (await ask(text, "reminders", {"action": "list"}))["ok"]
+    finally:
+        matcher.destroy()

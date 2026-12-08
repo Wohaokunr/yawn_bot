@@ -119,6 +119,7 @@ async def test_registered_group_mentions_replies_wake_and_current_admission(  # 
 
     mention = {"type": "mention", "offset": 0, "length": 8}
     await dispatch("普通群聊")
+    await dispatch("/测试 小助手 这条命令不交给群 Agent")
     await dispatch("@ElseBot 别叫错", entities=[mention])
     await dispatch("转发里带小助手", forward_sender_name="synthetic")
     assert not observed and not sent
