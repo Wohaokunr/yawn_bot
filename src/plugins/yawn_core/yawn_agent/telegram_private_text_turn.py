@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         TodoToolRunner,
     )
     from .private_turn_loop import PrivateTurnRound
+    from .private_web_scope import ScopedPrivateWeb
     from .telegram_private_history import (
         DeliveredTextPair,
         TelegramPrivateTextHistory,
@@ -103,6 +104,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
     sticker_instruction: str = "",
+    scoped_web: ScopedPrivateWeb | None = None,
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -122,6 +124,7 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         schedule_preview_runner=schedule_preview_runner,
         sticker_search_runner=sticker_search_runner,
         sticker_instruction=sticker_instruction,
+        scoped_web=scoped_web,
     )
 
 
@@ -143,6 +146,7 @@ async def _run_text_turn(  # noqa: PLR0913
     schedule_preview_runner: SchedulePreviewRunner | None = None,
     sticker_search_runner: StickerSearchRunner | None = None,
     sticker_instruction: str = "",
+    scoped_web: ScopedPrivateWeb | None = None,
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -176,6 +180,7 @@ async def _run_text_turn(  # noqa: PLR0913
                 affinity_catalog_runner=affinity_catalog_runner,
                 schedule_preview_runner=schedule_preview_runner,
                 sticker_search_runner=sticker_search_runner,
+                scoped_web=scoped_web,
             ),
             timeout=_TIMEOUT,
         )
@@ -245,6 +250,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     affinity_catalog_runner: AffinityCatalogRunner | None,
     schedule_preview_runner: SchedulePreviewRunner | None,
     sticker_search_runner: StickerSearchRunner | None,
+    scoped_web: ScopedPrivateWeb | None,
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -262,6 +268,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         may_preview_schedule=schedule_preview_runner is not None,
         may_search_stickers=sticker_search_runner is not None,
     )
+    view.update(await _scoped_web_tools(pool, scoped_web))
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
     seen: set[str] = set()
@@ -286,6 +293,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         allowed_tools=frozenset(view),
         tool_view=view,
         toolbox_runner=toolbox,
+        scoped_web=scoped_web,
         telegram_computer_scope=key if computer_authorized else None,
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
         before_computer_execute=may_execute_sandbox if execution_authorized else None,
@@ -333,6 +341,20 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     if reply and len(reply) <= _MAX_REPLY:
         return TelegramTextTurnResult(text=reply)
     return TelegramTextTurnResult(notice=_EMPTY)
+
+
+async def _scoped_web_tools(
+    pool: tuple[PrivateTool, ...], scope: ScopedPrivateWeb | None
+) -> dict[str, PrivateTool]:
+    if scope is None or not await scope.before_call():
+        return {}
+    from .web_search_policy import load_settings
+
+    settings = load_settings()
+    if not settings.enabled:
+        return {}
+    names = {"web_search", "web_fetch"} if settings.fetch_enabled else {"web_search"}
+    return {tool.name: tool for tool in pool if tool.name in names}
 
 
 def _tool_view(  # noqa: PLR0913 - independent scoped tool permissions
