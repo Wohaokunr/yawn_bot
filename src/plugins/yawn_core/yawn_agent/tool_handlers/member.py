@@ -59,6 +59,9 @@ async def handle(
     bot = context.bot
     group_id = context.group_id
     if name == "get_group_member":
+        if context.native_group_reader is not None:
+            raw = await context.native_group_reader.group_member(int(args["user_id"]))
+            return ToolHandlerResult(_compact_group_member_detail(raw))
         result: Any = _compact_group_member_detail(
             await bot.call_api(
                 "get_group_member_info",

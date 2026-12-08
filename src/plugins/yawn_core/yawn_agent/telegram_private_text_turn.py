@@ -195,6 +195,7 @@ async def _messages(  # noqa: PLR0913 - optional shared turn menu
     *,
     now: datetime,
     sticker_instruction: str,
+    round_note: tuple[str, str] | None = None,
 ) -> list[ChatCompletionMessageParam]:
     from .private_agent import PrivatePromptInput, PrivatePromptScope, build_messages
     from .private_context import PrivateContextScope, build_private_context
@@ -220,6 +221,7 @@ async def _messages(  # noqa: PLR0913 - optional shared turn menu
         context,
         PrivatePromptInput(user_input=current, history=history),
         turn_style=sticker_instruction,
+        round_note=round_note,
         scope=PrivatePromptScope(
             platform_name="Telegram",
             persona_prompt=profile.persona_prompt if profile is not None else "",

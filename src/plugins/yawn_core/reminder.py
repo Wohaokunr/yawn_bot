@@ -45,7 +45,7 @@ from .permission import (
     require_feature,
 )
 from .platform.identity import ChatIdentity, Platform
-from .platform.message import OutboundText
+from .platform.message import Attachment, AttachmentKind, OutboundText
 from .platform.qq_bots import get_qq_bot as get_bot
 from .platform.telegram import TelegramTextOutbound
 
@@ -881,6 +881,7 @@ async def _create_reminder(  # noqa: PLR0913
     telegram_bot_id: str | None = None,
     telegram_pin: bool = False,
     telegram_mentions: list[tuple[int, int, int]] | None = None,
+    telegram_attachment: Attachment | None = None,
 ) -> ScheduledReminder:
     _validate_schedule_spec(schedule)
     group_count = await session.scalar(
@@ -916,6 +917,11 @@ async def _create_reminder(  # noqa: PLR0913
             payload[0]["telegram_pin"] = True
         if telegram_mentions:
             payload[0]["telegram_mentions"] = [list(item) for item in telegram_mentions]
+        if telegram_attachment is not None:
+            payload[0]["telegram_attachment"] = {
+                "kind": telegram_attachment.kind.value,
+                "file_id": telegram_attachment.file_id,
+            }
     reminder = ScheduledReminder(
         group_id=group_id,
         creator_user_id=creator_user_id,
@@ -1059,9 +1065,14 @@ async def _send_telegram_reminder(
     rendered, mentions = _render_telegram_member_mentions(
         text, payload[0].get("telegram_mentions"), run_at
     )
+    attachment = None
+    saved = payload[0].get("telegram_attachment")
+    if isinstance(saved, dict):
+        attachment = Attachment(AttachmentKind(saved["kind"]), saved["file_id"])
     await TelegramTextOutbound(bot).send_group_reminder(
         OutboundText(destination, rendered),
         mentions=mentions,
+        attachment=attachment,
         pin=payload[0].get("telegram_pin") is True,
     )
 

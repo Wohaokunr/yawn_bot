@@ -227,6 +227,14 @@ class OfferResult:
     picks: list[int] = field(default_factory=list)
 
 
+def build_offer_notice(payload: dict[str, Any]) -> str:
+    from .private_prompt import PRIVATE_OFFER_NOTICE
+    from .prompt_sections import apply_section
+
+    notice = apply_section("private.offer_notice", PRIVATE_OFFER_NOTICE)
+    return notice + "\n" + json.dumps(payload, ensure_ascii=False)
+
+
 async def run_offer_turn(bot: Any, user_id: int, payload: dict[str, Any]) -> OfferResult:
     """跑一轮提议；拿回合锁，和他自己发来的消息排队。"""
 
@@ -239,11 +247,9 @@ async def run_offer_turn(bot: Any, user_id: int, payload: dict[str, Any]) -> Off
         _recent_history,
         handle_private_turn,
     )
-    from .private_prompt import PRIVATE_OFFER_NOTICE
     from .private_scheduler import record_outgoing
-    from .prompt_sections import apply_section
 
-    notice = apply_section("private.offer_notice", PRIVATE_OFFER_NOTICE) + "\n" + json.dumps(payload, ensure_ascii=False)
+    notice = build_offer_notice(payload)
     lock = user_turn_lock(user_id)
     if lock.locked():
         return OfferResult("user_spoke")
@@ -418,12 +424,18 @@ async def run_offer_tick(now: datetime, bot: Any, *, runner: Runner | None = Non
 
 async def _tick() -> None:
     bots = [bot for bot in get_bots().values() if bot is not None]
-    if not bots:
-        return
+    now = now_beijing()
     try:
-        await run_offer_tick(now_beijing(), bots[0])
+        if bots:
+            await run_offer_tick(now, bots[0])
     except Exception:  # noqa: BLE001
         logger.exception("私聊主动提议 tick 失败")
+    try:
+        from .telegram_private_offers import run_configured_telegram_offers
+
+        await run_configured_telegram_offers(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("Telegram 私聊主动提议 tick 失败")
 
 
 @get_driver().on_startup

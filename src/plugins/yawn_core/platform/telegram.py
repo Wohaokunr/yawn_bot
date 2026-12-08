@@ -22,7 +22,7 @@ from nonebot.adapters.telegram.model import (
     User,
 )
 
-from .capabilities import platform_capabilities
+from .capabilities import MediaKind, platform_capabilities
 from .command import CommandActor, GroupRole
 from .event_access import command_actor
 from .identity import ChatIdentity, IdentityKind, Platform
@@ -219,6 +219,44 @@ def native_message_from_telegram(event: _TelegramTextEvent) -> Message | None:
     return native
 
 
+_REMINDER_MEDIA = {
+    AttachmentKind.PHOTO: MediaKind.PHOTO,
+    AttachmentKind.VOICE: MediaKind.VOICE,
+    AttachmentKind.DOCUMENT: MediaKind.DOCUMENT,
+}
+
+
+def reminder_reply_attachment(event: GroupMessageEvent) -> Attachment | None:
+    """Read only a media reference in the quoted message of this exact group."""
+    reply = event.reply_to_message
+    if reply is None or all(segment.is_text() for segment in reply.original_message):
+        return None
+    if (
+        not isinstance(reply, GroupMessageEvent)
+        or isinstance(reply, ForumTopicMessageEvent)
+        or reply.chat.id != event.chat.id
+        or reply.has_protected_content
+    ):
+        msg = "只能添加当前群可转发的图片、语音或文件。"
+        raise ValueError(msg)
+    quoted = native_message_from_telegram(reply)
+    attachments = _media_metadata(reply, quoted, group_placeholders=True)
+    if len(attachments) != 1 or attachments[0].kind not in _REMINDER_MEDIA:
+        msg = "只能添加一张图片、一条语音或一个文件。"
+        raise ValueError(msg)
+    attachment = attachments[0]
+    limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
+        _REMINDER_MEDIA[attachment.kind]
+    )
+    if attachment.size_bytes is None:
+        msg = "无法确认附件大小，请重新发送附件后再创建提醒。"
+        raise ValueError(msg)
+    if limit is not None and attachment.size_bytes > limit:
+        msg = f"附件超过 {limit // (1024 * 1024)} MiB，请换小一点的附件。"
+        raise ValueError(msg)
+    return attachment
+
+
 def incoming_with_attachments_from_telegram(
     event: Event, *, group_placeholders: bool = False
 ) -> IncomingMessage | None:
@@ -367,6 +405,7 @@ class TelegramTextOutbound(TextOutbound):
         *,
         pin: bool,
         mentions: list[tuple[int, int, int]] | None = None,
+        attachment: Attachment | None = None,
     ) -> None:
         if message.target.kind is not IdentityKind.GROUP:
             msg = "Telegram 提醒须发送到群聊"
@@ -383,6 +422,10 @@ class TelegramTextOutbound(TextOutbound):
             message_id = str(sent.message_id)
         else:
             message_id = await self.send_text(message)
+        if attachment is not None:
+            await self._send_group_reminder_attachment(
+                message.target, chat_id, attachment
+            )
         if not pin:
             return
         try:
@@ -392,11 +435,32 @@ class TelegramTextOutbound(TextOutbound):
             )
         except TelegramAdapterException:
             # 已送达的定时提醒不能因为置顶失败被判为未发送或重发。
-            warning = "提醒已发送，但未能置顶，请检查 Bot 的置顶权限。"
-            try:
-                await self.send_text(OutboundText(message.target, warning))
-            except TelegramAdapterException:
-                logger.warning(warning)
+            await self._group_reminder_warning(
+                message.target, "提醒已发送，但未能置顶，请检查 Bot 的置顶权限。"
+            )
+
+    async def _send_group_reminder_attachment(
+        self, target: ChatIdentity, chat_id: int, attachment: Attachment
+    ) -> None:
+        try:
+            if attachment.kind is AttachmentKind.PHOTO:
+                await self._bot.send_photo(chat_id=chat_id, photo=attachment.file_id)
+            elif attachment.kind is AttachmentKind.VOICE:
+                await self._bot.send_voice(chat_id=chat_id, voice=attachment.file_id)
+            elif attachment.kind is AttachmentKind.DOCUMENT:
+                await self._bot.send_document(
+                    chat_id=chat_id, document=attachment.file_id
+                )
+        except TelegramAdapterException:
+            await self._group_reminder_warning(
+                target, "提醒正文已发送，但附件无法发送，请检查附件和 Bot 权限。"
+            )
+
+    async def _group_reminder_warning(self, target: ChatIdentity, warning: str) -> None:
+        try:
+            await self.send_text(OutboundText(target, warning))
+        except TelegramAdapterException:
+            logger.warning(warning)
 
     async def _reminder_member_entities(
         self, chat_id: int, mentions: list[tuple[int, int, int]]

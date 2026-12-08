@@ -35,6 +35,7 @@ _PRIVATE_MEDIA = {
     "audio": TypeAdapter(Audio),
     "sticker": TypeAdapter(Sticker),
 }
+_GROUP_REMINDER_MEDIA = {kind: _MEDIA[kind] for kind in ("photo", "voice", "document")}
 _EXPORT_MEDIA = {
     kind: _MEDIA[kind] for kind in ("photo", "document", "animation", "video")
 }
@@ -52,10 +53,33 @@ def _validators(
     )
 
 
+def _group_quote(message: dict[str, Any]) -> object:
+    chat = message.get("chat")
+    text = message.get("text")
+    if (
+        not isinstance(chat, dict)
+        or chat.get("type") not in {"group", "supergroup"}
+        or not isinstance(text, str)
+    ):
+        return None
+    words = text.split(maxsplit=2)
+    command_and_action = 2
+    if (
+        len(words) >= command_and_action
+        and words[0].partition("@")[0] in {"/定时提醒", "/提醒"}
+        and words[1] == "创建"
+    ):
+        return message.get("reply_to_message")
+    return None
+
+
 def has_native_media(update: dict[str, Any]) -> bool:
     message = update.get("message")
-    return isinstance(message, dict) and any(
-        key in message for key in _validators(message)
+    if not isinstance(message, dict):
+        return False
+    quote = _group_quote(message)
+    return any(key in message for key in _validators(message)) or (
+        isinstance(quote, dict) and any(key in quote for key in _GROUP_REMINDER_MEDIA)
     )
 
 
@@ -91,12 +115,38 @@ def parse_media_update(
         if isinstance(message, dict)
         else {}
     )
+    quoted = (
+        _validated_media(_group_quote(message), _GROUP_REMINDER_MEDIA)
+        if isinstance(message, dict)
+        else {}
+    )
     event = Event.parse_event(update)
     if isinstance(event, (PrivateMessageEvent, GroupMessageEvent)) and saved:
         model = event.telegram_model
         if model is not None and model.message is not None:
             model.message = model.message.model_copy(update=saved)
+    if isinstance(event, GroupMessageEvent) and quoted:
+        reply = event.reply_to_message
+        if isinstance(reply, GroupMessageEvent) and reply.chat.id == event.chat.id:
+            _restore_reply_media(event, reply, quoted)
     return event
+
+
+def _restore_reply_media(
+    event: PrivateMessageEvent | GroupMessageEvent,
+    reply: PrivateMessageEvent | GroupMessageEvent,
+    saved: dict[str, object],
+) -> None:
+    if event.telegram_model is not None:
+        reply.telegram_model = Update(
+            update_id=event.telegram_model.update_id,
+            message=Message.model_construct(
+                message_id=reply.message_id,
+                date=reply.date,
+                chat=reply.chat,
+                from_=reply.from_,
+            ).model_copy(update=saved),
+        )
 
 
 def parse_private_attachment_export_update(
@@ -121,15 +171,6 @@ def parse_private_attachment_export_update(
         and reply.from_.id == event.from_.id
         and event.telegram_model is not None
     ):
-        # The SDK deletes these fields while turning the quote into a file-ID
-        # segment. Restore only validated media, bound to that exact reply.
-        reply.telegram_model = Update(
-            update_id=event.telegram_model.update_id,
-            message=Message.model_construct(
-                message_id=reply.message_id,
-                date=reply.date,
-                chat=reply.chat,
-                from_=reply.from_,
-            ).model_copy(update=saved),
-        )
+        # Restore only validated media, bound to that exact reply.
+        _restore_reply_media(event, reply, saved)
     return event

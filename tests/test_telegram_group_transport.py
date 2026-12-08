@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -279,7 +280,7 @@ async def test_group_presence_cannot_overwrite_same_id_qq_rows(
 
 
 @pytest_asyncio.fixture
-async def group_harness(
+async def group_harness(  # noqa: PLR0915 - shared integration fixture
     core: Any, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Any]:
     adapter_type, fake = _bot()
@@ -371,6 +372,7 @@ async def group_harness(
         group_id: int = GROUP_ID,
         message_id: int = 11,
         entities: list[dict[str, Any]] | None = None,
+        reply: dict[str, Any] | None = None,
     ) -> str:
         nonlocal expected_chat_id
         expected_chat_id = group_id
@@ -379,11 +381,16 @@ async def group_harness(
         update["message"]["chat"]["id"] = group_id
         update["message"]["from"]["id"] = sender_id
         update["message"]["message_id"] = message_id
+        if reply is not None:
+            update["message"]["reply_to_message"] = deepcopy(reply)
         if entities is not None:
             update["message"]["entities"] = entities
         if topic:
             update["message"].update(is_topic_message=True, message_thread_id=91)
-        await fake.handle_event(Event.parse_event(update))
+        if reply is None:
+            await fake.handle_event(Event.parse_event(update))
+        else:
+            await fake.adapter._Adapter__handle_update(fake, update)
         assert len(sent) <= 1
         return sent[0] if sent else ""
 
