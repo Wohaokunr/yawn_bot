@@ -43,10 +43,11 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     _, db, models, _ = capture_db
     cls, bot = _bot()
     assert isinstance(bot.adapter, Adapter)
-    sessions = async_scoped_session(
-        async_sessionmaker(db.bind, expire_on_commit=False),
-        scopefunc=lambda: "telegram-admin",
-    )
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    sessions = async_scoped_session(factory, scopefunc=lambda: "telegram-admin")
+    # The dialogue matcher and authorization retry use fresh sessions; keep them
+    # on this synthetic database too, even if ORM was not previously initialized.
+    monkeypatch.setattr(orm, "_session_factory", factory, raising=False)
     monkeypatch.setattr(orm, "_scoped_sessions", sessions, raising=False)
     monkeypatch.setattr(nb_message, "_event_preprocessors", set())
     monkeypatch.setattr(

@@ -76,7 +76,11 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0911, PLR0915 - explic
         incoming = incoming_with_attachments_from_telegram(event)
         if incoming is None or incoming.forwarded or not incoming.attachments:
             return
-    if incoming is None or not 0 < len(incoming.text) <= _TEXT_LIMIT:
+    if (
+        incoming is None
+        or not 0 < len(incoming.text) <= _TEXT_LIMIT
+        or incoming.text.lstrip().startswith("/")
+    ):
         return
 
     bot_id = int(bot.self_id)

@@ -2,7 +2,7 @@
 
 **QQ 功能不缩减。** QQ 是行为基线。Telegram 接入既有 Agent、提示词、工具和业务服务；不为对等裁剪 QQ。「已接受差异」仅适用于 Telegram 一侧。本页是[路线图 #152][roadmap]的对等矩阵。
 
-**基线：[a168b23][baseline]（含 #370）。** ✅ 表示所列场景已对等，🟡 表示仅有部分能力或证据，❌ 表示所列入口未接通，⛔ 是平台硬限制，⏸ 为不纳入。测试使用合成事件和隔离数据，不代表已部署或经真实账号验证。**命令和模型工具是两个入口**：群里输入签到能成功，不等于群 Agent 已能替用户调用签到工具。
+**本轮核验基线：[95d73ee][baseline]（含 #384），加上本次提醒查询与验收门禁改动。** ✅ 表示所列场景已对等，🟡 表示仅有部分能力或证据，❌ 表示所列入口未接通，⛔ 是平台硬限制，⏸ 为不纳入。测试使用合成事件和隔离数据，不代表已部署或经真实账号验证。**命令和模型工具是两个入口**：群里输入签到能成功，不等于群 Agent 已能替用户调用签到工具。
 
 ## 用户能做什么
 
@@ -50,7 +50,7 @@ QQ 名称来自[原私聊工具族](../src/plugins/yawn_core/yawn_agent/private_
 | 记忆 | `recall`、`remember_about_me`、`forget_about_me`、`memory_link` | 🟡 可对明确授权给 Agent 的本人记忆执行保存、查询、删除；既有命令记忆仍分区，不交模型；跨群不检索。[同人同 Bot 契约](../tests/test_telegram_private_personal_tools.py) |
 | 个人助理 | `notes`、`todos`、`mood`、`chat_prefs` | 🟡 [待办工具](../tests/test_telegram_private_shared_todo.py)可新增本轮明确指定的标题；[明确的私聊文字](../tests/test_telegram_private_agenda_dispatch.py)可查看、按编号完成或恢复待办，由原整理器处理，不把列表交给模型；其余操作未对等 |
 | 表情 | `stickers` | 🟡 [只搜本人获准素材](../tests/test_telegram_private_sticker_search_turn.py)，该工具查询不发送 |
-| 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)；一次性提醒另有命令 |
+| 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)、[提醒查询](../tests/test_telegram_private_read_views.py)；一次性提醒另有命令；本人明确说「查看我的私聊提醒」时，模型可用原提醒列表读取本 Bot 的待发标题和时间，不读提醒正文、不写记录 |
 | 联网 | `web_search`、`web_fetch` | 🟡 [授权、配额及撤销](../tests/test_telegram_private_web_search.py)有覆盖，未认定两端所有配置组合对等 |
 | 虚拟电脑 | `run_code`、`computer_files`、`computer_kits`、`computer_do`、`toolbox` | 🟡 [原 runner 的离线执行](../tests/test_telegram_private_computer_execution.py)、本人工作区目录/状态和工具箱子集；不复制 QQ 工作区或权限 |
 | 后台任务 | `delegate_task`、`delegate_project`、`tasks` | 🟡 当前 Bot 私聊支持本人确认后计算日期间隔，或通过原 QQ worker 只总结本人本条消息提供的文字，本人确认后还可后台整理本条原文：按原 QQ 项目调度先提取要点，再整理提纲；也可用「后台项目：提取要点 → 整理提纲 → 列待办」换行附原文，自选 2–3 个固定的文字处理步骤，确认前可看步骤，运行中可查进度，完成后可看各步成果。可查看结果、列举或取消本人的任务；不开放文件、联网工具、自定义成员或任意工作流，仍未完全对等。[注册入口、重绑定及撤权](../tests/test_telegram_private_background_tasks.py)、[登记][parity] |
@@ -72,7 +72,7 @@ QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_
 | 签到与好感 | `checkin_for_me`、`get_my_checkin`、`my_affinity`、`affinity_action`、`affinity_moment` | 🟡 已接本人签到状态、签到及合规好感查询和操作；不开放背包、使用道具及来信，独立回忆工具仍待覆盖。[注册入口](../tests/test_telegram_group_capability_layer.py) |
 | 与私聊互通 | `move_to_private`、`add_to_my_assistant`、`my_private_followups` | 🟡 群可把经确认的说明交给发言人本人的同 Bot 私聊；只显式共享本人所选的一条记忆，不批量互读。[群与私聊测试](../tests/test_telegram_private_relay.py) |
 | 表情与反应 | `search_reactions`、`save_sticker`、`steal_sticker`、`my_stickers`、`react_to_message` | 🟡 可查本 Bot、本群明确批准的表情；只在发言人明确请求时以原生图片或动图发一条，不可收藏、偷取、跨群或读取私聊素材。[本群隔离契约](../tests/test_telegram_group_media_computer_ports.py) |
-| 消息 | `send_message`、`send_forward` | 🟡 可回复群文字；回复不等于模型能调用发消息工具。合并转发按上表不做；[登记][group] |
+| 消息 | `send_message`、`send_forward` | 🟡 可回复群文字；可按明确发言人的请求用原工具发一条批准的表情；通用模型发消息尚未开放。合并转发按上表不做。[群回复](../tests/test_telegram_group_agent_dialogue.py)、[表情发送](../tests/test_telegram_group_media_computer_ports.py) |
 | 公告 | `list_group_notices`、`create_group_announcement`、`delete_group_notice` | 🟡 复用群管的权限、限额和审计；本人确认后，原生发布、可选置顶和撤回；只查同一 Bot 发在本群的已核对回执，不查他人置顶或完整历史。[注册入口和撤权](../tests/test_telegram_group_agent_notices.py) |
 | 精华 | `list_essence_messages`、`set_essence_message`、`remove_essence_message` | 已接受差异（拍板 2026-12-05）：不做；[登记][roadmap] |
 | 群管 | `list_muted_members`、`mute_member`、`unmute_member`、`recall_message`、`recall_bot_message`、`kick_member`、`set_whole_group_mute`、`set_group_admin` | 🟡 原群管权限+当前机器人权限+本人确认；只支持适配的操作，不提供撤回他人任意消息、全群禁言或把普通成员设为管理员。[群管测试](../tests/test_telegram_group_manage.py) |
@@ -81,9 +81,9 @@ QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_
 | 联网 | `web_search`、`web_fetch`、`web_search_info` | 🟡 复用原检索工具；查询必须是发言人明示的词，抓取仅限明示网址或本轮检索条目，保留原策略、公开网址限制及配额。[能力层入口](../tests/test_telegram_group_capability_layer.py) |
 | 定时 | `schedule_task`、`list_scheduled_tasks`、`update_scheduled_task`、`cancel_scheduled_task` | 🟡 复用原规则和群提醒：模型只能提议，真人回复本群原预览后才能增删改停；支持单次、按日周月及 cron，不等于定时搭载 Agent 或私聊提醒。[端到端提醒契约](../tests/test_telegram_group_agent_schedule.py) |
 
-### 此基线的离线核验
+### 早期基线的离线核验
 
-下面的组合在同一提交上得到 **123 passed**；不含生产验证，也不是全量 QQ 回归。其余链接是相应条目的证据入口，不计入这 123 项。
+下面的组合在早期 [a168b23][historical-baseline] 上得到 **123 passed**，只作历史参考。本轮运行见[里程碑离线核验](platform-parity-milestones.md)。
 
 ```bash
 # Bash，从仓库根目录运行
@@ -104,11 +104,12 @@ ENVIRONMENT=prod LOCALSTORE_USE_CWD=true RPG_AI_ENABLED=false WW_AI_ENABLED=fals
 1. 写明里程碑、提交 SHA、执行日期和本次核验场景。
 2. 列出隔离环境中 QQ / Telegram 的输入、预期、实际回复或状态变化，附对应测试或 CI。两端不同的，指明已接受差异。
 3. 附同一个提交的 QQ 回归结果；列出跳过、未执行及缺失项，不算作通过。
-4. 写明下一项和依赖议题。未解决的[群工具 #188][group]、[群管/桥接 #193][bridge]、[按平台配置 #195][config]和逐行校验不能因为有矩阵就结项。
+4. 写明下一项和依赖议题。[群工具 #188][group]、[群管/桥接 #193][bridge]和[按平台配置 #195][config]的结项，不等于其余模型工具全平台对等。
 
-已验收里程碑的历史证据见[路线图][roadmap]；这个模板不是对 M4–M10 的追认。本基线的 [CI](../.github/workflows/ci.yml) 已运行 Python 和 Telegram 契约测试，同时检查矩阵是否覆盖原工具目录、是否为每行登记验收依据，以及已接受差异是否只适用于 Telegram；登记中的未完成项不等于通过。每条功能 PR 应更新**实际改变的行**和对应测试，不能仅引用整个目录就标 ✅。🟡 行中的未开放操作仍是缺口；把整行从 ❌ 改为 🟡 不表示已经完成全量对等。
+已验收里程碑的历史证据见[路线图][roadmap]；这个模板不是对 M4–M10 的追认。本基线的 [CI](../.github/workflows/ci.yml) 运行 Python 和 Telegram 契约测试；每个已对等、部分对等或平台限制行都必须链接一项可运行的测试，不能只链接议题。明确不纳入或已接受差异可引用原决议。登记中的未完成项不等于通过。每条功能 PR 应更新**实际改变的行**和对应测试，不能仅引用整个目录就标 ✅。🟡 行中的未开放操作仍是缺口；把整行从 ❌ 改为 🟡 不表示已经完成全量对等。
 
-[baseline]: https://github.com/Wohaokunr/yawn_bot/commit/a168b23fbbdb086e50bb2e52d05d143b8886fcf0
+[baseline]: https://github.com/Wohaokunr/yawn_bot/commit/95d73ee48540b5b83943b3706aeddca4a543b5ef
+[historical-baseline]: https://github.com/Wohaokunr/yawn_bot/commit/a168b23fbbdb086e50bb2e52d05d143b8886fcf0
 [roadmap]: https://github.com/Wohaokunr/yawn_bot/issues/152
 [group]: https://github.com/Wohaokunr/yawn_bot/issues/188
 [bridge]: https://github.com/Wohaokunr/yawn_bot/issues/193
