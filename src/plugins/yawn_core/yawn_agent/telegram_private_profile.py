@@ -76,6 +76,7 @@ class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
     REMINDERS = "private_reminders"
+    TASKS = "private_background_tasks"
     NOTE = "private_notes"
     SHARED_NOTE = "explicit_group_notes"
 
@@ -392,4 +393,21 @@ def update_telegram_reminder_record(
     return _update_scoped_record(
         root, scope, TelegramPrivateRecord.REMINDERS,
         {"next_id": 1, "reminders": []}, apply,
+    )
+
+def update_telegram_background_tasks(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], _RecordResult],
+) -> _RecordResult:
+    """Run original task manager operations under this Bot/user binding."""
+    def apply(record: dict[str, Any]) -> tuple[dict[str, Any], _RecordResult]:
+        if (not isinstance(record.get("tasks"), list) or
+            type(record.get("next_id")) is not int or record["next_id"] < 1):
+            msg = "Invalid private task record"
+            raise OSError(msg)
+        return record, change(record)
+
+    return _update_scoped_record(
+        root, scope, TelegramPrivateRecord.TASKS, {"next_id": 1, "tasks": []}, apply,
     )

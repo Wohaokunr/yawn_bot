@@ -136,7 +136,7 @@ def _user_sem(user_id: int) -> asyncio.Semaphore:
 # ── 记录读写 ──────────────────────────────────────────────────────────────
 
 
-def _find(record: dict[str, Any], task_id: str) -> dict[str, Any] | None:
+def find_record_task(record: dict[str, Any], task_id: str) -> dict[str, Any] | None:
     for item in record.get("tasks", []):
         if item.get("id") == task_id:
             return item
@@ -145,7 +145,7 @@ def _find(record: dict[str, Any], task_id: str) -> dict[str, Any] | None:
 
 def _update_task(user_id: int, task_id: str, **fields: Any) -> dict[str, Any] | None:
     def change(record: dict[str, Any]) -> dict[str, Any] | None:
-        item = _find(record, task_id)
+        item = find_record_task(record, task_id)
         if item is None:
             return None
         item.update(fields)
@@ -155,7 +155,7 @@ def _update_task(user_id: int, task_id: str, **fields: Any) -> dict[str, Any] | 
 
 
 def get_task(user_id: int, task_id: str) -> dict[str, Any] | None:
-    item = _find(store.load(user_id), task_id)
+    item = find_record_task(store.load(user_id), task_id)
     return dict(item) if item else None
 
 
@@ -224,9 +224,20 @@ def view(task: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     return row
 
 
+def list_record_tasks(record: dict[str, Any], *, limit: int = 10) -> list[dict[str, Any]]:
+    return [view(item) for item in reversed(record.get("tasks", []))][:limit]
+
+
 def list_tasks(user_id: int, *, limit: int = 10) -> list[dict[str, Any]]:
-    tasks = list(store.load(user_id).get("tasks", []))
-    return [view(item) for item in reversed(tasks)][:limit]
+    return list_record_tasks(store.load(user_id), limit=limit)
+
+
+def append_record_task(record: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+    """Allocate an ordinary private task ID inside the caller's exact record."""
+    task = {**task, "id": f"t{store.next_id(record)}"}
+    record["tasks"].append(task)
+    _trim(record)
+    return task
 
 
 def context_digest(user_id: int, now: datetime) -> list[dict[str, Any]]:
@@ -262,7 +273,7 @@ def result_detail(user_id: int, task_id: str) -> dict[str, Any]:
 
 
 def _follow_up_brief(record: dict[str, Any], task_id: str) -> str:
-    previous = _find(record, task_id)
+    previous = find_record_task(record, task_id)
     if previous is None or previous.get("status") != "done":
         raise ToolError(
             f"{task_id} 不是一件做完的事",
@@ -344,7 +355,6 @@ def start_task(
         # 派活那句回复也算一次“刚跟他说过话”，紧跟着的进度不用再发。
         flags["progress_last_at"] = time.time()
         task = {
-            "id": f"t{store.next_id(record)}",
             "title": title,
             "goal": goal,
             "brief": full_brief,
@@ -365,8 +375,7 @@ def start_task(
             task["call_them"] = call_them[:20]
         if follow_up_of:
             task["follow_up_of"] = follow_up_of
-        tasks.append(task)
-        _trim(record)
+        task = append_record_task(record, task)
         return {
             "task": dict(task),
             "running": len([i for i in active if i.get("status") == "running"]),
@@ -396,10 +405,26 @@ def start_task(
 def _spawn(user_id: int, task_id: str, *, answer: str | None = None) -> None:
     key = _key(user_id, task_id)
     runner = asyncio.create_task(_drive(user_id, task_id, answer=answer))
+    track_runner(key, runner)
+
+
+def track_runner(key: str, runner: asyncio.Task[Any]) -> None:
     _running[key] = runner
     runner.add_done_callback(
         lambda _t, k=key: _running.pop(k, None) if _running.get(k) is _t else None
     )
+
+
+def runner_active(key: str) -> bool:
+    runner = _running.get(key)
+    return runner is not None and not runner.done()
+
+
+def stop_runner(key: str) -> None:
+    runner = _running.pop(key, None)
+    _contexts.pop(key, None)
+    if runner is not None and not runner.done():
+        runner.cancel()
 
 
 async def _drive(user_id: int, task_id: str, *, answer: str | None = None) -> None:
@@ -747,7 +772,7 @@ def start_project(
 def _dependency_brief(record: dict[str, Any], task: dict[str, Any]) -> str:
     parts = []
     for dep_id in task.get("depends_on") or []:
-        dep = _find(record, dep_id)
+        dep = find_record_task(record, dep_id)
         if dep is None:
             continue
         name = dep.get("member") or dep_id
@@ -780,7 +805,7 @@ async def _advance_project(user_id: int, project_id: str) -> None:
         for item in members:
             if item.get("status") != "queued" or item.get("spawned"):
                 continue
-            deps = [_find(record, dep) for dep in item.get("depends_on") or []]
+            deps = [find_record_task(record, dep) for dep in item.get("depends_on") or []]
             if all(dep is None or dep.get("status") in TERMINAL for dep in deps):
                 extra = _dependency_brief(record, item)
                 if extra:
@@ -963,7 +988,7 @@ async def _on_progress(
     gap = float(private_agent_config.private_agent_progress_min_gap_seconds)
 
     def add(record: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
-        item = _find(record, task_id)
+        item = find_record_task(record, task_id)
         if item is None:
             return None
         previous = item.get("progress") or []
@@ -1005,7 +1030,7 @@ async def _on_progress(
     if ok is not False:
 
         def told(record: dict[str, Any]) -> None:
-            item = _find(record, task_id)
+            item = find_record_task(record, task_id)
             if item is not None:
                 item["told"] = [*(item.get("told") or []), text][-MAX_TOLD:]
 
@@ -1128,8 +1153,8 @@ async def flush_held(now: datetime) -> int:
 # ── 用户侧操作 ────────────────────────────────────────────────────────────
 
 
-def cancel_task(user_id: int, task_id: str) -> dict[str, Any]:
-    task = get_task(user_id, task_id)
+def cancel_record_task(record: dict[str, Any], task_id: str) -> dict[str, Any]:
+    task = find_record_task(record, task_id)
     if task is None:
         raise ToolError(
             f"没有任务 {task_id}", code=ERROR_NOT_FOUND, hint="先用 tasks list 看编号"
@@ -1140,19 +1165,24 @@ def cancel_task(user_id: int, task_id: str) -> dict[str, Any]:
             "status": STATUS_LABELS.get(str(task.get("status"))),
             "note": "任务已经结束了",
         }
-    key = _key(user_id, task_id)
-    runner = _running.pop(key, None)
-    _contexts.pop(key, None)
-    _finish(user_id, task_id, status="cancelled")
-    if runner is not None and not runner.done():
-        runner.cancel()
-    if task.get("project"):
-        # 项目成员被取消：等它的队友照常开工（会被告知它没做成），全部结束后整体汇报。
-        with contextlib.suppress(RuntimeError):
-            asyncio.get_running_loop().create_task(
-                _advance_project(user_id, str(task["project"]))
-            )
+    task.update(status="cancelled", finished_at=_fmt(now_beijing()))
     return {"task_id": task_id, "status": "已取消"}
+
+
+def cancel_task(user_id: int, task_id: str) -> dict[str, Any]:
+    def change(record: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        result = cancel_record_task(record, task_id)
+        task = find_record_task(record, task_id) or {}
+        return result, str(task.get("project") or "")
+
+    result, project = store.update(user_id, change)
+    if "note" not in result:
+        stop_runner(_key(user_id, task_id))
+        if project:
+            # 项目成员被取消：等它的队友照常开工，全部结束后整体汇报。
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(_advance_project(user_id, project))
+    return result
 
 
 def cancel_all(user_id: int) -> int:

@@ -67,6 +67,10 @@ async def enabled_group_bindings(  # noqa: PLR0913
         candidates.update(
             await media_computer_bindings(**port_args, request_text=request_text)
         )
+    if os.getenv("TELEGRAM_GROUP_AGENT_PROFILE_TOOLS") == "1":
+        from .telegram_group_profile_tools import profile_bindings
+
+        candidates.update(profile_bindings(**port_args, request_text=request_text))
     if os.getenv("TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS") == "1":
         from .telegram_group_schedule_tools import schedule_bindings
 

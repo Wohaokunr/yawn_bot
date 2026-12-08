@@ -34,7 +34,12 @@ async def _db_tables(chat: Any, *models: Any) -> None:
 
 
 async def _client(
-    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    settings: dict[str, str] | None = None,
 ) -> tuple[Any, Any, Any]:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent import (
@@ -55,17 +60,19 @@ async def _client(
         ),
         "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT": str(tmp_path),
         "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT": str(tmp_path),
+        **(settings or {}),
     }
     requested: dict[str, Any] = {}
     captured: dict[str, Any] = {}
     turn = 0
+    function = "use_tool"
 
     async def complete(messages: list[Any], tools: Any, *, tool_choice: str) -> Any:
         del tool_choice
         if messages[-1]["role"] != "tool":
             assert {"open_tools", "use_tool"} <= {t["function"]["name"] for t in tools}
             captured["initial"] = messages
-            return _tool_call("try", "use_tool", requested).choices[0].message
+            return _tool_call("try", function, requested).choices[0].message
         captured["response"] = json.loads(messages[-1]["content"])
         return ChatCompletionMessage(role="assistant", content="测试回复。")
 
@@ -75,9 +82,11 @@ async def _client(
     assert matcher is not None
 
     async def invoke(text: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        nonlocal turn
+        nonlocal turn, function
         captured.clear()
-        requested.update(tool=name, args=args)
+        requested.clear()
+        function = "open_tools" if name == "open_tools" else "use_tool"
+        requested.update(args if name == "open_tools" else {"tool": name, "args": args})
         update = _update(text)
         turn += 1
         update["message"]["message_id"] += turn

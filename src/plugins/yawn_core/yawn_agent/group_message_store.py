@@ -60,6 +60,7 @@ async def _store_native_mentions(
     existing = await session.scalars(
         select(AgentRelation).where(
             AgentRelation.group_id == origin.group_id,
+            AgentRelation.receiver_bot_id == origin.bot_id,
             AgentRelation.subject_user_id == origin.user_id,
             AgentRelation.object_user_id.in_(targets),
             AgentRelation.relation_type == RELATION_MENTION_TYPE,
@@ -72,6 +73,7 @@ async def _store_native_mentions(
             origin.group_id, (origin.user_id, user_id), received_at, edge=edge
         )
         if edge is None:
+            observed.receiver_bot_id = origin.bot_id
             session.add(observed)
 
 

@@ -295,6 +295,8 @@ TELEGRAM_GROUP_AGENT_CONTEXT=0
 TELEGRAM_GROUP_AGENT_READ_TOOLS=0
 # Telegram 群模型可复用当前群的签到和好感查询；仍按本群成员授权
 TELEGRAM_GROUP_AGENT_CHECKIN_TOOLS=0
+# Telegram 群 Agent 的本群画像与关系；只接入已同意的当前成员及当前接收 Bot
+TELEGRAM_GROUP_AGENT_PROFILE_TOOLS=0
 # Telegram 群模型可调用已开启的搜索服务；沿用群访问策略和配额
 TELEGRAM_GROUP_AGENT_WEB_TOOLS=0
 # Telegram 群模型可使用获准的本群提醒
@@ -326,6 +328,10 @@ YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS=0
 YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION=0
 # 已 /start 且已获准的 Telegram 私聊可收到主动提议
 YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS=0
+# 本人可查本 Bot 隔离任务并确认本地预设；仍需已配置的任务目录和原任务开关
+YAWN_TELEGRAM_PRIVATE_PILOT_TASKS=0
+# Telegram 私聊后台任务的预先创建的绝对目录；留空不开启，不使用 QQ 工作目录
+YAWN_TELEGRAM_PRIVATE_PILOT_TASKS_ROOT=
 # Telegram 私聊只可由本人二次确认后转告到同一 Bot 预先授权的群；默认关闭。
 YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY=0
 

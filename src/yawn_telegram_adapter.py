@@ -422,7 +422,11 @@ class Adapter(TelegramAdapter):
 
         ident = int(bot.self_id)
         grant = GroupCaptureGrant(
-            ident, event.chat.id, bot_is_admin=True, privacy_disabled=True
+            ident,
+            event.chat.id,
+            bot_is_admin=True,
+            privacy_disabled=True,
+            bot_username=bot.username,
         )
         try:
             async with get_session() as session:
@@ -552,6 +556,7 @@ class Adapter(TelegramAdapter):
         chat_id: int,
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
+        verify_sent_text: bool = False,
     ) -> int | None:
         return await self._send_guarded_group(
             bot,
@@ -563,6 +568,7 @@ class Adapter(TelegramAdapter):
                 "link_preview_options": LinkPreviewOptions(is_disabled=True),
             },
             before_attempt,
+            verify_sent_text=verify_sent_text,
         )
 
     async def send_guarded_group_agent_document(
@@ -596,6 +602,8 @@ class Adapter(TelegramAdapter):
         method: str,
         fields: dict[str, Any],
         before_attempt: Callable[[], Awaitable[bool]],
+        *,
+        verify_sent_text: bool = False,
     ) -> int | None:
         key = _numeric_chat_id(chat_id)
         if key is None or not key.startswith("-") or bot.adapter is not self:
@@ -615,6 +623,27 @@ class Adapter(TelegramAdapter):
         )
         chat = result.get("chat") if isinstance(result, dict) else None
         receipt = result.get("message_id") if isinstance(result, dict) else None
+        if verify_sent_text:
+            sender = result.get("from") if isinstance(result, dict) else None
+            if (
+                not isinstance(sender, dict)
+                or sender.get("is_bot") is not True
+                or sender.get("id") != int(bot.self_id)
+                or result.get("text") != fields.get("text")
+                or result.get("sender_chat")
+                or result.get("via_bot")
+                or any(
+                    result.get(field)
+                    for field in (
+                        "forward_origin",
+                        "forward_from",
+                        "forward_date",
+                        "forward_from_chat",
+                        "forward_sender_name",
+                    )
+                )
+            ):
+                return None
         if (
             isinstance(chat, dict)
             and chat.get("id") == chat_id

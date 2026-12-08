@@ -21,9 +21,11 @@ from .telegram_group_manage import (
     _model_pending,
     _model_request,
     _Native,
+    _original,
     _Preview,
     _run,
 )
+from .telegram_group_notices import TOOL_FOR_ACTION, TelegramNotices
 
 
 async def admin_bindings(  # noqa: C901, PLR0913
@@ -76,11 +78,15 @@ async def admin_bindings(  # noqa: C901, PLR0913
             if not isinstance(item, _Preview):
                 return ToolHandlerResult({"proposed": False, "detail": text})
             text = (
-                text.partition("？请本人另发")[0]
+                text.rpartition("？请本人另发")[0]
                 + "。请本人回复这条预览并发送 /确认群管；不确认就不会执行。"
             )
             receipt = await adapter.send_guarded_group_agent_text(
-                bot, chat_id=event.chat.id, text=text, before_attempt=permitted
+                bot,
+                chat_id=event.chat.id,
+                text=text,
+                before_attempt=permitted,
+                verify_sent_text=name in TOOL_FOR_ACTION.values(),
             )
             if not receipt or receipt <= event.message_id:
                 return ToolHandlerResult(
@@ -104,7 +110,37 @@ async def admin_bindings(  # noqa: C901, PLR0913
             )
 
         return NativeToolBinding(
-            available=permitted, execute=propose, propose_only=True
+            available=permitted,
+            execute=propose,
+            propose_only=True,
+            fields=frozenset({"content", "pinned"})
+            if name == "create_group_announcement"
+            else None,
+            property_overrides={
+                "content": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": group_manage.ANNOUNCE_MAX_CHARS,
+                }
+            }
+            if name == "create_group_announcement"
+            else {},
         )
 
-    return {**bridges, **{name: binding(name) for name in _MODEL_COMMANDS}}
+    async def may_read() -> bool:
+        if _original(event) is None or not await allowed():
+            return False
+        async with get_session() as db:
+            return (
+                await _admission(bot, event, incoming, db) == keys
+                and group_manage.policy_for(group_id, strict=True)["enabled"]
+            )
+
+    notices = TelegramNotices(
+        bot, adapter, event.chat.id, group_id, event.message_id, may_read
+    )
+    return {
+        **bridges,
+        **{name: binding(name) for name in _MODEL_COMMANDS},
+        "list_group_notices": NativeToolBinding(may_read, notices.read_tool),
+    }

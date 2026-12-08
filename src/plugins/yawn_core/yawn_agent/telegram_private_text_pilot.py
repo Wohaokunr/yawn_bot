@@ -41,6 +41,7 @@ from .telegram_private_attachment_export import (
     _original,
 )
 from .telegram_private_auto_sticker import TelegramAutoSticker
+from .telegram_private_background_tasks import DateTaskInbox, is_date_confirmation
 from .telegram_private_history import TelegramPrivateTextHistory, TelegramTextHistoryKey
 from .telegram_private_media_turn import (
     TelegramMediaReply,
@@ -293,7 +294,9 @@ class TelegramPrivateTextPilot:
         agenda_root: Path | None = None,
         memory_root: Path | None = None,
         reminders_root: Callable[[], Path | None] = lambda: None,
+        tasks_root: Callable[[], Path | None] = lambda: None,
         web_daily: Callable[[], int] = lambda: 0,
+        enrolled: Callable[[TelegramTextHistoryKey], bool] = lambda _key: False,
     ) -> None:
         self._authorize = authorize
         self._authorize_in_session = authorize_in_session
@@ -314,7 +317,9 @@ class TelegramPrivateTextPilot:
         self._agenda_root = agenda_root
         self._memory_root = memory_root
         self._reminders_root = reminders_root
+        self._tasks_root = tasks_root
         self._web_daily = web_daily
+        self._enrolled = enrolled
         self._history = TelegramPrivateTextHistory()
         self._active: set[tuple[int, int]] = set()
 
@@ -326,6 +331,7 @@ class TelegramPrivateTextPilot:
         return (
             not stripped.startswith("/")
             or stripped == _RETRY_COMMAND
+            or (is_date_confirmation(stripped) and self._tasks_root() is not None)
             or (is_reminder_command(stripped) and self._reminders_root() is not None)
             or (stripped == SANDBOX_INBOX_COMMAND and self._sandbox_inbox_enabled())
             or (stripped == LOGIN_COMMAND and telegram_space_address() is not None)
@@ -463,7 +469,7 @@ class TelegramPrivateTextPilot:
         finally:
             self._active.discard(scope)
 
-    async def _reply(  # noqa: C901, PLR0911 - bounded local commands and ordinary replies
+    async def _reply(  # noqa: C901, PLR0911, PLR0912 - scoped local commands
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -487,6 +493,31 @@ class TelegramPrivateTextPilot:
         from .telegram_private_reminders import is_reminder_command
 
         local_text = incoming.text.strip()
+        task_port = None
+        if (root := self._tasks_root()) is not None and (
+            _original(event)
+            and getattr(event, "edit_date", None) is None
+            and event.message_id > 0
+            and not incoming.forwarded
+            and incoming.chat == actor.user
+        ):
+
+            async def can_use_tasks() -> bool:
+                return self._tasks_root() == root and await same_authorized_actor()
+
+            task_port = DateTaskInbox(
+                root, key, event.message_id, local_text, now, can_use_tasks
+            )
+        if is_date_confirmation(local_text):
+            if task_port is None:
+                return None
+            try:
+                notice = await task_port.confirm()
+            except (OSError, ValueError):
+                notice = "后台任务记录暂时不可用，未确认新任务。"
+            return await self._reply_local(
+                bot, incoming, key, task_port.current, notice
+            )
         if is_reminder_command(local_text):
             return await self._reply_reminder(
                 bot,
@@ -575,6 +606,7 @@ class TelegramPrivateTextPilot:
             now,
             same_authorized_actor,
             todo=todo,
+            task_port=task_port if original_text and todo is None else None,
             sticker_event=event if original_text else None,
             sticker_query=explicit_private_sticker_query(local_text)
             if original_text
@@ -616,6 +648,7 @@ class TelegramPrivateTextPilot:
         same_authorized_actor: Callable[[], Awaitable[bool]],
         *,
         todo: _AuthorizedTodoAdd | None = None,
+        task_port: DateTaskInbox | None = None,
         sticker_query: str | None = None,
         sticker_event: PrivateMessageEvent | None = None,
     ) -> tuple[str, ...] | None:
@@ -726,6 +759,17 @@ class TelegramPrivateTextPilot:
         )
         from .telegram_private_relay import private_bridge_leaves
 
+        scoped_leaves = (
+            await private_bridge_leaves(bot, sticker_event)
+            if sticker_event is not None
+            and not incoming.forwarded
+            and todo is None
+            and sticker_query is None
+            else ()
+        )
+        if task_port is not None:
+            scoped_leaves += task_port.leaves()
+
         with scoped_sandbox_progress_sender(send_sandbox_progress):
             result = await run_telegram_private_text_with_history(
                 key,
@@ -757,23 +801,29 @@ class TelegramPrivateTextPilot:
                     group_target=lambda: group_target_for(bot),
                     profile_root=self._profile_root,
                     memory_enabled=self._memory_root is not None,
+                    agenda_root=self._agenda_root,
+                    reminders_root=self._reminders_root,
+                    enrolled=lambda: self._enrolled(key),
                 )
                 if sticker_event is not None
                 and not incoming.forwarded
                 and todo is None
                 and sticker_query is None
                 else None,
-                scoped_leaves=await private_bridge_leaves(bot, sticker_event)
-                if sticker_event is not None
-                and not incoming.forwarded
-                and todo is None
-                and sticker_query is None
-                else (),
+                scoped_leaves=scoped_leaves,
             )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
             return None
+        if task_port is not None and task_port.dates:
+            return await self._reply_local(
+                bot,
+                incoming,
+                key,
+                task_port.current,
+                task_port.preview or "没有生成后台任务预览，未运行任务。",
+            )
         if todo is not None:
             # Use the actual receipt and keep these titles out of future context.
             return await self._reply_local(
@@ -1035,6 +1085,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     agenda_root: Path | None = None,
     memory_root: Path | None = None,
     reminders_root: Callable[[], Path | None] = lambda: None,
+    tasks_root: Callable[[], Path | None] = lambda: None,
     web_daily: Callable[[], int] = lambda: 0,
 ) -> TelegramPrivateTextPilot:
     """Compose the explicit pilot with fresh settings and a short-lived read session.
@@ -1071,11 +1122,11 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         except SQLAlchemyError:
             return None
 
-    def sandbox_tools_enabled(key: TelegramTextHistoryKey) -> bool:
+    def enrolled(key: TelegramTextHistoryKey, *, sandbox: bool = False) -> bool:
         snapshot = settings()
         return (
             snapshot.active
-            and snapshot.sandbox_tools_enabled
+            and (not sandbox or snapshot.sandbox_tools_enabled)
             and snapshot.enrollment is not None
             and snapshot.permits_mapping(
                 str(key.bot_id), key.actor.user.platform_id, key.actor
@@ -1094,7 +1145,8 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         outbound_enabled=lambda: settings().outbound_enabled,
         auto_sticker_enabled=lambda: settings().auto_sticker_enabled,
         sandbox_inbox_enabled=lambda: settings().sandbox_inbox_enabled,
-        sandbox_tools_enabled=sandbox_tools_enabled,
+        enrolled=enrolled,
+        sandbox_tools_enabled=lambda key: enrolled(key, sandbox=True),
         sandbox_execution_enabled=lambda _key: settings().sandbox_execution_enabled,
         sticker_intake_enabled=lambda: (
             (snapshot := settings()).enrollment is not None
@@ -1104,5 +1156,6 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
         agenda_root=agenda_root,
         memory_root=memory_root,
         reminders_root=reminders_root,
+        tasks_root=tasks_root,
         web_daily=web_daily,
     )

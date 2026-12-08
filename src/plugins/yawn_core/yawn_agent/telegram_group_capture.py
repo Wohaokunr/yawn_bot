@@ -46,6 +46,7 @@ class GroupCaptureGrant:
     chat_id: int
     bot_is_admin: bool
     privacy_disabled: bool
+    bot_username: str | None = None
 
 
 async def _allowed_member(
@@ -89,11 +90,14 @@ async def _forward_placeholder(
     return NormalizedMessage("[转发]", [], forward_tree=[ForwardNode(user_id=target)])
 
 
-async def _normalize(
+async def _normalize(  # noqa: PLR0913 - receiver metadata comes from the adapter
     session: AsyncSession | async_scoped_session,
     event: GroupMessageEvent,
     incoming: IncomingMessage,
     group: int,
+    *,
+    bot: int,
+    grant: GroupCaptureGrant,
 ) -> NormalizedMessage:
     if (
         incoming.forwarded
@@ -109,7 +113,21 @@ async def _normalize(
     text = "".join(parts)
     segments = [SegmentNode("text", {"text": text}, text)] if text else []
     mentions = []
+    called_receiver = str(grant.bot_id) in incoming.mention_user_ids or (
+        grant.bot_username
+        and any(
+            segment.type == "mention"
+            and str(segment.data.get("text", "")).casefold()
+            == f"@{grant.bot_username}".casefold()
+            for segment in event.original_message
+        )
+    )
+    if called_receiver:
+        segments.append(SegmentNode("mention", {"user_id": bot}))
+        mentions.append(bot)
     for native in incoming.mention_user_ids:
+        if native == str(grant.bot_id):
+            continue
         target = await _mapped_user(session, native)
         if target is not None and await _allowed_member(session, group, target):
             segments.append(SegmentNode("mention", {"user_id": target}))
@@ -129,12 +147,15 @@ async def _normalize(
     if (
         isinstance(reply, GroupMessageEvent)
         and reply.sender_chat is None
-        and not reply.from_.is_bot
+        and reply.chat.id == event.chat.id
         and incoming.reply_to_message_id
     ):
-        author = await _mapped_user(session, str(reply.from_.id))
-        if author is not None and await _allowed_member(session, group, author):
-            replies.append({"message_id": reply.message_id, "user_id": author})
+        if reply.from_.is_bot and reply.from_.id == grant.bot_id:
+            replies.append({"message_id": reply.message_id, "user_id": bot})
+        elif not reply.from_.is_bot:
+            author = await _mapped_user(session, str(reply.from_.id))
+            if author is not None and await _allowed_member(session, group, author):
+                replies.append({"message_id": reply.message_id, "user_id": author})
     plain = text or " ".join(f"[{item.kind.value}]" for item in incoming.attachments)
     return NormalizedMessage(
         plain, segments, media_refs=media, reply_chain=replies, mentions=mentions
@@ -198,7 +219,7 @@ async def capture_telegram_group_message(
     if admission is None:
         return "skipped"
     user, group, bot, config = admission
-    message = await _normalize(session, event, incoming, group)
+    message = await _normalize(session, event, incoming, group, bot=bot, grant=grant)
     origin = GroupMessageOrigin(
         bot, group, event.message_id, user, sender_name=event.from_.first_name
     )

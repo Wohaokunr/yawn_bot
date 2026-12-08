@@ -405,15 +405,20 @@ def private_persona_prompt(persona: dict[str, Any], *, scoped_only: bool = False
     )
 
 
-def scoped_custom_persona_prompt(raw: dict[str, Any]) -> str:
-    """Render an explicit scoped card without inheriting global or QQ persona state."""
+def scoped_custom_persona(raw: dict[str, Any]) -> ResolvedUserPersona | None:
+    """Use only this explicitly provisioned card, never a global or QQ fallback."""
     if not load_policy().enabled or (resolved := _custom_persona(raw)) is None:
-        return ""
+        return None
     try:
         _validate(resolved.card, by=BY_SELF)
     except PersonaEditError:
-        return ""
-    return private_persona_prompt(_payload(resolved), scoped_only=True)
+        return None
+    return resolved
+
+
+def scoped_custom_persona_prompt(raw: dict[str, Any]) -> str:
+    resolved = scoped_custom_persona(raw)
+    return private_persona_prompt(_payload(resolved), scoped_only=True) if resolved else ""
 
 
 def persona_scope_needed(persona: dict[str, Any] | None) -> bool:

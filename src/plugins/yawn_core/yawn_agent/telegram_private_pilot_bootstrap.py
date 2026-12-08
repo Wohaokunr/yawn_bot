@@ -14,7 +14,7 @@ from nonebot_plugin_orm import get_session
 
 from src.plugins.yawn_core import llm
 
-from .private_tools import available_tools
+from .private_tools import TOOLS_BY_NAME, available_tools
 from .telegram_private_pilot_gate import (
     TelegramPrivatePilotEnrollment,
     TelegramPrivatePilotSettings,
@@ -48,6 +48,8 @@ _STICKER_INTAKE = "YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE"
 _AGENDA_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
 _PROFILE_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT"
 _MEMORY_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT"
+_TASKS = "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS"
+_TASKS_ROOT = "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS_ROOT"
 _WEB_DAILY = "YAWN_TELEGRAM_PRIVATE_PILOT_WEB_DAILY"
 _MAX_ENROLLMENT_CHARS = 4096
 _ROW = re.compile(r"([1-9][0-9]{0,15}):([1-9][0-9]{0,15}):(-?[1-9][0-9]{0,18})")
@@ -150,13 +152,24 @@ def install_configured_telegram_private_pilot(
         raw = environ.get(_WEB_DAILY, "")
         return min(int(raw), 100) if re.fullmatch(r"[0-9]{1,3}", raw) else 0
 
+    from .private_tasks import tasks_enabled
     from .telegram_private_reminders import reminder_root
+
+    def tasks_root() -> Path | None:
+        if environ.get(_TASKS) != "1" or not tasks_enabled():
+            return None
+        return _configured_private_root(environ, _TASKS_ROOT)
 
     pilot: TelegramPrivateTextPilot = build_telegram_private_text_pilot(
         settings=settings,
         session=get_session,
         complete=complete,
-        tools=available_tools(),
+        # Candidates only: native per-leaf ports still have to grant this turn.
+        tools=[
+            *available_tools(),
+            *(TOOLS_BY_NAME[n] for n in ("tasks", "delegate_task", "bot_status")),
+        ],
+        tasks_root=tasks_root,
         agenda_root=_configured_private_root(environ, _AGENDA_ROOT),
         profile_root=_configured_private_root(environ, _PROFILE_ROOT),
         memory_root=_configured_private_root(environ, _MEMORY_ROOT),
