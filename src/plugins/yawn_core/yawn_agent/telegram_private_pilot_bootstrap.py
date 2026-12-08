@@ -167,7 +167,10 @@ def install_configured_telegram_private_pilot(
         # Candidates only: native per-leaf ports still have to grant this turn.
         tools=[
             *available_tools(),
-            *(TOOLS_BY_NAME[n] for n in ("tasks", "delegate_task", "bot_status")),
+            *(
+                TOOLS_BY_NAME[n]
+                for n in ("tasks", "delegate_task", "delegate_project", "bot_status")
+            ),
         ],
         tasks_root=tasks_root,
         agenda_root=_configured_private_root(environ, _AGENDA_ROOT),

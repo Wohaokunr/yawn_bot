@@ -53,7 +53,7 @@ QQ 名称来自[原私聊工具族](../src/plugins/yawn_core/yawn_agent/private_
 | 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)；一次性提醒另有命令 |
 | 联网 | `web_search`、`web_fetch` | 🟡 [授权、配额及撤销](../tests/test_telegram_private_web_search.py)有覆盖，未认定两端所有配置组合对等 |
 | 虚拟电脑 | `run_code`、`computer_files`、`computer_kits`、`computer_do`、`toolbox` | 🟡 [原 runner 的离线执行](../tests/test_telegram_private_computer_execution.py)、本人工作区目录/状态和工具箱子集；不复制 QQ 工作区或权限 |
-| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | 🟡 当前 Bot 私聊支持本人确认后计算日期间隔，或通过原 QQ worker 只总结本人本条消息提供的文字，不开放文件、联网工具或队友。可查看结果、列举或取消本人的任务。通用后台委派和项目任务未开放，仍未对等。[注册入口、重绑定及撤权](../tests/test_telegram_private_background_tasks.py)、[登记][parity] |
+| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | 🟡 当前 Bot 私聊支持本人确认后计算日期间隔，或通过原 QQ worker 只总结本人本条消息提供的文字，本人确认后还可后台整理本条原文：按原 QQ 项目调度先提取要点，再整理提纲。可查看结果、列举或取消本人的任务；不开放文件、联网工具、自定义成员或任意工作流，仍未完全对等。[注册入口、重绑定及撤权](../tests/test_telegram_private_background_tasks.py)、[登记][parity] |
 | 群与桥接 | `group_recent`、`group_bridge`、`group_manage` | 🟡 私聊模型只提供向绑定群的转告和代改名预览，必须原人引用同 Bot 的预览确认；群最近会话未因此开放。[桥接回归](../tests/test_telegram_private_relay.py) |
 | 账号与设置 | `my_persona`、`webui_account`、`offers`、`my_data`、`list_commands`、`feedback`、`bot_status` | 🟡 命令工具只列当前私聊可用命令；本人可读取已录入的私聊人设、数据计数与提议配置/统计，Telegram 管理员只可获经白名单裁剪的运行状态。不是账号管理或明文导出。[授权视图](../tests/test_telegram_private_read_views.py)、[私聊契约](../tests/test_telegram_private_personal_tools.py) |
 
