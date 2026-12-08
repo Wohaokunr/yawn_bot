@@ -66,17 +66,32 @@ async def _reject_duplicate(bot: Any, group_id: int, content: str, context: Tool
         # 读公告失败不阻止发布；重复保护是尽力而为。
         dbg_exc(f"群 {group_id} 发布公告前读取现有公告失败,跳过重复检查")
         return
-    for notice in existing:
-        previous = str(notice.get("content") or "")
-        if speech_similarity(previous, content) >= DUPLICATE_NOTICE_SIMILARITY:
-            raise ToolError(
-                "已有内容几乎相同的群公告，未重复发布",
-                code=ERROR_DUPLICATE,
-                hint=(
-                    f"已有公告 notice_id={notice.get('notice_id')}，"
-                    f"发布于 {notice.get('publish_time') or '未知时间'}；直接告诉对方即可"
-                ),
-            )
+    if duplicate := duplicate_notice(existing, content):
+        raise ToolError(
+            "已有内容几乎相同的群公告，未重复发布",
+            code=ERROR_DUPLICATE,
+            hint=(
+                f"已有公告 notice_id={duplicate.get('notice_id')}，"
+                f"发布于 {duplicate.get('publish_time') or '未知时间'}；直接告诉对方即可"
+            ),
+        )
+
+
+def duplicate_notice(existing: list[dict[str, Any]], content: str) -> dict[str, Any] | None:
+    return next((
+        notice for notice in existing
+        if speech_similarity(str(notice.get("content") or ""), content)
+        >= DUPLICATE_NOTICE_SIMILARITY
+    ), None)
+
+
+def filter_notices(notices: list[dict[str, Any]], args: dict[str, Any]) -> list[dict[str, Any]]:
+    limit = _tool_result_limit(args, default=10, maximum=20)
+    keyword = str(args.get("keyword") or "").strip().casefold()
+    return [
+        item for item in notices
+        if not keyword or keyword in str(item.get("content") or "").casefold()
+    ][:limit]
 
 
 async def handle(  # noqa: C901, PLR0912
@@ -86,16 +101,8 @@ async def handle(  # noqa: C901, PLR0912
     group_id = context.group_id
     capabilities = context.capabilities
     if name == "list_group_notices":
-        limit = _tool_result_limit(args, default=10, maximum=20)
-        keyword = str(args.get("keyword") or "").strip().casefold()
         notices = await _fetch_notices(bot, group_id)
-        if keyword:
-            notices = [
-                item
-                for item in notices
-                if keyword in str(item.get("content") or "").casefold()
-            ]
-        return ToolHandlerResult(notices[:limit])
+        return ToolHandlerResult(filter_notices(notices, args))
 
     if name == "create_group_announcement":
         content = strip_announcement_markup(args.get("content"))

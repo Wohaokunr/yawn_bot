@@ -2,7 +2,7 @@
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from nonebot import on_message
@@ -35,6 +35,8 @@ from src.yawn_telegram_adapter import Adapter
 
 from . import group_manage
 from .telegram_group_capture import _allowed_member, _mapped_user, group_agent_admission
+from .telegram_group_notices import TOOL_FOR_ACTION, TelegramNotices
+from .tool_registry import allowlist_covers
 
 _SOURCE = "telegram_group"
 _PENDING = "telegram_group_manage_confirmation"
@@ -47,7 +49,9 @@ _NAMES = {
     "群撤回": "撤回引用的、由这个 Bot 发到当前群的消息",
 }
 _SWITCH = "TELEGRAM_GROUP_MANAGE"
-_NATIVE_ACTIONS = frozenset({"rename", "mute", "unmute", "kick", "recall", "title"})
+_NATIVE_ACTIONS = frozenset(
+    {"rename", "mute", "unmute", "kick", "recall", "title", "announce", "delete_notice"}
+)
 _FAILED = "Telegram 未确认操作成功。"
 _OWN_MESSAGE = "请引用同一群中这个 Bot 的原消息。"
 _MAX_NATIVE_TITLE = 16
@@ -82,6 +86,7 @@ class _Request:
     argument: str
     native_target: int | None = None
     native_message: int | None = None
+    pinned: bool = False
 
 
 @dataclass(slots=True)
@@ -157,6 +162,9 @@ async def native_group_role(bot: Bot, chat: int, uid: int, action: str) -> str |
                 "rename": member.can_change_info,
                 "title": member.can_promote_members,
                 "recall": member.can_delete_messages,
+                "announce": True,  # Only pinning needs the separate Telegram right.
+                "pin_notice": member.can_pin_messages,
+                "delete_notice": member.can_delete_messages,
                 "mute": member.can_restrict_members,
                 "unmute": member.can_restrict_members,
                 "kick": member.can_restrict_members,
@@ -180,9 +188,12 @@ class _Native:
     request: _Request
 
     async def role(self, uid: int) -> str | None:
-        return await native_group_role(
-            self.bot, self.event.chat.id, uid, self.request.action
+        action = (
+            "pin_notice"
+            if self.request.action == "announce" and self.request.pinned
+            else self.request.action
         )
+        return await native_group_role(self.bot, self.event.chat.id, uid, action)
 
     async def access(self) -> group_manage.Access:
         user, group, _ = self.keys
@@ -196,7 +207,48 @@ class _Native:
         if bot_role is None:
             msg = "Bot 不是本群管理员，或缺少执行该操作需要的权限。"
             raise group_manage.ManageError(msg)
-        return group_manage.Access(group, user, actor, bot_role, policy, native=self)
+        access = group_manage.Access(group, user, actor, bot_role, policy, native=self)
+        if self.request.action in TOOL_FOR_ACTION:
+            from src.plugins.yawn_core.data_models.group_agent_config import (
+                GroupAgentConfig,
+            )
+
+            cfg = await self.session.get(
+                GroupAgentConfig, group, populate_existing=True
+            )
+            if cfg is None or not allowlist_covers(
+                TOOL_FOR_ACTION[self.request.action], set(cfg.tool_allowlist or ())
+            ):
+                msg = "此公告操作不在本群 Agent 工具白名单中。"
+                raise group_manage.ManageError(msg)
+            adapter = self.bot.adapter
+            if not isinstance(adapter, Adapter):
+                msg = "当前 Telegram 适配器不可用。"
+                raise group_manage.ManageError(msg)
+            access.notices = TelegramNotices(
+                self.bot,
+                adapter,
+                self.event.chat.id,
+                group,
+                self.event.message_id,
+                self.notice_allowed,
+            )
+        return access
+
+    async def notice_allowed(self) -> bool:
+        from nonebot_plugin_orm import get_session
+
+        async with get_session() as fresh:
+            current = replace(self, session=fresh)
+            try:
+                await current.still_enrolled()
+                access = await current.access()
+                return (
+                    group_manage.action_block_reason(access, self.request.action)
+                    is None
+                )
+            except (group_manage.ManageError, TelegramAdapterException, ValueError):
+                return False
 
     async def still_enrolled(self) -> None:
         if (
@@ -359,6 +411,10 @@ _own_mutes: dict[tuple[str, int, int], tuple[int, frozenset[str]]] = {}
 
 
 def _request_args(request: _Request) -> dict[str, Any]:
+    if request.action == "announce":
+        return {"content": request.argument, "pinned": request.pinned}
+    if request.action == "delete_notice":
+        return {"notice_id": request.argument}
     if request.action in {"rename", "title"}:
         return {"text": request.argument}
     if request.action == "mute":
@@ -372,7 +428,11 @@ def _request_args(request: _Request) -> dict[str, Any]:
     )
 
 
-def _confirmation(request: _Request, args: dict[str, Any]) -> str:
+def _confirmation(request: _Request, args: dict[str, Any]) -> str:  # noqa: PLR0911
+    if request.action == "announce":
+        return "确认发布公告"
+    if request.action == "delete_notice":
+        return f"确认删除公告 {request.argument}"
     if request.action == "rename":
         return f"确认改名为 {args['name']}"
     if request.action == "mute":
@@ -385,7 +445,7 @@ def _confirmation(request: _Request, args: dict[str, Any]) -> str:
     return f"确认{verb} {request.native_target}"
 
 
-async def _handle_request(  # noqa: PLR0911 - preview and confirmation share authorization
+async def _handle_request(  # noqa: C901, PLR0911 - preview and confirmation share authorization
     native: _Native,
     state: dict[str, Any],
     preview: _Preview | None,
@@ -442,6 +502,17 @@ async def _handle_request(  # noqa: PLR0911 - preview and confirmation share aut
         if exc.code == "tool_failed":
             return _FAILED
         return str(exc)
+    if request.action == "announce":
+        suffix = (
+            "，已置顶"
+            if result["pinned"]
+            else ("，未确认置顶" if request.pinned else "")
+        )
+        if not result["indexed"]:
+            suffix = "；回执未能保存，无法从本 Bot 的列表管理，请勿重复发布"
+        return f"公告已发布（{result['notice_id']}）{suffix}。"
+    if request.action == "delete_notice" and not result["index_removed"]:
+        return "Telegram 已删除该公告；本地回执未能更新，列表可能暂时仍显示它。"
     if request.action == "rename":
         return f"本群已改名为「{result['group_name']}」。"
     if request.action != "mute":
@@ -481,8 +552,10 @@ def _from_command(
         "/群移出": "kick",
         "/群头衔": "title",
         "/群撤回": "recall",
+        "/群公告": "announce",
+        "/删群公告": "delete_notice",
     }[command]
-    if action == "rename":
+    if action in {"rename", "announce", "delete_notice"}:
         return _Request(action, argument)
     quote = event.reply_to_message
     if not isinstance(quote, GroupMessageEvent) or quote.chat.id != event.chat.id:
@@ -560,12 +633,24 @@ _MODEL_COMMANDS = {
     "kick_member": "/群移出",
     "set_special_title": "/群头衔",
     "recall_bot_message": "/群撤回",
+    "create_group_announcement": "/群公告",
+    "delete_group_notice": "/删群公告",
 }
 
 
 def _model_request(
     bot: Bot, event: GroupMessageEvent, name: str, args: dict[str, Any]
 ) -> _Request:
+    if name == "create_group_announcement":
+        from .speech_format import strip_announcement_markup
+
+        return _Request(
+            "announce",
+            strip_announcement_markup(args.get("content")),
+            pinned=args.get("pinned") is True,
+        )
+    if name == "delete_group_notice":
+        return _Request("delete_notice", str(args.get("notice_id") or "").strip())
     argument = ""
     if name == "mute_member":
         seconds = args.get("duration")
@@ -620,8 +705,16 @@ async def confirm_model_proposal(
     if not pair or incoming is None or not isinstance(quoted, GroupMessageEvent):
         return
     receipt, item = pair
+    native_quote = native_message_from_telegram(quoted)
     if (
-        not quoted.from_.is_bot
+        quoted.sender_chat is not None
+        or quoted.via_bot is not None
+        or quoted.forward_date
+        or quoted.forward_from
+        or quoted.forward_from_chat
+        or quoted.forward_sender_name
+        or (native_quote and native_quote.forward_origin)
+        or not quoted.from_.is_bot
         or quoted.from_.id != int(bot.self_id)
         or quoted.chat.id != event.chat.id
         or quoted.message_id != receipt

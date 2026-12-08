@@ -88,7 +88,17 @@ def _action_summary(tool_name: str, result: dict[str, Any]) -> str | None:  # no
     return None
 
 
-def build_speech_evidence(tool_name: str, payload: dict[str, Any]) -> SpeechEvidence:
+def unexecuted_proposal(payload: dict[str, Any]) -> bool:
+    """A preview (even a successfully delivered one) is not a completed action."""
+    result = payload.get("result")
+    return (
+        isinstance(result, dict)
+        and "proposed" in result
+        and result.get("executed") is not True
+    )
+
+
+def build_speech_evidence(tool_name: str, payload: dict[str, Any]) -> SpeechEvidence:  # noqa: C901
     name = str(tool_name or "工具").strip()[:64] or "工具"
     ok = bool(payload.get("ok"))
     if not ok:
@@ -98,6 +108,16 @@ def build_speech_evidence(tool_name: str, payload: dict[str, Any]) -> SpeechEvid
         hint = str(payload.get("hint") or "").strip()[:160] or None
         return SpeechEvidence(
             tool_name=name, ok=False, summary=f"{prefix}：{error}", hint=hint
+        )
+    if unexecuted_proposal(payload):
+        proposed = payload["result"].get("proposed") is True
+        return SpeechEvidence(
+            tool_name=name,
+            ok=False,
+            summary="只发出了操作预览，正在等本人确认；操作尚未执行"
+            if proposed
+            else "没有创建有效预览，操作未执行",
+            delivery_state="pending_confirmation" if proposed else "not_executed",
         )
     if payload.get("duplicate"):
         return SpeechEvidence(

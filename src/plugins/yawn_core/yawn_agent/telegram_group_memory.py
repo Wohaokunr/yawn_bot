@@ -1,5 +1,6 @@
 """Telegram group UX for the shared group Agent memory services."""
 
+import os
 from dataclasses import replace
 
 from nonebot.adapters.telegram import Bot
@@ -34,7 +35,12 @@ from src.plugins.yawn_core.session_interaction import confirmation_matches, is_c
 from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 
 from .command_definitions import COMMAND_BY_NAME
-from .group_memory_scope import SCOPED_GROUP_VISIBILITY, live_group_summaries
+from .group_memory_scope import (
+    SCOPED_GROUP_VISIBILITY,
+    TelegramMemoryReceiver,
+    confirm_memory_members,
+    live_group_summaries,
+)
 from .group_message_store import telegram_group_compaction_receiver
 from .memory import (
     delete_group_memories,
@@ -42,6 +48,7 @@ from .memory import (
     list_memories,
     set_member_privacy,
 )
+from .telegram_group_capture import _mapped_user
 
 _COMMANDS = {
     f"/{name.lower()}": replace(
@@ -86,9 +93,16 @@ async def _send(bot: Bot, event: GroupMessageEvent, text: str) -> None:
     )
 
 
-async def _profile(
-    session: async_scoped_session, group_id: int, user_id: int, arg: str
+async def _profile(  # noqa: PLR0913, PLR0911 - native receiver and existing UX
+    session: async_scoped_session,
+    group_id: int,
+    user_id: int,
+    arg: str,
+    *,
+    bot: Bot,
+    chat_id: int,
 ) -> str:
+    requester = user_id
     if arg:
         if not arg.isascii() or not arg.isdecimal():
             return "用法：/Agent画像 [Telegram 用户 ID]。不带参数时查看自己。"
@@ -105,7 +119,29 @@ async def _profile(
         if target is None:
             return "找不到本群成员。"
         user_id = target
-    rows = await list_member_profile(session, group_id, user_id)
+    receiver = None
+    if os.getenv("TELEGRAM_GROUP_AGENT_PROFILE_TOOLS") == "1":
+        from src.yawn_telegram_adapter import Adapter
+
+        bot_key = await _mapped_user(session, bot.self_id)
+        if (
+            bot_key is None
+            or not isinstance(bot.adapter, Adapter)
+            or not bot.adapter.allows_group_dialogue(bot, chat_id)
+        ):
+            return "当前群未开放这项画像查询。"
+        receiver = TelegramMemoryReceiver(group_id, bot_key, int(bot.self_id), chat_id)
+        try:
+            present = await confirm_memory_members(
+                session, bot, receiver, {requester, user_id}
+            )
+        except PermissionError:
+            present = set()
+        if {requester, user_id} != present or not bot.adapter.allows_group_dialogue(
+            bot, chat_id
+        ):
+            return "只能查询当前群内已登记且授权的成员。"
+    rows = await list_member_profile(session, group_id, user_id, receiver=receiver)
     if rows is None:
         return "该成员已退出 Agent 记忆。"
     if not rows:
@@ -157,7 +193,9 @@ async def _read_or_manage(
         else:
             notes = "这会删除本群 Agent 的记忆、关系和相关缓存，且不可撤销。"
         return f"{notes}\n请另发「{_CONFIRM[name]}」确认，或发送「取消」。"
-    return await _query(session, group_id, user_id, name, arg, bot=bot)
+    return await _query(
+        session, group_id, user_id, name, arg, bot=bot, chat_id=event.chat.id
+    )
 
 
 async def _query(  # noqa: PLR0913 - existing command arguments and Bot identity
@@ -168,11 +206,12 @@ async def _query(  # noqa: PLR0913 - existing command arguments and Bot identity
     arg: str,
     *,
     bot: Bot,
+    chat_id: int,
 ) -> str:
     if not await check_feature_permission(user_id, group_id, "group_agent", session):
         return "本群尚未对你开放 Agent 记忆查询。"
     if name == "/agent画像":
-        return await _profile(session, group_id, user_id, arg)
+        return await _profile(session, group_id, user_id, arg, bot=bot, chat_id=chat_id)
     receiver = await telegram_group_compaction_receiver(session, group_id)
     if receiver is not None and str(receiver.native_bot_id) != bot.self_id:
         receiver = None

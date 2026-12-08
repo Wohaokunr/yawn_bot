@@ -15,6 +15,7 @@ from ..bot_bond import (
     prefetch_bonds,
 )
 from ..context import now_beijing
+from ..group_memory_scope import SCOPED_GROUP_VISIBILITY, TelegramMemoryReceiver
 from ..log import dbg
 from ..memory import (
     SYMMETRIC_RELATION_TYPES,
@@ -196,7 +197,8 @@ async def _forget_linked(  # noqa: PLR0913
 
 
 async def handle(  # noqa: C901, PLR0912, PLR0915
-    name: str, args: dict[str, Any], context: ToolExecutionContext
+    name: str, args: dict[str, Any], context: ToolExecutionContext,
+    *, receiver: TelegramMemoryReceiver | None = None,
 ) -> ToolHandlerResult:
     group_id = context.group_id
     session = context.session
@@ -227,7 +229,12 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
                     AgentMemory.group_id == group_id,
                     AgentMemory.subject_user_id == subject_id,
                     AgentMemory.memory_type.in_(("core", "profile")),
-                    AgentMemory.visibility.in_(("group", "public")),
+                    *(
+                        (AgentMemory.scope == receiver.memory_scope,
+                         AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+                         AgentMemory.related_user_ids == [subject_id])
+                        if receiver else (AgentMemory.visibility.in_(("group", "public")),)
+                    ),
                     (
                         AgentMemory.expires_at.is_(None)
                         | (AgentMemory.expires_at >= now)
@@ -261,7 +268,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             }
             for row in rows
         ]
-        if session is not None and (privacy is None or not privacy.opted_out):
+        if receiver is None and session is not None and (privacy is None or not privacy.opted_out):
             result.extend(
                 await _shared_profile_items(
                     session, group_id, subject_id, {str(item["key"]) for item in result}, now=now
@@ -322,7 +329,8 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             default=DEFAULT_RELATION_TOOL_LIMIT,
             maximum=MAX_RELATION_TOOL_LIMIT,
         )
-        member_names = {
+        # Native display/identity projections use only verified endpoints, not the roster.
+        member_names = {} if receiver else {
             int(row_user_id): str(nickname or row_user_id)
             for row_user_id, nickname in (
                 await session.execute(
@@ -344,6 +352,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
                         select(AgentRelation)
                         .where(
                             AgentRelation.group_id == group_id,
+                            AgentRelation.receiver_bot_id == (receiver.bot_id if receiver else 0),
                             AgentRelation.subject_user_id.not_in(opted_out),
                             AgentRelation.object_user_id.not_in(opted_out),
                             or_(
@@ -419,7 +428,9 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
         member_ids = set(
             (
                 await session.execute(
-                    select(UserGroup.user_id).where(UserGroup.group_id == group_id)
+                    select(UserGroup.user_id).where(
+                        UserGroup.group_id == group_id, UserGroup.user_id.in_((subject, target))
+                    )
                 )
             )
             .scalars()
@@ -439,6 +450,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             select(AgentRelation)
             .where(
                 AgentRelation.group_id == group_id,
+                AgentRelation.receiver_bot_id == (receiver.bot_id if receiver else 0),
                 AgentRelation.relation_type == relation_type,
                 or_(
                     *(
@@ -460,6 +472,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
                     group_id=group_id,
                     subject_user_id=subject,
                     object_user_id=target,
+                    receiver_bot_id=receiver.bot_id if receiver else 0,
                     relation_type=relation_type,
                     source_kind="agent",
                     note=note,
@@ -525,14 +538,14 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             if raw_target is not None
             else int(context.actor_user_id or 0)
         )
-        if subject_id <= 0:
+        if subject_id == 0 or (receiver is None and subject_id < 0):
             raise ValueError("需要 user_id 或明确的调用者")
-        bot_id = int(getattr(context.bot, "self_id", 0) or 0)
+        bot_id = receiver.bot_id if receiver else int(getattr(context.bot, "self_id", 0) or 0)
         opted_out = await opted_out_user_ids(session, group_id)
         bonds = (
             None
             if subject_id in opted_out
-            else await prefetch_bonds(session, group_id, user_ids={subject_id})
+            else await prefetch_bonds(session, group_id, user_ids={subject_id}, bot_id=bot_id)
         )
         bond = (bonds or {}).get((bot_id, subject_id))
         if bond is None:
@@ -547,6 +560,12 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
                             AgentMemory.group_id == group_id,
                             AgentMemory.subject_user_id == subject_id,
                             AgentMemory.memory_type == BOND_MEMORY_TYPE,
+                            *(
+                                (AgentMemory.scope == receiver.memory_scope,
+                                 AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+                                 AgentMemory.related_user_ids == [subject_id])
+                                if receiver else ()
+                            ),
                             (
                                 AgentMemory.expires_at.is_(None)
                                 | (AgentMemory.expires_at >= now)

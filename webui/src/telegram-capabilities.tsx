@@ -18,11 +18,13 @@ const FIELDS = [
   ["YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS", "私聊沙箱文件工具", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION", "私聊沙箱离线执行", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS", "私聊主动提议", "1"],
+  ["YAWN_TELEGRAM_PRIVATE_PILOT_TASKS", "私聊后台任务", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY", "私聊确认后转告到群", "1"],
   ["TELEGRAM_GROUP_AGENT_DIALOGUE", "群聊 Agent", "1"],
   ["TELEGRAM_GROUP_AGENT_CONTEXT", "群聊文本上下文", "1"],
   ["TELEGRAM_GROUP_AGENT_READ_TOOLS", "群资料只读查询", "1"],
   ["TELEGRAM_GROUP_AGENT_CHECKIN_TOOLS", "群签到和好感", "1"],
+  ["TELEGRAM_GROUP_AGENT_PROFILE_TOOLS", "本群画像和关系工具", "1"],
   ["TELEGRAM_GROUP_AGENT_WEB_TOOLS", "群网页检索", "1"],
   ["TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS", "本群定时提醒", "1"],
   ["TELEGRAM_GROUP_AGENT_STICKERS", "本群表情检索与按请求发送", "1"],
@@ -106,6 +108,7 @@ function CapabilityEditor(): React.JSX.Element {
         <Typography.Text>{label}</Typography.Text>
         {key === "DEEPSEEK_TELEGRAM_DOCUMENTS" && <Typography.Text type="secondary">只在使用 DeepSeek 对话路由时适用。另需开启私聊文档，只传本地摘录。</Typography.Text>}
         {key === "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION" && <Typography.Text type="secondary">另需启用沙箱文件工具，并通过既有授权和离线环境自检。</Typography.Text>}
+        {key === "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS" && <Typography.Text type="secondary">另需配置隔离任务目录并开启原任务服务；只支持本人确认的本地预设。</Typography.Text>}
         {entry.overridden && <Typography.Text type="secondary">由部署环境控制</Typography.Text>}
       </Flex>;
     })}

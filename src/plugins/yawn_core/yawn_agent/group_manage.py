@@ -215,7 +215,7 @@ def default_policy() -> dict[str, Any]:
 
 
 def _empty() -> dict[str, Any]:
-    return {"policy": default_policy(), "audit": [], "sent": [], "next_id": 1}
+    return {"policy": default_policy(), "audit": [], "sent": [], "telegram_notices": [], "next_id": 1}
 
 
 def _path(group_id: int) -> Path:
@@ -273,6 +273,9 @@ def load(group_id: int, *, strict: bool = False) -> dict[str, Any]:
         ][-AUDIT_LIMIT:]
         record["sent"] = [
             item for item in raw.get("sent") or [] if isinstance(item, dict)
+        ][-SENT_LIMIT:]
+        record["telegram_notices"] = [
+            item for item in raw.get("telegram_notices") or [] if isinstance(item, dict)
         ][-SENT_LIMIT:]
         try:
             record["next_id"] = max(1, int(raw.get("next_id") or 1))
@@ -483,6 +486,14 @@ class CurrentGroupModeration(Protocol):
     async def mute(self, target_key: int, minutes: int) -> None: ...
 
 
+class CurrentGroupNotices(Protocol):
+    """Recent notices with verified delivery receipts for one native Bot and group."""
+
+    def listed(self) -> list[dict[str, Any]]: ...
+    async def publish(self, content: str, *, pinned: bool) -> dict[str, Any]: ...
+    async def delete(self, notice_id: str) -> bool: ...
+
+
 @dataclass(slots=True)
 class Access:
     group_id: int
@@ -493,6 +504,7 @@ class Access:
     actions: frozenset[str] = frozenset()
     bot: Any = None
     native: CurrentGroupModeration | None = None
+    notices: CurrentGroupNotices | None = None
 
     @property
     def is_owner(self) -> bool:
@@ -1099,7 +1111,12 @@ async def describe(
         normalized["confirm_required"] = args.get("confirm_required") is True
         flags = "，置顶" if normalized["pinned"] else ""
         flags += "，需要群员确认" if normalized["confirm_required"] else ""
-        preview = content if len(content) <= 80 else content[:80] + "…"
+        if access.notices is not None:
+            from .tool_handlers.notice import duplicate_notice
+
+            if duplicate_notice(access.notices.listed(), content):
+                raise ManageError("本群已有内容几乎相同的 Bot 公告，没有重复发布", code="duplicate")
+        preview = content if access.notices is not None or len(content) <= 80 else content[:80] + "…"
         return f"{where}发群公告{flags}：「{preview}」", normalized
     if action == "delete_notice":
         notice_id = str(args.get("notice_id") or "").strip()
@@ -1173,6 +1190,8 @@ async def describe(
 
 
 async def list_notices(access: Access) -> list[dict[str, Any]]:
+    if access.notices is not None:
+        return access.notices.listed()
     from .tool_handlers.notice import (
         _fetch_notices,  # pyright: ignore[reportPrivateUsage]
     )
@@ -1253,6 +1272,9 @@ async def execute(
             await bot.call_api("set_group_whole_ban", group_id=group_id, enable=enable)
             result["whole_mute"] = enable
             detail = "开启" if enable else "关闭"
+        elif action == "announce" and access.notices is not None:
+            result.update(await access.notices.publish(normalized["content"], pinned=normalized["pinned"]))
+            detail = f"notice_id={result['notice_id']}，置顶={result['pinned']}"
         elif action == "announce":
             name = (
                 "_send_group_notice"
@@ -1278,11 +1300,12 @@ async def execute(
                 result["notice_id"] = notice_id
             detail = normalized["content"][:120]
         elif action == "delete_notice":
-            await bot.call_api(
-                "_del_group_notice",
-                group_id=group_id,
-                notice_id=normalized["notice_id"],
-            )
+            if access.notices is not None:
+                result["index_removed"] = await access.notices.delete(normalized["notice_id"])
+            else:
+                await bot.call_api(
+                    "_del_group_notice", group_id=group_id, notice_id=normalized["notice_id"]
+                )
             detail = f"notice_id={normalized['notice_id']}"
         elif action in {"send", "todo"} and normalized.get("text"):
             raw = await bot.call_api(

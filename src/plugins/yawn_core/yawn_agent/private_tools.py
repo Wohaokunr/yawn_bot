@@ -1624,8 +1624,9 @@ async def execute_private_tool(  # noqa: PLR0915
         if ctx.tool_view is not None and name in ctx.scoped_leaf_runners:
             result = await ctx.scoped_leaf_runners[name](args, ctx)
         elif ctx.tool_view is not None and name in {
-            "list_commands", "my_status", "checkin", "chat_prefs", "recall",
+            *TASK_NAMES, "list_commands", "my_status", "checkin", "chat_prefs", "recall",
             "remember_about_me", "forget_about_me", "group_bridge", "group_manage",
+            "bot_status", "my_data", "my_persona", "offers",
         }:
             return tool_error_payload(ToolError("当前没有获准的数据来源", code=ERROR_PERMISSION))
         elif name == "my_status":

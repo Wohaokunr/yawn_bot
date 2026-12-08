@@ -33,6 +33,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from ..data_models.agent_bot_bond import AgentBotBond
 from ..data_models.agent_memory import AgentMemory
 from ..data_models.group_agent_message import GroupAgentMessage
+from .group_memory_scope import SCOPED_GROUP_VISIBILITY, TelegramMemoryReceiver
 from .log import dbg
 from .memory_hygiene import (
     PII_PLACEHOLDER,
@@ -175,6 +176,8 @@ def _unique_ints(values: list[Any]) -> list[int]:
 
 
 def _as_int(value: object) -> int | None:
+    if type(value) is int:
+        return value
     text = str(value or "").strip()
     return int(text) if text.isdigit() else None
 
@@ -184,11 +187,13 @@ def explicit_targets(row: Any) -> set[int]:
 
     targets: set[int] = set()
     for segment in list(getattr(row, "segments", None) or []):
-        if not isinstance(segment, dict) or segment.get("type") != "at":
+        if not isinstance(segment, dict) or segment.get("type") not in {
+            "at", "mention"
+        }:
             continue
         data = segment.get("data")
         if isinstance(data, dict):
-            target = _as_int(data.get("qq"))
+            target = _as_int(data.get("qq" if segment["type"] == "at" else "user_id"))
             if target:
                 targets.add(target)
     chain = list(getattr(row, "reply_chain", None) or [])
@@ -606,11 +611,14 @@ def _table_missing(error: Exception) -> bool:
 
 
 async def prefetch_bonds(
-    session: Any, group_id: int, *, user_ids: set[int] | None = None
+    session: Any, group_id: int, *, user_ids: set[int] | None = None,
+    bot_id: int | None = None,
 ) -> dict[tuple[int, int], AgentBotBond] | None:
     """取回本群关系；表还没迁移时返回 None，调用方据此整段跳过。"""
 
     statement = select(AgentBotBond).where(AgentBotBond.group_id == group_id)
+    if bot_id is not None:
+        statement = statement.where(AgentBotBond.bot_id == bot_id)
     if user_ids is not None:
         if not user_ids:
             return {}
@@ -631,7 +639,7 @@ def _moment_key(bot_id: int, day: str, content: str) -> str:
 
 
 async def _existing_moments(
-    session: Any, group_id: int, user_id: int
+    session: Any, group_id: int, user_id: int, *, scope: str = "group"
 ) -> list[AgentMemory]:
     return list(
         (
@@ -639,6 +647,7 @@ async def _existing_moments(
                 select(AgentMemory)
                 .where(
                     AgentMemory.group_id == group_id,
+                    AgentMemory.scope == scope,
                     AgentMemory.subject_user_id == user_id,
                     AgentMemory.memory_type == BOND_MEMORY_TYPE,
                 )
@@ -661,13 +670,15 @@ async def store_moment(
     now: datetime,
     source_kind: str = "auto",
     salience: float = 0.6,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> AgentMemory | None:
     """写一条共同经历；与已有的近似重复时只续期、合并证据。"""
 
     cleaned = sanitize_fact(content, max_chars=_MOMENT_CHARS)
     if not cleaned or text_overrides_policy(cleaned):
         return None
-    existing = await _existing_moments(session, group_id, user_id)
+    scope = receiver.memory_scope if receiver else "group"
+    existing = await _existing_moments(session, group_id, user_id, scope=scope)
     for row in existing:
         if is_near_duplicate(cleaned, str(row.content or ""), threshold=0.6):
             if row.source_kind == "auto":
@@ -679,7 +690,7 @@ async def store_moment(
             return row
     row = AgentMemory(
         group_id=group_id,
-        scope="group",
+        scope=scope,
         subject_user_id=user_id,
         memory_type=BOND_MEMORY_TYPE,
         memory_key=_moment_key(bot_id, now.date().isoformat(), cleaned),
@@ -689,7 +700,7 @@ async def store_moment(
         related_user_ids=[user_id],
         salience=salience,
         confidence=0.6 if source_kind == "auto" else 0.9,
-        visibility="group",
+        visibility=SCOPED_GROUP_VISIBILITY if receiver else "group",
         expires_at=(
             now + timedelta(days=BOND_MOMENT_TTL_DAYS)
             if source_kind == "auto"
@@ -718,6 +729,7 @@ async def update_group_bonds(
     opted_out: set[int],
     member_ids: set[int],
     now: datetime,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, int]:
     """整理任务入口：结构统计 + 模型观察。返回计数供日志与测试使用。"""
 
@@ -731,7 +743,9 @@ async def update_group_bonds(
     parsed = parse_bond_candidates(candidates)
     if not signals and not parsed:
         return stats
-    bonds = await prefetch_bonds(session, group_id)
+    bonds = await prefetch_bonds(
+        session, group_id, bot_id=receiver.bot_id if receiver else None
+    )
     if bonds is None:
         return stats
 
@@ -808,6 +822,7 @@ async def update_group_bonds(
                 user_id=user_id,
                 content=str(moment),
                 evidence=[*own, *bot_side],
+                receiver=receiver,
                 now=now,
             )
             if stored is not None:

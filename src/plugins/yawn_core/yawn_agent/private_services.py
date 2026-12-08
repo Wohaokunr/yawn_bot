@@ -561,6 +561,11 @@ async def web_fetch(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
 _STARTED_AT = time.time()
 
 
+def bot_uptime() -> str:
+    uptime = int(time.time() - _STARTED_AT)
+    return f"{uptime // 86400} 天 {uptime % 86400 // 3600} 小时 {uptime % 3600 // 60} 分"
+
+
 async def bot_status(ctx: PrivateToolContext, _args: dict[str, Any]) -> dict[str, Any]:
     if not ctx.is_superuser:
         raise ToolError("只有超级管理员能看", code=ERROR_PERMISSION)
@@ -594,9 +599,8 @@ async def bot_status(ctx: PrivateToolContext, _args: dict[str, Any]) -> dict[str
             feedback_lines = sum(1 for _ in fh)
     except OSError:
         pass
-    uptime = int(time.time() - _STARTED_AT)
     return {
-        "uptime": f"{uptime // 86400} 天 {uptime % 86400 // 3600} 小时 {uptime % 3600 // 60} 分",
+        "uptime": bot_uptime(),
         "private_users_today": int(active or 0),
         "private_replies_today": int(replies or 0),
         "helper_tasks_today": _task_stats(ctx.now),

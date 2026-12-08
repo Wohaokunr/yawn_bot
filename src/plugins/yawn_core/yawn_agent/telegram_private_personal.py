@@ -30,6 +30,7 @@ from .private_tools import (
 )
 from .telegram_group_capture import group_agent_admission
 from .telegram_private_profile import load_telegram_turn_profile
+from .telegram_private_views import READ_VIEWS, available_views, permits_view, read_view
 from .tool_args import ERROR_INVALID_ARGS, ERROR_PERMISSION, ERROR_UPSTREAM, ToolError
 
 if TYPE_CHECKING:
@@ -92,6 +93,9 @@ class PersonalTools:
     group_target: Callable[[], int | None]
     profile_root: Path | None = None
     memory_enabled: bool = False
+    agenda_root: Path | None = None
+    reminders_root: Callable[[], Path | None] = lambda: None
+    enrolled: Callable[[], bool] = lambda: False
     bound_target: int | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -126,7 +130,9 @@ class PersonalTools:
                     description=description,
                     properties=fields,
                     required=tuple(k for k in tool.required if k in fields),
-                    writes=tool.writes and name != "chat_prefs",
+                    writes=tool.writes
+                    and name != "chat_prefs"
+                    and name not in READ_VIEWS,
                 )
 
         include(
@@ -135,6 +141,8 @@ class PersonalTools:
             query=None,
             scene=["private"],
         )
+        for name, description, actions in available_views(self):
+            include(name, description, **({"action": actions} if actions else {}))
         if self.bound_target is not None:
             include(
                 "my_status", "查本人在此 Bot 绑定群的签到记录和积分。", view=["checkin"]
@@ -199,23 +207,31 @@ class PersonalTools:
     async def execute(
         self, name: str, args: dict[str, Any], ctx: PrivateToolContext
     ) -> dict[str, Any]:
-        if not self.same_inbox():
+        if (
+            not self.same_inbox()
+            or ctx.user_id != self.key.actor.storage_user_id
+            or ctx.bot_id != self.key.bot_id
+        ):
             raise _denied()
         try:
             async with self.session() as db:
                 if not await self.current_actor(db):
                     raise _denied()
                 result = await self.dispatch(db, name, args, ctx)
-                if not await self.current_actor(db):
+                if not await self.current_actor(db) or (
+                    name in READ_VIEWS and not permits_view(self, name)
+                ):
                     raise _denied()
                 return result
         except SQLAlchemyError as exc:
             raise ToolError("本人数据暂时不可用。", code=ERROR_UPSTREAM) from exc
 
-    async def dispatch(
+    async def dispatch(  # noqa: PLR0911 - each branch is a different QQ tool
         self, db: AsyncSession, name: str, args: dict[str, Any], ctx: PrivateToolContext
     ) -> dict[str, Any]:
         scoped = replace(ctx, session=db)
+        if name in READ_VIEWS:
+            return await read_view(self, db, name, args, ctx.now)
         if name == "list_commands":
             return await _commands(scoped, args, platform=Platform.TELEGRAM)
         if name in {"my_status", "checkin"}:

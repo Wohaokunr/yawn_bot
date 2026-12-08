@@ -1,0 +1,272 @@
+"""Real configured matcher and original QQ dispatcher; no live accounts or provider."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from test_telegram_private_personal_tools import _client, _db_tables, clock
+from test_telegram_private_sticker_command import _scope
+from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
+from test_telegram_private_transport import TELEGRAM_ID
+
+if TYPE_CHECKING:
+    from datetime import datetime
+    from pathlib import Path
+
+__all__ = ["chat", "clock", "pilot", "platform", "runtime"]
+
+
+@pytest.mark.asyncio
+async def test_model_reads_only_own_scoped_counts_and_validated_persona(
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: datetime,
+) -> None:
+    from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
+    from src.plugins.yawn_core.yawn_agent import private_memory
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+        personal_fact_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        provision_telegram_private_profile,
+    )
+
+    await _db_tables(chat, AgentMemory)
+    matcher, ask, _ = await _client(
+        pilot,
+        chat,
+        monkeypatch,
+        tmp_path,
+        settings={
+            "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT": str(tmp_path),
+        },
+    )
+    own = _scope("12")
+    try:
+        for key, label in [
+            (_scope("14"), "其他Bot"),
+            (_scope("12", TELEGRAM_ID + 1), "其他用户"),
+            (_scope("12", canonical=_STORAGE_ID - 1), "旧绑定"),
+            (own, "冬青"),
+        ]:
+            profile = TelegramPrivateProfile(
+                {
+                    "mode": "custom",
+                    "card": {"schema_version": 3, "name": label, "self_name": "小树"},
+                },
+                {"unapproved_field": "not-for-model"},
+            )
+            assert provision_telegram_private_profile(tmp_path, key, profile)
+        assert provision_telegram_private_agenda(
+            tmp_path,
+            own,
+            (TelegramAgendaItem(1, "task", "私密待办标题", None, done=False),),
+        )
+        async with chat.factory() as db:
+            for uid, scope, value in [
+                (_STORAGE_ID, personal_fact_scope(12), "私密记忆文字"),
+                (_STORAGE_ID, personal_fact_scope(14), "其他机器人的记忆"),
+                (_STORAGE_ID - 1, personal_fact_scope(12), "旧绑定的记忆"),
+                (_STORAGE_ID, private_memory.PRIVATE_SCOPE, "其他平台私聊"),
+            ]:
+                await private_memory.remember(
+                    db, uid, "hobby", value, now=clock, memory_scope=scope
+                )
+            await db.commit()
+        result = await ask("我在这里存了哪些资料", "my_data", {"action": "summary"})
+        assert result["ok"]
+        assert result["result"]["stored"] == {
+            "profiles": 1,
+            "todos": 1,
+            "agenda_reminders": 0,
+            "explicit_agent_memories": 1,
+        }
+        assert "私密" not in str(result)
+        card = await ask("看看和我聊天时的人设", "my_persona", {"action": "view"})
+        assert card["result"] == {
+            "source": "本人专属",
+            "name": "冬青",
+            "self_name": "小树",
+            "speaking_style": "",
+            "can_edit": False,
+        }
+        for name, args in [
+            ("my_data", {"action": "wipe", "confirm": True}),
+            ("my_data", {"action": "summary", "user_id": 2}),
+            ("my_persona", {"action": "set", "fields": {"name": "偷改"}}),
+            ("my_persona", {"action": "history"}),
+        ]:
+            assert not (await ask("试试别的操作", name, args))["ok"]
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_operator_status_requires_native_telegram_superuser_even_after_discovery(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.plugins.yawn_core import superuser
+    from src.plugins.yawn_core.yawn_agent import private_services
+
+    admins = {str(TELEGRAM_ID), f"qq:{TELEGRAM_ID}", f"telegram:{TELEGRAM_ID + 1}"}
+    monkeypatch.setattr(superuser, "superuser_ids", lambda: frozenset(admins))
+    monkeypatch.setattr(
+        private_services,
+        "bot_status",
+        lambda *_a, **_k: pytest.fail("QQ admin service accessed"),
+    )
+    matcher, ask, _ = await _client(pilot, chat, monkeypatch, tmp_path)
+    try:
+        family = await ask("我能使用什么账号工具", "open_tools", {"family": "account"})
+        tools = {item["tool"] for item in family["result"]["tools"]}
+        assert not (tools & {"webui_account", "feedback", "bot_status", "offers"})
+        assert not (await ask("查看系统状态", "bot_status", {}))["ok"]
+        admins.add(f"telegram:{TELEGRAM_ID}")
+        result = await ask("检查机器人运行状态", "bot_status", {})
+        assert result["ok"] and set(result["result"]) == {
+            "platform",
+            "private_agent",
+            "process_uptime",
+        }
+        assert result["result"]["private_agent"] == "active"
+        assert not (await ask("查看全站用户", "bot_status", {"users": True}))["ok"]
+
+        def revoke_during_read() -> str:
+            admins.clear()
+            return "discard this result"
+
+        monkeypatch.setattr(private_services, "bot_uptime", revoke_during_read)
+        revoked = await ask("再看一下", "bot_status", {})
+        assert not revoked["ok"] and "discard" not in str(revoked)
+        assert not (await ask("再试一次", "bot_status", {}))["ok"]
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("platform")
+async def test_missing_bindings_and_forged_scopes_cannot_reach_qq_views(
+    tmp_path: Path, clock: datetime
+) -> None:
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, Mock
+
+    from src.plugins.yawn_core.platform.message import IncomingMessage
+    from src.plugins.yawn_core.yawn_agent.private_tools import (
+        TOOLS_BY_NAME,
+        PrivateToolContext,
+        execute_private_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import PersonalTools
+
+    key = _scope("12")
+    incoming = IncomingMessage(key.actor.user, key.actor.user, "1", "查看我的数据")
+    # An authorized guest without the exact local enrollment triple is not enough.
+    personal = PersonalTools(
+        key,
+        incoming,
+        Mock(side_effect=AssertionError),
+        AsyncMock(return_value=True),
+        lambda: None,
+        profile_root=tmp_path,
+    )
+    pool = (TOOLS_BY_NAME["my_data"],)
+    assert "my_data" not in {leaf.tool.name for leaf in personal.projection(pool)}
+    activated = replace(personal, enrolled=lambda: True)
+    forwarded = replace(activated, incoming=replace(incoming, forwarded=True))
+    assert not forwarded.projection(pool)
+    (leaf,) = activated.projection(pool)
+    ctx = PrivateToolContext(
+        None,
+        key.actor.storage_user_id,
+        key.bot_id,
+        [],
+        clock,
+        tool_view={"my_data": leaf.tool},
+    )
+    # A discovered schema without its scoped runner cannot drop into the QQ store.
+    assert not (await execute_private_tool("my_data", {"action": "summary"}, ctx))["ok"]
+    ctx.scoped_leaf_runners = {"my_data": leaf.run}
+    for forged in (replace(ctx, bot_id=99), replace(ctx, user_id=TELEGRAM_ID)):
+        assert not (
+            await execute_private_tool("my_data", {"action": "summary"}, forged)
+        )["ok"]
+
+
+@pytest.mark.asyncio
+async def test_offer_settings_and_statistics_never_expose_reminders_or_history_contents(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.plugins.yawn_core.data_models.telegram_private_access import (
+        TelegramPrivateAccess,
+    )
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.telegram_private_access import (
+        record_telegram_private_start,
+    )
+    from src.plugins.yawn_core.yawn_agent import telegram_private_offers
+    from src.plugins.yawn_core.yawn_agent.private_offer_policy import OfferSettings
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateRecord,
+        provision_telegram_private_record,
+    )
+
+    await _db_tables(chat, TelegramPrivateAccess)
+    async with chat.factory() as db:
+        await record_telegram_private_start(db, 12, TELEGRAM_ID, 1)
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_REQUIRE_START", "1")
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS", "1")
+    monkeypatch.setattr(private_agent_config, "private_agent_proactive", True)
+    monkeypatch.setattr(telegram_private_offers, "load_settings", OfferSettings)
+    matcher, ask, _ = await _client(
+        pilot,
+        chat,
+        monkeypatch,
+        tmp_path,
+        settings={
+            "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_REMINDERS": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_REMINDERS_ROOT": str(tmp_path),
+        },
+    )
+    try:
+        for key, interval in [(_scope("12"), 7), (_scope("13"), 14)]:
+            assert provision_telegram_private_record(
+                tmp_path,
+                key,
+                TelegramPrivateRecord.REMINDERS,
+                {
+                    "reminders": [{"content": "私密提醒原文"}],
+                    "offers": {
+                        "prefs": {"enabled": False, "interval_hours": interval},
+                        "log": [
+                            {
+                                "status": "sent",
+                                "outcome": "accepted",
+                                "items": [{"what": "私密提议原文"}],
+                            }
+                        ],
+                    },
+                },
+            )
+        status = await ask("主动提议的设置是什么", "offers", {"action": "status"})
+        assert status["result"] == {
+            "settings": {"on": False, "own_choice": True, "every_hours": 7.0}
+        }
+        history = await ask("过去有多少提议", "offers", {"action": "history"})
+        assert history["result"]["stats"]["accepted"] == 1 and "私密" not in str(
+            history
+        )
+        assert not (await ask("帮我改设置", "offers", {"action": "on"}))["ok"]
+        monkeypatch.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS")
+        assert not (await ask("重试", "offers", {"action": "status"}))["ok"]
+    finally:
+        matcher.destroy()

@@ -100,6 +100,7 @@ class AgentRelation(Model):
             "group_id",
             "subject_user_id",
             "object_user_id",
+            "receiver_bot_id",
             "relation_type",
             name="uq_agent_relation_edge",
         ),
@@ -110,6 +111,10 @@ class AgentRelation(Model):
         BigInteger,
         ForeignKey("yawn_core_botgroup.group_id", ondelete="CASCADE"),
         index=True,
+    )
+    # Existing QQ and unverifiable legacy edges stay in scope zero.
+    receiver_bot_id: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0"
     )
     subject_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     object_user_id: Mapped[int] = mapped_column(BigInteger, index=True)

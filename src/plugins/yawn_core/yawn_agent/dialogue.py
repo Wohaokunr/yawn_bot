@@ -123,7 +123,7 @@ from .speech_finalize import (
     record_tool_send as _speech_record_tool_send,
 )
 from .speech_runtime import build_runtime_speech_plan
-from .tool_result_speech import build_speech_evidence
+from .tool_result_speech import build_speech_evidence, unexecuted_proposal
 from .prompt import (
     build_messages,
     prompt_cache_key,
@@ -1273,7 +1273,7 @@ async def _run_tool_round(
             if progress is not None:
                 progress.leave_tool()
         turn.had_tool_results = True
-        if result.get("ok"):
+        if result.get("ok") and not unexecuted_proposal(result):
             turn.succeeded_tools.add(tool_name)
         if tool_name == "discover_tools":
             _observe_discovery(turn, state, result)

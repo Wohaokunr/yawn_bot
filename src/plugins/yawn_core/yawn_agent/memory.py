@@ -848,7 +848,7 @@ def _safe_evidence(raw: object, valid_ids: set[int]) -> list[int]:
 
 
 async def _prefetch_profiles(
-    session: Any, group_id: int
+    session: Any, group_id: int, *, scope: str = "group"
 ) -> dict[tuple[int, str], AgentMemory]:
     """一次取回本群全部画像记忆，避免逐条标量查询。
 
@@ -861,6 +861,7 @@ async def _prefetch_profiles(
             await session.execute(
                 select(AgentMemory).where(
                     AgentMemory.group_id == group_id,
+                    AgentMemory.scope == scope,
                     AgentMemory.memory_type.in_(("profile", "core")),
                 )
             )
@@ -872,14 +873,17 @@ async def _prefetch_profiles(
 
 
 async def _prefetch_relations(
-    session: Any, group_id: int
+    session: Any, group_id: int, *, receiver_bot_id: int = 0
 ) -> dict[tuple[int, int, str], AgentRelation]:
     """一次取回本群全部关系边，避免逐条标量查询。"""
 
     rows = (
         (
             await session.execute(
-                select(AgentRelation).where(AgentRelation.group_id == group_id)
+                select(AgentRelation).where(
+                    AgentRelation.group_id == group_id,
+                    AgentRelation.receiver_bot_id == receiver_bot_id,
+                )
             )
         )
         .scalars()
@@ -915,6 +919,8 @@ def _store_model_facts(
     evidence_user_by_id: dict[int, int],
     now: datetime,
     profiles: dict[tuple[int, str], AgentMemory],
+    *,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> None:
     if not isinstance(facts, list):
         return
@@ -974,7 +980,8 @@ def _store_model_facts(
                 related_user_ids=[user_id],
                 salience=_bounded_float(item.get("salience"), 0.6),
                 confidence=confidence,
-                visibility="group",
+                scope=receiver.memory_scope if receiver else "group",
+                visibility=SCOPED_GROUP_VISIBILITY if receiver else "group",
                 expires_at=now + timedelta(days=fact_ttl_days(key)),
             )
             session.add(row)
@@ -1043,6 +1050,7 @@ def _store_model_relations(
     edges: dict[tuple[int, int, str], AgentRelation],
     *,
     bot_ids: set[int] | frozenset[int] = frozenset(),
+    receiver_bot_id: int = 0,
 ) -> None:
     if not isinstance(relations, list):
         return
@@ -1078,6 +1086,7 @@ def _store_model_relations(
         edge = find_relation_edge(edges, subject, target, relation_type)
         if edge is None:
             row = AgentRelation(
+                receiver_bot_id=receiver_bot_id,
                 group_id=group_id,
                 subject_user_id=subject,
                 object_user_id=target,
@@ -1670,8 +1679,12 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
             .scalars()
             .all()
         )
-        profiles = await _prefetch_profiles(session, group_id)
-        edges = await _prefetch_relations(session, group_id)
+        profiles = await _prefetch_profiles(
+            session, group_id, scope=receiver.memory_scope if receiver else "group"
+        )
+        edges = await _prefetch_relations(
+            session, group_id, receiver_bot_id=receiver.bot_id if receiver else 0
+        )
         if generated is not None:
             _store_model_facts(
                 session,
@@ -1682,6 +1695,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 evidence_user_by_id,
                 now,
                 profiles,
+                receiver=receiver,
             )
             _store_model_relations(
                 session,
@@ -1694,6 +1708,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 now,
                 edges,
                 bot_ids={int(row.bot_id) for row in rows if int(row.bot_id or 0)},
+                receiver_bot_id=receiver.bot_id if receiver else 0,
             )
         _extract_structured_memories(
             session,
@@ -1703,6 +1718,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
             profiles,
             edges,
             valid_member_ids=valid_member_ids,
+            receiver=receiver,
         )
         # Bot 与成员的关系：结构化互动零成本照跑，模型观察只在有模型结果时并入。
         await update_group_bonds(
@@ -1713,6 +1729,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
             opted_out=opted_out,
             member_ids=valid_member_ids,
             now=now,
+            receiver=receiver,
         )
 
     # 无可用成员内容（全为隐私退出或 bot）与低信号跳过批次仍安全消费；
@@ -1967,7 +1984,7 @@ async def list_memories(
 
 
 async def list_member_profile(
-    session: Any, group_id: int, user_id: int
+    session: Any, group_id: int, user_id: int, *, receiver: TelegramMemoryReceiver | None = None
 ) -> list[AgentMemory] | None:
     """Return visible profile entries; None means the subject has opted out."""
     privacy = await session.get(AgentPrivacy, (group_id, user_id))
@@ -1980,7 +1997,12 @@ async def list_member_profile(
             AgentMemory.group_id == group_id,
             AgentMemory.subject_user_id == user_id,
             AgentMemory.memory_type.in_(("core", "profile")),
-            AgentMemory.visibility.in_(("group", "public")),
+            *(
+                (AgentMemory.scope == receiver.memory_scope,
+                 AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+                 AgentMemory.related_user_ids == [user_id])
+                if receiver else (AgentMemory.visibility.in_(("group", "public")),)
+            ),
             AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now),
         )
         .order_by(AgentMemory.salience.desc())
@@ -2254,6 +2276,7 @@ def _extract_structured_memories(
     edges: dict[tuple[int, int, str], AgentRelation],
     *,
     valid_member_ids: set[int] | None = None,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> None:
     """从明确的自述句提取低风险画像，避免把整段原文当长期事实。"""
 
@@ -2276,7 +2299,8 @@ def _extract_structured_memories(
                     related_user_ids=[int(row.user_id)],
                     salience=0.8,
                     confidence=confidence,
-                    visibility="group",
+                    scope=receiver.memory_scope if receiver else "group",
+                    visibility=SCOPED_GROUP_VISIBILITY if receiver else "group",
                     expires_at=now + timedelta(days=PROFILE_TTL_DAYS),
                 )
                 session.add(record)
@@ -2301,6 +2325,9 @@ def _extract_structured_memories(
                 if existing.memory_type != "core":
                     existing.expires_at = now + timedelta(days=PROFILE_TTL_DAYS)
                 _maybe_promote_core(existing)
+        if receiver is not None:
+            # Telegram entity mentions are captured at ingress; @numbers is QQ text.
+            continue
         mentions = set(re.findall(r"@([0-9]{5,12})", text))
         for mention in mentions:
             target = int(mention)

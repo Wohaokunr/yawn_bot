@@ -1,0 +1,253 @@
+"""Registered private SDK → QQ catalog → scoped task manager, entirely offline."""
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import nonebot
+import pytest
+from nonebot.adapters.telegram.event import Event
+from openai.types.chat import ChatCompletionMessage
+from test_telegram_configured_tool_contract import _tool_call
+from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
+from test_telegram_private_transport import TELEGRAM_ID, _update
+from test_telegram_text_pacer_integration import _bot
+
+__all__ = ["chat", "pilot", "platform", "runtime"]
+
+_DATES = "后台计算日期间隔：2028-02-28 到 2028-03-01"
+
+
+@pytest.mark.asyncio
+async def test_registered_private_task_preview_confirm_list_cancel_and_isolation(  # noqa: PLR0915
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import private_store, private_tasks
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    other = _bot(bot.adapter, "34")
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    for flag in (
+        "private_agent_enabled",
+        "private_agent_auto_reply",
+        "private_agent_tasks_enabled",
+    ):
+        monkeypatch.setattr(private_agent_config, flag, True)
+    monkeypatch.setenv("PRIVATE_AGENT_DATA_DIR", str(tmp_path / "qq"))
+    private_store.update(
+        TELEGRAM_ID,
+        lambda rec: private_tasks.append_record_task(
+            rec, {"title": "QQ only", "status": "queued"}
+        ),
+    )
+
+    switch = "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS"
+    cfg = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": ",".join(
+            f"{b.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}" for b in (bot, other)
+        ),
+        "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS_ROOT": str(tmp_path),
+    }
+    clock = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(boot, "_utc_now", lambda: clock)
+    req: dict[str, Any] = {}
+    captures: list[dict[str, Any]] = []
+    schemas: list[dict[str, Any]] = []
+
+    async def complete(
+        messages: list[Any], tools: list[Any], *, tool_choice: str
+    ) -> Any:
+        assert tool_choice in {"auto", "none"}
+        if messages[-1]["role"] == "tool":
+            captures.append(json.loads(messages[-1]["content"]))
+            return ChatCompletionMessage(role="assistant", content="收到。")
+        schemas.append({t["function"]["name"]: t["function"] for t in tools})
+        return _tool_call("call", "use_tool", req).choices[0].message
+
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=cfg, complete=complete
+    )
+    assert matcher is not None
+    seq = 40
+
+    async def send(text: str, target: Any = bot, **fields: Any) -> str:
+        nonlocal seq
+        seq += 1
+        packet = _update(text)
+        packet["message"].update(message_id=seq, **fields)
+        before = len(sent)
+        await target.handle_event(Event.parse_event(packet))
+        return sent[-1]["text"] if len(sent) > before else ""
+
+    def call(name: str, **args: Any) -> None:
+        req.update(tool=name, args=args)
+
+    try:
+        call("tasks", action="list")
+        await send("我的后台任务有哪些？")
+        assert not captures[-1]["ok"] and "tasks" not in schemas[-1]
+        cfg[switch] = "1"
+        await send("我的后台任务有哪些？")
+        assert captures[-1]["ok"], captures[-1]
+        assert captures[-1]["result"]["tasks"] == []
+        assert (
+            "delegate_project" not in schemas[-1] and "delegate_task" not in schemas[-1]
+        )
+
+        call("delegate_task", goal="计算日期间隔", brief="模型不能改任务")
+        assert "未运行" in await send(_DATES)
+        assert not captures[-1]["ok"]
+        call("delegate_task", goal="计算日期间隔")
+        preview = await send(_DATES)
+        assert "预览 t1" in preview and captures[-1]["result"]["needs_confirmation"]
+        assert set(schemas[-1]["delegate_task"]["parameters"]["properties"]) == {"goal"}
+        confirmation = preview.split("发送：")[1]
+        assert confirmation.split()[-1] not in json.dumps(captures)
+        call("tasks", action="result", id="t1")
+        await send("查看后台任务 t1")
+        assert captures[-1]["result"]["state"] == "blocked"
+        assert (
+            len(set(captures[-1]["result"]) - {"id", "title", "status", "state"}) == 0
+        )
+
+        wrong_nonce = confirmation[:-1] + ("a" if confirmation[-1] != "a" else "b")
+        assert "没有可确认" in await send(wrong_nonce)
+        assert "没有可确认" in await send(confirmation, other)
+        await send("查看后台任务 t1", other)
+        assert not captures[-1]["ok"]
+        await send(confirmation, forward_sender_name="someone else", forward_date=1)
+        await send("查看后台任务 t1")
+        assert captures[-1]["result"]["state"] == "blocked"
+        assert "已排队" in await send(confirmation)
+        assert "没有可确认" in await send(confirmation)
+        await send("查看后台任务 t1")
+        assert captures[-1]["result"]["state"] == "done"
+        assert captures[-1]["result"]["summary"] == "相差 2 天。"
+
+        call("delegate_task", goal="计算日期间隔")
+        preview = await send(_DATES)
+        assert "预览 t2" in preview
+        second = preview.split("发送：")[1]
+        call("tasks", action="cancel", id="t2")
+        await send("取消后台任务 t1")
+        assert not captures[-1]["ok"]
+        await send("取消后台任务 t2")
+        assert captures[-1]["result"]["status"] == "已取消"
+        assert "没有可确认" in await send(second)
+        call("tasks", action="list")
+        await send("查看后台任务")
+        assert [
+            (row["id"], row["state"]) for row in captures[-1]["result"]["tasks"]
+        ] == [("t2", "cancelled"), ("t1", "done")]
+        qq = private_tasks.get_task(TELEGRAM_ID, "t1")
+        assert qq is not None and qq["status"] == "queued"
+        call("delegate_task", goal="计算日期间隔")
+        await send("换个任意任务")
+        assert not captures[-1]["ok"]
+        call("delegate_project", title="任意", goal="任意")
+        await send("换个任意任务")
+        assert not captures[-1]["ok"]
+        call("tasks", action="message", id="t1", text="改目标")
+        await send("换个任意任务")
+        assert not captures[-1]["ok"]
+
+        call("delegate_task", goal="计算日期间隔")
+        preview = await send(_DATES)
+        third = preview.split("发送：")[1]
+        cfg[switch] = "0"
+        await send(third)
+        cfg[switch] = "1"
+        call("tasks", action="result", id="t3")
+        await send("查看后台任务 t3")
+        assert captures[-1]["result"]["state"] == "blocked"
+        clock += timedelta(minutes=6)
+        assert "没有可确认" in await send(third)
+        await send("查看后台任务 t3")
+        assert captures[-1]["result"]["state"] == "failed"
+        monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", False)
+        await send("查看后台任务 t3")
+        assert not captures[-1]["ok"] and "tasks" not in schemas[-1]
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_original_runner_is_cancellable_without_crossing_users_or_remaps(
+    platform: Any, tmp_path: Path
+) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    from src.plugins.yawn_core.platform.identity import (
+        ChatIdentity,
+        IdentityKind,
+        Platform,
+    )
+    from src.plugins.yawn_core.yawn_agent import private_tasks
+    from src.plugins.yawn_core.yawn_agent.private_tools import PrivateToolContext
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+        TelegramPrivateAgentIdentity,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
+        DateTaskInbox,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+
+    assert platform is not None
+    now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+
+    def owner(native: int, canonical: int) -> TelegramTextHistoryKey:
+        user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(native))
+        return TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(user, canonical))
+
+    async def allowed() -> bool:
+        return True
+
+    key = owner(1000, -4)
+    box = DateTaskInbox(tmp_path, key, 11, _DATES, now, allowed)
+    ctx = PrivateToolContext(session=None, bot_id=12, user_id=-4, groups=[], now=now)
+    assert (await box.propose({"goal": "计算日期间隔"}, ctx))["needs_confirmation"]
+    assert box.preview
+    confirmation = box.preview.split("发送：")[1]
+    for alternate in (owner(1001, -4), owner(1000, -5)):
+        wrong = replace(box, key=alternate, source=12, text=confirmation)
+        assert "没有可确认" in await wrong.confirm()
+        assert await wrong.manage({"action": "list"}, ctx) == {"tasks": []}
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    checks = 0
+
+    async def hold_runner() -> bool:
+        nonlocal checks
+        checks += 1
+        if checks > 1:
+            entered.set()
+            await release.wait()
+        return True
+
+    confirmed = replace(box, source=13, text=confirmation, current=hold_runner)
+    assert "已排队" in await confirmed.confirm()
+    await asyncio.wait_for(entered.wait(), 2)
+    assert private_tasks.runner_active(box.runner_key("t1"))
+    cancel = replace(box, source=14, text="取消后台任务 t1")
+    assert (await cancel.manage({"action": "cancel", "id": "t1"}, ctx))[
+        "status"
+    ] == "已取消"
+    release.set()
+    await asyncio.sleep(0)
+    assert not private_tasks.runner_active(box.runner_key("t1"))
+    assert (await box.manage({"action": "result", "id": "t1"}, ctx))[
+        "state"
+    ] == "cancelled"

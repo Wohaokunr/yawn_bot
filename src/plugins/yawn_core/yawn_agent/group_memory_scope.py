@@ -63,7 +63,10 @@ def summary_visible_to_group(row: AgentMemory, allowed_members: set[int]) -> boo
 
 
 async def group_memory_members(
-    session: AsyncSession | async_scoped_session, group_id: int
+    session: AsyncSession | async_scoped_session,
+    group_id: int,
+    *,
+    users: set[int] | None = None,
 ) -> set[int]:
     """Current Telegram membership, feature and privacy permission."""
     return set(
@@ -73,6 +76,7 @@ async def group_memory_members(
                 .join(BotUser, BotUser.user_id == UserGroup.user_id)
                 .where(
                     UserGroup.group_id == group_id,
+                    *((UserGroup.user_id.in_(users),) if users is not None else ()),
                     UserGroup.is_active.is_(True),
                     BotUser.platform == "telegram",
                     ~select(AgentPrivacy.user_id)
@@ -142,7 +146,7 @@ async def confirm_memory_members(
         raise PermissionError(msg) from exc
     # Recheck DB consent after the native lookups, not only before them.
     return {key for key in verified if key is not None} & await group_memory_members(
-        session, receiver.group_id
+        session, receiver.group_id, users=users
     )
 
 
