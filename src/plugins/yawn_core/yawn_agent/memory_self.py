@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy
+from .group_memory_scope import SCOPED_GROUP_VISIBILITY, TelegramMemoryReceiver
 from .memory import (
     PROFILE_TTL_DAYS,
     SHORT_TERM_FACT_TTL_DAYS,
@@ -58,7 +59,11 @@ async def _ensure_not_opted_out(session: Any, group_id: int, user_id: int) -> No
 
 
 async def _subject_rows(
-    session: Any, group_id: int, user_id: int
+    session: Any,
+    group_id: int,
+    user_id: int,
+    *,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, AgentMemory]:
     rows = (
         (
@@ -67,6 +72,15 @@ async def _subject_rows(
                     AgentMemory.group_id == group_id,
                     AgentMemory.subject_user_id == user_id,
                     AgentMemory.memory_type.in_(("core", "profile")),
+                    *(
+                        (
+                            AgentMemory.scope == receiver.memory_scope,
+                            AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+                            AgentMemory.related_user_ids == [user_id],
+                        )
+                        if receiver
+                        else ()
+                    ),
                 )
             )
         )
@@ -84,6 +98,7 @@ async def remember_member_fact(  # noqa: PLR0913
     raw_content: str,
     *,
     now: datetime,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, Any]:
     key = normalize_fact_key(raw_key)
     if key not in SELF_FACT_KEYS:
@@ -97,7 +112,9 @@ async def remember_member_fact(  # noqa: PLR0913
     if not content:
         raise ValueError("内容不能为空")
     await _ensure_not_opted_out(session, group_id, user_id)
-    existing = (await _subject_rows(session, group_id, user_id)).get(key)
+    existing = (await _subject_rows(session, group_id, user_id, receiver=receiver)).get(
+        key
+    )
     if existing is not None and existing.source_kind == "manual":
         raise PermissionError("这条资料由管理员维护，不能通过对话修改")
     ttl_days = SHORT_TERM_FACT_TTL_DAYS.get(key, SELF_FACT_TTL_DAYS)
@@ -116,7 +133,8 @@ async def remember_member_fact(  # noqa: PLR0913
                 related_user_ids=[user_id],
                 salience=0.7,
                 confidence=SELF_FACT_CONFIDENCE,
-                visibility="group",
+                scope=receiver.memory_scope if receiver else "group",
+                visibility=SCOPED_GROUP_VISIBILITY if receiver else "group",
                 expires_at=expires_at,
             )
         )
@@ -144,13 +162,14 @@ async def remember_member_fact(  # noqa: PLR0913
     }
 
 
-async def forget_member_facts(
+async def forget_member_facts(  # noqa: PLR0913
     session: Any,
     group_id: int,
     user_id: int,
     *,
     raw_key: str | None = None,
     keyword: str | None = None,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, Any]:
     """删除调用者自己的画像；可按类别和/或关键词收窄。
 
@@ -162,7 +181,7 @@ async def forget_member_facts(
     if raw_key and not key:
         raise ValueError(f"不支持的记忆类别：{raw_key}")
     needle = str(keyword or "").strip()
-    rows = await _subject_rows(session, group_id, user_id)
+    rows = await _subject_rows(session, group_id, user_id, receiver=receiver)
     removed: list[str] = []
     trimmed: list[str] = []
     protected: list[str] = []

@@ -67,7 +67,7 @@ QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_
 | 成员 | `get_group_member`、`find_group_member`、`list_group_admins`、`list_group_members`、`set_group_card`、`set_special_title` | 🟡 可按 ID 查本群获准成员；本人明确询问时，由原工具列出本群非匿名、已授权的管理成员。普通成员枚举、搜索和模型设置头衔仍未接齐。[注册入口与匿名隔离](../tests/test_telegram_group_agent_read_tools.py)、[登记][group] |
 | 历史 | `get_message`、`get_recent_group_messages` | ✅ 原工具可查当前 Bot 此群的近期文字和其中单条消息；不返回退出、其它 Bot 或非文字来源。[历史契约](../tests/test_telegram_group_agent_read_tools.py) |
 | 工具发现 | `discover_tools` | ✅ 原目录仅发现当前 Bot、此群和发言人获准的工具。[能力层注册入口](../tests/test_telegram_group_capability_layer.py) |
-| 记忆 | `search_group_memory`、`note_our_bond`、`remember_about_me`、`forget_about_me` | 🟡 可搜索本 Bot、本群且成员仍同意的摘要；其它写入能力仍另验。[历史记忆隔离](../tests/test_telegram_group_scoped_memory.py) |
+| 记忆 | `search_group_memory`、`note_our_bond`、`remember_about_me`、`forget_about_me` | 🟡 可搜索本 Bot、本群且成员仍同意的摘要；也可明确记住或删除本人在本 Bot、本群的一条画像，复用原 QQ 校验；不跨群、不写私聊，也不禁止未来从新消息重新提取。其它写入能力仍另验。[历史记忆隔离](../tests/test_telegram_group_scoped_memory.py) |
 | 画像与关系 | `get_person_profile`、`list_user_relations`、`record_user_relation`、`get_my_relationship` | 🟡 原画像与关系工具接到当前 Bot 和群：只查本人、本人原生点名或回复的成员；写关系须本人明确要求，Bot 羁绊只返回本人。旧未标记的 Telegram 画像不作依据。[注册入口及兼容升降级](../tests/test_telegram_group_profile_tools.py) |
 | 签到与好感 | `checkin_for_me`、`get_my_checkin`、`my_affinity`、`affinity_action`、`affinity_moment` | 🟡 已接本人签到状态、签到及合规好感查询和操作；不开放背包、使用道具及来信，独立回忆工具仍待覆盖。[注册入口](../tests/test_telegram_group_capability_layer.py) |
 | 与私聊互通 | `move_to_private`、`add_to_my_assistant`、`my_private_followups` | 🟡 群可把经确认的说明交给发言人本人的同 Bot 私聊；只显式共享本人所选的一条记忆，不批量互读。[群与私聊测试](../tests/test_telegram_private_relay.py) |
