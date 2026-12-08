@@ -4,6 +4,7 @@ import { api } from "./api";
 import { AdminEmpty, PageHeader } from "./shared";
 import TelegramPrivateAccess from "./telegram-private-access";
 import TelegramSettings from "./telegram-settings";
+import TelegramCapabilities from "./telegram-capabilities";
 
 const platformNames = { qq: "QQ", telegram: "Telegram" };
 const modeNames = { reverse_ws: "反向 WebSocket", polling: "长轮询", webhook: "Webhook", unknown: "未知" };
@@ -120,6 +121,7 @@ export default function PlatformStatusPage(): React.JSX.Element {
         ? status.platforms.map((row) => <PlatformCard key={row.platform} row={row} />)
         : <AdminEmpty description="暂无平台状态" />)}
       <TelegramSettings />
+      <TelegramCapabilities />
       <TelegramPrivateAccess />
     </Flex>
   );
