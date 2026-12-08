@@ -62,6 +62,20 @@ def reset_metrics(runtime_modules: dict[str, Any]) -> Any:
     yield
 
 
+def test_metric_platform_is_bounded_and_legacy_labelsets_stay_unchanged(
+    runtime_modules: dict[str, Any],
+) -> None:
+    metrics = runtime_modules["metrics"]
+    metrics.record_agent_outbound("text", "sent")
+    metrics.increment_counter("yawnbot_platform_test", labels={"platform": "qq"})
+    metrics.increment_counter("yawnbot_platform_test", labels={"platform": "group/123"})
+    entries = [line for line in metrics.render_prometheus().splitlines() if "{" in line]
+    assert entries == [
+        'yawnbot_agent_outbound_total{operation="text",outcome="sent"} 1',
+        'yawnbot_platform_test{platform="qq"} 1',
+    ]
+
+
 def test_agent_turn_metrics_are_low_cardinality(
     runtime_modules: dict[str, Any],
 ) -> None:
