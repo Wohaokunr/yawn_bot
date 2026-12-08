@@ -48,7 +48,7 @@ QQ 名称来自[原私聊工具族](../src/plugins/yawn_core/yawn_agent/private_
 | 渐进式披露 | `open_tools`、`use_tool` | ✅ 只发现/执行本轮获准的叶工具；[已测发现及拒绝未授权工具](../tests/test_telegram_configured_tool_contract.py) |
 | 状态 | `my_status`、`checkin`、`affinity` | 🟡 原私聊工具可读本人签到状态并代本人执行签到，只作用于同 Bot 唯一已授权群；好感仍只覆盖[公开目录](../tests/test_telegram_private_affinity_turn.py)。[私聊注册入口](../tests/test_telegram_private_personal_tools.py) |
 | 记忆 | `recall`、`remember_about_me`、`forget_about_me`、`memory_link` | 🟡 可对明确授权给 Agent 的本人记忆执行保存、查询、删除；既有命令记忆仍分区，不交模型；跨群不检索。[同人同 Bot 契约](../tests/test_telegram_private_personal_tools.py) |
-| 个人助理 | `notes`、`todos`、`mood`、`chat_prefs` | 🟡 [待办工具](../tests/test_telegram_private_shared_todo.py)可新增本轮明确指定的标题，未覆盖其余操作 |
+| 个人助理 | `notes`、`todos`、`mood`、`chat_prefs` | 🟡 [待办工具](../tests/test_telegram_private_shared_todo.py)可新增本轮明确指定的标题；[明确的私聊文字](../tests/test_telegram_private_agenda_dispatch.py)可查看、按编号完成或恢复待办，由原整理器处理，不把列表交给模型；其余操作未对等 |
 | 表情 | `stickers` | 🟡 [只搜本人获准素材](../tests/test_telegram_private_sticker_search_turn.py)，该工具查询不发送 |
 | 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)；一次性提醒另有命令 |
 | 联网 | `web_search`、`web_fetch` | 🟡 [授权、配额及撤销](../tests/test_telegram_private_web_search.py)有覆盖，未认定两端所有配置组合对等 |

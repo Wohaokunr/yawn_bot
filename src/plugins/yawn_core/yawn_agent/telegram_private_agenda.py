@@ -37,11 +37,30 @@ _MAX_ITEM_ID = 2**31 - 1
 _MAX_ID_DIGITS = len(str(_MAX_ITEM_ID))
 _BEIJING = ZoneInfo("Asia/Shanghai")
 TASK_COMMAND = "/待办"
-_TASK_HELP = "用 /待办 查看，/待办 添加 内容 或 /待办 完成 编号。"
+_TASK_HELP = "用 /待办 查看，/待办 添加 内容 、/待办 完成 编号或 /待办 恢复 编号。"
 _EXPLICIT_ADD = re.compile(
     r"(?:请\s*)?(?:帮我\s*)?(?:添加|新增)\s*(?:一条|一项)?\s*待办(?:事项)?"
     r"(?:\s*[:：]\s*| +)(?P<title>.+)"
 )
+
+_EXPLICIT_LIST = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?:查看|列出|看看)\s*(?:我的)?\s*待办(?:事项)?"
+)
+_EXPLICIT_STATUS = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?P<action>完成|恢复)\s*"
+    r"(?:待办(?:事项)?\s*)?(?:#\s*|第\s*)?(?P<id>[0-9]{1,10})(?:\s*号)?"
+)
+
+
+def telegram_todo_command(text: str) -> str | None:
+    """Map explicit owner text to the existing private command, not the model."""
+    text = text.strip()
+    if _EXPLICIT_LIST.fullmatch(text):
+        return TASK_COMMAND
+    match = _EXPLICIT_STATUS.fullmatch(text)
+    if match and ("待办" in text or "#" in text):
+        return f"{TASK_COMMAND} {match['action']} {match['id']}"
+    return None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -193,12 +212,13 @@ def _parse_task_action(text: str) -> dict[str, Any] | None:
     if action == "添加" and arg.isprintable():
         return {"action": "add", "content": arg}
     if (
-        action == "完成"
+        action in {"完成", "恢复"}
         and arg.isascii()
         and arg.isdecimal()
         and len(arg) <= _MAX_ID_DIGITS
+        and 0 < int(arg) <= _MAX_ITEM_ID
     ):
-        return {"action": "done", "id": int(arg)}
+        return {"action": "done" if action == "完成" else "undo", "id": int(arg)}
     return None
 
 
@@ -246,12 +266,28 @@ def _apply_telegram_task_change(
             if source_message_id is not None:
                 row["source_message_id"] = source_message_id
             return {**record, "items": [*record["items"], row]}
-        done_id = todos_for_record(shared, args, local_now)["todo"]["id"]
-        changed = (done_id, "")
+        todo = todos_for_record(shared, args, local_now)["todo"]
+        if source_message_id is not None and any(
+            row["id"] == todo["id"]
+            and source_message_id <= row.get("last_task_status_message_id", 0)
+            for row in record["items"]
+        ):
+            raise ToolError("这条待办操作已经处理或已过时。", code=ERROR_DUPLICATE)
+        changed = (todo["id"], "")
         return {
             **record,
             "items": [
-                {**row, "done": True} if row["id"] == done_id else row
+                {
+                    **row,
+                    "done": todo["done"],
+                    **(
+                        {"last_task_status_message_id": source_message_id}
+                        if source_message_id is not None
+                        else {}
+                    ),
+                }
+                if row["id"] == todo["id"]
+                else row
                 for row in record["items"]
             ],
         }
@@ -297,7 +333,12 @@ def add_telegram_private_todo(
 
 
 def update_telegram_tasks(
-    root: Path, scope: TelegramTextHistoryKey, now: datetime, text: str
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    now: datetime,
+    text: str,
+    *,
+    source_message_id: int | None = None,
 ) -> str:
     """Run explicit Telegram task commands through the same organizer as QQ."""
     if text == TASK_COMMAND:
@@ -314,9 +355,16 @@ def update_telegram_tasks(
     if args is None:
         return _TASK_HELP
     try:
-        item_id, title = _apply_telegram_task_change(root, scope, now, args)
+        item_id, title = _apply_telegram_task_change(
+            root,
+            scope,
+            now,
+            args,
+            source_message_id=source_message_id if args["action"] != "add" else None,
+        )
     except ToolError as exc:
         return str(exc)
     if args["action"] == "add":
         return f"已添加待办 #{item_id}：{title}"
-    return f"已完成待办 #{item_id}。"
+    verb = "完成" if args["action"] == "done" else "恢复"
+    return f"已{verb}待办 #{item_id}。"
