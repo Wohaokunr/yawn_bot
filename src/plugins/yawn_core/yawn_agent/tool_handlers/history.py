@@ -48,6 +48,11 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
     session = context.session
     now_beijing()
     if name == "get_group_info":
+        if context.native_group_reader is not None:
+            raw = await context.native_group_reader.group_info()
+            return ToolHandlerResult(
+                {**_compact_group_info(raw), "bot_role": context.capabilities.role}
+            )
         result = _compact_group_info(
             await bot.call_api("get_group_info", group_id=group_id)
         )

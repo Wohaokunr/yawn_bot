@@ -8,7 +8,26 @@ from typing import TYPE_CHECKING, Any
 from .tool_args import ToolCallLedger
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from .capabilities import BotGroupCapabilities
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGroupReader:
+    """Already bound to one platform, Bot and chat; no model-supplied group ID."""
+
+    allowed: Callable[[], Awaitable[bool]]
+    group_info: Callable[[], Awaitable[dict[str, Any]]]
+    group_member: Callable[[int], Awaitable[dict[str, Any]]]
+
+    @property
+    def tools(self) -> frozenset[str]:
+        return frozenset({"get_group_info", "get_group_member"})
+
+    @property
+    def actions(self) -> frozenset[str]:
+        return frozenset({"get_group_info", "get_group_member_info"})
 
 
 @dataclass(slots=True)
@@ -25,6 +44,7 @@ class ToolExecutionContext:
     session: Any
     capabilities: BotGroupCapabilities
     actor_can_manage: bool | None = None
+    native_group_reader: NativeGroupReader | None = None
     privileged_allowlist: frozenset[str] | None = None
     # 本轮触发消息中调用者本人写的正文；critical 工具据此校验显式动作意图。
     # 主动/后台任务保持 None，因此永远无法执行 critical 工具。

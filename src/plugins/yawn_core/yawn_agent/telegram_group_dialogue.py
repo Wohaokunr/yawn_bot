@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from nonebot import logger, on_message
@@ -30,6 +32,7 @@ from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
 from .telegram_group_capture import group_agent_admission
 from .telegram_group_context import telegram_group_text_context
+from .telegram_group_reader import telegram_group_reader
 
 _TEXT_LIMIT = 4000
 
@@ -156,6 +159,16 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
             return {"group": {"name": "Telegram"}}
         return context
 
+    async def tools_allowed() -> bool:
+        return os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1" and await allowed()
+
+    reader = (
+        telegram_group_reader(
+            bot, event.chat.id, group, tools_allowed, session_factory=get_session
+        )
+        if await tools_allowed()
+        else None
+    )
     try:
         await process_native_group_text(
             config,
@@ -163,6 +176,8 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
             bot_id=canonical_bot,
             allowed=within_queue_window,
             send=send,
+            group_reader=reader,
+            tool_session=get_session if reader is not None else nullcontext,
             load_context=load_context
             if adapter.allows_group_context(bot, event.chat.id)
             else None,

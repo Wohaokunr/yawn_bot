@@ -1,0 +1,79 @@
+"""Bind the shared group read tools to Telegram's actual current chat."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from nonebot.adapters.telegram.exception import TelegramAdapterException
+
+from .telegram_group_capture import _allowed_member, _mapped_user
+from .tool_execution import NativeGroupReader
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
+
+    from nonebot.adapters.telegram import Bot
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def telegram_group_reader(
+    bot: Bot,
+    chat_id: int,
+    group_key: int,
+    allowed: Callable[[], Awaitable[bool]],
+    *,
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+) -> NativeGroupReader:
+    async def require_allowed() -> None:
+        if not await allowed():
+            msg = "当前 Telegram 群的资料查询已关闭"
+            raise PermissionError(msg)
+
+    async def group_info() -> dict[str, Any]:
+        await require_allowed()
+        try:
+            chat = await bot.get_chat(chat_id=chat_id)
+            if chat.id != chat_id or chat.type not in {"group", "supergroup"}:
+                raise ValueError("未收到当前群资料")
+            await require_allowed()
+            count = await bot.get_chat_member_count(chat_id=chat_id)
+        except TelegramAdapterException as exc:
+            msg = "暂时无法读取 Telegram 群资料"
+            raise ValueError(msg) from exc
+        await require_allowed()
+        return {"group_id": chat_id, "group_name": chat.title, "member_count": count}
+
+    async def group_member(native_id: int) -> dict[str, Any]:
+        await require_allowed()
+        async with session_factory() as session:
+            member_key = await _mapped_user(session, str(native_id))
+            permitted = member_key is not None and await _allowed_member(
+                session, group_key, member_key
+            )
+        if not permitted:
+            raise PermissionError("只能查询当前群内已登记且授权的成员")
+        await require_allowed()
+        try:
+            member = await bot.get_chat_member(chat_id=chat_id, user_id=native_id)
+        except TelegramAdapterException as exc:
+            msg = "暂时无法读取 Telegram 群成员资料"
+            raise ValueError(msg) from exc
+        if (
+            member.user.id != native_id
+            or member.status in {"left", "kicked"}
+            or not getattr(member, "is_member", True)
+        ):
+            raise PermissionError("该成员不在当前群")
+        await require_allowed()
+        role = {"creator": "owner", "administrator": "admin"}.get(
+            member.status, "member"
+        )
+        return {
+            "user_id": native_id,
+            "nickname": member.user.first_name,
+            "role": role,
+            "title": getattr(member, "custom_title", None),
+        }
+
+    return NativeGroupReader(allowed, group_info, group_member)

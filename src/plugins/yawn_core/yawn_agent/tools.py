@@ -751,6 +751,14 @@ async def _authorize_tool(
     if definition is None:
         raise ValueError(f"未知工具: {name}")
 
+    reader = context.native_group_reader
+    if reader is not None and (
+        name not in reader.tools
+        or definition.permission_level != TOOL_PERMISSION_READ
+        or not await reader.allowed()
+    ):
+        raise PermissionError("这个 Telegram 群只开放已授权的只读查询")
+
     runtime_context = context
     if definition.permission_level in {
         TOOL_PERMISSION_PRIVILEGED,
