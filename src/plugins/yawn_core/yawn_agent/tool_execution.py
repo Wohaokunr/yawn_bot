@@ -54,6 +54,7 @@ class NativeGroupReader:
     recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None
     search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None
 
+    group_admins: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None
     bindings: dict[str, NativeToolBinding] = field(default_factory=dict)
     basic_reads: bool = True
     actor_scope: tuple[int, int] | None = None
@@ -67,6 +68,8 @@ class NativeGroupReader:
         if not self.basic_reads:
             return frozenset(names)
         names.update(("get_group_info", "get_group_member"))
+        if self.group_admins is not None:
+            names.add("list_group_admins")
         if self.recent_messages is not None:
             names.update(("get_recent_group_messages", "get_message"))
         if self.search_memory is not None:
@@ -109,6 +112,8 @@ class NativeGroupReader:
         if not self.basic_reads:
             return frozenset(actions)
         actions.update(("get_group_info", "get_group_member_info"))
+        if self.group_admins is not None:
+            actions.add("get_group_member_list")
         if self.recent_messages is not None:
             actions.update(("get_group_msg_history", "get_msg"))
         return frozenset(actions)

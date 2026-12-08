@@ -92,13 +92,50 @@ def telegram_group_memory_reader(  # noqa: PLR0913 - bound room and actor
     return search
 
 
-def telegram_group_reader(  # noqa: PLR0913 - bound room and tool ports
+async def _group_admins(
+    bot: Bot,
+    chat_id: int,
+    group_key: int,
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    require_allowed: Callable[[], Awaitable[None]],
+) -> list[dict[str, Any]]:
+    await require_allowed()
+    try:
+        admins = await bot.get_chat_administrators(chat_id=chat_id)
+    except TelegramAdapterException as exc:
+        msg = "暂时无法读取 Telegram 群管理员"
+        raise ValueError(msg) from exc
+    await require_allowed()
+    rows: list[dict[str, Any]] = []
+    async with session_factory() as session:
+        for admin in admins:
+            if getattr(admin, "is_anonymous", False) or admin.user.is_bot:
+                continue
+            member_key = await _mapped_user(session, str(admin.user.id))
+            if member_key is None or not await _allowed_member(
+                session, group_key, member_key
+            ):
+                continue
+            rows.append(
+                {
+                    "user_id": admin.user.id,
+                    "nickname": admin.user.first_name,
+                    "role": "owner" if admin.status == "creator" else "admin",
+                    "title": getattr(admin, "custom_title", None),
+                }
+            )
+    await require_allowed()
+    return rows
+
+
+def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
     bot: Bot,
     chat_id: int,
     group_key: int,
     allowed: Callable[[], Awaitable[bool]],
     *,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    admin_list_requested: bool = False,
     recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None,
     search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None,
 ) -> NativeGroupReader:
@@ -149,10 +186,16 @@ def telegram_group_reader(  # noqa: PLR0913 - bound room and tool ports
             "title": getattr(member, "custom_title", None),
         }
 
+    async def group_admins() -> list[dict[str, Any]]:
+        return await _group_admins(
+            bot, chat_id, group_key, session_factory, require_allowed
+        )
+
     return NativeGroupReader(
         allowed,
         group_info,
         group_member,
+        group_admins=group_admins if admin_list_requested else None,
         recent_messages=recent_messages,
         search_memory=search_memory,
     )

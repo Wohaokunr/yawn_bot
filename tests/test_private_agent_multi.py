@@ -591,6 +591,50 @@ async def test_worker_rejects_tools_outside_toolset(monkeypatch) -> None:
     assert outcome.status == "done"
 
 
+@pytest.mark.asyncio
+async def test_scoped_worker_uses_original_finish_without_qq_state_or_side_effects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.prompt_sections import (
+        current_private_user,
+        use_private_user,
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("A scoped worker must not use QQ storage, tools or accounting")
+
+    for name in ("_incoming", "_execute", "_record_worker_usage", "_team_tool"):
+        monkeypatch.setattr(worker, name, forbidden)
+    queue = [
+        _message(calls=[
+            ("team", {"action": "post", "text": "no"}),
+            ("run_code", {"code": "no"}),
+            ("finish", {"summary": "含文件的结果", "files": ["sandbox:hidden.txt"]}),
+        ]),
+        _message(calls=[("finish", {"summary": "整理完毕"})]),
+    ]
+
+    async def complete(messages, schemas):
+        assert current_private_user() is None
+        assert [schema["function"]["name"] for schema in schemas] == ["finish"]
+        assert "files" not in schemas[0]["function"]["parameters"]["properties"]
+        assert "待整理的原文" in messages[1]["content"]
+        return SimpleNamespace(message=queue.pop(0), outcome="success")
+
+    with use_private_user(USER):
+        outcome = await worker.run_scoped_text_worker(
+            title="整理文本",
+            goal="摘录要点",
+            brief="待整理的原文 sandbox:hidden.txt",
+            now=pagent.now_beijing(),
+            complete=complete,
+        )
+    assert outcome.status == "done"
+    assert outcome.summary == "整理完毕"
+    assert outcome.files == []
+    assert not queue
+
+
 def test_fallback_report_and_claim_guard() -> None:
     done = {"title": "画图", "status": "done", "summary": "好了", "files": ["sandbox:out/a.png"]}
     assert "[图片:sandbox:out/a.png]" in pagent.fallback_report(done)

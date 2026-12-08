@@ -53,6 +53,17 @@ def member_match_score(query: str, member: dict[str, Any]) -> int:
     return best
 
 
+async def _admin_rows(context: ToolExecutionContext) -> list[dict[str, Any]]:
+    reader = context.native_group_reader
+    if reader is not None:
+        if reader.group_admins is None:
+            raise PermissionError("当前群不提供管理员名单")
+        rows = await reader.group_admins()
+    else:
+        rows = await _member_rows(context.bot, context.group_id)
+    return [member for member in rows if member.get("role") in {"owner", "admin"}]
+
+
 async def handle(
     name: str, args: dict[str, Any], context: ToolExecutionContext
 ) -> ToolHandlerResult:
@@ -118,11 +129,7 @@ async def handle(
             "ambiguous": len(items) > 1 and not (items and items[0]["exact"]),
         }
     elif name == "list_group_admins":
-        admins = [
-            member
-            for member in await _member_rows(bot, group_id)
-            if str(member.get("role") or "member") in {"owner", "admin"}
-        ]
+        admins = await _admin_rows(context)
         admins.sort(key=lambda item: _ROLE_ORDER.get(str(item.get("role")), 9))
         result = {
             "items": [_compact_group_member(member) for member in admins],
