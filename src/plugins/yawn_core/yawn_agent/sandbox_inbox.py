@@ -899,6 +899,30 @@ def effective_max_bytes(
     return limit * _MB
 
 
+async def write_inbox_file(
+    client: SandboxClient,
+    workspace: str,
+    attachment: Attachment,
+    fetched: _Fetch,
+    *,
+    quota_mb: int,
+    overwrite: bool = True,
+    neutralize: bool = False,
+) -> tuple[str, str, Any]:
+    """Write one document with the shared QQ inbox naming and upload rules."""
+    name = inbox_filename(
+        attachment,
+        fetched.head(64),
+        digest=fetched.sha256(),
+        neutralize=neutralize,
+    )
+    path = f"{INBOX_DIR}/{name}"
+    response = await client.write_file(
+        workspace, path, fetched.upload_source(), quota_mb=quota_mb, overwrite=overwrite
+    )
+    return name, path, response
+
+
 async def _existing_inbox(client: SandboxClient, workspace: str) -> dict[str, int]:
     try:
         listing = await client.list_files(workspace, prefix=f"{INBOX_DIR}/", limit=1000)

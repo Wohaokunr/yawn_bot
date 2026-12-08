@@ -284,3 +284,121 @@ async def test_registered_text_history_only_uses_current_telegram_group_and_bot(
     # Past the confirmed receipt, the same bot reply enters its own group history.
     await dispatch(50)
     assert "确认是蓝色钥匙" in requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_original_group_caption_reaches_shared_inbox_tool(  # noqa: PLR0915
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from test_telegram_group_media_computer_ports import _health
+    from test_telegram_private_shared_todo import _call, _proposal
+
+    from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core.telegram_group import (
+        require_explicit_telegram_group_route,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        dialogue,
+        telegram_group_dialogue,
+        telegram_group_inbox,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_group_media_computer_ports as media,
+    )
+    from src.yawn_telegram_media_update import parse_media_update
+
+    _, db, _, _ = capture_db
+    _, bot = _bot()
+    monkeypatch.setattr(bot.adapter, "_capture_target", (bot.self_id, GROUP_ID))
+    monkeypatch.setattr(bot.adapter, "_startup_check_groups", (GROUP_ID,))
+    monkeypatch.setattr(
+        bot.adapter, "startup_self_check", lambda _: ("disabled", "admin")
+    )
+    monkeypatch.setattr(nb_message, "_event_preprocessors", set())
+    guarded = {
+        proc
+        for proc in nb_message._run_preprocessors
+        if proc.call is require_explicit_telegram_group_route
+    }
+    assert guarded
+    monkeypatch.setattr(nb_message, "_run_preprocessors", guarded)
+    monkeypatch.setenv("TELEGRAM_GROUP_AGENT_DIALOGUE", "1")
+    monkeypatch.setenv(media.SANDBOX, "1")
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield db
+
+    monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
+    settings = media.sandbox_policy.SandboxSettings(
+        enabled=True, admin_only=False, inbox_enabled=True, allowed_groups=[-8]
+    )
+    monkeypatch.setattr(media.sandbox_policy, "load_settings", lambda: settings)
+    monkeypatch.setattr(media.sandbox_policy, "inbox_usage", lambda _: {"bytes": 0})
+    monkeypatch.setattr(media.sandbox_policy, "record_inbox_usage", lambda *_, **__: {})
+    runner = AsyncMock()
+    runner.endpoint.transport_label = "unix"
+    health = _health()
+    health["features"].append("upload_guard")
+    runner.health.return_value = health
+    runner.list_files.return_value = {"items": []}
+    runner.write_file.return_value = {"file": {"path": "inbox/notes.txt", "size": 4}}
+    monkeypatch.setattr(media, "SandboxClient", lambda: runner)
+    monkeypatch.setattr(telegram_group_inbox, "SandboxClient", lambda: runner)
+    download = AsyncMock(return_value=b"data")
+    monkeypatch.setattr(
+        telegram_group_inbox,
+        "TelegramFileDownload",
+        lambda _: SimpleNamespace(download=download),
+    )
+    send = AsyncMock(return_value=None)
+    monkeypatch.setattr(bot.adapter, "send_guarded_group_agent_text", send)
+    result = []
+
+    async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
+        # A raw file ID or bytes must not be included in the model context.
+        assert "native_document_001" not in str(messages)
+        previous = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        if previous:
+            result.extend(previous)
+            reply = ChatCompletionMessage(role="assistant", content="已入箱")
+        else:
+            names = {tool["function"]["name"] for tool in tools}
+            assert {"import_attachments", "list_chat_attachments"} <= names
+            assert not names.intersection(
+                {"run_shell", "run_python", "import_group_file"}
+            )
+            reply = _proposal(_call("import-original", "import_attachments", {}))
+        return LLMToolCompletionResult(reply, "stop", None, None, None, None, "ok", 0)
+
+    monkeypatch.setattr(dialogue, "complete_with_tools_result", complete)
+
+    async def dispatch(caption: str, **fields: Any) -> None:
+        raw = _group_update(caption)
+        raw["message"].pop("text")
+        raw["message"].update(
+            caption=caption,
+            document={
+                "file_id": "native_document_001",
+                "file_unique_id": "synthetic_document",
+                "file_size": 4,
+                "file_name": "notes.txt",
+                "mime_type": "text/plain",
+            },
+            **fields,
+        )
+        await bot.handle_event(parse_media_update(raw))
+
+    await dispatch("文件入箱")
+    await dispatch("小助手，文件入箱", has_protected_content=True)
+    download.assert_not_awaited()
+    await dispatch("小助手，文件入箱")
+    download.assert_awaited_once_with(
+        "native_document_001", file_name="notes.txt", size_bytes=4
+    )
+    runner.write_file.assert_awaited_once()
+    assert "sandbox:inbox/notes.txt" in str(result)
+    send.assert_awaited_once()

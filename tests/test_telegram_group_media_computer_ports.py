@@ -338,3 +338,153 @@ async def test_exact_requested_sticker_uses_paced_group_receipt(  # noqa: PLR091
     members.assert_awaited_with(bot, -901, 17)
     assert not await send.available()
     assert not replies
+
+
+@pytest.mark.asyncio
+async def test_group_attachment_metadata_only_from_original_speaker(
+    ports: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.platform.message import Attachment, AttachmentKind
+
+    media, args, context, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    settings.enabled = True
+    settings.admin_only = False
+    monkeypatch.setattr(
+        type(settings), "group_open", lambda _, group: group == args["group_id"]
+    )
+    client = AsyncMock()
+    client.list_files.return_value = {"items": []}
+    monkeypatch.setattr(media, "SandboxClient", lambda: client)
+    monkeypatch.setattr(
+        media.sandbox_policy, "require_offline_private_runner", AsyncMock()
+    )
+
+    original = replace(
+        args["incoming"],
+        attachments=(
+            Attachment(
+                AttachmentKind.DOCUMENT, "raw-file-id", 512, file_name="notes.txt"
+            ),
+        ),
+    )
+    args["incoming"] = original
+    binding = (await media.media_computer_bindings(**args))["list_chat_attachments"]
+    result = (await binding.execute({"limit": 1}, context)).result
+    assert result["current_turn"][0]["name"] == "notes.txt"
+    assert result["recent"] == [] and "raw-file-id" not in str(result)
+    client.read_file.assert_not_called()
+    for wrong in (
+        replace(original, forwarded=True),
+        replace(original, message_id="999"),
+    ):
+        args["incoming"] = wrong
+        assert "list_chat_attachments" not in await media.media_computer_bindings(
+            **args
+        )
+    args["allowed"].return_value = False
+    with pytest.raises(media.ToolError, match="不可用"):
+        await binding.execute({}, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["stored", "missing_guard", "oversize", "revoked", "bad_receipt"]
+)
+async def test_group_inbox_native_document_and_shared_upload(  # noqa: PLR0915 - full boundary contract
+    ports: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from src.plugins.yawn_core.platform.message import Attachment, AttachmentKind
+    from src.plugins.yawn_core.yawn_agent import telegram_group_inbox as inbox
+
+    media, args, context, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    settings.enabled = settings.inbox_enabled = True
+    settings.admin_only = False
+    monkeypatch.setattr(
+        type(settings), "group_open", lambda _, group: group == args["group_id"]
+    )
+    data = b"list,of,items"
+    file_id = "original-native-id"
+    size = (21 * 1024 * 1024) if case == "oversize" else len(data)
+    original = replace(
+        args["incoming"],
+        text="文件入箱",
+        attachments=(
+            Attachment(AttachmentKind.DOCUMENT, file_id, size, file_name="notes.csv"),
+        ),
+    )
+    args["incoming"] = original
+    client = AsyncMock()
+    client.list_files.return_value = {"items": []}
+    path = "inbox/notes.csv"
+    client.write_file.return_value = {
+        "file": {
+            "path": "inbox/not-mine" if case == "bad_receipt" else path,
+            "size": size,
+        }
+    }
+    monkeypatch.setattr(media, "SandboxClient", lambda: client)
+    monkeypatch.setattr(inbox, "SandboxClient", lambda: client)
+    health = _health()
+    if case != "missing_guard":
+        health["features"].append("upload_guard")
+    monkeypatch.setattr(
+        media.sandbox_policy,
+        "require_offline_private_runner",
+        AsyncMock(return_value=health),
+    )
+    monkeypatch.setattr(media.sandbox_policy, "inbox_usage", lambda _: {"bytes": 0})
+    usage = Mock()
+    monkeypatch.setattr(media.sandbox_policy, "record_inbox_usage", usage)
+
+    async def download(*_args: Any, **_kwargs: Any) -> bytes:
+        if case == "revoked":
+            args["allowed"].return_value = False
+        return data
+
+    fetch = AsyncMock(side_effect=download)
+    monkeypatch.setattr(
+        inbox, "TelegramFileDownload", lambda _: SimpleNamespace(download=fetch)
+    )
+    for wrong in (
+        replace(original, forwarded=True),
+        replace(original, message_id="999"),
+        replace(original, text="帮我处理文件"),
+    ):
+        assert "import_attachments" not in await media.media_computer_bindings(
+            **{**args, "incoming": wrong}
+        )
+    args["event"].has_protected_content = True
+    assert "import_attachments" not in await media.media_computer_bindings(**args)
+    args["event"].has_protected_content = False
+    binding = (await media.media_computer_bindings(**args))["import_attachments"]
+    assert binding.properties({"ids": {}, "path": {}}) == {}
+    with pytest.raises(media.ToolError):
+        await binding.execute({"ids": ["foreign"]}, context)
+    with pytest.raises(media.ToolError):
+        await binding.execute({}, SimpleNamespace(group_id=-11, actor_user_id=-99))
+    fetch.assert_not_awaited()
+    if case == "stored":
+        result = (await binding.execute({}, context)).result
+        assert result == {"imported": [{"path": f"sandbox:{path}", "size": size}]}
+        usage.assert_called_once_with(-11, files=1, size=size)
+    else:
+        with pytest.raises(media.ToolError):
+            await binding.execute({}, context)
+        usage.assert_not_called()
+
+    if case in {"stored", "bad_receipt", "revoked"}:
+        fetch.assert_awaited_once_with(file_id, file_name="notes.csv", size_bytes=size)
+    else:
+        fetch.assert_not_awaited()
+    if case in {"stored", "bad_receipt"}:
+        workspace = media.group_actor_workspace(
+            42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12
+        )
+        client.write_file.assert_awaited_once_with(
+            workspace, path, data, quota_mb=settings.disk_quota_mb, overwrite=False
+        )
+    else:
+        client.write_file.assert_not_awaited()
+    client.run.assert_not_awaited()
