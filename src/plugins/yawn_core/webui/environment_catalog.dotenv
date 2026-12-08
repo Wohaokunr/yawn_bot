@@ -296,6 +296,16 @@ TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION=0
 YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS=0
 # Telegram 私聊图片、照片相册、受支持表情和动图的识别；更新环境文件后重启 Bot
 YAWN_TELEGRAM_PRIVATE_PILOT_VISION=0
+# 已获准的 Telegram 私聊收集表情包；仍需通过原媒体授权
+YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE=0
+# 已获准的 Telegram 私聊可用原表情库自动选图
+YAWN_TELEGRAM_PRIVATE_AUTO_STICKER=0
+# 已获准的 Telegram 私聊可向隔离沙箱入箱；不赋予执行权限
+YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_INBOX=0
+# 已获准的 Telegram 私聊可使用既有的沙箱文件工具
+YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS=0
+# 已 /start 且已获准的 Telegram 私聊可收到主动提议
+YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS=0
 
 # 私聊交给 Agent（同一份人设、跨群关系、签到/记忆工具）；关闭后私聊退回原来的纯对话
 PRIVATE_AGENT_ENABLED=true
