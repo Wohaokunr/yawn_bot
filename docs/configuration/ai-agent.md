@@ -385,6 +385,7 @@ Agent 可以在一个独立、无网络的 Python 容器里运行代码：数据
 | `DEEPSEEK_QQ_GROUP` | `false` | QQ 群聊主对话使用 `deepseek-flash` |
 | `DEEPSEEK_QQ_PRIVATE` | `false` | QQ 私聊主对话使用 `deepseek-flash` |
 | `DEEPSEEK_QQ_DOCUMENTS` | `true` | 启用的 QQ 入口读取本轮文件 |
+| `DEEPSEEK_TELEGRAM_DOCUMENTS` | `false` | Telegram 私聊使用专用 DeepSeek 模型路由时才需要此开关；仍需启用私聊文档能力并授权，仅送本地限长摘录，不上传原文件 |
 | `DEEPSEEK_QQ_ASR` | `true` | 启用的 QQ 入口转写本轮语音，需要 OneBot 提供可识别的 WAV 或 Ogg Opus |
 | `DEEPSEEK_TELEGRAM_ASR` | `false` | 已授权 Telegram 私聊的语音转写，还需开启私聊媒体；关闭时不下载或转发这段音频，需重启生效 |
 | `DEEPSEEK_QQ_TTS` | `false` | 允许启用的 QQ 入口由 Agent 自行选择口述回复 |

@@ -77,6 +77,7 @@ class TelegramPrivateRecord(Enum):
     AGENDA = "private_agendas"
     REMINDERS = "private_reminders"
     NOTE = "private_notes"
+    SHARED_NOTE = "explicit_group_notes"
 
 
 def _valid_native_id(value: str) -> bool:

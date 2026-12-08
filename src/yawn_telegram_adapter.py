@@ -54,9 +54,21 @@ if TYPE_CHECKING:
 _PRIVATE_ATTACHMENT_DESCRIPTION = (
     "Telegram private attachment command (content omitted)"
 )
+_PRIVATE_GROUP_DOCUMENT = "Telegram private group document (content omitted)"
 _PRIVATE_INBOX_DESCRIPTION = "Telegram private inbox command (content omitted)"
 _PRIVATE_STICKER_DESCRIPTION = "Telegram private sticker collection (content omitted)"
-_PRIVATE_RELAY_COMMANDS = frozenset({"/转告到群", "/确认转告", "/取消转告"})
+_PRIVATE_RELAY_COMMANDS = frozenset(
+    {
+        "/转告到群",
+        "/文件到群",
+        "/代改群名",
+        "/共享群记忆",
+        "/我的互通记忆",
+        "/撤销共享记忆",
+        "/确认转告",
+        "/取消转告",
+    }
+)
 _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
@@ -97,6 +109,8 @@ def _private_command_description(update: dict[str, Any]) -> str | None:
     ):
         return None
     words = text.split(maxsplit=1)
+    if words and words[0].partition("@")[0] == "/文件到群":
+        return _PRIVATE_GROUP_DOCUMENT
     if words and words[0].partition("@")[0] in _PRIVATE_RELAY_COMMANDS:
         return "Telegram private group relay (content omitted)"
     return _PRIVATE_COMMAND_DESCRIPTIONS.get(words[0]) if words else None
@@ -372,10 +386,9 @@ class Adapter(TelegramAdapter):
         return self._group_memory_compaction and self._has_capture_grant(bot, group_id)
 
     def allows_group_dialogue(self, bot: Bot, group_id: int) -> bool:
-        return (
-            os.getenv("TELEGRAM_GROUP_AGENT_DIALOGUE") == "1"
-            and self._has_capture_grant(bot, group_id)
-        )
+        return os.getenv(
+            "TELEGRAM_GROUP_AGENT_DIALOGUE"
+        ) == "1" and self._has_capture_grant(bot, group_id)
 
     def current_group_agent_target(self, bot: Bot) -> int | None:
         """Return only this bot's single live, operator-bound startup grant."""
@@ -389,10 +402,9 @@ class Adapter(TelegramAdapter):
         return None
 
     def allows_group_context(self, bot: Bot, group_id: int) -> bool:
-        return (
-            os.getenv("TELEGRAM_GROUP_AGENT_CONTEXT") == "1"
-            and self.allows_group_dialogue(bot, group_id)
-        )
+        return os.getenv(
+            "TELEGRAM_GROUP_AGENT_CONTEXT"
+        ) == "1" and self.allows_group_dialogue(bot, group_id)
 
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (
@@ -434,11 +446,13 @@ class Adapter(TelegramAdapter):
                     parse_private_attachment_export_update(
                         update,
                         include_stickers=description == _PRIVATE_STICKER_DESCRIPTION,
+                        original_only=description == _PRIVATE_GROUP_DOCUMENT,
                     )
                     if description
                     in {
                         _PRIVATE_ATTACHMENT_DESCRIPTION,
                         _PRIVATE_INBOX_DESCRIPTION,
+                        _PRIVATE_GROUP_DOCUMENT,
                         _PRIVATE_STICKER_DESCRIPTION,
                     }
                     else Event.parse_event(update)
@@ -539,6 +553,50 @@ class Adapter(TelegramAdapter):
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
     ) -> int | None:
+        return await self._send_guarded_group(
+            bot,
+            chat_id,
+            "send_message",
+            _TEXT_API,
+            {
+                "text": text,
+                "link_preview_options": LinkPreviewOptions(is_disabled=True),
+            },
+            before_attempt,
+        )
+
+    async def send_guarded_group_agent_document(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        file_id: str,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        """Resend a Telegram file reference, never a URL, upload or local path."""
+        if not isinstance(file_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,512}", file_id
+        ):
+            msg = "Invalid Telegram document reference"
+            raise ValueError(msg)
+        return await self._send_guarded_group(
+            bot,
+            chat_id,
+            "send_document",
+            "sendDocument",
+            {"document": file_id},
+            before_attempt,
+        )
+
+    async def _send_guarded_group(  # noqa: PLR0913, PLR0917
+        self,
+        bot: Bot,
+        chat_id: int,
+        api: str,
+        method: str,
+        fields: dict[str, Any],
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
         key = _numeric_chat_id(chat_id)
         if key is None or not key.startswith("-") or bot.adapter is not self:
             msg = "Invalid Telegram group Agent target"
@@ -549,14 +607,10 @@ class Adapter(TelegramAdapter):
 
         result = await self._send_paced(
             bot,
-            "send_message",
-            _TEXT_API,
+            api,
+            method,
             key,
-            payload={
-                "chat_id": chat_id,
-                "text": text,
-                "link_preview_options": LinkPreviewOptions(is_disabled=True),
-            },
+            payload={"chat_id": chat_id, **fields},
             before_attempt=allowed,
         )
         chat = result.get("chat") if isinstance(result, dict) else None

@@ -52,6 +52,11 @@ from .telegram_private_outbound_turn import (
     parse_outbound_command,
     send_private_reply_output,
 )
+from .telegram_private_personal import (
+    PersonalTools,
+    group_target_for,
+    personal_fact_request,
+)
 from .telegram_private_pilot_gate import authorize_telegram_private_pilot
 from .telegram_private_profile import (
     load_telegram_private_note,
@@ -263,6 +268,11 @@ class TelegramPrivateTextPilot:
         authorize: Callable[
             [Bot, PrivateMessageEvent], Awaitable[TelegramPrivateAgentIdentity | None]
         ],
+        authorize_in_session: Callable[
+            [Bot, PrivateMessageEvent, AsyncSession],
+            Awaitable[TelegramPrivateAgentIdentity | None],
+        ]
+        | None = None,
         complete: TelegramCompletion | None,
         tools: Iterable[PrivateTool],
         session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
@@ -286,6 +296,7 @@ class TelegramPrivateTextPilot:
         web_daily: Callable[[], int] = lambda: 0,
     ) -> None:
         self._authorize = authorize
+        self._authorize_in_session = authorize_in_session
         self._complete = complete
         self._tools = tuple(tools)
         self._session = session
@@ -703,11 +714,18 @@ class TelegramPrivateTextPilot:
         async def allow_web() -> bool:
             return self._web_daily() > 0 and await same_authorized_actor()
 
+        async def personal_actor(db: AsyncSession) -> bool:
+            if sticker_event is None or self._authorize_in_session is None:
+                return False
+            return await self._authorize_in_session(bot, sticker_event, db) == key.actor
+
         scoped_web = (
             telegram_private_web_scope(key, self._web_daily(), allow_web)
             if not incoming.forwarded and todo is None and sticker_query is None
             else None
         )
+        from .telegram_private_relay import private_bridge_leaves
+
         with scoped_sandbox_progress_sender(send_sandbox_progress):
             result = await run_telegram_private_text_with_history(
                 key,
@@ -731,6 +749,26 @@ class TelegramPrivateTextPilot:
                 sticker_search_runner=search_stickers if sticker_lookup else None,
                 sticker_instruction=sticker_instruction,
                 scoped_web=scoped_web,
+                personal_tools=PersonalTools(
+                    key,
+                    incoming,
+                    self._session,
+                    personal_actor,
+                    group_target=lambda: group_target_for(bot),
+                    profile_root=self._profile_root,
+                    memory_enabled=self._memory_root is not None,
+                )
+                if sticker_event is not None
+                and not incoming.forwarded
+                and todo is None
+                and sticker_query is None
+                else None,
+                scoped_leaves=await private_bridge_leaves(bot, sticker_event)
+                if sticker_event is not None
+                and not incoming.forwarded
+                and todo is None
+                and sticker_query is None
+                else (),
             )
         # Delivery already checks the current actor at the actual wire attempt.
         if result.authorization_lost:
@@ -747,7 +785,7 @@ class TelegramPrivateTextPilot:
             key,
             result,
             allow_sticker_lookup if sticker_lookup else same_authorized_actor,
-            remember=sticker_query is None,
+            remember=sticker_query is None and not personal_fact_request(incoming.text),
             send_sticker=send_sticker if sticker_instruction else None,
             send_artifact=telegram_private_artifact_sender(
                 bot, incoming, key, verified_run, before_attempt=can_execute
@@ -1011,22 +1049,25 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
     or QQ state is used to authorize a Telegram actor.
     """
 
-    async def authorize(
-        bot: Bot, event: PrivateMessageEvent
+    async def authorize_in_session(
+        bot: Bot, event: PrivateMessageEvent, db: AsyncSession
     ) -> TelegramPrivateAgentIdentity | None:
         snapshot = settings()
         if not snapshot.active:
             return None
+        actor = await authorize_telegram_private_pilot(
+            bot, event, db, settings=snapshot, guest_allowed=guest_allowed
+        )
+        return actor if snapshot == settings() else None
+
+    async def authorize(
+        bot: Bot, event: PrivateMessageEvent
+    ) -> TelegramPrivateAgentIdentity | None:
+        if not settings().active:
+            return None
         try:
             async with session() as db:
-                actor = await authorize_telegram_private_pilot(
-                    bot,
-                    event,
-                    db,
-                    settings=snapshot,
-                    guest_allowed=guest_allowed,
-                )
-            return actor if snapshot == settings() else None
+                return await authorize_in_session(bot, event, db)
         except SQLAlchemyError:
             return None
 
@@ -1043,6 +1084,7 @@ def build_telegram_private_text_pilot(  # noqa: PLR0913 - explicit optional pilo
 
     return TelegramPrivateTextPilot(
         authorize=authorize,
+        authorize_in_session=authorize_in_session,
         complete=complete,
         tools=tools,
         session=session,

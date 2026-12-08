@@ -49,6 +49,7 @@ class DeepSeekConfig(BaseModel):
     deepseek_telegram_group: bool = False
     deepseek_telegram_private: bool = False
     deepseek_qq_documents: bool = True
+    deepseek_telegram_documents: bool = False
     deepseek_qq_asr: bool = True
     deepseek_telegram_asr: bool = False
     deepseek_qq_tts: bool = False

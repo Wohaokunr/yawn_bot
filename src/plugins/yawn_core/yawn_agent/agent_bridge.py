@@ -723,6 +723,7 @@ class PendingRelay:
     scope: RelayScope | None = None
     request_message_id: int = 0
     preview_message_id: int = 0
+    origin: str = "private"
 
 
 _pending: dict[str, PendingRelay] = {}
@@ -759,13 +760,15 @@ def create_pending(
     handoff_id: str | None = None,
     scope: RelayScope | None = None,
     request_message_id: int = 0,
+    origin: str = "private",
 ) -> tuple[PendingRelay, bool]:
     """返回（待确认, 是否沿用了已有的同一件事）。同一件事沿用原来的计数，避免确认循环。"""
 
     _gc()
     if scope is not None and (
         (scope.user_id, scope.group_id) != (user_id, group_id)
-        or kind != "post" or request_message_id <= 0 or handoff_id is not None
+        or kind not in {"post", "document", "handoff", "link", "rename"} or origin not in {"private", "group"}
+        or request_message_id <= 0 or handoff_id is not None
     ):
         raise BridgeError("转告申请没有绑定到本人的当前群。")
     mine = sorted(pending_for(user_id, scope=scope), key=lambda item: item.created)
@@ -773,7 +776,7 @@ def create_pending(
         for item in mine:
             if item.group_id == int(group_id) and item.kind == kind and item.text == text:
                 return item, True
-    elif mine and request_message_id <= mine[-1].request_message_id:
+    elif mine and mine[-1].origin == origin and request_message_id <= mine[-1].request_message_id:
         return mine[-1], True
     limit = MAX_PENDING_PER_USER if scope is None else 1
     for stale in mine[: max(0, len(mine) - limit + 1)]:
@@ -793,6 +796,7 @@ def create_pending(
         handoff_id=handoff_id,
         scope=scope,
         request_message_id=request_message_id,
+        origin=origin,
     )
     _pending[item.id] = item
     return item, False
@@ -823,12 +827,13 @@ def take_pending(
     scope: RelayScope | None = None,
     reply_to: int = 0,
     message_id: int = 0,
+    origin: str = "private",
 ) -> PendingRelay:
     """Keep QQ reply tracking; native delivery requires the quoted preview receipt."""
     mine = pending_for(user_id, scope=scope)
     if scope is not None:
         for item in mine:
-            if 0 < item.preview_message_id == reply_to < message_id:
+            if item.origin == origin and 0 < item.preview_message_id == reply_to < message_id:
                 _pending.pop(item.id)
                 return item
         raise BridgeError("请引用这个 Bot 最近发给你的转告预览再确认，预览可能已过期。", code="not_found")

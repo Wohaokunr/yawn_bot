@@ -474,7 +474,11 @@ def _refund(user_id: int) -> None:
 class CurrentGroupModeration(Protocol):
     """Platform-only effects for a confirmed request in its originating group."""
 
+    @property
+    def supported_actions(self) -> frozenset[str]: ...
+
     async def rename(self, title: str) -> None: ...
+    async def apply(self, action: str, args: dict[str, Any]) -> None: ...
     async def member(self) -> dict[str, Any]: ...
     async def mute(self, target_key: int, minutes: int) -> None: ...
 
@@ -603,7 +607,7 @@ async def verify(bot: Any, group_id: int, user_id: int, *, source: str) -> Acces
 def action_block_reason(access: Access, action: str) -> str | None:
     """这个操作现在为什么不能做；能做返回 None。"""
 
-    if access.native is not None and action not in {"rename", "mute"}:
+    if access.native is not None and action not in access.native.supported_actions:
         return "当前平台不支持这个群管操作"
     spec = ACTIONS.get(action)
     if spec is None:
@@ -615,7 +619,7 @@ def action_block_reason(access: Access, action: str) -> str | None:
         return f"这个群关掉了「{spec.label}」"
     if not access.is_owner and action not in policy["admin_actions"]:
         return f"这个群只允许群主用「{spec.label}」"
-    if spec.bot_owner and access.bot_role != "owner":
+    if spec.bot_owner and access.native is None and access.bot_role != "owner":
         if access.is_superuser:
             return f"「{spec.label}」需要 Bot 是群主（超级管理员身份替代不了 Bot 的群权限）"
         return f"「{spec.label}」需要 Bot 是群主"
@@ -1145,6 +1149,11 @@ async def describe(
         return f"{where}以 Bot 身份发消息：「{preview}」", normalized
     if action in {"todo_done", "todo_cancel", "essence", "unessence", "recall"}:
         message_id = _message_id(args)
+        # The native port takes the verified Bot message from this group's reply,
+        # never a user/model-supplied message ID or another group's send index.
+        if access.native is not None and action == "recall":
+            normalized["message_id"] = message_id
+            return f"{where}撤回该 Bot 消息（{message_id}）", normalized
         item = _require_sent(access.group_id, message_id)
         normalized["message_id"] = message_id
         return f"{where}{spec.label}：「{item.get('preview')}」", normalized
@@ -1208,7 +1217,16 @@ async def execute(
     detail = ""
     result: dict[str, Any] = {"done": True, "action": action}
     try:
-        if action == "mute":
+        if access.native is not None and action in {"kick", "recall", "title", "unmute"}:
+            await access.native.apply(action, normalized)
+            if target_id:
+                result["member"] = target_name
+            if action == "recall":
+                detail = f"message_id={normalized['message_id']}"
+            elif action == "title":
+                result["title"] = normalized["title"]
+                detail = normalized["title"] or "（去掉）"
+        elif action == "mute":
             minutes = int(normalized["minutes"])
             if access.native is None:
                 await bot.call_api(

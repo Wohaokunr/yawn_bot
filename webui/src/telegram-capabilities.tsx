@@ -8,6 +8,7 @@ const FIELDS = [
   ["DEEPSEEK_TELEGRAM_GROUP", "群聊使用 DeepSeek 模型", "true"],
   ["DEEPSEEK_TELEGRAM_PRIVATE", "私聊使用 DeepSeek 模型", "true"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS", "私聊文档", "1"],
+  ["DEEPSEEK_TELEGRAM_DOCUMENTS", "DeepSeek 私聊文档摘录", "true"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_VISION", "私聊图片识别", "1"],
   ["DEEPSEEK_TELEGRAM_ASR", "私聊语音转写", "true"],
   ["DEEPSEEK_TELEGRAM_TTS", "私聊语音输出", "true"],
@@ -21,7 +22,12 @@ const FIELDS = [
   ["TELEGRAM_GROUP_AGENT_DIALOGUE", "群聊 Agent", "1"],
   ["TELEGRAM_GROUP_AGENT_CONTEXT", "群聊文本上下文", "1"],
   ["TELEGRAM_GROUP_AGENT_READ_TOOLS", "群资料只读查询", "1"],
-  ["TELEGRAM_GROUP_MANAGE", "群管代办（改名、限时禁言）", "1"],
+  ["TELEGRAM_GROUP_AGENT_CHECKIN_TOOLS", "群签到和好感", "1"],
+  ["TELEGRAM_GROUP_AGENT_WEB_TOOLS", "群网页检索", "1"],
+  ["TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS", "本群定时提醒", "1"],
+  ["TELEGRAM_GROUP_AGENT_STICKERS", "本群表情检索与按请求发送", "1"],
+  ["TELEGRAM_GROUP_AGENT_SANDBOX", "本群离线虚拟电脑查看", "1"],
+  ["TELEGRAM_GROUP_MANAGE", "群管代办（本人确认）", "1"],
   ["TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION", "群聊主动插话", "1"],
   ["TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION", "群聊短会话续聊", "1"],
 ] as const;
@@ -98,6 +104,7 @@ function CapabilityEditor(): React.JSX.Element {
         <Switch aria-label={label} checked={checked} disabled={disabled || entry.overridden}
           onChange={(enabled) => change(entry, enabled ? on : on === "1" ? "0" : "false")} />
         <Typography.Text>{label}</Typography.Text>
+        {key === "DEEPSEEK_TELEGRAM_DOCUMENTS" && <Typography.Text type="secondary">只在使用 DeepSeek 对话路由时适用。另需开启私聊文档，只传本地摘录。</Typography.Text>}
         {key === "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION" && <Typography.Text type="secondary">另需启用沙箱文件工具，并通过既有授权和离线环境自检。</Typography.Text>}
         {entry.overridden && <Typography.Text type="secondary">由部署环境控制</Typography.Text>}
       </Flex>;

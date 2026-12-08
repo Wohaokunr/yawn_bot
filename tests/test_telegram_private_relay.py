@@ -26,7 +26,7 @@ _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY"
 
 
 @pytest.mark.asyncio
-async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
+async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0915
     capture_db: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, core: Any
 ) -> None:
     from src.plugins.yawn_core.data_models.global_user_feature import GlobalUserFeature
@@ -102,6 +102,8 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
     seq = 100
     updates: list[tuple[int, dict[str, Any]]] = []
     group_posts: list[dict[str, Any]] = []
+    documents: list[tuple[int, str]] = []
+    names: list[tuple[int, str]] = []
     roles = {
         TELEGRAM_ID: "creator",
         member: "administrator",
@@ -111,7 +113,7 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
 
     async def request(setup: Request) -> Response:
         nonlocal seq
-        data = setup.json
+        data = setup.json or setup.data
         assert data is not None
         chat = int(data["chat_id"])
         transport_bot = int(setup.url.path.split("/bot", 1)[1].split(":", 1)[0])
@@ -130,6 +132,16 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
                 "accent_color_id": 0,
                 "max_reaction_count": 1,
             }
+        elif method == "setChatTitle":
+            names.append((chat, data["title"]))
+            result = True
+        elif method == "sendDocument":
+            assert chat == GROUP_ID
+            documents.append((chat, data["document"]))
+            seq += 1
+            result = _update("file", chat_type="supergroup")["message"]
+            result["message_id"] = seq
+            result["chat"]["id"] = chat
         else:
             assert method == "sendMessage" and "parse_mode" not in data
             assert chat in {GROUP_ID, TELEGRAM_ID, member}
@@ -157,25 +169,28 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
         quote: dict[str, Any] | None = None,
         actor: int = TELEGRAM_ID,
         peer: Bot = bot,
+        group: bool = False,
     ) -> dict[str, Any] | None:
         nonlocal seq
         seq += 1
-        raw = _update(text)
+        raw = _update(text, chat_type="supergroup" if group else "private")
         raw["message"]["message_id"] = seq
-        raw["message"]["chat"]["id"] = actor
+        room_id = GROUP_ID if group else actor
+        raw["message"]["chat"]["id"] = room_id
         raw["message"]["from"]["id"] = actor
         if quote is not None:
             raw["message"]["reply_to_message"] = deepcopy(quote)
         before = len(updates)
         await peer.adapter._Adapter__handle_update(peer, raw)  # pyright: ignore[reportAttributeAccessIssue]
         return next(
-            (message for room, message in updates[before:] if room == actor), None
+            (message for room, message in updates[before:] if room == room_id), None
         )
 
     proposal = "/转告到群@YawnBot 请周五带书，保留 <b> 原样。"
     confirm = "/确认转告"
     assert await say(proposal) is None  # Independent relay switch defaults off.
     monkeypatch.setenv(_FLAG, "1")
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT", str(tmp_path))
     assert await say(proposal) is None  # Enrollment alone is not /start consent.
     db.add_all(
         TelegramPrivateAccess(bot_id=b, user_id=u, started_at=1)
@@ -214,16 +229,140 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
     assert all("周五带书" not in str(row) for row in rows)
     assert manage.audit_rows(GROUP_ID) == []
 
+    # Original private Agent tool, narrowed to post; the model only gets a receipt.
+    from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
+
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private_tools import (
+        PrivateToolContext,
+        execute_private_tool,
+    )
+
+    seq += 1
+    ask_raw = _update("帮我转告：明天还书")
+    ask_raw["message"]["message_id"] = seq
+    ask = Event.parse_event(ask_raw)
+    assert isinstance(ask, PrivateMessageEvent)
+    (leaf,) = await relay.private_bridge_leaves(bot, ask)
+    ctx = PrivateToolContext(
+        None,
+        -5,
+        600,
+        [],
+        now_beijing(),
+        tool_view={"group_bridge": leaf.tool},
+        available=frozenset({"group_bridge"}),
+        scoped_leaf_runners={"group_bridge": leaf.run},
+    )
+    start_at = len(updates)
+    outcome = await execute_private_tool(
+        "group_bridge", {"action": "post", "text": "明天还书"}, ctx
+    )
+    assert outcome["ok"] and outcome["result"]["needs_confirm"]
+    assert not outcome["result"]["sent_to_group"]
+    private_preview = updates[start_at:][-1][1]
+    assert group_posts == [message]
+    await say(confirm, quote=private_preview)
+    assert "明天还书" in group_posts[-1]["text"]
+    bridge.reset_for_tests()
+
+    monkeypatch.setenv("TELEGRAM_GROUP_MANAGE", "1")
+    seq += 1
+    rename = _update("请把群名改为合成读书会")
+    rename["message"]["message_id"] = seq
+    rename_in = Event.parse_event(rename)
+    assert isinstance(rename_in, PrivateMessageEvent)
+    (tool,) = await relay.private_bridge_leaves(bot, rename_in)
+    assert tool.tool.name == "group_manage"
+    ctx.tool_view = {"group_manage": tool.tool}
+    ctx.available = frozenset({"group_manage"})
+    ctx.scoped_leaf_runners = {"group_manage": tool.run}
+    proposed = await execute_private_tool(
+        "group_manage", {"action": "rename", "text": "合成读书会"}, ctx
+    )
+    assert proposed["ok"] and proposed["result"]["needs_confirm"] and not names
+    rename_receipt = updates[-1][1]
+    await say(confirm, quote=rename_receipt, actor=member)
+    assert not names
+    ack = await say(confirm, quote=rename_receipt)
+    assert ack and "已修改" in ack["text"] and names == [(GROUP_ID, "合成读书会")]
+    bridge.reset_for_tests()
+
+    # Same scoped relay engine for documents; paths, forwarded files, unknown size,
+    # over-limit files and a different uploader never reach Telegram's sendDocument.
+    source = deepcopy(_update("private")["message"])
+    del source["text"]
+    source["document"] = {
+        "file_id": "native-doc-ref",
+        "file_unique_id": "unique-doc",
+        "file_name": "读书会.txt",
+        "file_size": 200,
+        "mime_type": "text/plain",
+    }
+    for changes in (
+        {"chat": {"type": "private", "id": member}},
+        {"has_protected_content": True},
+        {"forward_date": 1},
+        {
+            "forward_origin": {
+                "type": "hidden_user",
+                "date": 1,
+                "sender_user_name": "other",
+            }
+        },
+    ):
+        rejected_doc = await say("/文件到群", quote={**source, **changes})
+        assert rejected_doc and "只接受" in rejected_doc["text"]
+    invalid = deepcopy(source)
+    invalid["document"]["file_size"] = 2**30
+    denial = await say("/文件到群", quote=invalid)
+    assert denial is not None and "超限" in denial["text"]
+    assert not documents
+    doc = await say("/文件到群", quote=source)
+    assert doc and "读书会.txt" in doc["text"] and "200 字节" in doc["text"]
+    await say(confirm, quote=doc)
+    await say(confirm, quote=doc)
+    assert documents == [(GROUP_ID, "native-doc-ref")]
+    # A group-origin preview is not a private confirmation even if receipts collide.
+    preview_to_self = await say("/转到我的私聊 这周一起读书", group=True)
+    assert preview_to_self and "只会" in preview_to_self["text"]
+    fake_read = {**preview_to_self, "chat": {"id": TELEGRAM_ID, "type": "private"}}
+    before = len(updates)
+    await say(confirm, quote=fake_read)
+    assert not any("从「合成群」" in result["text"] for _, result in updates[before:])
+    own_ack = await say(confirm, quote=preview_to_self, group=True)
+    assert own_ack and "你本人的私聊" in own_ack["text"]
+    assert any(
+        room == TELEGRAM_ID and "从「合成群」" in result["text"]
+        for room, result in updates[before:]
+    )
+    bridge.reset_for_tests()
+    link = await say("/共享群记忆 我喜欢蓝色")
+    assert link and "我喜欢蓝色" in link["text"]
+    await say(confirm, quote=link)
+    own = await say("/我的互通记忆", group=True)
+    assert own and "我喜欢蓝色" in own["text"]
+    separate = await say("/我的互通记忆", actor=member, group=True)
+    assert separate and "我喜欢蓝色" not in separate["text"]
+    roles[TELEGRAM_ID] = "member"
+    revoked = await say("/撤销共享记忆")
+    assert revoked and "已撤销" in revoked["text"]
+    roles[TELEGRAM_ID] = "creator"
+    cleared = await say("/我的互通记忆", group=True)
+    assert cleared and "我喜欢蓝色" not in cleared["text"]
+    checked_posts = list(group_posts)  # Below checks only future plain-text posts.
+    bridge.reset_for_tests()
+
     preview = await say(proposal)
     assert preview is not None
     await say("/取消转告", quote=preview)
     await say(confirm, quote=preview)
-    assert group_posts == [message]
+    assert group_posts == checked_posts
     preview = await say(proposal)
     assert preview is not None
     roles[600] = "member"
     await say(confirm, quote=preview)
-    assert group_posts == [message]
+    assert group_posts == checked_posts
     roles[600] = "administrator"
     preview = await say(proposal)
     assert preview is not None
@@ -239,15 +378,15 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: PLR0915
         scope.setattr(cls, "send_guarded_group_agent_text", revoke_membership)
         denied = await say(confirm, quote=preview)
     assert denied is not None and "授权已变更" in denied["text"]
-    assert group_posts == [message]
+    assert group_posts == checked_posts
     roles[TELEGRAM_ID] = "creator"
     manage.set_policy(-8, {"allow_relay": False}, actor="fixture")
     await say(confirm, quote=preview)
-    assert group_posts == [message]
+    assert group_posts == checked_posts
     (tmp_path / "group" / "-8.json").write_text("invalid JSON", encoding="utf-8")
     rejected = await say(proposal)
     assert rejected is not None and "无法验证" in rejected["text"]
-    assert group_posts == [message]
+    assert group_posts == checked_posts
     assert not (tmp_path / "private-qq").exists()
     assert (
         await db.scalar(select(func.count()).select_from(models["GroupAgentMessage"]))

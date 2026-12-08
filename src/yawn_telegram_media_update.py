@@ -150,7 +150,10 @@ def _restore_reply_media(
 
 
 def parse_private_attachment_export_update(
-    update: dict[str, Any], *, include_stickers: bool = False
+    update: dict[str, Any],
+    *,
+    include_stickers: bool = False,
+    original_only: bool = False,
 ) -> Event:
     """Restore typed metadata for an explicitly requested private attachment."""
     message = update.get("message")
@@ -160,7 +163,25 @@ def parse_private_attachment_export_update(
         if include_stickers
         else _EXPORT_MEDIA
     )
-    saved = _validated_media(raw_reply, validators)
+    # The SDK drops forward_origin when reconstructing a quoted update.
+    # Never restore a file reference from a non-original relay source.
+    can_reuse = isinstance(raw_reply, dict) and not any(
+        raw_reply.get(field)
+        for field in (
+            "forward_origin",
+            "forward_date",
+            "forward_from",
+            "forward_from_chat",
+            "forward_sender_name",
+            "has_protected_content",
+            "via_bot",
+        )
+    )
+    saved = (
+        _validated_media(raw_reply, validators)
+        if can_reuse or not original_only
+        else {}
+    )
     event = Event.parse_event(update)
     if not saved or not isinstance(event, PrivateMessageEvent):
         return event

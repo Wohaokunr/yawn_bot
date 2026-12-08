@@ -18,10 +18,10 @@
 | 表情包 | 原素材库和发送方式 | 🟡 以图片/动图发送；真实 Telegram 贴纸包 ⏸ 本期不做 | [收藏、审核及图片/GIF 发送](../tests/test_telegram_private_sticker_intake.py) |
 | 群画像、群 Agent 入场 | 原群设置 | 🟡 必须关闭 Bot 隐私模式，并设其为群管理员；还须有对应群功能许可 | [启动自检](../tests/test_telegram_startup_self_check.py)、[群画像采集](../tests/test_telegram_group_capture.py) |
 | 好友闸门 | 原 QQ 好友规则 | ✅ Telegram 对应“已在该 Bot 私聊 /start”，可屏蔽、撤销 | [准入与撤销](../tests/test_telegram_private_start.py) |
-| 管理网页与我的空间 | 原账号和访问范围 | 🟡 已有按平台筛选、Telegram 私聊一次性码登录和能力开关界面；不使用 Login Widget、不开放 QQ 空间。按平台模型配置另见 [#195][config] | [网页登录](../tests/test_telegram_web_login.py)、[管理页](../tests/test_webui_agent_platform.py)、[审计](../tests/test_webui_agent_audit_platform.py)、[能力开关组件](../webui/src/telegram-capabilities.test.tsx) |
+| 管理网页与我的空间 | 原账号和访问范围 | 🟡 已有按平台筛选、Telegram 私聊一次性码登录和能力开关界面；不使用 Login Widget、不开放 QQ 空间。DeepSeek 群聊、私聊、文档摘录及音频开关分别配置，见 [#195][config] | [网页登录](../tests/test_telegram_web_login.py)、[管理页](../tests/test_webui_agent_platform.py)、[审计](../tests/test_webui_agent_audit_platform.py)、[能力开关组件](../webui/src/telegram-capabilities.test.tsx) |
 | 连接和凭据 | 原 QQ 设置 | ✅ Token 不回显，留空保持；改 Token、代理、轮询/Webhook 后须重启 | [连接配置](../tests/test_telegram_configuration.py)、[设置组件](../webui/src/telegram-settings.test.tsx) |
 | 番茄小说 | 原队列、下载命令和投递 | 🟡 已有个人收件的原队列复用证据，不由此推断群接收或整套 Agent 生效 | [原队列只发到绑定的 Telegram 用户](../tests/test_telegram_fanqie_queue.py) |
-| 私聊与群之间代办、群管 | 原角色、权限和命令 | 🟡 角色识别或只读查询不能作为桥接、群管写操作通过的证据 | [#193][bridge] |
+| 私聊与群之间代办、群管 | 原角色、权限和命令 | 🟡 群管确认后可改名、限时禁言、解除本站禁言、移出、撤回 Bot 本人的消息，以及设置可编辑管理员的头衔。双向交接只到同 Bot 的绑定群或本人私聊；导入与撤销限于本人选中的记忆 | [群管注册入口](../tests/test_telegram_group_manage.py)、[私聊转告](../tests/test_telegram_private_relay.py)、[#193][bridge] |
 | 游戏、回放、身份链接 | 原狼人杀、RPG、回放及 QQ 身份不变 | ⏸ 狼人杀、RPG、游戏回放不纳入；不做跨平台身份链接 | [路线图决议][roadmap] |
 
 ### 已接受差异（拍板 2026-12-05）
@@ -31,12 +31,12 @@
 | 场景 | QQ | Telegram | 依据 / 边界 |
 |---|---|---|---|
 | @全体成员 | 原生 @全体成员 | 已接受差异（拍板 2026-12-05）：用置顶消息 | [测试：置顶刚发出的提醒，失败给出提示](../tests/test_telegram_reminder.py) |
-| 群头衔 | 保留原头衔 | 已接受差异（拍板 2026-12-05）：只给管理员设自定义头衔 | [#193][bridge]，能读头衔不等于能设置 |
+| 群头衔 | 保留原头衔 | 已接受差异（拍板 2026-12-05）：只给可编辑管理员设自定义头衔 | [注册入口与权限](../tests/test_telegram_group_manage.py) |
 | 精华消息 | 保留原读写 | 已接受差异（拍板 2026-12-05）：不做 | [路线图决议][roadmap] |
 | 群荣誉 | 保留原查询 | 已接受差异（拍板 2026-12-05）：不做 | [路线图决议][roadmap] |
 | 合并转发 | 保留 | 已接受差异（拍板 2026-12-05）：不做 | [路线图决议][roadmap] |
 | 戳一戳 | 保留 | 已接受差异（拍板 2026-12-05）：忽略 | [路线图决议][roadmap] |
-| 群文件 | 保留原群文件操作 | 已接受差异（拍板 2026-12-05）：以文档消息发送，遵守上传上限 | [#193][bridge]；不把 QQ 文件夹功能标作已实现 |
+| 群文件 | 保留原群文件操作 | 已接受差异（拍板 2026-12-05）：以文档消息发送，遵守上传上限 | [本人的原始 Telegram 文档与权限](../tests/test_telegram_private_relay.py)，无 QQ 群文件夹 |
 | 群主动发言 | 保留原主动参与规则 | 已接受差异（拍板 2026-12-05）：每群约 20 条/分钟，发言更克制 | [限流窗口](../tests/test_telegram_outbound_pacer.py)、[主动参与](../tests/test_telegram_group_proactive.py) |
 
 ## 私聊 Agent：35 个叶工具 + 2 个目录入口
@@ -46,40 +46,40 @@ QQ 名称来自[原私聊工具族](../src/plugins/yawn_core/yawn_agent/private_
 | 功能族 | QQ 目录 | Telegram 模型入口 |
 |---|---|---|
 | 渐进式披露 | `open_tools`、`use_tool` | ✅ 只发现/执行本轮获准的叶工具；[已测发现及拒绝未授权工具](../tests/test_telegram_configured_tool_contract.py) |
-| 状态 | `my_status`、`checkin`、`affinity` | 🟡 [公开好感目录](../tests/test_telegram_private_affinity_turn.py)可查基础价、权益；不等于可查个人余额或代签到 |
-| 记忆 | `recall`、`remember_about_me`、`forget_about_me`、`memory_link` | ❌ 这些模型工具未开放；显式记忆命令不等于模型入口 |
+| 状态 | `my_status`、`checkin`、`affinity` | 🟡 原私聊工具可读本人签到状态并代本人执行签到，只作用于同 Bot 唯一已授权群；好感仍只覆盖[公开目录](../tests/test_telegram_private_affinity_turn.py)。[私聊注册入口](../tests/test_telegram_private_personal_tools.py) |
+| 记忆 | `recall`、`remember_about_me`、`forget_about_me`、`memory_link` | 🟡 可对明确授权给 Agent 的本人记忆执行保存、查询、删除；既有命令记忆仍分区，不交模型；跨群不检索。[同人同 Bot 契约](../tests/test_telegram_private_personal_tools.py) |
 | 个人助理 | `notes`、`todos`、`mood`、`chat_prefs` | 🟡 [待办工具](../tests/test_telegram_private_shared_todo.py)可新增本轮明确指定的标题，未覆盖其余操作 |
 | 表情 | `stickers` | 🟡 [只搜本人获准素材](../tests/test_telegram_private_sticker_search_turn.py)，该工具查询不发送 |
 | 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)；一次性提醒另有命令 |
 | 联网 | `web_search`、`web_fetch` | 🟡 [授权、配额及撤销](../tests/test_telegram_private_web_search.py)有覆盖，未认定两端所有配置组合对等 |
 | 虚拟电脑 | `run_code`、`computer_files`、`computer_kits`、`computer_do`、`toolbox` | 🟡 [原 runner 的离线执行](../tests/test_telegram_private_computer_execution.py)、本人工作区目录/状态和工具箱子集；不复制 QQ 工作区或权限 |
-| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | ❌ 未进入 Telegram 私聊模型工具视图 |
-| 群与桥接 | `group_recent`、`group_bridge`、`group_manage` | ❌ 该基线没有在模型视图开放；[桥接验收][bridge]另计 |
-| 账号与设置 | `my_persona`、`webui_account`、`offers`、`my_data`、`list_commands`、`feedback`、`bot_status` | ❌ 未进入该视图；网页登录及[私聊主动提议](../tests/test_telegram_private_offers.py)不等于这些模型工具 |
+| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | ❌ 未进入 Telegram 私聊模型工具视图；[登记][parity] |
+| 群与桥接 | `group_recent`、`group_bridge`、`group_manage` | 🟡 私聊模型只提供向绑定群的转告和代改名预览，必须原人引用同 Bot 的预览确认；群最近会话未因此开放。[桥接回归](../tests/test_telegram_private_relay.py) |
+| 账号与设置 | `my_persona`、`webui_account`、`offers`、`my_data`、`list_commands`、`feedback`、`bot_status` | 🟡 命令工具只列当前 Telegram 私聊可用命令，部分偏好可读，其他账号运维叶不视为通过。[私聊契约](../tests/test_telegram_private_personal_tools.py) |
 
 ## 群 Agent：76 个工具
 
-QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_registry.py)。此基线中，[Telegram 群模型入口](../src/plugins/yawn_core/yawn_agent/tool_execution.py)只报告群资料和成员资料两项。[实际注册、执行和审计测试](../tests/test_telegram_group_agent_read_tools.py)验证了这两项及越权拒绝。❌ 表示这里缺少模型入口，不代表同类命令完全不可用。
+QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_registry.py)。[Telegram 群绑定](../src/plugins/yawn_core/yawn_agent/telegram_group_capabilities.py)在原 QQ 注册表的名称、参数和工具回合不变的前提下，只投影当前 Bot、群、操作人实际获准的操作。❌ 表示这里缺少模型入口，不代表同类命令完全不可用。
 
 | 功能族 | QQ 目录 | Telegram 群模型入口 |
 |---|---|---|
-| 群资料 | `get_group_info`、`get_group_honor`、`set_group_name` | 🟡 能查本群名称、人数；群荣誉按上表不做，改群名未接入 |
-| 成员 | `get_group_member`、`find_group_member`、`list_group_admins`、`list_group_members`、`set_group_card`、`set_special_title` | 🟡 可按 ID 查本群获准成员；不能由此认定可枚举或搜索成员、设置头衔 |
-| 历史 | `get_message`、`get_recent_group_messages` | ❌ 上下文载入历史不等于模型可主动查历史 |
-| 工具发现 | `discover_tools` | ❌ 原生回合仅提供上述两个读工具 |
-| 记忆 | `search_group_memory`、`note_our_bond`、`remember_about_me`、`forget_about_me` | ❌ 未开放 |
-| 画像与关系 | `get_person_profile`、`list_user_relations`、`record_user_relation`、`get_my_relationship` | ❌ 已有群画像采集和查询命令，不是模型入口 |
-| 签到与好感 | `checkin_for_me`、`get_my_checkin`、`my_affinity`、`affinity_action`、`affinity_moment` | ❌ 群命令可用，但这些模型入口未开放 |
-| 与私聊互通 | `move_to_private`、`add_to_my_assistant`、`my_private_followups` | ❌ 见 [#193][bridge] |
-| 表情与反应 | `search_reactions`、`save_sticker`、`steal_sticker`、`my_stickers`、`react_to_message` | ❌ 群模型入口未开放 |
-| 消息 | `send_message`、`send_forward` | 🟡 可回复群文字；回复不等于模型能调用发消息工具。合并转发按上表不做 |
-| 公告 | `list_group_notices`、`create_group_announcement`、`delete_group_notice` | ❌ 未开放 |
-| 精华 | `list_essence_messages`、`set_essence_message`、`remove_essence_message` | 已接受差异（拍板 2026-12-05）：不做 |
-| 群管 | `list_muted_members`、`mute_member`、`unmute_member`、`recall_message`、`recall_bot_message`、`kick_member`、`set_whole_group_mute`、`set_group_admin` | ❌ 见 [#193][bridge] |
-| 文件 | `list_group_files`、`search_group_files`、`get_group_file_space`、`list_agent_files`、`get_group_file_link`、`create_group_folder`、`delete_group_file`、`move_group_file`、`rename_group_file`、`delete_group_folder`、`send_file` | 🟡 产品决定用文档消息替代群文件；未开放整套 QQ 文件库操作 |
-| 虚拟电脑 | `run_python`、`run_shell`、`list_sandbox_files`、`read_sandbox_file`、`delete_sandbox_file`、`sandbox_info`、`import_attachments`、`list_chat_attachments`、`import_group_file` | ❌ 私聊已复用 runner，不是群模型工具通过的证据 |
-| 联网 | `web_search`、`web_fetch`、`web_search_info` | ❌ 群模型入口未开放 |
-| 定时 | `schedule_task`、`list_scheduled_tasks`、`update_scheduled_task`、`cancel_scheduled_task` | ❌ 有提醒命令，模型入口未开放 |
+| 群资料 | `get_group_info`、`get_group_honor`、`set_group_name` | 🟡 能查本群名称、人数；改名须群管核对并确认预览；群荣誉按上表不做。[只读契约](../tests/test_telegram_group_agent_read_tools.py)、[群管测试](../tests/test_telegram_group_manage.py) |
+| 成员 | `get_group_member`、`find_group_member`、`list_group_admins`、`list_group_members`、`set_group_card`、`set_special_title` | 🟡 可按 ID 查本群获准成员；不能由此认定可枚举或搜索成员、设置头衔；[登记][group] |
+| 历史 | `get_message`、`get_recent_group_messages` | ✅ 原工具可查当前 Bot 此群的近期文字和其中单条消息；不返回退出、其它 Bot 或非文字来源。[历史契约](../tests/test_telegram_group_agent_read_tools.py) |
+| 工具发现 | `discover_tools` | ✅ 原目录仅发现当前 Bot、此群和发言人获准的工具。[能力层注册入口](../tests/test_telegram_group_capability_layer.py) |
+| 记忆 | `search_group_memory`、`note_our_bond`、`remember_about_me`、`forget_about_me` | 🟡 可搜索本 Bot、本群且成员仍同意的摘要；其它写入能力仍另验。[历史记忆隔离](../tests/test_telegram_group_scoped_memory.py) |
+| 画像与关系 | `get_person_profile`、`list_user_relations`、`record_user_relation`、`get_my_relationship` | ❌ 已有群画像采集和查询命令，不是模型入口；[登记][group] |
+| 签到与好感 | `checkin_for_me`、`get_my_checkin`、`my_affinity`、`affinity_action`、`affinity_moment` | 🟡 已接本人签到状态、签到及合规好感查询和操作；不开放背包、使用道具及来信，独立回忆工具仍待覆盖。[注册入口](../tests/test_telegram_group_capability_layer.py) |
+| 与私聊互通 | `move_to_private`、`add_to_my_assistant`、`my_private_followups` | 🟡 群可把经确认的说明交给发言人本人的同 Bot 私聊；只显式共享本人所选的一条记忆，不批量互读。[群与私聊测试](../tests/test_telegram_private_relay.py) |
+| 表情与反应 | `search_reactions`、`save_sticker`、`steal_sticker`、`my_stickers`、`react_to_message` | 🟡 可查本 Bot、本群明确批准的表情；只在发言人明确请求时以原生图片或动图发一条，不可收藏、偷取、跨群或读取私聊素材。[本群隔离契约](../tests/test_telegram_group_media_computer_ports.py) |
+| 消息 | `send_message`、`send_forward` | 🟡 可回复群文字；回复不等于模型能调用发消息工具。合并转发按上表不做；[登记][group] |
+| 公告 | `list_group_notices`、`create_group_announcement`、`delete_group_notice` | ❌ 未开放；[登记][group] |
+| 精华 | `list_essence_messages`、`set_essence_message`、`remove_essence_message` | 已接受差异（拍板 2026-12-05）：不做；[登记][roadmap] |
+| 群管 | `list_muted_members`、`mute_member`、`unmute_member`、`recall_message`、`recall_bot_message`、`kick_member`、`set_whole_group_mute`、`set_group_admin` | 🟡 原群管权限+当前机器人权限+本人确认；只支持适配的操作，不提供撤回他人任意消息、全群禁言或把普通成员设为管理员。[群管测试](../tests/test_telegram_group_manage.py) |
+| 文件 | `list_group_files`、`search_group_files`、`get_group_file_space`、`list_agent_files`、`get_group_file_link`、`create_group_folder`、`delete_group_file`、`move_group_file`、`rename_group_file`、`delete_group_folder`、`send_file` | 🟡 用文档消息替代群文件：只经本人确认转送其原始文档，超限明示；不开放 QQ 文件库。[转告与文档测试](../tests/test_telegram_private_relay.py) |
+| 虚拟电脑 | `run_python`、`run_shell`、`list_sandbox_files`、`read_sandbox_file`、`delete_sandbox_file`、`sandbox_info`、`import_attachments`、`list_chat_attachments`、`import_group_file` | 🟡 复用 QQ 文件工具，只查看当前 Bot、群、发言人的隔离产物；不开放群 shell、联网、运行代码或任意路径。[本群隔离契约](../tests/test_telegram_group_media_computer_ports.py) |
+| 联网 | `web_search`、`web_fetch`、`web_search_info` | 🟡 复用原检索工具；查询必须是发言人明示的词，抓取仅限明示网址或本轮检索条目，保留原策略、公开网址限制及配额。[能力层入口](../tests/test_telegram_group_capability_layer.py) |
+| 定时 | `schedule_task`、`list_scheduled_tasks`、`update_scheduled_task`、`cancel_scheduled_task` | 🟡 复用原规则和群提醒：模型只能提议，真人回复本群原预览后才能增删改停；支持单次、按日周月及 cron，不等于定时搭载 Agent 或私聊提醒。[端到端提醒契约](../tests/test_telegram_group_agent_schedule.py) |
 
 ### 此基线的离线核验
 
@@ -104,10 +104,11 @@ ENVIRONMENT=prod LOCALSTORE_USE_CWD=true RPG_AI_ENABLED=false WW_AI_ENABLED=fals
 3. 附同一个提交的 QQ 回归结果；列出跳过、未执行及缺失项，不算作通过。
 4. 写明下一项和依赖议题。未解决的[群工具 #188][group]、[群管/桥接 #193][bridge]、[按平台配置 #195][config]和逐行校验不能因为有矩阵就结项。
 
-已验收里程碑的历史证据见[路线图][roadmap]；这个模板不是对 M4–M10 的追认。本基线的 [CI](../.github/workflows/ci.yml) 已运行 Python 和 Telegram 契约测试，尚无“矩阵每行有双端测试或明确决议”的自动门禁。每条功能 PR 应更新**实际改变的行**和对应测试，不能仅引用整个目录就标 ✅。
+已验收里程碑的历史证据见[路线图][roadmap]；这个模板不是对 M4–M10 的追认。本基线的 [CI](../.github/workflows/ci.yml) 已运行 Python 和 Telegram 契约测试，同时检查矩阵是否覆盖原工具目录、是否为每行登记验收依据，以及已接受差异是否只适用于 Telegram；登记中的未完成项不等于通过。每条功能 PR 应更新**实际改变的行**和对应测试，不能仅引用整个目录就标 ✅。
 
 [baseline]: https://github.com/Wohaokunr/yawn_bot/commit/a168b23fbbdb086e50bb2e52d05d143b8886fcf0
 [roadmap]: https://github.com/Wohaokunr/yawn_bot/issues/152
 [group]: https://github.com/Wohaokunr/yawn_bot/issues/188
 [bridge]: https://github.com/Wohaokunr/yawn_bot/issues/193
 [config]: https://github.com/Wohaokunr/yawn_bot/issues/195
+[parity]: https://github.com/Wohaokunr/yawn_bot/issues/197
