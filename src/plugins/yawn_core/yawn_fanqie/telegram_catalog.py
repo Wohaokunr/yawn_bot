@@ -35,6 +35,7 @@ from .commands import (
 )
 from .provider import FanqieProvider, FanqieServiceUnavailable, RankGender, RankType
 from .telegram_download import download_command, send_public_chapters
+from .telegram_queue_command import queue_or_status_command, telegram_queue_command
 
 _COMMAND = "/番茄小说"
 _HELP = (
@@ -152,7 +153,9 @@ async def _handle(event: PrivateMessageEvent, bot: Bot) -> None:
 
     if not await allowed():
         return
-    if download_command(argument):
+    if queue_or_status_command(argument):
+        reply = await telegram_queue_command(bot, incoming, argument, allowed)
+    elif download_command(argument):
         reply = await send_public_chapters(bot, event, argument, allowed)
         if reply is None:
             return

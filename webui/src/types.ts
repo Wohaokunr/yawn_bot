@@ -1149,6 +1149,7 @@ export interface FanqieRankCategoryGroup {
 export type FanqieJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 export interface FanqieJob {
+  platform?: "qq" | "telegram";
   id: number;
   bookId: string | null;
   title: string | null;
