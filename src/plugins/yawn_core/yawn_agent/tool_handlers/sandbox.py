@@ -417,16 +417,25 @@ async def read_workspace_file(
     }
 
 
-async def _delete_file(args: dict[str, Any], context: ToolExecutionContext) -> ToolHandlerResult:
+async def delete_workspace_file(
+    args: dict[str, Any], client: SandboxClient, workspace: str
+) -> tuple[str, int]:
+    """Delete an exact relative file in the caller's already authorized workspace."""
     try:
         path = parse_sandbox_ref(f"{SANDBOX_REF_PREFIX}{str(args.get('path') or '').removeprefix(SANDBOX_REF_PREFIX)}")
     except ValueError as exc:
         raise ToolError(str(exc), code=ERROR_INVALID_ARGS) from exc
     try:
-        result = await SandboxClient().delete_file(workspace_for_group(context.group_id), path)
+        result = await client.delete_file(workspace, path)
     except SandboxError as exc:
         raise _sandbox_error(exc) from exc
-    removed = int(result.get("removed") or 0)
+    return path, int(result.get("removed") or 0)
+
+
+async def _delete_file(args: dict[str, Any], context: ToolExecutionContext) -> ToolHandlerResult:
+    path, removed = await delete_workspace_file(
+        args, SandboxClient(), workspace_for_group(context.group_id)
+    )
     if removed:
         from ..sandbox_inbox_store import forget_paths
 

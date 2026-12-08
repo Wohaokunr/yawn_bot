@@ -508,7 +508,13 @@ class TelegramPrivateTextPilot:
                 return self._tasks_root() == root and await same_authorized_actor()
 
             task_port = DateTaskInbox(
-                root, key, event.message_id, local_text, now, can_use_tasks
+                root,
+                key,
+                event.message_id,
+                local_text,
+                now,
+                can_use_tasks,
+                complete=self._complete,
             )
         if is_date_confirmation(local_text):
             if task_port is None:
@@ -834,7 +840,7 @@ class TelegramPrivateTextPilot:
         if result.authorization_lost:
             self._history.clear_scope(key.bot_id, incoming.sender)
             return None
-        if task_port is not None and task_port.dates:
+        if task_port is not None and task_port.goal:
             return await self._reply_local(
                 bot,
                 incoming,

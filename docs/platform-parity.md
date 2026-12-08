@@ -53,7 +53,7 @@ QQ 名称来自[原私聊工具族](../src/plugins/yawn_core/yawn_agent/private_
 | 定时 | `reminders`、`schedules`、`countdowns` | 🟡 [日程只预览](../tests/test_telegram_private_schedule_preview_turn.py)；一次性提醒另有命令 |
 | 联网 | `web_search`、`web_fetch` | 🟡 [授权、配额及撤销](../tests/test_telegram_private_web_search.py)有覆盖，未认定两端所有配置组合对等 |
 | 虚拟电脑 | `run_code`、`computer_files`、`computer_kits`、`computer_do`、`toolbox` | 🟡 [原 runner 的离线执行](../tests/test_telegram_private_computer_execution.py)、本人工作区目录/状态和工具箱子集；不复制 QQ 工作区或权限 |
-| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | 🟡 当前 Bot 私聊支持本人确认后执行固定的日期间隔任务，并可查看结果、列举或取消本人的任务。通用后台委派和项目任务未开放，仍未对等。[注册入口、重绑定及撤权](../tests/test_telegram_private_background_tasks.py)、[登记][parity] |
+| 后台任务 | `delegate_task`、`delegate_project`、`tasks` | 🟡 当前 Bot 私聊支持本人确认后计算日期间隔，或通过原 QQ worker 只总结本人本条消息提供的文字，不开放文件、联网工具或队友。可查看结果、列举或取消本人的任务。通用后台委派和项目任务未开放，仍未对等。[注册入口、重绑定及撤权](../tests/test_telegram_private_background_tasks.py)、[登记][parity] |
 | 群与桥接 | `group_recent`、`group_bridge`、`group_manage` | 🟡 私聊模型只提供向绑定群的转告和代改名预览，必须原人引用同 Bot 的预览确认；群最近会话未因此开放。[桥接回归](../tests/test_telegram_private_relay.py) |
 | 账号与设置 | `my_persona`、`webui_account`、`offers`、`my_data`、`list_commands`、`feedback`、`bot_status` | 🟡 命令工具只列当前私聊可用命令；本人可读取已录入的私聊人设、数据计数与提议配置/统计，Telegram 管理员只可获经白名单裁剪的运行状态。不是账号管理或明文导出。[授权视图](../tests/test_telegram_private_read_views.py)、[私聊契约](../tests/test_telegram_private_personal_tools.py) |
 
@@ -64,7 +64,7 @@ QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_
 | 功能族 | QQ 目录 | Telegram 群模型入口 |
 |---|---|---|
 | 群资料 | `get_group_info`、`get_group_honor`、`set_group_name` | 🟡 能查本群名称、人数；改名须群管核对并确认预览；群荣誉按上表不做。[只读契约](../tests/test_telegram_group_agent_read_tools.py)、[群管测试](../tests/test_telegram_group_manage.py) |
-| 成员 | `get_group_member`、`find_group_member`、`list_group_admins`、`list_group_members`、`set_group_card`、`set_special_title` | 🟡 可按 ID 查本群获准成员；不能由此认定可枚举或搜索成员、设置头衔；[登记][group] |
+| 成员 | `get_group_member`、`find_group_member`、`list_group_admins`、`list_group_members`、`set_group_card`、`set_special_title` | 🟡 可按 ID 查本群获准成员；本人明确询问时，由原工具列出本群非匿名、已授权的管理成员。普通成员枚举、搜索和模型设置头衔仍未接齐。[注册入口与匿名隔离](../tests/test_telegram_group_agent_read_tools.py)、[登记][group] |
 | 历史 | `get_message`、`get_recent_group_messages` | ✅ 原工具可查当前 Bot 此群的近期文字和其中单条消息；不返回退出、其它 Bot 或非文字来源。[历史契约](../tests/test_telegram_group_agent_read_tools.py) |
 | 工具发现 | `discover_tools` | ✅ 原目录仅发现当前 Bot、此群和发言人获准的工具。[能力层注册入口](../tests/test_telegram_group_capability_layer.py) |
 | 记忆 | `search_group_memory`、`note_our_bond`、`remember_about_me`、`forget_about_me` | 🟡 可搜索本 Bot、本群且成员仍同意的摘要；其它写入能力仍另验。[历史记忆隔离](../tests/test_telegram_group_scoped_memory.py) |
@@ -77,7 +77,7 @@ QQ 名称来自[原群工具注册表](../src/plugins/yawn_core/yawn_agent/tool_
 | 精华 | `list_essence_messages`、`set_essence_message`、`remove_essence_message` | 已接受差异（拍板 2026-12-05）：不做；[登记][roadmap] |
 | 群管 | `list_muted_members`、`mute_member`、`unmute_member`、`recall_message`、`recall_bot_message`、`kick_member`、`set_whole_group_mute`、`set_group_admin` | 🟡 原群管权限+当前机器人权限+本人确认；只支持适配的操作，不提供撤回他人任意消息、全群禁言或把普通成员设为管理员。[群管测试](../tests/test_telegram_group_manage.py) |
 | 文件 | `list_group_files`、`search_group_files`、`get_group_file_space`、`list_agent_files`、`get_group_file_link`、`create_group_folder`、`delete_group_file`、`move_group_file`、`rename_group_file`、`delete_group_folder`、`send_file` | 🟡 用文档消息替代群文件：只经本人确认转送其原始文档，超限明示；不开放 QQ 文件库。[转告与文档测试](../tests/test_telegram_private_relay.py) |
-| 虚拟电脑 | `run_python`、`run_shell`、`list_sandbox_files`、`read_sandbox_file`、`delete_sandbox_file`、`sandbox_info`、`import_attachments`、`list_chat_attachments`、`import_group_file` | 🟡 复用 QQ 文件工具，只查看当前 Bot、群、发言人的隔离产物；不开放群 shell、联网、运行代码或任意路径。[本群隔离契约](../tests/test_telegram_group_media_computer_ports.py) |
+| 虚拟电脑 | `run_python`、`run_shell`、`list_sandbox_files`、`read_sandbox_file`、`delete_sandbox_file`、`sandbox_info`、`import_attachments`、`list_chat_attachments`、`import_group_file` | 🟡 复用 QQ 文件工具，只查看当前 Bot、群、发言人的隔离产物；本人明确指定文件时可删除，转发文字不能授权；不开放群 shell、联网、运行代码或任意路径。[本群隔离契约](../tests/test_telegram_group_media_computer_ports.py) |
 | 联网 | `web_search`、`web_fetch`、`web_search_info` | 🟡 复用原检索工具；查询必须是发言人明示的词，抓取仅限明示网址或本轮检索条目，保留原策略、公开网址限制及配额。[能力层入口](../tests/test_telegram_group_capability_layer.py) |
 | 定时 | `schedule_task`、`list_scheduled_tasks`、`update_scheduled_task`、`cancel_scheduled_task` | 🟡 复用原规则和群提醒：模型只能提议，真人回复本群原预览后才能增删改停；支持单次、按日周月及 cron，不等于定时搭载 Agent 或私聊提醒。[端到端提醒契约](../tests/test_telegram_group_agent_schedule.py) |
 

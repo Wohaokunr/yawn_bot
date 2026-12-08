@@ -187,10 +187,11 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entryp
     async def tools_allowed() -> bool:
         return os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1" and await allowed()
 
+    request_text = addressed_request(
+        incoming.text, (username, *EXPLICIT_WAKE_WORDS, *persona_call_names(config))
+    )
     bindings = await enabled_group_bindings(
-        request_text=addressed_request(
-            incoming.text, (username, *EXPLICIT_WAKE_WORDS, *persona_call_names(config))
-        ),
+        request_text=request_text,
         bot=bot,
         event=event,
         incoming=incoming,
@@ -208,6 +209,9 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entryp
             group,
             tools_allowed,
             session_factory=get_session,
+            admin_list_requested=not incoming.forwarded
+            and request_text.strip(" 。？！?!")
+            in {"管理员有谁", "谁是管理员", "群主是谁", "查看管理名单", "列出管理员"},
             recent_messages=telegram_group_history_reader(
                 get_session,
                 group,

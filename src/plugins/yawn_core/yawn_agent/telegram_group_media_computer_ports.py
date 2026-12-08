@@ -1,4 +1,4 @@
-"""Telegram room bindings for QQ stickers and read-only virtual computer tools.
+"""Telegram room bindings for QQ stickers and scoped virtual computer file tools.
 
 An operator-provisioned sticker index belongs to one bot/room. Computer outputs
 belong to one bot, room *and* actor. Neither port consults QQ or private data.
@@ -14,10 +14,15 @@ from src.plugins.yawn_core.platform.identity import Platform
 
 from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError
+from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
 from .telegram_group_stickers import STICKERS, group_sticker_bindings
 from .tool_args import ERROR_PERMISSION, ToolError
 from .tool_execution import ToolHandlerResult
-from .tool_handlers.sandbox import list_workspace_files, read_workspace_file
+from .tool_handlers.sandbox import (
+    delete_workspace_file,
+    list_workspace_files,
+    read_workspace_file,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -46,7 +51,33 @@ def _closed() -> ToolError:
     return ToolError("这个工具在当前 Telegram 群不可用", code=ERROR_PERMISSION)
 
 
-async def media_computer_bindings(  # noqa: C901, PLR0913 - bind scoped ports once per admitted turn
+def _deletion_path(
+    incoming: IncomingMessage, event: GroupMessageEvent, request_text: str | None
+) -> str | None:
+    text = (request_text or incoming.text).strip()
+    prefix = next(
+        (p for p in ("删除沙箱文件 ", "删掉沙箱文件 ") if text.startswith(p)), None
+    )
+    if (
+        prefix is None
+        or incoming.forwarded
+        or event.has_protected_content
+        or incoming.message_id != str(event.message_id)
+        or not incoming.text.rstrip().endswith(text)
+    ):
+        return None
+    raw = text.removeprefix(prefix).strip()
+    if not raw.isprintable():
+        return None
+    try:
+        return parse_sandbox_ref(
+            SANDBOX_REF_PREFIX + raw.removeprefix(SANDBOX_REF_PREFIX)
+        )
+    except ValueError:
+        return None
+
+
+async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped ports once per admitted turn
     *,
     bot: Bot,
     event: GroupMessageEvent,
@@ -142,6 +173,8 @@ async def media_computer_bindings(  # noqa: C901, PLR0913 - bind scoped ports on
     async def computer_open() -> bool:
         return await scoped_client() is not None
 
+    path = _deletion_path(incoming, event, request_text)
+
     def computer(name: str) -> NativeToolBinding:
         async def execute(
             args: dict[str, Any], context: ToolExecutionContext
@@ -154,10 +187,24 @@ async def media_computer_bindings(  # noqa: C901, PLR0913 - bind scoped ports on
                 result = await list_workspace_files(args, client, workspace)
             elif name == "read_sandbox_file":
                 result = await read_workspace_file(args, client, workspace)
+            elif name == "delete_sandbox_file":
+                given = str(args.get("path") or "").removeprefix(SANDBOX_REF_PREFIX)
+                if path is None or given != path:
+                    raise _closed()
+                deleted, removed = await delete_workspace_file(
+                    {"path": path}, client, workspace
+                )
+                return ToolHandlerResult(
+                    {
+                        "deleted": f"{SANDBOX_REF_PREFIX}{deleted}",
+                        "files_removed": removed,
+                    },
+                    refund_quota=removed == 0,
+                )
             else:
                 result = {
                     "available": True,
-                    "read_only": True,
+                    "read_only": path is None,
                     "execution": False,
                     "network": False,
                     "workspace": "本机器人、本群、当前成员的独立产物",
@@ -170,8 +217,10 @@ async def media_computer_bindings(  # noqa: C901, PLR0913 - bind scoped ports on
         return NativeToolBinding(available=computer_open, execute=execute)
 
     if await computer_open():
-        for name in ("list_sandbox_files", "read_sandbox_file", "sandbox_info"):
-            bindings[name] = computer(name)
+        names = ("list_sandbox_files", "read_sandbox_file", "sandbox_info")
+        bindings.update({name: computer(name) for name in names})
+        if path is not None:
+            bindings["delete_sandbox_file"] = computer("delete_sandbox_file")
     return bindings
 
 

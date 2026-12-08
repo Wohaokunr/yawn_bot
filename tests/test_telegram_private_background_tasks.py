@@ -1,5 +1,6 @@
 """Registered private SDK → QQ catalog → scoped task manager, entirely offline."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,11 +63,19 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
     req: dict[str, Any] = {}
     captures: list[dict[str, Any]] = []
     schemas: list[dict[str, Any]] = []
+    summarized: list[str] = []
 
     async def complete(
         messages: list[Any], tools: list[Any], *, tool_choice: str
     ) -> Any:
         assert tool_choice in {"auto", "none"}
+        if [tool["function"]["name"] for tool in tools] == ["finish"]:
+            scoped_text = messages[1]["content"]
+            assert "会议安排在星期四" in scoped_text
+            assert "QQ only" not in scoped_text
+            assert "files" not in tools[0]["function"]["parameters"]["properties"]
+            summarized.append(scoped_text)
+            return ChatCompletionMessage(role="assistant", content="周四开会。")
         if messages[-1]["role"] == "tool":
             captures.append(json.loads(messages[-1]["content"]))
             return ChatCompletionMessage(role="assistant", content="收到。")
@@ -173,6 +182,25 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
         assert "没有可确认" in await send(third)
         await send("查看后台任务 t3")
         assert captures[-1]["result"]["state"] == "failed"
+        call("delegate_task", goal="总结原文")
+        preview = await send("后台总结：会议安排在星期四，请提前准备。")
+        assert "预览 t4" in preview and not summarized
+        fourth = preview.split("发送：")[1]
+        assert fourth.split()[-1] not in json.dumps(captures)
+        assert "没有可确认" in await send(fourth, other)
+        assert not summarized
+        assert "已排队" in await send(fourth)
+        runners = [
+            runner
+            for key, runner in private_tasks._running.items()
+            if key.endswith(":t4")
+        ]
+        await asyncio.wait_for(asyncio.gather(*runners), 2)
+        call("tasks", action="result", id="t4")
+        await send("查看后台任务 t4")
+        assert captures[-1]["result"]["summary"] == "周四开会。"
+        assert len(summarized) == 1
+        assert "没有可确认" in await send(fourth)
         monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", False)
         await send("查看后台任务 t3")
         assert not captures[-1]["ok"] and "tasks" not in schemas[-1]
@@ -184,7 +212,6 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
 async def test_original_runner_is_cancellable_without_crossing_users_or_remaps(
     platform: Any, tmp_path: Path
 ) -> None:
-    import asyncio
     from dataclasses import replace
 
     from src.plugins.yawn_core.platform.identity import (

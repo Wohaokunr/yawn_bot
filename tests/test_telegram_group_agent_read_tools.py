@@ -77,6 +77,12 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
             }
         elif method == "getChatMemberCount":
             result = 12
+        elif method == "getChatAdministrators":
+            result = [
+                _get_member_payload("creator", TELEGRAM_ID),
+                _get_member_payload("creator", 987654),
+                {**_get_member_payload("creator", TELEGRAM_ID), "is_anonymous": True},
+            ]
         elif method == "getChatMember":
             assert str(data["user_id"]) == str(TELEGRAM_ID)
             result = _get_member_payload("member", TELEGRAM_ID)
@@ -121,6 +127,10 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
             assert names == {"get_group_info", "get_group_member"}
             monkeypatch.delenv(flag)
             reply = _proposal(_call("deny", "get_group_info", {}))
+        elif "管理员有谁" in user:
+            assert "list_group_admins" in names
+            assert "list_group_members" not in names
+            reply = _proposal(_call("admins", "list_group_admins", {}))
         elif "查询现有成员" in user:
             reply = _proposal(
                 _call("member", "get_group_member", {"user_id": TELEGRAM_ID}),
@@ -211,6 +221,13 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
     assert results[9]["error_code"] == "permission"
     assert api[-2:] == ["sendMessage", "sendMessage"]
 
+    await dispatch("管理员有谁", 27)
+    assert api[-2:] == ["getChatAdministrators", "sendMessage"]
+    assert results[10]["result"] == {
+        "items": [{"user_id": TELEGRAM_ID, "name": "Alice", "role": "owner"}],
+        "count": 1,
+    }
+
     rows = (await db.scalars(select(models["AgentAudit"]))).all()
     assert all((row.group_id, row.actor_user_id) == (-8, -5) for row in rows)
     assert [row.tool_name for row in rows if row.result == "success"] == [
@@ -219,4 +236,5 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         history_tool,
         history_tool,
         "get_message",
+        "list_group_admins",
     ]

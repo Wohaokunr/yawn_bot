@@ -244,6 +244,21 @@ async def test_only_provisioned_disconnected_room_actor_outputs_are_readable(
     with pytest.raises(media.ToolError):
         await read.execute({"path": "summary.txt"}, context)
     args["allowed"].return_value = True
+    runner.delete_file = AsyncMock(return_value={"removed": 1})
+    deletion = {
+        **args,
+        "incoming": replace(args["incoming"], text="删除沙箱文件 summary.txt"),
+    }
+    delete = (await media.media_computer_bindings(**deletion))["delete_sandbox_file"]
+    with pytest.raises(media.ToolError):
+        await delete.execute({"path": "different.txt"}, context)
+    runner.delete_file.assert_not_awaited()
+    result = await delete.execute({"path": "sandbox:summary.txt"}, context)
+    assert result.result == {"deleted": "sandbox:summary.txt", "files_removed": 1}
+    runner.delete_file.assert_awaited_once_with(own, "summary.txt")
+    assert "delete_sandbox_file" not in await media.media_computer_bindings(
+        **{**deletion, "incoming": replace(deletion["incoming"], forwarded=True)}
+    )
     settings.admin_only = True
     assert not await read.available()
     settings.admin_only = False

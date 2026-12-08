@@ -543,6 +543,27 @@ async def run_worker(
         )
 
 
+async def run_scoped_text_worker(
+    *,
+    title: str,
+    goal: str,
+    brief: str,
+    now: datetime,
+    complete: Callable[..., Awaitable[llm.LLMToolCompletionResult]],
+) -> WorkerOutcome:
+    """Reuse the QQ worker prompt and finish protocol without QQ state or tools."""
+    from .prompt_sections import use_private_user
+
+    with use_private_user(None):
+        return await _run_worker(
+            {"title": title, "goal": goal, "brief": brief},
+            user_id=0,
+            now=now,
+            max_rounds=2,
+            scoped_complete=complete,
+        )
+
+
 async def _run_worker(
     task: dict[str, Any],
     *,
@@ -553,6 +574,7 @@ async def _run_worker(
     answer: str | None = None,
     on_progress: ProgressHook | None = None,
     continuations: int = 0,
+    scoped_complete: Callable[..., Awaitable[llm.LLMToolCompletionResult]] | None = None,
 ) -> WorkerOutcome:
     """跑一次子智能体；``messages`` + ``answer`` 表示带着上次的上下文续做。
 
@@ -560,7 +582,8 @@ async def _run_worker(
     续期前提示它看计划和备忘接着做；整体仍受 ``private_tasks`` 的总时限约束。
     """
 
-    toolsets = _effective_toolsets(task.get("toolsets") or [])
+    scoped = scoped_complete is not None
+    toolsets = [] if scoped else _effective_toolsets(task.get("toolsets") or [])
     if messages:
         history = list(messages)
         if answer:
@@ -575,9 +598,15 @@ async def _run_worker(
             )
     else:
         history = build_worker_messages(task, now)
-    specs = tool_specs(toolsets)
+    finish = CONTROL_SPECS[0]
+    if scoped:
+        finish = {
+            **finish,
+            "properties": {k: v for k, v in finish["properties"].items() if k != "files"},
+        }
+    specs = [finish] if scoped else tool_specs(toolsets)
     schemas = [_schema(spec) for spec in specs]
-    finish_only = [_schema(CONTROL_SPECS[0])]
+    finish_only = [_schema(finish)]
     by_name = {spec["name"]: spec for spec in specs}
     state: dict[str, Any] = {"runs": 0}
     seen_refs: set[str] = set(task.get("seen_refs") or [])
@@ -613,7 +642,7 @@ async def _run_worker(
                     ),
                 }
             )
-        else:
+        elif not scoped:
             team_messages = _incoming(user_id, task)
             if team_messages:
                 seen_refs.update(_REF_RE.findall(team_messages))
@@ -622,12 +651,15 @@ async def _run_worker(
             note = _workbench_note(task)
             if note:
                 history.append({"role": "user", "content": note})
-        if final and _stable_tools():
+        if scoped_complete is not None:
+            result = await scoped_complete(history, schemas)
+        elif final and _stable_tools():
             # 同一份工具表 + 强制 finish：换成只剩 finish 的工具表会让整段前缀缓存失效。
             result = await _complete(history, schemas, tool_choice=_FINISH_CHOICE)
         else:
             result = await _complete(history, finish_only if final else schemas)
-        _record_worker_usage(user_id, result, round_index)
+        if not scoped:
+            _record_worker_usage(user_id, result, round_index)
         outcome.rounds = round_index + 1
         message = result.message
         if message is None:
@@ -662,6 +694,8 @@ async def _run_worker(
             payload: dict[str, Any]
             if stop is not None:
                 payload = {"ok": False, "error": "任务已经结束，忽略后面的调用"}
+            elif scoped and name not in by_name:
+                payload = {"ok": False, "error": "此任务只允许交付文本结果"}
             elif name in WORKBENCH_NAMES:
                 spec = by_name[name]
                 try:
@@ -864,6 +898,7 @@ __all__ = [
     "WorkerOutcome",
     "build_worker_messages",
     "compact_history",
+    "run_scoped_text_worker",
     "run_worker",
     "tool_specs",
 ]
