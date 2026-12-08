@@ -224,7 +224,9 @@ def view(task: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     return row
 
 
-def list_record_tasks(record: dict[str, Any], *, limit: int = 10) -> list[dict[str, Any]]:
+def list_record_tasks(
+    record: dict[str, Any], *, limit: int = 10
+) -> list[dict[str, Any]]:
     return [view(item) for item in reversed(record.get("tasks", []))][:limit]
 
 
@@ -789,50 +791,55 @@ def _dependency_brief(record: dict[str, Any], task: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def advance_record_project(
+    record: dict[str, Any], project_id: str, *, now: datetime
+) -> tuple[list[str], bool]:
+    """Apply the original project scheduler to an already authorized task record."""
+
+    project = _find_project(record, project_id)
+    if project is None:
+        return [], False
+    members = [
+        item for item in record.get("tasks", []) if item.get("project") == project_id
+    ]
+    ready: list[str] = []
+    for item in members:
+        if item.get("status") != "queued" or item.get("spawned"):
+            continue
+        deps = [find_record_task(record, dep) for dep in item.get("depends_on") or []]
+        if all(dep is None or dep.get("status") in TERMINAL for dep in deps):
+            extra = _dependency_brief(record, item)
+            if extra:
+                item["brief"] = f"{item.get('brief') or ''}\n{extra}".strip()[:6000]
+            item["spawned"] = True
+            ready.append(str(item["id"]))
+    finished = bool(members) and all(item.get("status") in TERMINAL for item in members)
+    if finished and project.get("status") == "running":
+        project["status"] = "finished"
+        project["finished_at"] = _fmt(now)
+    else:
+        finished = False
+    return ready, finished
+
+
 async def _advance_project(user_id: int, project_id: str) -> None:
     """有成员结束：依赖都结束了的成员开工；全部结束就整体汇报一次。"""
 
-    def plan(record: dict[str, Any]) -> tuple[list[str], bool]:
-        project = _find_project(record, project_id)
-        if project is None:
-            return [], False
-        members = [
-            item
-            for item in record.get("tasks", [])
-            if item.get("project") == project_id
-        ]
-        ready: list[str] = []
-        for item in members:
-            if item.get("status") != "queued" or item.get("spawned"):
-                continue
-            deps = [find_record_task(record, dep) for dep in item.get("depends_on") or []]
-            if all(dep is None or dep.get("status") in TERMINAL for dep in deps):
-                extra = _dependency_brief(record, item)
-                if extra:
-                    item["brief"] = f"{item.get('brief') or ''}\n{extra}".strip()[:6000]
-                item["spawned"] = True
-                ready.append(str(item["id"]))
-        finished = bool(members) and all(
-            item.get("status") in TERMINAL for item in members
-        )
-        if finished and project.get("status") == "running":
-            project["status"] = "finished"
-            project["finished_at"] = _fmt(now_beijing())
-        else:
-            finished = False
-        return ready, finished
-
-    ready, finished = store.update(user_id, plan)
+    ready, finished = store.update(
+        user_id,
+        lambda record: advance_record_project(record, project_id, now=now_beijing()),
+    )
     for task_id in ready:
         _spawn(user_id, task_id)
     if finished:
         await deliver_project_report(user_id, project_id)
 
 
-def project_summary(user_id: int, project_id: str) -> dict[str, Any] | None:
-    """把项目各成员的结果合成一个“任务”，交给主智能体汇报。"""
+def record_project_summary(
+    record: dict[str, Any], project_id: str
+) -> dict[str, Any] | None:
+    """Build the standard project result from an already authorized task record."""
 
-    record = store.load(user_id)
     project = _find_project(record, project_id)
     if project is None:
         return None
@@ -868,13 +875,18 @@ def project_summary(user_id: int, project_id: str) -> dict[str, Any] | None:
         "error": "成员都没做成" if not done else "",
         "project": True,
         "save_to_notes": project.get("save_to_notes"),
-        "asked": project.get("asked") or next(
-            (item.get("asked") for item in members if item.get("asked")), ""
-        ),
+        "asked": project.get("asked")
+        or next((item.get("asked") for item in members if item.get("asked")), ""),
         "told": [note for item in members for note in item.get("told") or []][
             -MAX_TOLD:
         ],
     }
+
+
+def project_summary(user_id: int, project_id: str) -> dict[str, Any] | None:
+    """把项目各成员的结果合成一个“任务”，交给主智能体汇报。"""
+
+    return record_project_summary(store.load(user_id), project_id)
 
 
 async def deliver_project_report(user_id: int, project_id: str) -> bool:
@@ -1181,7 +1193,9 @@ def cancel_task(user_id: int, task_id: str) -> dict[str, Any]:
         if project:
             # 项目成员被取消：等它的队友照常开工，全部结束后整体汇报。
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(_advance_project(user_id, project))
+                asyncio.get_running_loop().create_task(
+                    _advance_project(user_id, project)
+                )
     return result
 
 

@@ -43,6 +43,7 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
     ):
         monkeypatch.setattr(private_agent_config, flag, True)
     monkeypatch.setenv("PRIVATE_AGENT_DATA_DIR", str(tmp_path / "qq"))
+    monkeypatch.setattr(private_agent_config, "private_agent_task_daily", 10)
     private_store.update(
         TELEGRAM_ID,
         lambda rec: private_tasks.append_record_task(
@@ -71,11 +72,12 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
         assert tool_choice in {"auto", "none"}
         if [tool["function"]["name"] for tool in tools] == ["finish"]:
             scoped_text = messages[1]["content"]
-            assert "会议安排在星期四" in scoped_text
+            assert "会议安排在星期四" in scoped_text or "周四开会。" in scoped_text
             assert "QQ only" not in scoped_text
             assert "files" not in tools[0]["function"]["parameters"]["properties"]
             summarized.append(scoped_text)
-            return ChatCompletionMessage(role="assistant", content="周四开会。")
+            answer = "一、周四开会。" if "整理提纲" in scoped_text else "周四开会。"
+            return ChatCompletionMessage(role="assistant", content=answer)
         if messages[-1]["role"] == "tool":
             captures.append(json.loads(messages[-1]["content"]))
             return ChatCompletionMessage(role="assistant", content="收到。")
@@ -201,6 +203,25 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
         assert captures[-1]["result"]["summary"] == "周四开会。"
         assert len(summarized) == 1
         assert "没有可确认" in await send(fourth)
+        call("delegate_project", goal="整理原文")
+        preview = await send("后台整理：会议安排在星期四，请提前准备。")
+        assert "预览 t5" in preview and len(summarized) == 1, captures[-1]
+        fifth = preview.split("发送：")[1]
+        assert "没有可确认" in await send(fifth, other)
+        assert "已排队" in await send(fifth)
+        runners = [
+            runner
+            for key, runner in private_tasks._running.items()
+            if key.endswith(":t5")
+        ]
+        await asyncio.wait_for(asyncio.gather(*runners), 2)
+        call("tasks", action="result", id="t5")
+        await send("查看后台任务 t5")
+        assert captures[-1]["result"]["summary"] == "一、周四开会。"
+        _, extract, outline = summarized
+        assert "会议安排在星期四" in extract
+        assert "周四开会。" in outline
+        assert "会议安排在星期四" not in outline
         monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", False)
         await send("查看后台任务 t3")
         assert not captures[-1]["ok"] and "tasks" not in schemas[-1]
