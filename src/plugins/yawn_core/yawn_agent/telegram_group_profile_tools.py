@@ -39,6 +39,34 @@ _PROFILE = "get_person_profile"
 _LIST = "list_user_relations"
 _RECORD = "record_user_relation"
 _BOND = "get_my_relationship"
+_REMEMBER = "remember_about_me"
+_FORGET = "forget_about_me"
+_FACT_FIELDS = {
+    "昵称": "display_name",
+    "称呼": "preferred_address",
+    "爱好": "hobby",
+    "喜好": "preference",
+    "不喜欢": "dislike",
+    "技能": "skill",
+    "近况": "current_status",
+}
+_FACT_REQUEST = re.compile(
+    r"本群(记住|删除)我的(" + "|".join(_FACT_FIELDS) + r")\s*[：:]\s*(.{1,100})"
+)
+
+
+def _own_fact(request: str) -> tuple[str, dict[str, str]] | None:
+    match = _FACT_REQUEST.fullmatch(request)
+    if match is None or not match[3].strip():
+        return None
+    remember = match[1] == "记住"
+    return (
+        _REMEMBER if remember else _FORGET,
+        {
+            "key": _FACT_FIELDS[match[2]],
+            "content" if remember else "keyword": match[3].strip(),
+        },
+    )
 
 
 def _addresses(event: GroupMessageEvent) -> dict[int, set[str]]:
@@ -138,6 +166,9 @@ async def _execute(
     ):
         msg = "只接受当前发言人或本条群消息明确提及的成员"
         raise PermissionError(msg)
+    if name in {_REMEMBER, _FORGET} and _own_fact(turn.request) != (name, args):
+        msg = "仅能按原文处理本人明确指定的本群画像"
+        raise PermissionError(msg)
     if name == _RECORD and (
         args["subject_user_id"] != turn.actor
         or target == turn.actor
@@ -174,6 +205,8 @@ async def _execute(
     values = (
         {"subject_user_id": turn.user_id, "object_user_id": key, "type": args["type"]}
         if name == _RECORD
+        else args
+        if name in {_REMEMBER, _FORGET}
         else {**args, "user_id": key}
     )
     result = await memory.handle(name, values, ctx, receiver=turn.receiver)
@@ -237,6 +270,23 @@ def profile_bindings(  # noqa: PLR0913 - identity and grant already verified by 
             property_overrides={
                 "subject_user_id": subject,
                 "object_user_id": {"type": "integer", "enum": others},
+            },
+        )
+    request = request_text.strip()
+    if (
+        not incoming.forwarded
+        and incoming.message_id == str(event.message_id)
+        and incoming.text.rstrip().endswith(request)
+        and (fact := _own_fact(request))
+    ):
+        name, values = fact
+        ports[name] = NativeToolBinding(
+            enabled,
+            partial(_execute, turn, name),
+            fields=frozenset(values),
+            property_overrides={
+                field: {"type": "string", "enum": [value]}
+                for field, value in values.items()
             },
         )
     return ports

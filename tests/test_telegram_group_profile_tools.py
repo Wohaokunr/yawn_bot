@@ -288,6 +288,47 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
     assert (await ask("record_user_relation", edge, "记住我和对方是同学"))[
         "error_code"
     ] == "permission"
+    fact = {"key": "hobby", "content": "钓鱼"}
+    assert (await ask("remember_about_me", fact, "本群记住我的爱好：读书")).get(
+        "error_code"
+    )
+    fact["content"] = "读书"
+    assert (await ask("remember_about_me", fact, "本群记住我的爱好：读书"))["result"][
+        "created"
+    ]
+    stored_fact = await db.scalar(
+        select(profile).where(
+            profile.scope == own.memory_scope,
+            profile.memory_key == "hobby",
+        )
+    )
+    assert stored_fact and stored_fact.content == "读书"
+    db.add(
+        profile(
+            group_id=-8,
+            subject_user_id=-5,
+            scope=other.memory_scope,
+            visibility="telegram_group",
+            memory_type="profile",
+            memory_key="hobby",
+            content="读书",
+            related_user_ids=[-5],
+        )
+    )
+    await db.commit()
+    assert (
+        await ask(
+            "forget_about_me",
+            {"key": "hobby", "keyword": "读书"},
+            "本群删除我的爱好：读书",
+        )
+    )["result"]["removed"] == ["hobby"]
+    assert await db.scalar(
+        select(profile.id).where(
+            profile.scope == other.memory_scope,
+            profile.memory_key == "hobby",
+        )
+    )
     gone.add(PEER)
     assert (await ask("list_user_relations", {"user_id": TELEGRAM_ID}))["result"] == []
     gone.clear()

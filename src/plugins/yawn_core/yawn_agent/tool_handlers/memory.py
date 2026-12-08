@@ -521,10 +521,12 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             str(args.get("key") or ""),
             str(args.get("content") or ""),
             now=now,
+            receiver=receiver,
         )
-        await _mirror_self_fact(
-            session, group_id, int(context.actor_user_id), result, now=now
-        )
+        if receiver is None:
+            await _mirror_self_fact(
+                session, group_id, int(context.actor_user_id), result, now=now
+            )
         dbg(
             f"群 {group_id} remember_about_me: 成员 {context.actor_user_id} "
             f"key={result['key']} created={result['created']}"
@@ -649,7 +651,11 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             int(context.actor_user_id),
             raw_key=str(args.get("key") or "") or None,
             keyword=str(args.get("keyword") or "") or None,
+            receiver=receiver,
         )
+        if receiver is not None:
+            # Delete only this Bot's current group fact; no QQ mirror or tombstone.
+            return ToolHandlerResult(result, mutated_db=True, needs_commit=True)
         result.update(
             await _forget_linked(
                 session,
