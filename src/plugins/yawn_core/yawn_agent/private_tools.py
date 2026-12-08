@@ -31,6 +31,7 @@ from ..checkin_service import (
 from ..command_catalog import get_registered_command_groups
 from ..data_models.agent_memory import AgentMemory
 from ..permission import check_feature_permission
+from ..platform.identity import Platform
 from ..superuser import superuser_full_access
 from . import private_memory
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
@@ -735,6 +736,16 @@ def tool_schemas(
 TodoToolRunner = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
+ScopedPrivateRunner = Callable[[dict[str, Any], "PrivateToolContext"], Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedPrivateLeaf:
+    """An existing QQ tool narrowed to an authorized platform port for one turn."""
+    tool: PrivateTool
+    run: ScopedPrivateRunner
+
+
 @dataclass(slots=True)
 class PrivateToolContext:
     session: Any
@@ -753,6 +764,7 @@ class PrivateToolContext:
     web_refs: dict[str, str] = field(default_factory=dict)
     web_calls: int = 0
     scoped_web: ScopedPrivateWeb | None = None
+    scoped_leaf_runners: Mapping[str, ScopedPrivateRunner] = field(default_factory=dict)
     # 虚拟电脑：本轮已运行次数（同一轮重跑不受冷却）
     computer_runs: int = 0
     # 本轮派出的小助手任务数（声明核验与“一轮最多派几个”）
@@ -1514,7 +1526,9 @@ async def _recall_facts(ctx: PrivateToolContext, query: str) -> list[dict[str, A
     ]
 
 
-async def _commands(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
+async def _commands(
+    ctx: PrivateToolContext, args: dict[str, Any], *, platform: Platform | None = None
+) -> dict[str, Any]:
     from ..command_access import CommandAccessContext
     from ..permission import get_user_feature_status
 
@@ -1527,10 +1541,13 @@ async def _commands(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
         group_id=None,
         enabled_features=enabled,
         is_superuser=ctx.is_superuser,
+        platform=platform or Platform.QQ,
     )
     items: list[dict[str, Any]] = []
     for group in get_registered_command_groups():
-        for spec in group.commands:
+        for spec in (group.available_commands(access) if platform else group.commands):
+            if platform and not access.allows(scope=spec.scope, feature=spec.feature, permission=spec.permission):
+                continue
             if spec.permission != "everyone" and not ctx.is_superuser:
                 continue
             if scene != "all" and spec.scope not in {scene, "all"}:
@@ -1604,7 +1621,14 @@ async def execute_private_tool(  # noqa: PLR0915
         args = validate_tool_arguments(
             name, tool.properties, tool.required, raw_args or {}
         )
-        if name == "my_status":
+        if ctx.tool_view is not None and name in ctx.scoped_leaf_runners:
+            result = await ctx.scoped_leaf_runners[name](args, ctx)
+        elif ctx.tool_view is not None and name in {
+            "list_commands", "my_status", "checkin", "chat_prefs", "recall",
+            "remember_about_me", "forget_about_me", "group_bridge", "group_manage",
+        }:
+            return tool_error_payload(ToolError("当前没有获准的数据来源", code=ERROR_PERMISSION))
+        elif name == "my_status":
             result = await _status(ctx, args)
         elif name == "checkin":
             result = await _checkin(ctx, args.get("group"))

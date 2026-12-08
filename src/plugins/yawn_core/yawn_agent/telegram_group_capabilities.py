@@ -71,6 +71,10 @@ async def enabled_group_bindings(  # noqa: PLR0913
         from .telegram_group_schedule_tools import schedule_bindings
 
         candidates.update(schedule_bindings(**port_args))
+    if os.getenv("TELEGRAM_GROUP_MANAGE") == "1":
+        from .telegram_group_admin_bindings import admin_bindings
+
+        candidates.update(await admin_bindings(**port_args))
     grants = {}
     bindings = {}
     for name, port in candidates.items():

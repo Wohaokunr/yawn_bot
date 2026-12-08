@@ -3,7 +3,7 @@
 import os
 import time
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from nonebot import on_message
 from nonebot.adapters.telegram import Bot
@@ -13,6 +13,7 @@ from nonebot.adapters.telegram.model import ChatPermissions
 from nonebot.matcher import Matcher
 from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.plugins.yawn_core.command_catalog import (
     CommandSpec,
@@ -40,9 +41,16 @@ _PENDING = "telegram_group_manage_confirmation"
 _NAMES = {
     "群改名": "先预览新群名，再由本人确认修改当前群",
     "群禁言": "回复普通成员的群消息，确认后限时禁言（分钟）",
+    "群解禁": "取消本 Bot 在当前超级群施加的限时禁言",
+    "群移出": "移出回复中的普通成员，不阻止其重新加入",
+    "群头衔": "修改回复中的、由此 Bot 可编辑的管理员头衔",
+    "群撤回": "撤回引用的、由这个 Bot 发到当前群的消息",
 }
 _SWITCH = "TELEGRAM_GROUP_MANAGE"
+_NATIVE_ACTIONS = frozenset({"rename", "mute", "unmute", "kick", "recall", "title"})
 _FAILED = "Telegram 未确认操作成功。"
+_OWN_MESSAGE = "请引用同一群中这个 Bot 的原消息。"
+_MAX_NATIVE_TITLE = 16
 # Beyond 366 days Telegram treats until_date as permanent. Never offer a permanent mute.
 _MAX_MINUTES = 365 * 24 * 60
 register_command_group(
@@ -70,9 +78,10 @@ register_command_group(
 
 @dataclass(frozen=True, slots=True)
 class _Request:
-    action: Literal["rename", "mute"]
+    action: str
     argument: str
     native_target: int | None = None
+    native_message: int | None = None
 
 
 @dataclass(slots=True)
@@ -123,7 +132,7 @@ async def _admission(
     bot: Bot,
     event: GroupMessageEvent,
     incoming: IncomingMessage,
-    session: async_scoped_session,
+    session: AsyncSession | async_scoped_session,
 ) -> tuple[int, int, int] | None:
     if (
         os.getenv(_SWITCH) != "1"
@@ -136,31 +145,48 @@ async def _admission(
     return admitted[:3] if admitted is not None else None
 
 
+async def native_group_role(bot: Bot, chat: int, uid: int, action: str) -> str | None:
+    member = await bot.get_chat_member(chat_id=chat, user_id=uid)
+    if member.user.id == uid:
+        if member.user.is_bot != (uid == int(bot.self_id)):
+            return None
+        if member.status == "creator":
+            return "owner"
+        if member.status == "administrator":
+            rights = {
+                "rename": member.can_change_info,
+                "title": member.can_promote_members,
+                "recall": member.can_delete_messages,
+                "mute": member.can_restrict_members,
+                "unmute": member.can_restrict_members,
+                "kick": member.can_restrict_members,
+            }
+            if rights.get(action):
+                return "admin"
+    return None
+
+
 @dataclass(slots=True)
 class _Native:
+    @property
+    def supported_actions(self) -> frozenset[str]:
+        return _NATIVE_ACTIONS
+
     bot: Bot
     event: GroupMessageEvent
     incoming: IncomingMessage
-    session: async_scoped_session
+    session: AsyncSession | async_scoped_session
     keys: tuple[int, int, int]
     request: _Request
 
     async def role(self, uid: int) -> str | None:
-        member = await self.bot.get_chat_member(chat_id=self.event.chat.id, user_id=uid)
-        if member.user.id == uid:
-            if member.status == "creator":
-                return "owner"
-            if member.status == "administrator" and (
-                member.can_change_info
-                if self.request.action == "rename"
-                else member.can_restrict_members
-            ):
-                return "admin"
-        return None
+        return await native_group_role(
+            self.bot, self.event.chat.id, uid, self.request.action
+        )
 
     async def access(self) -> group_manage.Access:
         user, group, _ = self.keys
-        policy = group_manage.policy_for(group)
+        policy = group_manage.policy_for(group, strict=True)
         if not policy["enabled"]:
             raise group_manage.ManageError("本群已关闭群管代办。")
         actor = await self.role(self.event.from_.id)
@@ -202,8 +228,26 @@ class _Native:
             msg = "目标不是已登记并允许群 Agent 的本群成员。"
             raise group_manage.ManageError(msg)
         member = await self.bot.get_chat_member(chat_id=self.event.chat.id, user_id=uid)
-        if member.user.id != uid or member.user.is_bot or member.status != "member":
-            msg = "只允许禁言本群普通成员；不会覆盖已有处罚或处置管理员。"
+        action = self.request.action
+        eligible = member.status == "member"
+        if action == "title":
+            eligible = member.status == "administrator" and member.can_be_edited
+        if action == "unmute":
+            saved = _own_mutes.get((self.bot.self_id, self.event.chat.id, uid))
+            eligible = bool(
+                member.status == "restricted"
+                and member.is_member
+                and not member.can_send_messages
+                and saved is not None
+                and saved[0] == member.until_date
+                and saved[0] > time.time()
+                and saved[1] == _permitted_rights(member)
+            )
+        if member.user.id != uid or member.user.is_bot or not eligible:
+            msg = {
+                "title": "只能给此 Bot 有权编辑的群管理员设头衔。",
+                "unmute": "只可解除本 Bot 已确认、仍未变更的本群禁言。",
+            }.get(action, "只允许处置本群普通成员；不会覆盖已有处罚或处置管理员。")
             raise group_manage.ManageError(msg)
         return {"user_id": key, "display_id": uid, "name": "群成员"}
 
@@ -229,29 +273,127 @@ class _Native:
         if member["user_id"] != target_key or not 0 < minutes <= _MAX_MINUTES:
             raise group_manage.ManageError("目标身份或禁言时长不符，没有禁言。")
         await self.still_enrolled()
+        expiry = int(time.time()) + minutes * 60
         if not await self.bot.restrict_chat_member(
             chat_id=self.event.chat.id,
             user_id=member["display_id"],
             permissions=permissions,
-            until_date=int(time.time()) + minutes * 60,
+            until_date=expiry,
             use_independent_chat_permissions=True,
         ):
             raise group_manage.ManageError(_FAILED)
 
+        key = (self.bot.self_id, self.event.chat.id, member["display_id"])
+        for old in [
+            key for key, (until, _) in _own_mutes.items() if until <= time.time()
+        ]:
+            del _own_mutes[old]
+        _own_mutes[key] = (expiry, _permitted_rights(permissions))
+
+    async def apply(self, action: str, args: dict[str, Any]) -> None:  # noqa: C901, PLR0912
+        if action != self.request.action:
+            raise group_manage.ManageError("群管操作已变更。")
+        chat = self.event.chat.id
+        if action == "recall":
+            if (
+                not self.request.native_message
+                or str(self.request.native_message) != args["message_id"]
+            ):
+                raise group_manage.ManageError(_OWN_MESSAGE)
+            await self.still_enrolled()
+            ok = await self.bot.delete_message(
+                chat_id=chat, message_id=self.request.native_message
+            )
+        else:
+            member = await self.member()
+            uid = member["display_id"]
+            if member["user_id"] != args["target_id"]:
+                raise group_manage.ManageError("成员身份已更改。")
+            await self.still_enrolled()
+            if action == "title":
+                title = args["title"]
+                if len(title) > _MAX_NATIVE_TITLE:
+                    msg = "Telegram 管理员头衔最多 16 个字符。"
+                    raise group_manage.ManageError(msg)
+                ok = await self.bot.set_chat_administrator_custom_title(
+                    chat_id=chat, user_id=uid, custom_title=title
+                )
+            elif action == "kick":
+                # Default unban removes a present member without banning re-entry.
+                ok = await self.bot.unban_chat_member(
+                    chat_id=chat, user_id=uid, only_if_banned=False
+                )
+            elif action == "unmute":
+                info = await self.bot.get_chat(chat_id=chat)
+                if (
+                    info.id != chat
+                    or info.type != "supergroup"
+                    or info.permissions is None
+                ):
+                    raise group_manage.ManageError("无法确认本群默认权限，未解除禁言。")
+                await self.member()
+                await self.still_enrolled()
+                ok = await self.bot.restrict_chat_member(
+                    chat_id=chat,
+                    user_id=uid,
+                    permissions=info.permissions,
+                    use_independent_chat_permissions=True,
+                )
+                if ok:
+                    _own_mutes.pop((self.bot.self_id, chat, uid), None)
+            else:
+                raise group_manage.ManageError("不支持的群管操作。")
+        if not ok:
+            raise group_manage.ManageError(_FAILED)
+
+
+def _permitted_rights(permissions: object) -> frozenset[str]:
+    return frozenset(
+        name
+        for name in ChatPermissions.model_fields
+        if getattr(permissions, name, False) is True
+    )
+
+
+_own_mutes: dict[tuple[str, int, int], tuple[int, frozenset[str]]] = {}
+
+
+def _request_args(request: _Request) -> dict[str, Any]:
+    if request.action in {"rename", "title"}:
+        return {"text": request.argument}
+    if request.action == "mute":
+        return {"minutes": request.argument}
+    if request.action == "recall" and request.native_message is None:
+        raise group_manage.ManageError(_OWN_MESSAGE)
+    return (
+        {"message_id": str(request.native_message)}
+        if request.action == "recall"
+        else {}
+    )
+
+
+def _confirmation(request: _Request, args: dict[str, Any]) -> str:
+    if request.action == "rename":
+        return f"确认改名为 {args['name']}"
+    if request.action == "mute":
+        return f"确认禁言 {request.native_target} {args['minutes']}分钟"
+    if request.action == "title":
+        return f"确认头衔 {request.native_target} {args['title']}".rstrip()
+    if request.action == "recall":
+        return f"确认撤回 {request.native_message}"
+    verb = "移出" if request.action == "kick" else "解禁"
+    return f"确认{verb} {request.native_target}"
+
 
 async def _handle_request(  # noqa: PLR0911 - preview and confirmation share authorization
     native: _Native,
-    matcher: Matcher,
+    state: dict[str, Any],
     preview: _Preview | None,
 ) -> str:
     request = native.request
     try:
         access = await native.access()
-        raw = (
-            {"text": request.argument}
-            if request.action == "rename"
-            else {"minutes": request.argument}
-        )
+        raw = _request_args(request)
         summary, args = await group_manage.describe(
             access, request.action, raw, native.event.chat.title or "本群"
         )
@@ -270,13 +412,9 @@ async def _handle_request(  # noqa: PLR0911 - preview and confirmation share aut
         )
         return reason
     if preview is None:
-        confirmation = (
-            f"确认改名为 {args['name']}"
-            if request.action == "rename"
-            else f"确认禁言 {request.native_target} {args['minutes']}分钟"
-        )
+        confirmation = _confirmation(request, args)
         event = native.event
-        matcher.state[_PENDING] = _Preview(
+        state[_PENDING] = _Preview(
             (native.bot.self_id, event.chat.id, event.from_.id),
             native.keys,
             event.message_id,
@@ -306,14 +444,16 @@ async def _handle_request(  # noqa: PLR0911 - preview and confirmation share aut
         return str(exc)
     if request.action == "rename":
         return f"本群已改名为「{result['group_name']}」。"
+    if request.action != "mute":
+        return f"已完成：{summary}。"
     return f"已在本群禁言成员 {request.native_target} {result['minutes']} 分钟。"
 
 
 async def _run(  # noqa: PLR0913 - matcher inputs plus pending request
     bot: Bot,
     event: GroupMessageEvent,
-    session: async_scoped_session,
-    matcher: Matcher,
+    session: AsyncSession | async_scoped_session,
+    state: dict[str, Any],
     request: _Request,
     *,
     preview: _Preview | None = None,
@@ -327,8 +467,43 @@ async def _run(  # noqa: PLR0913 - matcher inputs plus pending request
     ):
         return "本群未对你开放 Agent 群管，或启动自检未通过；未修改群设置。"
     return await _handle_request(
-        _Native(bot, event, incoming, session, keys, request), matcher, preview
+        _Native(bot, event, incoming, session, keys, request), state, preview
     )
+
+
+def _from_command(
+    bot: Bot, event: GroupMessageEvent, command: str, argument: str
+) -> _Request:
+    action = {
+        "/群改名": "rename",
+        "/群禁言": "mute",
+        "/群解禁": "unmute",
+        "/群移出": "kick",
+        "/群头衔": "title",
+        "/群撤回": "recall",
+    }[command]
+    if action == "rename":
+        return _Request(action, argument)
+    quote = event.reply_to_message
+    if not isinstance(quote, GroupMessageEvent) or quote.chat.id != event.chat.id:
+        return _Request(action, argument)
+    if action == "recall":
+        native = native_message_from_telegram(quote)
+        own = (
+            quote.from_.is_bot
+            and quote.from_.id == int(bot.self_id)
+            and quote.via_bot is None
+            and quote.sender_chat is None
+            and not quote.forward_date
+            and quote.forward_from is None
+            and quote.forward_from_chat is None
+            and not quote.forward_sender_name
+            and (native is None or not native.forward_origin)
+        )
+        return _Request(
+            action, argument, native_message=quote.message_id if own else None
+        )
+    return _Request(action, argument, quote.from_.id if _original(quote) else None)
 
 
 @_commands.handle()
@@ -339,19 +514,8 @@ async def prepare(
     incoming = _original(event)
     if incoming is None or parsed is None:
         return
-    if parsed[0] == "/群改名":
-        request = _Request("rename", parsed[1])
-    else:
-        quoted = event.reply_to_message
-        target = (
-            quoted.from_.id
-            if isinstance(quoted, GroupMessageEvent)
-            and quoted.chat.id == event.chat.id
-            and _original(quoted) is not None
-            else None
-        )
-        request = _Request("mute", parsed[1], target)
-    text = await _run(bot, event, session, matcher, request)
+    request = _from_command(bot, event, parsed[0], parsed[1])
+    text = await _run(bot, event, session, matcher.state, request)
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))
     if _PENDING not in matcher.state:
         await matcher.finish()
@@ -378,9 +542,93 @@ async def confirm(
     elif incoming.text.strip() == proposal.confirmation:
         proposal.consumed = True
         text = await _run(
-            bot, event, session, matcher, proposal.request, preview=proposal
+            bot, event, session, matcher.state, proposal.request, preview=proposal
         )
     else:
         matcher.block = False
         return
+    await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))
+
+
+# The model can create a preview only. Only a new human update, bound to the exact
+# receipt and original actor, can confirm it. Separate from QQ chat-state counters.
+_model_pending: dict[tuple[str, int, int], tuple[int, _Preview]] = {}
+_MODEL_COMMANDS = {
+    "set_group_name": "/群改名",
+    "mute_member": "/群禁言",
+    "unmute_member": "/群解禁",
+    "kick_member": "/群移出",
+    "set_special_title": "/群头衔",
+    "recall_bot_message": "/群撤回",
+}
+
+
+def _model_request(
+    bot: Bot, event: GroupMessageEvent, name: str, args: dict[str, Any]
+) -> _Request:
+    argument = ""
+    if name == "mute_member":
+        seconds = args.get("duration")
+        if type(seconds) is not int or seconds <= 0 or seconds % 60:
+            msg = "请指定整分钟的禁言时长，再确认。"
+            raise ValueError(msg)
+        argument = str(seconds // 60)
+    elif name in {"set_group_name", "set_special_title"}:
+        argument = args.get(
+            "group_name" if name == "set_group_name" else "special_title"
+        )
+        if type(argument) is not str:
+            raise ValueError("未指定文字。")
+    elif name == "kick_member" and args.get("reject_add_request"):
+        raise ValueError("不能禁止重新加入。")
+    request = _from_command(bot, event, _MODEL_COMMANDS[name], argument)
+    if name == "recall_bot_message" and (
+        not request.native_message
+        or args.get("message_id", request.native_message) != request.native_message
+    ):
+        raise ValueError(_OWN_MESSAGE)
+    if request.action not in {"recall", "rename"} and (
+        not request.native_target or args.get("user_id") != request.native_target
+    ):
+        msg = "目标须与本次在同一群中回复的成员一致。"
+        raise ValueError(msg)
+    return request
+
+
+def _model_confirmation(bot: Bot, event: GroupMessageEvent) -> bool:
+    incoming = _original(event)
+    parsed = parse_telegram_command(incoming.text, bot.username) if incoming else None
+    return parsed == ("/确认群管", "")
+
+
+_model_confirm = on_message(
+    rule=Rule(_model_confirmation),
+    priority=3,
+    block=True,
+    state={_GROUP_ROUTE_KEY: True},
+)
+
+
+@_model_confirm.handle()
+async def confirm_model_proposal(
+    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
+) -> None:
+    scope = (bot.self_id, event.chat.id, event.from_.id)
+    pair = _model_pending.get(scope)
+    quoted = event.reply_to_message
+    incoming = _original(event)
+    if not pair or incoming is None or not isinstance(quoted, GroupMessageEvent):
+        return
+    receipt, item = pair
+    if (
+        not quoted.from_.is_bot
+        or quoted.from_.id != int(bot.self_id)
+        or quoted.chat.id != event.chat.id
+        or quoted.message_id != receipt
+        or event.message_id <= receipt
+        or item.expires <= time.monotonic()
+    ):
+        return
+    del _model_pending[scope]
+    text = await _run(bot, event, session, {}, item.request, preview=item)
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, text))

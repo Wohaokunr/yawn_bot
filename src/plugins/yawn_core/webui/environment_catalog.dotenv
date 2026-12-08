@@ -273,6 +273,8 @@ DEEPSEEK_TELEGRAM_GROUP=false
 DEEPSEEK_TELEGRAM_PRIVATE=false
 # 启用 DeepSeek 的 QQ 入口允许发送本轮文档给模型
 DEEPSEEK_QQ_DOCUMENTS=true
+# Telegram 私聊路由到 DeepSeek 时，允许已授权的本地文档摘录；不上传原文件
+DEEPSEEK_TELEGRAM_DOCUMENTS=false
 # 启用 DeepSeek 的 QQ 入口允许转写本轮语音
 DEEPSEEK_QQ_ASR=true
 # Telegram 私聊语音转写（还需启用私聊媒体并授权用户；更改后重启 Bot）
@@ -291,6 +293,16 @@ TELEGRAM_GROUP_AGENT_DIALOGUE=0
 TELEGRAM_GROUP_AGENT_CONTEXT=0
 # Telegram 群只读资料工具；更新环境文件后重启 Bot
 TELEGRAM_GROUP_AGENT_READ_TOOLS=0
+# Telegram 群模型可复用当前群的签到和好感查询；仍按本群成员授权
+TELEGRAM_GROUP_AGENT_CHECKIN_TOOLS=0
+# Telegram 群模型可调用已开启的搜索服务；沿用群访问策略和配额
+TELEGRAM_GROUP_AGENT_WEB_TOOLS=0
+# Telegram 群模型可使用获准的本群提醒
+TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS=0
+# Telegram 群模型只可检索或按本人明确请求发送本群配置且已批准的表情
+TELEGRAM_GROUP_AGENT_STICKERS=0
+# Telegram 群模型只读当前群的离线虚拟电脑；须通过既有授权和隔离检查
+TELEGRAM_GROUP_AGENT_SANDBOX=0
 # Telegram 群聊主动插话；需要本群文本上下文，默认关闭。
 TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION=0
 # Telegram 群短会话续聊；需要本群文本上下文，默认关闭。

@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from .private_tools import (
         AffinityCatalogRunner,
         SchedulePreviewRunner,
+        ScopedPrivateLeaf,
         StickerSearchRunner,
         TodoToolRunner,
     )
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
         TelegramPrivateTextHistory,
         TelegramTextHistoryKey,
     )
+    from .telegram_private_personal import PersonalTools
     from .telegram_private_profile import TelegramTurnProfile
 
 _MAX_INPUT = 4096
@@ -106,6 +108,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
     sticker_search_runner: StickerSearchRunner | None = None,
     sticker_instruction: str = "",
     scoped_web: ScopedPrivateWeb | None = None,
+    personal_tools: PersonalTools | None = None,
+    scoped_leaves: tuple[ScopedPrivateLeaf, ...] = (),
 ) -> TelegramTextTurnResult:
     """Opt in to one scoped history. The caller records only verified delivery."""
     return await _run_text_turn(
@@ -126,6 +130,8 @@ async def run_telegram_private_text_with_history(  # noqa: PLR0913
         sticker_search_runner=sticker_search_runner,
         sticker_instruction=sticker_instruction,
         scoped_web=scoped_web,
+        personal_tools=personal_tools,
+        scoped_leaves=scoped_leaves,
     )
 
 
@@ -148,6 +154,8 @@ async def _run_text_turn(  # noqa: PLR0913
     sticker_search_runner: StickerSearchRunner | None = None,
     sticker_instruction: str = "",
     scoped_web: ScopedPrivateWeb | None = None,
+    personal_tools: PersonalTools | None = None,
+    scoped_leaves: tuple[ScopedPrivateLeaf, ...] = (),
 ) -> TelegramTextTurnResult:
     chat = key.actor.user
     if (
@@ -182,6 +190,8 @@ async def _run_text_turn(  # noqa: PLR0913
                 schedule_preview_runner=schedule_preview_runner,
                 sticker_search_runner=sticker_search_runner,
                 scoped_web=scoped_web,
+                personal_tools=personal_tools,
+                scoped_leaves=scoped_leaves,
             ),
             timeout=_TIMEOUT,
         )
@@ -236,7 +246,7 @@ async def _messages(  # noqa: PLR0913 - optional shared turn menu
     return cast("list[ChatCompletionMessageParam]", messages)
 
 
-async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
+async def _turn(  # noqa: C901, PLR0913 - keep provider and authorization explicit
     key: TelegramTextHistoryKey,
     messages: list[ChatCompletionMessageParam],
     pool: tuple[PrivateTool, ...],
@@ -252,6 +262,8 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
     schedule_preview_runner: SchedulePreviewRunner | None,
     sticker_search_runner: StickerSearchRunner | None,
     scoped_web: ScopedPrivateWeb | None,
+    personal_tools: PersonalTools | None,
+    scoped_leaves: tuple[ScopedPrivateLeaf, ...],
 ) -> TelegramTextTurnResult:
     computer_authorized = may_use_sandbox is not None and await may_use_sandbox()
     execution_authorized = (
@@ -269,6 +281,13 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         may_preview_schedule=schedule_preview_runner is not None,
         may_search_stickers=sticker_search_runner is not None,
     )
+    if personal_tools is not None:
+        scoped_leaves += personal_tools.projection(pool)
+    candidates = {tool.name for tool in pool}
+    bound = {
+        leaf.tool.name: leaf for leaf in scoped_leaves if leaf.tool.name in candidates
+    }
+    view.update({name: leaf.tool for name, leaf in bound.items()})
     view.update(await _scoped_web_tools(pool, scoped_web))
     tools = cast("list[ChatCompletionToolParam]", request_tools(view))
     names = {item["function"]["name"] for item in tools if item["type"] == "function"}
@@ -295,6 +314,7 @@ async def _turn(  # noqa: PLR0913 - keep provider and authorization explicit
         tool_view=view,
         toolbox_runner=toolbox,
         scoped_web=scoped_web,
+        scoped_leaf_runners={name: leaf.run for name, leaf in bound.items()},
         telegram_computer_scope=key if computer_authorized else None,
         before_computer_attempt=may_use_sandbox if computer_authorized else None,
         before_computer_execute=may_execute_sandbox if execution_authorized else None,

@@ -92,9 +92,19 @@ class TelegramPrivateMediaTurn:
         self._queue = PrivateAlbumQueue()
         self._inflight: dict[AlbumKey, _InflightAlbum] = {}
         self._outbound_enabled = outbound_enabled
-        self._documents_enabled = documents_enabled
+        self._document_capability = documents_enabled
         self._vision_enabled = vision_enabled
         self.album_export = TelegramPrivateAlbumExport()
+
+    def _documents_enabled(self) -> bool:
+        if not self._document_capability():
+            return False
+        config = deepseek.config
+        return (
+            config.deepseek_telegram_documents
+            or not config.deepseek_telegram_private
+            or not deepseek.api_key()
+        )
 
     async def prepare(  # noqa: PLR0911, PLR0913 - turn data and live authorization
         self,

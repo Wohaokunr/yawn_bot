@@ -28,7 +28,7 @@ __all__ = ["capture_db", "core"]
 
 
 @pytest.mark.asyncio
-async def test_registered_current_group_moderation(  # noqa: PLR0915
+async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     capture_db: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -82,11 +82,13 @@ async def test_registered_current_group_moderation(  # noqa: PLR0915
     target_role = "member"
     restrict_right = True
     mutes: list[dict[str, Any]] = []
+    extra_writes: list[tuple[str, dict[str, Any]]] = []
     roles: list[int] = []
     writes: list[tuple[int, str]] = []
     sent: list[str] = []
 
     async def request(setup: Request) -> Response:
+        nonlocal seq
         data = setup.json
         assert data is not None and int(data["chat_id"]) == GROUP_ID
         method = setup.url.path.rsplit("/", 1)[-1]
@@ -115,13 +117,23 @@ async def test_registered_current_group_moderation(  # noqa: PLR0915
         elif method == "restrictChatMember":
             mutes.append(data)
             result = True
+        elif method in {
+            "deleteMessage",
+            "setChatAdministratorCustomTitle",
+            "unbanChatMember",
+        }:
+            extra_writes.append((method, dict(data)))
+            result = True
         elif method == "setChatTitle":
             writes.append((int(data["chat_id"]), data["title"]))
             result = received
         else:
             assert method == "sendMessage"
             sent.append(data["text"])
+            seq += 1
             result = _group_update("receipt")["message"]
+            result["message_id"] = seq
+            result["from"].update(id=int(bot.self_id), is_bot=True)
         return Response(200, content=json.dumps({"ok": True, "result": result}))
 
     monkeypatch.setattr(cls, "request", request_adapter(request))
@@ -253,6 +265,121 @@ async def test_registered_current_group_moderation(  # noqa: PLR0915
     assert manage.audit_rows(GROUP_ID) == []
     await say(confirmation)
     assert len(mutes) == 1
+    actor_role = "creator"
+    manage.reset_for_tests()
+    assert "另发" in await say("/群移出", reply_to_message=quoted)
+    target_role = "administrator"
+    assert "普通成员" in await say("确认移出 301")
+    assert not extra_writes
+    assert "另发" in await say("/群头衔 主持", reply_to_message=quoted)
+    assert "已完成" in await say("确认头衔 301 主持")
+    assert extra_writes[-1] == (
+        "setChatAdministratorCustomTitle",
+        {
+            "chat_id": str(GROUP_ID),
+            "user_id": str(target),
+            "custom_title": "主持",
+        },
+    )
+    target_role = "member"
+    assert "只能给" in await say("/群头衔 主持", reply_to_message=quoted)
+    assert "另发" in await say("/群移出", reply_to_message=quoted)
+    assert "已完成" in await say("确认移出 301")
+    assert extra_writes[-1] == (
+        "unbanChatMember",
+        {
+            "chat_id": str(GROUP_ID),
+            "user_id": str(target),
+            "only_if_banned": "false",
+        },
+    )
+    assert "引用" in await say("/群撤回", reply_to_message=quoted)
+    bot_quote = deepcopy(quoted)
+    bot_quote["message_id"] = 8
+    bot_quote["from"].update(id=int(bot.self_id), is_bot=True)
+    assert "另发" in await say("/群撤回", reply_to_message=bot_quote)
+    assert "已完成" in await say("确认撤回 8")
+    assert extra_writes[-1] == (
+        "deleteMessage",
+        {"chat_id": str(GROUP_ID), "message_id": "8"},
+    )
+    # An original Agent tool can only stage a native preview. Quoting it is a new
+    # registered human message; a model can't execute or replay the action.
+    from nonebot.adapters.telegram.event import GroupMessageEvent
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.telegram_group_admin_bindings import (
+        admin_bindings,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_execution import (
+        NativeGroupReader,
+        ToolExecutionContext,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools import _run_handler_with_policy
+
+    received = True  # Reset the earlier deliberately missing Telegram receipt.
+
+    async def still_allowed() -> bool:
+        return True
+
+    async def unavailable(*_: object) -> dict[str, Any]:
+        msg = "OneBot lookup is forbidden"
+        raise AssertionError(msg)
+
+    raw = _group_update("把群名改为周末书房")
+    seq += 1
+    raw["message"]["message_id"] = seq
+    event = Event.parse_event(raw)
+    assert isinstance(event, GroupMessageEvent)
+    incoming = incoming_from_telegram(event)
+    assert incoming
+    monkeypatch.setattr(
+        orm, "get_session", async_sessionmaker(db.bind, expire_on_commit=False)
+    )
+    bindings = await admin_bindings(
+        bot=bot,
+        event=event,
+        incoming=incoming,
+        group_id=-8,
+        user_id=-5,
+        bot_id=-4,
+        allowed=still_allowed,
+    )
+    reader = NativeGroupReader(
+        still_allowed, unavailable, unavailable, bindings=bindings, basic_reads=False
+    )
+    config = await db.get(models["GroupAgentConfig"], -8)
+    config.tool_allowlist = ["set_group_name"]
+    await db.commit()
+    ctx = ToolExecutionContext(
+        bot,
+        -8,
+        -5,
+        db,
+        BotGroupCapabilities(role="admin", can_manage=True, actions=reader.actions),
+        native_group_reader=reader,
+        actor_can_manage=True,
+        privileged_allowlist=frozenset({"set_group_name"}),
+        current_intent_text=incoming.text,
+    )
+    before = list(writes)
+    projected = await _run_handler_with_policy(
+        "set_group_name", {"group_name": "周末书房"}, ctx
+    )
+    assert (
+        projected.result["proposed"]
+        and not projected.result["executed"]
+        and writes == before
+    )
+    bound = _group_update("预览")["message"]
+    bound["message_id"] = seq
+    bound["from"].update(id=int(bot.self_id), is_bot=True)
+    await say("/确认群管", sender=301, reply_to_message=bound)
+    assert writes == before
+    assert "已改名" in await say("/确认群管", reply_to_message=bound)
+    await say("/确认群管", reply_to_message=bound)
+    assert writes == [*before, (GROUP_ID, "周末书房")]
     group_config = await db.get(models["GroupAgentConfig"], -8)
     group_config.enabled = False
     await db.commit()
