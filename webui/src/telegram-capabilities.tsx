@@ -19,6 +19,7 @@ const FIELDS = [
   ["TELEGRAM_GROUP_AGENT_DIALOGUE", "群聊 Agent", "1"],
   ["TELEGRAM_GROUP_AGENT_CONTEXT", "群聊文本上下文", "1"],
   ["TELEGRAM_GROUP_AGENT_READ_TOOLS", "群资料只读查询", "1"],
+  ["TELEGRAM_GROUP_MANAGE", "群管代办（改名、限时禁言）", "1"],
   ["TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION", "群聊主动插话", "1"],
   ["TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION", "群聊短会话续聊", "1"],
 ] as const;
