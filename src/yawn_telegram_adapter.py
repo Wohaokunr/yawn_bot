@@ -623,6 +623,59 @@ class Adapter(TelegramAdapter):
             raise NetworkError(msg)
         return str(message_id)
 
+    async def send_guarded_group_agent_sticker(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        name: str,
+        data: bytes,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        """Send one local catalog photo/animation, never an arbitrary file ID or URL."""
+        key = _numeric_chat_id(chat_id)
+        methods = {
+            "sticker.png": ("send_photo", "sendPhoto", "photo"),
+            "sticker.jpg": ("send_photo", "sendPhoto", "photo"),
+            "sticker.jpeg": ("send_photo", "sendPhoto", "photo"),
+            "sticker.gif": ("send_animation", "sendAnimation", "animation"),
+        }
+        if (
+            key is None
+            or type(chat_id) is not int
+            or chat_id >= 0
+            or bot.adapter is not self
+            or name not in methods
+            or type(data) is not bytes
+            or not 0 < len(data) <= 10 * 1024 * 1024
+        ):
+            msg = "Invalid Telegram group sticker upload"
+            raise ValueError(msg)
+        api, method, field = methods[name]
+
+        async def allowed() -> bool:
+            return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
+
+        result = await self._send_paced(
+            bot,
+            api,
+            method,
+            key,
+            payload={"chat_id": chat_id, field: (f"upload0_{name}", data)},
+            before_attempt=allowed,
+        )
+        chat = result.get("chat") if isinstance(result, dict) else None
+        receipt = result.get("message_id") if isinstance(result, dict) else None
+        if (
+            isinstance(chat, dict)
+            and chat.get("id") == chat_id
+            and chat.get("type") in {"group", "supergroup"}
+            and type(receipt) is int
+            and receipt > 0
+        ):
+            return receipt
+        return None
+
     async def _send_confidential_text(self, bot: Bot, payload: dict[str, Any]) -> Any:
         """The SDK logs sendMessage arguments; this plain-text call must not."""
         from src.plugins.yawn_core.platform.telegram_rate_limit import (

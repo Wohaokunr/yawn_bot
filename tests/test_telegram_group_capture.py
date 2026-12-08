@@ -439,7 +439,7 @@ async def test_raw_capture_is_not_given_to_group_models_and_still_expires(
 
 
 @pytest.mark.asyncio
-async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_input(
+async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_input(  # noqa: PLR0915
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capture, db, models, _ = capture_db
@@ -448,7 +448,15 @@ async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_i
     proactive = importlib.import_module(PKG + "yawn_agent.proactive")
     model = AsyncMock(return_value=None)
     monkeypatch.setattr(memory, "_model_summary", model)
-    _, fake = _bot()
+    adapter_type, fake = _bot()
+
+    async def member_request(setup: Request) -> Response:
+        assert setup.url.path.endswith("/getChatMember")
+        assert setup.json is not None and int(setup.json["chat_id"]) == GROUP_ID
+        result = _get_member_payload("member", TELEGRAM_ID)
+        return Response(200, content=json.dumps({"ok": True, "result": result}))
+
+    monkeypatch.setattr(adapter_type, "request", request_adapter(member_request))
     adapter = fake.adapter
     monkeypatch.setattr(store, "get_bots", lambda: {fake.self_id: fake})
     monkeypatch.setattr(adapter, "_capture_target", (fake.self_id, GROUP_ID))
@@ -487,7 +495,21 @@ async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_i
         "summary": "成员讨论测试资料如何分类保存。",
         "public_summary": "大家讨论如何更好地整理日常研究资料。",
     }
+
+    def revoke_during_model(*_args: Any, **_kwargs: Any) -> Any:
+        monkeypatch.setattr(adapter, "_capture_membership_changed", True)
+        return model.return_value
+
+    model.side_effect = revoke_during_model
+    assert await memory.compact_group_memory(db, -8, now=now) == 0
+    assert not (await db.scalars(select(models["AgentMemory"]))).all()
+    monkeypatch.setattr(adapter, "_capture_membership_changed", False)
+    model.side_effect = None
     assert await memory.compact_group_memory(db, -8, now=now) > 0
-    summaries = (await db.scalars(select(models["AgentMemory"]))).all()
-    assert any(row.memory_key.startswith("daily:") for row in summaries)
-    assert {row.visibility for row in summaries} == {"group"}
+    records = (await db.scalars(select(models["AgentMemory"]))).all()
+    summaries = [row for row in records if row.memory_type == "summary"]
+    assert any(row.memory_key.startswith("tg_daily:") for row in summaries)
+    assert {row.visibility for row in summaries} == {"telegram_group"}
+    assert {row.visibility for row in records if row.memory_type != "summary"} == {
+        "internal"
+    }

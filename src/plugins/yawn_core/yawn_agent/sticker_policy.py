@@ -826,7 +826,13 @@ REASON_TEXT: dict[str, str] = {
 }
 
 
-def exposure(group_id: int | None, *, proactive: bool = False) -> StickerExposure:
+def exposure(
+    group_id: int | None,
+    *,
+    proactive: bool = False,
+    inventory: list[Sticker] | None = None,
+    state: _Store | None = None,
+) -> StickerExposure:
     """这一轮给不给模型看表情包菜单。不做任何关键词判断，只看开关、库存、频率和时间。"""
 
     base = load_settings()
@@ -838,24 +844,25 @@ def exposure(group_id: int | None, *, proactive: bool = False) -> StickerExposur
     settings = base.for_group(gid)
     if proactive and not settings.allow_proactive:
         return StickerExposure("proactive_off", settings)
-    stickers = tuple(available_stickers(gid))
+    state = _store if state is None else state
+    stickers = tuple(available_stickers(gid) if inventory is None else inventory)
     if not stickers:
         return StickerExposure("empty", settings)
     if in_quiet_hours(settings):
         return StickerExposure("quiet", settings, stickers)
-    left = max(settings.group_daily_limit - _store.sent_today(gid), 0)
+    left = max(settings.group_daily_limit - state.sent_today(gid), 0)
     if left <= 0:
         return StickerExposure("daily_limit", settings, stickers, left_today=0)
     left_hour: int | None = None
     if settings.group_hourly_limit > 0:
-        left_hour = max(settings.group_hourly_limit - _store.sent_this_hour(gid), 0)
+        left_hour = max(settings.group_hourly_limit - state.sent_this_hour(gid), 0)
         if left_hour <= 0:
             return StickerExposure("hourly_limit", settings, stickers, left_today=left, left_hour=0)
-    remaining = _store.cooldown_remaining(gid, settings.group_cooldown_seconds)
+    remaining = state.cooldown_remaining(gid, settings.group_cooldown_seconds)
     if remaining > 0:
         return StickerExposure("cooldown", settings, stickers, cooldown_seconds=remaining, left_today=left, left_hour=left_hour)
     if settings.min_messages_between > 0:
-        spoken = _store.plain_since(gid)
+        spoken = state.plain_since(gid)
         if spoken is not None and spoken < settings.min_messages_between:
             return StickerExposure("spacing", settings, stickers, left_today=left, left_hour=left_hour)
     return StickerExposure(None, settings, stickers, left_today=left, left_hour=left_hour)

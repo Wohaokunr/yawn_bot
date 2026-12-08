@@ -260,9 +260,18 @@ async def _handle(
             reply = "当前会话未开启定时提醒。"
         else:
             try:
-                reply = await _manage(
-                    session, group_id, user_id, bot.self_id, argument, event=event
-                )
+                if argument.strip() == "确认":
+                    from .yawn_agent.telegram_group_schedule_tools import (
+                        confirm_group_schedule,
+                    )
+
+                    reply = await confirm_group_schedule(
+                        bot, event, session, (user_id, group_id)
+                    )
+                else:
+                    reply = await _manage(
+                        session, group_id, user_id, bot.self_id, argument, event=event
+                    )
             except ValueError as exc:
                 reply = str(exc)
     await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, reply))

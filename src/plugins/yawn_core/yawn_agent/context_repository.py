@@ -121,10 +121,17 @@ class AgentContextRepository:
         elif excluded:
             # 入口合批的回合会把多条消息一起作为当前回合，历史里不能重复出现。
             statement = statement.where(GroupAgentMessage.message_id.not_in(excluded))
+        # Telegram updates may finish persisting out of order; native room message
+        # IDs (unlike row IDs) are the chronology used by the before-ID boundary.
+        newest = (
+            GroupAgentMessage.id
+            if telegram_before_id is None
+            else GroupAgentMessage.message_id
+        )
         return list(
             (
                 await self._execute(
-                    statement.order_by(GroupAgentMessage.id.desc()).limit(40)
+                    statement.order_by(newest.desc()).limit(40)
                 )
             )
             .scalars()

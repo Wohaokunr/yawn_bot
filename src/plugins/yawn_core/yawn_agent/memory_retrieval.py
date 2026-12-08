@@ -11,14 +11,21 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy
 from ..data_models.group_agent_message import GroupAgentMessage
+from .group_memory_scope import (
+    group_memory_members,
+    summary_visible_to_group,
+)
 from .memory import rank_memories
 from .memory_access import record_access
+
+if TYPE_CHECKING:
+    from .group_memory_scope import TelegramMemoryReceiver
 
 # 宽召回候选上限：足够覆盖一个群的活跃记忆，又不至于把全表拉进内存。
 SEARCH_CANDIDATE_LIMIT = 80
@@ -105,13 +112,14 @@ def _visible_clauses(group_id: int, now: datetime) -> list[Any]:
     ]
 
 
-async def search_group_memories(
+async def search_group_memories(  # noqa: PLR0913 - exact receiver is optional on QQ
     session: Any,
     group_id: int,
     query: str,
     *,
     limit: int,
     now: datetime,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> list[AgentMemory]:
     """返回与查询最相关的可见记忆（已过滤隐私退出成员）。"""
 
@@ -123,11 +131,19 @@ async def search_group_memories(
     for term in terms:
         matchers.append(AgentMemory.content.contains(term, autoescape=True))
         matchers.append(AgentMemory.memory_key.contains(term, autoescape=True))
+    visible = (
+        _visible_clauses(group_id, now)
+        if receiver is None
+        else (
+            *receiver.summary_clauses,
+            AgentMemory.expires_at >= now,
+        )
+    )
     rows = list(
         (
             await session.execute(
                 select(AgentMemory)
-                .where(*_visible_clauses(group_id, now), or_(*matchers))
+                .where(*visible, or_(*matchers))
                 .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
                 .limit(SEARCH_CANDIDATE_LIMIT)
             )
@@ -142,6 +158,9 @@ async def search_group_memories(
         if int(row.subject_user_id or 0) not in opted_out
         and not opted_out.intersection(set(row.related_user_ids or []))
     ]
+    if receiver is not None:
+        members = await group_memory_members(session, group_id)
+        rows = [row for row in rows if summary_visible_to_group(row, members)]
     exact = {int(row.id or 0) for row in rows if cleaned in str(row.content or "")}
     ranked = rank_memories(
         rows,
@@ -155,7 +174,8 @@ async def search_group_memories(
     if not ranked and exact:
         # 整句精确命中但相关性被 IDF 稀释（候选很少时）仍应返回。
         ranked = [row for row in rows if int(row.id or 0) in exact][:limit]
-    record_access((int(row.id or 0) for row in ranked), now=now)
+    if receiver is None:
+        record_access((int(row.id or 0) for row in ranked), now=now)
     return ranked
 
 

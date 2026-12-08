@@ -349,13 +349,13 @@ async def _run_shell(args: dict[str, Any], context: ToolExecutionContext) -> dic
     return await _execute(str(args.get("command") or ""), language="shell", args=args, context=context)
 
 
-async def _list_files(args: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+async def list_workspace_files(
+    args: dict[str, Any], client: SandboxClient, workspace: str
+) -> dict[str, Any]:
     limit = _tool_result_limit(args, default=20, maximum=50)
     prefix = str(args.get("prefix") or "").strip()
     try:
-        listing = await SandboxClient().list_files(
-            workspace_for_group(context.group_id), prefix=prefix, limit=limit
-        )
+        listing = await client.list_files(workspace, prefix=prefix, limit=limit)
     except SandboxError as exc:
         raise _sandbox_error(exc) from exc
     items = listing.get("items") or []
@@ -379,7 +379,9 @@ def _short_time(value: Any) -> str | None:
     return moment.strftime("%m-%d %H:%M")
 
 
-async def _read_file(args: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+async def read_workspace_file(
+    args: dict[str, Any], client: SandboxClient, workspace: str
+) -> dict[str, Any]:
     try:
         path = parse_sandbox_ref(f"{SANDBOX_REF_PREFIX}{str(args.get('path') or '').removeprefix(SANDBOX_REF_PREFIX)}")
     except ValueError as exc:
@@ -387,8 +389,8 @@ async def _read_file(args: dict[str, Any], context: ToolExecutionContext) -> dic
     max_chars = int(args.get("max_chars") or _READ_DEFAULT_CHARS)
     max_chars = max(200, min(max_chars, _READ_MAX_CHARS))
     try:
-        data, _mime, kind = await SandboxClient().read_file(
-            workspace_for_group(context.group_id), path, max_bytes=2 * 1024 * 1024
+        data, _mime, kind = await client.read_file(
+            workspace, path, max_bytes=2 * 1024 * 1024
         )
     except SandboxError as exc:
         if exc.code == "too_large":
@@ -489,9 +491,9 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
     if name == "run_shell":
         return ToolHandlerResult(await _run_shell(args, context))
     if name == "list_sandbox_files":
-        return ToolHandlerResult(await _list_files(args, context))
+        return ToolHandlerResult(await list_workspace_files(args, SandboxClient(), workspace_for_group(context.group_id)))
     if name == "read_sandbox_file":
-        return ToolHandlerResult(await _read_file(args, context))
+        return ToolHandlerResult(await read_workspace_file(args, SandboxClient(), workspace_for_group(context.group_id)))
     if name == "delete_sandbox_file":
         return await _delete_file(args, context)
     if name == "sandbox_info":
@@ -499,4 +501,4 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
     raise ValueError(f"未知工具: {name}")
 
 
-__all__ = ["FAMILY", "NAMES", "handle", "project_run_result"]
+__all__ = ["FAMILY", "NAMES", "handle", "list_workspace_files", "project_run_result", "read_workspace_file"]

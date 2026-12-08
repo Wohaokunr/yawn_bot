@@ -8,9 +8,40 @@ from typing import TYPE_CHECKING, Any
 from .tool_args import ToolCallLedger
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
+
+    from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
 
     from .capabilities import BotGroupCapabilities
+
+
+@dataclass(frozen=True, slots=True)
+class NativeToolBinding:
+    """One original registry entry implemented for an authenticated transport."""
+
+    available: Callable[[], Awaitable[bool]]
+    execute: Callable[
+        [dict[str, Any], ToolExecutionContext], Awaitable[ToolHandlerResult]
+    ]
+    actions: frozenset[str] = frozenset()
+    options: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    propose_only: bool = False
+    fields: frozenset[str] | None = None
+    property_overrides: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+
+    def properties(self, original: dict[str, Any]) -> dict[str, Any]:
+        """A non-mutating projection, used by schema and progressive discovery."""
+        output = {}
+        for name, original_value in original.items():
+            if self.fields is not None and name not in self.fields:
+                continue
+            value = self.property_overrides.get(name, original_value)
+            output[name] = (
+                {**value, "enum": list(self.options[name])}
+                if name in self.options
+                else value
+            )
+        return output
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,14 +51,67 @@ class NativeGroupReader:
     allowed: Callable[[], Awaitable[bool]]
     group_info: Callable[[], Awaitable[dict[str, Any]]]
     group_member: Callable[[int], Awaitable[dict[str, Any]]]
+    recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None
+    search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None
+
+    bindings: dict[str, NativeToolBinding] = field(default_factory=dict)
+    basic_reads: bool = True
+    actor_scope: tuple[int, int] | None = None
+    read_grant: Callable[[], Awaitable[bool]] | None = None
 
     @property
     def tools(self) -> frozenset[str]:
-        return frozenset({"get_group_info", "get_group_member"})
+        names = set(self.bindings)
+        if names:
+            names.add("discover_tools")
+        if not self.basic_reads:
+            return frozenset(names)
+        names.update(("get_group_info", "get_group_member"))
+        if self.recent_messages is not None:
+            names.update(("get_recent_group_messages", "get_message"))
+        if self.search_memory is not None:
+            names.add("search_group_memory")
+        return frozenset(names)
+
+    async def permits(self, name: str) -> bool:
+        if name not in self.tools or not await self.allowed():
+            return False
+        if name in self.bindings:
+            return await self.bindings[name].available()
+        if name == "discover_tools":
+            return bool(self.bindings)
+        return self.read_grant is None or await self.read_grant()
+
+    async def visible_tools(self) -> frozenset[str]:
+        grants = {}
+        visible = set()
+        for name in self.tools:
+            binding = self.bindings.get(name)
+            grant = binding.available if binding is not None else self.read_grant
+            if name == "discover_tools" or grant is None:
+                visible.add(name)
+                continue
+            if grant not in grants:
+                grants[grant] = await grant()
+            if grants[grant]:
+                visible.add(name)
+        return frozenset(visible)
 
     @property
     def actions(self) -> frozenset[str]:
-        return frozenset({"get_group_info", "get_group_member_info"})
+        from .tool_registry import TOOL_BY_NAME
+
+        actions = {
+            action for binding in self.bindings.values() for action in binding.actions
+        }
+        for name in self.bindings:
+            actions.update(TOOL_BY_NAME[name].actions)
+        if not self.basic_reads:
+            return frozenset(actions)
+        actions.update(("get_group_info", "get_group_member_info"))
+        if self.recent_messages is not None:
+            actions.update(("get_group_msg_history", "get_msg"))
+        return frozenset(actions)
 
 
 @dataclass(slots=True)
@@ -88,4 +172,10 @@ class ToolExecutionResult:
     ends_turn: bool = False
 
 
-__all__ = ["ToolExecutionContext", "ToolExecutionResult", "ToolHandlerResult"]
+__all__ = [
+    "NativeGroupReader",
+    "NativeToolBinding",
+    "ToolExecutionContext",
+    "ToolExecutionResult",
+    "ToolHandlerResult",
+]

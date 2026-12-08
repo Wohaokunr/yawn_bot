@@ -284,7 +284,20 @@ async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+
     client, bot, sent, complete = web
+    random_token = telegram_web_login.secrets.token_urlsafe
+    session_token_bytes = 32
+    monkeypatch.setattr(
+        telegram_web_login.secrets,
+        "token_urlsafe",
+        lambda size: (
+            "offline-sticker-session-22"
+            if size == session_token_bytes
+            else random_token(size)
+        ),
+    )
     monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
     monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
     own = _index(
@@ -313,6 +326,12 @@ async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
     page = await _login_sticker_page(client)
     wave_ref, other_ref = _sticker_refs(page)
     assert "挥手" in page and "另一张" in page
+    # The synthetic session creates a hash with a coincidental match to the fixture ID.
+    assert str(TELEGRAM_ID) in other_ref
+    page_without_refs = re.sub(
+        r'(name="sticker" value=")[0-9a-f]{64}(")', r"\g<1>\g<2>", page
+    )
+    assert str(TELEGRAM_ID) not in page_without_refs
     assert all(
         value not in page
         for value in (
@@ -320,7 +339,6 @@ async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
             "别人的表情",
             "QQ素材",
             "private-wave.png",
-            str(TELEGRAM_ID),
             str(tmp_path),
         )
     )

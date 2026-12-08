@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .sticker_library import (
     StickerError,
@@ -21,6 +21,11 @@ from .sticker_library import (
     library_root,
     sticker_path,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from .sticker_library import Sticker
 
 _MAX_RESULTS = 8
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -35,7 +40,11 @@ def reaction_index_path() -> Path:
 
 
 def search_reactions(
-    query: str, *, limit: int = 5, group_id: int | None = None
+    query: str,
+    *,
+    limit: int = 5,
+    group_id: int | None = None,
+    inventory: Sequence[Sticker] | None = None,
 ) -> list[dict[str, Any]]:
     """模型主动查表情包：按它给的词在名字/标签/说明里找（只返回本群可用的）。"""
 
@@ -44,7 +53,7 @@ def search_reactions(
         return []
     tokens = [item for item in re.split(r"[\s,，/|]+", needle) if item]
     scored: list[tuple[int, Any]] = []
-    for entry in available_stickers(group_id):
+    for entry in available_stickers(group_id) if inventory is None else inventory:
         fields = [
             entry.sticker_id.casefold(),
             entry.name.casefold(),

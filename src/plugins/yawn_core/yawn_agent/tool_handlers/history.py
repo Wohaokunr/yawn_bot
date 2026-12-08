@@ -40,6 +40,27 @@ def _sender_id(compact: dict[str, Any]) -> int | None:
         return None
 
 
+async def _recent_messages(
+    context: ToolExecutionContext, scan: int, *, unfiltered_count: int | None
+) -> list[dict[str, Any]]:
+    reader = context.native_group_reader
+    if reader is not None:
+        if reader.recent_messages is None:
+            raise PermissionError("当前群未开放历史查询")
+        return await reader.recent_messages(scan)
+    raw = await context.bot.call_api(
+        "get_group_msg_history", group_id=context.group_id, count=scan
+    )
+    rows = _payload_list(raw, "messages", "message_list", "items")
+    if not rows and not isinstance(raw, (list, dict)):
+        raise ValueError("群历史消息响应格式错误")
+    opted_out = await _opted_out_user_ids(context.session, context.group_id)
+    if unfiltered_count is not None:
+        rows = rows[-unfiltered_count:]
+    compact = (_compact_onebot_message(row) for row in rows if isinstance(row, dict))
+    return [row for row in compact if _sender_id(row) not in opted_out]
+
+
 async def handle(  # noqa: C901, PLR0912, PLR0915
     name: str, args: dict[str, Any], context: ToolExecutionContext
 ) -> ToolHandlerResult:
@@ -65,6 +86,16 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             result["bot_role"] = live.role
     elif name == "get_message":
         target_message_id = int(args["message_id"])
+        if context.native_group_reader is not None:
+            # Telegram has no get-message API. A known ID is only resolvable
+            # inside the exact Bot/room/consenting-member history window.
+            visible = await _recent_messages(
+                context, _MAX_RECENT_MESSAGE_COUNT, unfiltered_count=None
+            )
+            for row in visible:
+                if row["message_id"] == target_message_id:
+                    return ToolHandlerResult(row)
+            raise LookupError("当前群的已授权历史中没有这条消息")
         await _require_known_message(session, group_id, target_message_id)
         raw_message = await bot.call_api("get_msg", message_id=target_message_id)
         if (
@@ -88,31 +119,17 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             if args.get("user_id") is not None or args.get("keyword")
             else count
         )
-        raw_history = await bot.call_api(
-            "get_group_msg_history", group_id=group_id, count=scan
-        )
-        messages = _payload_list(raw_history, "messages", "message_list", "items")
-        if (
-            not messages
-            and raw_history not in ([], {"messages": []})
-            and not isinstance(raw_history, (list, dict))
-        ):
-            raise ValueError("群历史消息响应格式错误")
-        # 退出 Agent 记忆的成员不得经工具结果重新进入 Prompt，与历史上下文
-        # 的发送者过滤保持一致。
-        opted_out = await _opted_out_user_ids(session, group_id)
         filter_user = args.get("user_id")
         keyword = str(args.get("keyword") or "").strip().casefold()
-        filtered = filter_user is not None or bool(keyword)
+        messages = await _recent_messages(
+            context,
+            scan,
+            unfiltered_count=count if filter_user is None and not keyword else None,
+        )
         compact_messages = []
         # 过滤时扫描整个返回窗口再取最近 count 条，否则过滤后常常一条不剩。
-        for item in messages if filtered else messages[-count:]:
-            if not isinstance(item, dict):
-                continue
-            compact = _compact_onebot_message(item)
+        for compact in messages:
             sender = _sender_id(compact)
-            if sender in opted_out:
-                continue
             if filter_user is not None and sender != int(filter_user):
                 continue
             if keyword and keyword not in str(compact.get("text") or "").casefold():
