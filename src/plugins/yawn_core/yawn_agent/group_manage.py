@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from ..private_chat_bridge import private_agent_config
 from ..superuser import (
@@ -246,7 +246,7 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
     return policy
 
 
-def load(group_id: int) -> dict[str, Any]:
+def load(group_id: int, *, strict: bool = False) -> dict[str, Any]:
     path = _path(group_id)
     with _LOCK:
         try:
@@ -254,8 +254,17 @@ def load(group_id: int) -> dict[str, Any]:
         except FileNotFoundError:
             return _empty()
         except (OSError, ValueError):
+            if strict:
+                raise
             dbg_exc(f"群管代办：读取 {path} 失败，按空记录处理")
             return _empty()
+    if strict and (
+        not isinstance(raw, dict)
+        or not isinstance(policy := raw.get("policy"), dict)
+        or any(type(policy.get(key, True)) is not bool for key in ("enabled", "private_enabled", "allow_relay"))
+    ):
+        msg = "Invalid group moderation policy"
+        raise ValueError(msg)
     record = _empty()
     if isinstance(raw, dict):
         record["policy"] = normalize_policy(raw.get("policy"))
@@ -288,8 +297,10 @@ def update(group_id: int, fn: Callable[[dict[str, Any]], T]) -> T:
         return result
 
 
-def policy_for(group_id: int) -> dict[str, Any]:
-    return load(group_id)["policy"]
+def policy_for(group_id: int, *, strict: bool = False) -> dict[str, Any]:
+    if not strict:
+        return load(group_id)["policy"]
+    return load(group_id, strict=True)["policy"]
 
 
 def set_policy(group_id: int, changes: dict[str, Any], *, actor: str) -> dict[str, Any]:
@@ -460,6 +471,14 @@ def _refund(user_id: int) -> None:
 # ── 实时身份校验 ────────────────────────────────────────────────────────
 
 
+class CurrentGroupModeration(Protocol):
+    """Platform-only effects for a confirmed request in its originating group."""
+
+    async def rename(self, title: str) -> None: ...
+    async def member(self) -> dict[str, Any]: ...
+    async def mute(self, target_key: int, minutes: int) -> None: ...
+
+
 @dataclass(slots=True)
 class Access:
     group_id: int
@@ -469,6 +488,7 @@ class Access:
     policy: dict[str, Any]
     actions: frozenset[str] = frozenset()
     bot: Any = None
+    native: CurrentGroupModeration | None = None
 
     @property
     def is_owner(self) -> bool:
@@ -583,6 +603,8 @@ async def verify(bot: Any, group_id: int, user_id: int, *, source: str) -> Acces
 def action_block_reason(access: Access, action: str) -> str | None:
     """这个操作现在为什么不能做；能做返回 None。"""
 
+    if access.native is not None and action not in {"rename", "mute"}:
+        return "当前平台不支持这个群管操作"
     spec = ACTIONS.get(action)
     if spec is None:
         return "没有这个操作"
@@ -1008,11 +1030,15 @@ async def describe(
         normalized["reason"] = reason
     where = f"在「{group_name}」"
     if spec.target:
-        member = await resolve_member(access.bot, access.group_id, args.get("member"))
-        target_id = await _check_target(access, member, action)
+        if access.native is None:
+            member = await resolve_member(access.bot, access.group_id, args.get("member"))
+            target_id = await _check_target(access, member, action)
+        else:
+            member = await access.native.member()
+            target_id = int(member["user_id"])
         normalized["target_id"] = target_id
         normalized["target_name"] = member["name"]
-        who = f"{member['name']}（{target_id}）"
+        who = f"{member['name']}（{member.get('display_id', target_id)}）"
         if action == "mute":
             minutes = _minutes(args, access)
             normalized["minutes"] = minutes
@@ -1170,7 +1196,7 @@ async def execute(
     target_id = normalized.get("target_id")
     target_int = int(target_id or 0)
     target_name = normalized.get("target_name")
-    if target_id:
+    if target_id and access.native is None:
         # 确认那一刻对方身份可能变了（比如刚被设为管理员），再查一遍。
         member = {
             "user_id": str(target_id),
@@ -1184,12 +1210,12 @@ async def execute(
     try:
         if action == "mute":
             minutes = int(normalized["minutes"])
-            await bot.call_api(
-                "set_group_ban",
-                group_id=group_id,
-                user_id=target_int,
-                duration=minutes * 60,
-            )
+            if access.native is None:
+                await bot.call_api(
+                    "set_group_ban", group_id=group_id, user_id=target_int, duration=minutes * 60
+                )
+            else:
+                await access.native.mute(target_int, minutes)
             until = now_beijing() + timedelta(minutes=minutes)
             result.update(
                 {
@@ -1312,9 +1338,12 @@ async def execute(
             detail = "并拒绝再加群" if normalized.get("reject") else ""
             _member_cache.pop(group_id, None)
         elif action == "rename":
-            await bot.call_api(
-                "set_group_name", group_id=group_id, group_name=normalized["name"]
-            )
+            if access.native is None:
+                await bot.call_api(
+                    "set_group_name", group_id=group_id, group_name=normalized["name"]
+                )
+            else:
+                await access.native.rename(normalized["name"])
             result["group_name"] = normalized["name"]
             detail = normalized["name"]
         else:
@@ -1336,7 +1365,10 @@ async def execute(
         raise
     except Exception as exc:
         _refund(access.user_id)
-        dbg_exc(f"群 {group_id} 群管代办 {action} 失败")
+        if access.native is None:
+            dbg_exc(f"群 {group_id} 群管代办 {action} 失败")
+        else:
+            dbg(f"群 {group_id} 群管代办 {action} 失败：{type(exc).__name__}")
         audit(
             group_id,
             actor_id=access.user_id,
@@ -1349,6 +1381,8 @@ async def execute(
             error=type(exc).__name__,
             reason=normalized.get("reason"),
         )
+        if access.native is not None:
+            raise ManageError("平台未确认群管操作成功", code="tool_failed", status=502) from None
         raise ManageError(
             f"QQ 那边没办成：{str(exc)[:80] or type(exc).__name__}",
             code="tool_failed",
@@ -1371,7 +1405,8 @@ async def execute(
     )
     result["audit_id"] = entry.get("id")
     dbg(f"群 {group_id} 群管代办 {action} 成功（{source}，发起人 {access.user_id}）")
-    if access.policy.get("notify_group") and action in {
+    # A native in-group confirmation already reports the outcome to this group.
+    if access.native is None and access.policy.get("notify_group") and action in {
         "mute",
         "unmute",
         "whole_mute",

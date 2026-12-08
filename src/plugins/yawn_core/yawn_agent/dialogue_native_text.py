@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import time
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from typing import TYPE_CHECKING
 
+from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
 
 from . import dialogue as shared
+from .tool_registry import CRITICAL_TOOLS
+from .tool_router import has_explicit_critical_intent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -32,7 +35,16 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
 ) -> None:
     """Use the existing group prompt, model and loop with only a native text port."""
     group_id = int(config.group_id)
-    async with shared.group_lock(group_id, bot_id), tool_session() as session:
+    async with (
+        shared.group_lock(group_id, bot_id),
+        tool_session() as session,
+        AsyncExitStack() as stack,
+    ):
+        stack.enter_context(
+            deepseek.dialogue_turn(
+                "telegram", enabled=deepseek.config.deepseek_telegram_group
+            )
+        )
         if not await allowed():
             return
         if group_reader is not None:
@@ -54,13 +66,30 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
         )
         if load_context is not None and not await allowed():
             return
+        proposals = bool(
+            group_reader
+            and any(port.propose_only for port in group_reader.bindings.values())
+        )
         capabilities = shared.BotGroupCapabilities(
             role="admin",
-            can_manage=False,
+            can_manage=proposals,
             actions=group_reader.actions if group_reader is not None else frozenset(),
         )
         names = group_reader.tools if group_reader is not None else frozenset()
-        tools = shared.build_tool_schemas(capabilities, include_names=names)
+        names = frozenset(
+            name
+            for name in names
+            if name not in CRITICAL_TOOLS
+            or has_explicit_critical_intent(name, current.content)
+        )
+        allowlist = frozenset(config.tool_allowlist or ())
+        tools = shared.build_tool_schemas(
+            capabilities,
+            include_names=names,
+            native_group=group_reader,
+            allow_admin_tools=proposals,
+            privileged_allowlist=set(allowlist),
+        )
         turn = shared._DialogueTurn(
             bot=None,
             normalized=normalized,
@@ -74,12 +103,18 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
             model=model,
             context=context,
             capabilities=capabilities,
-            allow_admin_tools=False,
+            allow_admin_tools=proposals,
             selected_tool_names=names,
             capability_source="native_group_text",
             message_segment_types=frozenset(),
             tools=tools,
-            round_limit=2 if tools else 1,
+            round_limit=(
+                shared.dialogue_tool_round_limit(names)
+                if group_reader and group_reader.bindings
+                else 2
+            )
+            if tools
+            else 1,
             media_inputs=[],
             media_blocks=[],
             media_diagnostics=[],
@@ -97,6 +132,9 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
                 actor_user_id=current.user_id,
                 session=session,
                 capabilities=capabilities,
+                actor_can_manage=proposals,
+                current_intent_text=current.content,
+                privileged_allowlist=allowlist,
                 native_group_reader=group_reader,
             )
             turn.discovery_guard = shared.DiscoveryRoundGuard(set(names))

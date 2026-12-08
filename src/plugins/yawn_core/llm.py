@@ -330,9 +330,9 @@ def _configured_text(field_name: str) -> str:
 def resolve_llm_request(task: LLMTask = "core_chat") -> LLMRequestConfig:
     """按任务解析模型档位、推理策略和多模态能力。"""
 
-    from .deepseek import MODEL, PROVIDER, in_qq_turn
+    from .deepseek import MODEL, PROVIDER, in_dialogue_turn
 
-    if task == "agent_dialogue" and in_qq_turn():
+    if task == "agent_dialogue" and in_dialogue_turn():
         thinking = ai_config.agent_dialogue_thinking
         return LLMRequestConfig(
             task=task,

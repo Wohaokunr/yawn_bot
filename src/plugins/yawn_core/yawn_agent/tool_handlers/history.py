@@ -86,6 +86,16 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             result["bot_role"] = live.role
     elif name == "get_message":
         target_message_id = int(args["message_id"])
+        if context.native_group_reader is not None:
+            # Telegram has no get-message API. A known ID is only resolvable
+            # inside the exact Bot/room/consenting-member history window.
+            visible = await _recent_messages(
+                context, _MAX_RECENT_MESSAGE_COUNT, unfiltered_count=None
+            )
+            for row in visible:
+                if row["message_id"] == target_message_id:
+                    return ToolHandlerResult(row)
+            raise LookupError("当前群的已授权历史中没有这条消息")
         await _require_known_message(session, group_id, target_message_id)
         raw_message = await bot.call_api("get_msg", message_id=target_message_id)
         if (

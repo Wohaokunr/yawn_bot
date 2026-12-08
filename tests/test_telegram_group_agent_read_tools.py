@@ -98,10 +98,20 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
             assert not names
             reply = ChatCompletionMessage(role="assistant", content="工具未开")
         elif "查历史" in user:
-            assert names == {"get_group_info", "get_group_member", history_tool}
+            assert names == {
+                "get_group_info",
+                "get_group_member",
+                history_tool,
+                "get_message",
+            }
             reply = _proposal(
                 _call("history", history_tool, {"keyword": "脉冲"}),
                 _call("my", history_tool, {"user_id": TELEGRAM_ID, "count": 1}),
+            )
+        elif "按编号" in user:
+            reply = _proposal(
+                _call("exact", "get_message", {"message_id": 2}),
+                _call("other", "get_message", {"message_id": 4}),
             )
         elif "撤掉上下文" in user:
             assert history_tool in names
@@ -194,8 +204,11 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         "count": 1,
         "items": results[5]["result"]["items"][-1:],
     }
-    await dispatch("撤掉上下文", 25)
-    assert results[7]["error_code"] == "permission"
+    await dispatch("按编号", 25)
+    assert results[7]["result"]["text"] == "脉冲 B"
+    assert results[8]["error_code"] == "not_found"
+    await dispatch("撤掉上下文", 26)
+    assert results[9]["error_code"] == "permission"
     assert api[-2:] == ["sendMessage", "sendMessage"]
 
     rows = (await db.scalars(select(models["AgentAudit"]))).all()
@@ -205,4 +218,5 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         "get_group_member",
         history_tool,
         history_tool,
+        "get_message",
     ]

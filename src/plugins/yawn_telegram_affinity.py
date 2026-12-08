@@ -601,7 +601,8 @@ def _group_shop() -> str:
 
 
 async def _group_buy(
-    db: async_scoped_session, user_id: int, group_id: int, argument: str
+    db: async_scoped_session, user_id: int, group_id: int, argument: str, *,
+    commit: bool = True,
 ) -> str:
     args = argument.split()
     if not args or len(args) > _MAX_QUANTITY_ARGS:
@@ -617,19 +618,20 @@ async def _group_buy(
     if member is None or not member.is_active:
         return "暂时找不到你在本群的成员记录。"
     try:
-        result = await economy.buy_item(
-            db,
-            user_id,
-            args[0],
-            quantity,
-            pay_group_id=group_id,
-            group_affinity_points=member.group_affinity,
-            eligible_groups=(group_id,),
-            now=datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None),
-        )
-        await db.commit()
+        async with db.begin_nested():
+            result = await economy.buy_item(
+                db,
+                user_id,
+                args[0],
+                quantity,
+                pay_group_id=group_id,
+                group_affinity_points=member.group_affinity,
+                eligible_groups=(group_id,),
+                now=datetime.now(CHECKIN_TIMEZONE).replace(tzinfo=None),
+            )
+        if commit:
+            await db.commit()
     except economy.EconomyError as exc:
-        await db.rollback()
         # 领域层的报错可能包含个人等级、余额和持有量，不原样公开。
         return {
             "disabled": "好感玩法当前未开启，未兑换。",
@@ -655,8 +657,9 @@ async def _send_group_gift(
     return reply
 
 
-async def _group_nickname(  # noqa: PLR0911 - separate membership, policy and input checks
-    db: async_scoped_session, member: UserGroup | None, argument: str
+async def _group_nickname(  # noqa: C901, PLR0911 - separate membership, policy and input checks
+    db: async_scoped_session, member: UserGroup | None, argument: str, *,
+    commit: bool = True,
 ) -> str:
     if member is None or not member.is_active:
         return "暂时找不到你在本群的成员记录。"
@@ -664,7 +667,8 @@ async def _group_nickname(  # noqa: PLR0911 - separate membership, policy and in
     if argument.casefold() in {"清除", "取消", "clear"}:
         if member.group_affinity_nickname is not None:
             member.group_affinity_nickname = None
-            await db.commit()
+            if commit:
+                await db.commit()
         return "已清除本群称呼，其他群和私聊不受影响。"
     policy = load_policy()
     if not policy.enabled:
@@ -681,7 +685,8 @@ async def _group_nickname(  # noqa: PLR0911 - separate membership, policy and in
         return "这个称呼不适合公开使用，请换一个。"
     if member.group_affinity_nickname != name:
         member.group_affinity_nickname = name
-        await db.commit()
+        if commit:
+            await db.commit()
     return f"本群专属称呼已设为「{name}」，不会影响其他群和私聊。"
 
 

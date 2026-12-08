@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
+from dataclasses import replace
 from typing import Any
 
 from nonebot import logger
@@ -55,7 +56,7 @@ from .tool_args import (
     tool_error_payload,
     validate_tool_arguments,
 )
-from .tool_execution import ToolExecutionContext, ToolExecutionResult, ToolHandlerResult
+from .tool_execution import NativeGroupReader, ToolExecutionContext, ToolExecutionResult, ToolHandlerResult
 from .tool_handlers import dispatch_tool
 from .tool_support import _compact_onebot_message, _jsonable, _tool_result_limit
 from .tool_router import (
@@ -200,6 +201,7 @@ def build_tool_schemas(
     privileged_allowlist: set[str] | None = None,
     include_names: frozenset[str] | set[str] | None = None,
     message_segment_types: frozenset[str] | set[str] | None = None,
+    native_group: NativeGroupReader | None = None,
 ) -> list[dict[str, Any]]:
     resolved_level = _max_tool_permission_level(
         allow_admin_tools=allow_admin_tools,
@@ -207,6 +209,8 @@ def build_tool_schemas(
     )
     tools: list[dict[str, Any]] = []
     for definition in _TOOL_DEFINITIONS:
+        if native_group is not None and definition.name not in native_group.tools:
+            continue
         if include_names is not None and definition.name not in include_names:
             continue
         exposed, reason = _tool_exposure_reason(
@@ -244,6 +248,8 @@ def build_tool_schemas(
                 for key, value in item_properties.items()
                 if key in allowed_fields
             }
+        if native_group is not None and (binding := native_group.bindings.get(definition.name)):
+            properties = binding.properties(properties)
         tools.append(
             {
                 "type": "function",
@@ -315,6 +321,8 @@ async def _discover_tools_for_actor(
     capabilities: BotGroupCapabilities,
     actor_can_manage: bool | None = None,
     privileged_allowlist: set[str] | frozenset[str] | None = None,
+    eligible_names: frozenset[str] | None = None,
+    native_group: NativeGroupReader | None = None,
 ) -> dict[str, Any]:
     """Discover eligible tools without preloading their schemas.
 
@@ -356,20 +364,22 @@ async def _discover_tools_for_actor(
     # 指定了别的工具包时沙箱工具反正会被过滤掉，不必检查沙箱状态。
     sandbox_reason = (
         await _sandbox_exposure(group_id, actor_is_admin=allow_admin_tools)
-        if requested_family in {None, "sandbox"}
+        if eligible_names is None and requested_family in {None, "sandbox"}
         else None
     )
     web_reason = (
         _web_exposure(group_id, actor_is_admin=allow_admin_tools)
-        if requested_family in {None, "web"}
+        if eligible_names is None and requested_family in {None, "web"}
         else None
     )
     schedule_reason = (
         _schedule_exposure(group_id, actor_is_admin=allow_admin_tools)
-        if requested_family in {None, "schedule"}
+        if eligible_names is None and requested_family in {None, "schedule"}
         else None
     )
     for definition in _TOOL_DEFINITIONS:
+        if eligible_names is not None and definition.name not in eligible_names:
+            continue
         if (
             not definition.discoverable
             or definition.permission_level == TOOL_PERMISSION_CRITICAL
@@ -393,7 +403,8 @@ async def _discover_tools_for_actor(
             # 旧 runner 不支持终端：直接不暴露，模型会改用 run_python。
             continue
         if exposed:
-            candidates.append(definition)
+            binding = native_group.bindings.get(definition.name) if native_group is not None else None
+            candidates.append(replace(definition, properties=binding.properties(definition.properties)) if binding else definition)
             continue
         if (
             not allow_admin_tools
@@ -565,6 +576,7 @@ async def _check_tool_policy(
     bot: Any,
     actor_user_id: int | None,
     intent_text: str | None = None,
+    native_proposal_verified: bool = False,
 ) -> None:
     definition = _TOOL_BY_NAME.get(name)
     if definition is None:
@@ -607,7 +619,7 @@ async def _check_tool_policy(
             raise PermissionError("状态写入工具仅允许当前群成员触发")
     if name in _CONTROLLED_TOOLS and (
         actor_user_id is None
-        or not await user_can_manage_group(bot, group_id, actor_user_id)
+        or (not native_proposal_verified and not await user_can_manage_group(bot, group_id, actor_user_id))
     ):
         dbg(f"群 {group_id} 工具策略拒绝 {name}: 调用者 {actor_user_id} 没有群管理权限")
         raise PermissionError(
@@ -752,18 +764,17 @@ async def _authorize_tool(
         raise ValueError(f"未知工具: {name}")
 
     reader = context.native_group_reader
+    binding = reader.bindings.get(name) if reader is not None else None
+    native_proposal = bool(binding is not None and binding.propose_only)
     if reader is not None and (
-        name not in reader.tools
-        or definition.permission_level != TOOL_PERMISSION_READ
-        or not await reader.allowed()
+        (reader.actor_scope is not None and reader.actor_scope != (context.group_id, context.actor_user_id))
+        or not await reader.permits(name)
+        or (name in _CONTROLLED_TOOLS and not native_proposal)
+        or (binding is None and definition.permission_level != TOOL_PERMISSION_READ)
     ):
-        raise PermissionError("这个 Telegram 群只开放已授权的只读查询")
-
+        raise PermissionError("当前群未授权使用这个工具")
     runtime_context = context
-    if definition.permission_level in {
-        TOOL_PERMISSION_PRIVILEGED,
-        TOOL_PERMISSION_CRITICAL,
-    }:
+    if reader is None and name in _CONTROLLED_TOOLS:
         # 高权限工具永远不信任回合开始时的 Bot 权限快照：真正执行副作用前
         # 强制刷新；actor 管理权限也由 _check_tool_policy 实时重新读取 OneBot。
         fresh = await probe_group_capabilities(
@@ -779,6 +790,7 @@ async def _authorize_tool(
         bot=runtime_context.bot,
         actor_user_id=runtime_context.actor_user_id,
         intent_text=runtime_context.current_intent_text,
+        native_proposal_verified=native_proposal,
     )
     return runtime_context
 
@@ -788,6 +800,14 @@ async def _dispatch_authorized(
     args: dict[str, Any],
     runtime_context: ToolExecutionContext,
 ) -> ToolHandlerResult:
+    reader = runtime_context.native_group_reader
+    if reader is not None and (binding := reader.bindings.get(name)) is not None:
+        if binding.fields is not None and not args.keys() <= binding.fields:
+            raise PermissionError("本群未开放这些工具参数")
+        for key, choices in binding.options.items():
+            if key in args and args[key] not in choices:
+                raise PermissionError("当前群未授权此操作")
+        return await binding.execute(args, runtime_context)
     if name == "discover_tools":
         # schema 允许只传 family（按工具包加载）；只有两者都缺时才是无效调用。
         query = str(args.get("query") or "").strip()
@@ -814,6 +834,8 @@ async def _dispatch_authorized(
             session=runtime_context.session,
             capabilities=runtime_context.capabilities,
             actor_can_manage=runtime_context.actor_can_manage,
+            eligible_names=await reader.visible_tools() if reader is not None else None,
+            native_group=reader,
             privileged_allowlist=(
                 set(runtime_context.privileged_allowlist)
                 if runtime_context.privileged_allowlist is not None
@@ -875,6 +897,8 @@ async def execute_tool_with_meta(
         if writes_state:
             duplicate = context.ledger.duplicate_of(name, args)
             if duplicate is not None:
+                if context.native_group_reader is not None:
+                    await _authorize_tool(name, context)
                 dbg(f"群 {context.group_id} 工具 {name} 同回合重复调用,复用首次结果")
                 return ToolExecutionResult(payload=duplicate)
         runtime_context = await _authorize_tool(name, context)

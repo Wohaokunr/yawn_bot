@@ -56,6 +56,7 @@ _PRIVATE_ATTACHMENT_DESCRIPTION = (
 )
 _PRIVATE_INBOX_DESCRIPTION = "Telegram private inbox command (content omitted)"
 _PRIVATE_STICKER_DESCRIPTION = "Telegram private sticker collection (content omitted)"
+_PRIVATE_RELAY_COMMANDS = frozenset({"/转告到群", "/确认转告", "/取消转告"})
 _PRIVATE_COMMAND_DESCRIPTIONS = {
     "/记住": "Telegram private note command (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
@@ -96,6 +97,8 @@ def _private_command_description(update: dict[str, Any]) -> str | None:
     ):
         return None
     words = text.split(maxsplit=1)
+    if words and words[0].partition("@")[0] in _PRIVATE_RELAY_COMMANDS:
+        return "Telegram private group relay (content omitted)"
     return _PRIVATE_COMMAND_DESCRIPTIONS.get(words[0]) if words else None
 
 
@@ -374,6 +377,17 @@ class Adapter(TelegramAdapter):
             and self._has_capture_grant(bot, group_id)
         )
 
+    def current_group_agent_target(self, bot: Bot) -> int | None:
+        """Return only this bot's single live, operator-bound startup grant."""
+        target = self._capture_target
+        if (
+            target is not None
+            and bot.adapter is self
+            and self.allows_group_dialogue(bot, target[1])
+        ):
+            return target[1]
+        return None
+
     def allows_group_context(self, bot: Bot, group_id: int) -> bool:
         return (
             os.getenv("TELEGRAM_GROUP_AGENT_CONTEXT") == "1"
@@ -608,6 +622,59 @@ class Adapter(TelegramAdapter):
             msg = "Telegram private delivery could not be verified"
             raise NetworkError(msg)
         return str(message_id)
+
+    async def send_guarded_group_agent_sticker(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        name: str,
+        data: bytes,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        """Send one local catalog photo/animation, never an arbitrary file ID or URL."""
+        key = _numeric_chat_id(chat_id)
+        methods = {
+            "sticker.png": ("send_photo", "sendPhoto", "photo"),
+            "sticker.jpg": ("send_photo", "sendPhoto", "photo"),
+            "sticker.jpeg": ("send_photo", "sendPhoto", "photo"),
+            "sticker.gif": ("send_animation", "sendAnimation", "animation"),
+        }
+        if (
+            key is None
+            or type(chat_id) is not int
+            or chat_id >= 0
+            or bot.adapter is not self
+            or name not in methods
+            or type(data) is not bytes
+            or not 0 < len(data) <= 10 * 1024 * 1024
+        ):
+            msg = "Invalid Telegram group sticker upload"
+            raise ValueError(msg)
+        api, method, field = methods[name]
+
+        async def allowed() -> bool:
+            return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
+
+        result = await self._send_paced(
+            bot,
+            api,
+            method,
+            key,
+            payload={"chat_id": chat_id, field: (f"upload0_{name}", data)},
+            before_attempt=allowed,
+        )
+        chat = result.get("chat") if isinstance(result, dict) else None
+        receipt = result.get("message_id") if isinstance(result, dict) else None
+        if (
+            isinstance(chat, dict)
+            and chat.get("id") == chat_id
+            and chat.get("type") in {"group", "supergroup"}
+            and type(receipt) is int
+            and receipt > 0
+        ):
+            return receipt
+        return None
 
     async def _send_confidential_text(self, bot: Bot, payload: dict[str, Any]) -> Any:
         """The SDK logs sendMessage arguments; this plain-text call must not."""

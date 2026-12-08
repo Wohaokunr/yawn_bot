@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import Any
 
 from nonebot import logger, on_message
@@ -31,6 +32,8 @@ from .group_memory_scope import TelegramMemoryReceiver
 from .group_trigger import EXPLICIT_WAKE_WORDS, decide_explicit_group_trigger
 from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
+from .telegram_group_business_tools import addressed_request
+from .telegram_group_capabilities import enabled_group_bindings
 from .telegram_group_capture import group_agent_admission
 from .telegram_group_context import telegram_group_text_context
 from .telegram_group_proactive import (
@@ -49,7 +52,7 @@ telegram_group_dialogue = on_message(priority=8, block=False)
 
 
 @telegram_group_dialogue.handle()
-async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
+async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entrypoint
     bot: Bot, event: GroupMessageEvent
 ) -> None:
     adapter = bot.adapter
@@ -129,6 +132,13 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
             )
             if (
                 receipt is not None
+                and os.getenv("TELEGRAM_GROUP_AGENT_STICKERS") == "1"
+            ):
+                from .telegram_group_stickers import note_group_sticker_plain
+
+                note_group_sticker_plain(bot_id, event.chat.id, group)
+            if (
+                receipt is not None
                 and adapter.allows_group_context(bot, event.chat.id)
                 and await allowed()
             ):
@@ -177,6 +187,20 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
     async def tools_allowed() -> bool:
         return os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1" and await allowed()
 
+    bindings = await enabled_group_bindings(
+        request_text=addressed_request(
+            incoming.text, (username, *EXPLICIT_WAKE_WORDS, *persona_call_names(config))
+        ),
+        bot=bot,
+        event=event,
+        incoming=incoming,
+        group_id=group,
+        user_id=user,
+        bot_id=canonical_bot,
+        allowed=allowed,
+        session_factory=get_session,
+    )
+    basic_reads = await tools_allowed()
     reader = (
         telegram_group_reader(
             bot,
@@ -206,9 +230,18 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
                 ),
             ),
         )
-        if await tools_allowed()
+        if basic_reads or bindings
         else None
     )
+    if reader is not None:
+        reader = replace(
+            reader,
+            allowed=allowed,
+            read_grant=tools_allowed,
+            basic_reads=basic_reads,
+            actor_scope=(group, user),
+            bindings=bindings,
+        )
     try:
         await process_native_group_text(
             config,

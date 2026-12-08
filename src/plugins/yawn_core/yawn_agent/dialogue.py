@@ -439,11 +439,11 @@ class _DialogueTurn:
         return _semantic_query_text(self.normalized)
 
     def rebuild_tools(self) -> None:
-        assert self.bot is not None
         self.tools = build_tool_schemas(
             self.capabilities,
             allow_admin_tools=self.allow_admin_tools,
-            segment_capabilities=get_segment_capabilities(self.bot, self.group_id),
+            segment_capabilities=get_segment_capabilities(self.bot, self.group_id) if self.bot is not None else None,
+            native_group=self.tool_context.native_group_reader if self.tool_context is not None else None,
             privileged_allowlist=set(self.config.tool_allowlist or []),
             include_names=self.selected_tool_names,
             message_segment_types=(
@@ -895,9 +895,7 @@ async def _run_turn(turn: _DialogueTurn) -> None:
             return
         content = (response.content or "").strip()
         tool_calls = response.tool_calls or []
-        if turn.native_text_send is not None and tool_calls and (not turn.tools or turn.had_tool_results or len(tool_calls) > 2):
-            # A provider may propose tools it was never offered. Do not enter
-            # the OneBot action path for a native text-only turn.
+        if turn.native_text_send is not None and tool_calls and (not turn.tools or turn.rounds >= turn.round_limit or len(tool_calls) > 2):
             await turn.send_notice(_TURN_END_NOTICE, label="收尾")
             return
         turn.last_finish_reason = completion.finish_reason
@@ -1054,6 +1052,9 @@ async def _project_tool_media(
 ) -> tuple[dict[str, Any], str | None]:
     """把工具结果里的图片交给模型：直连多模态或视觉转述，返回投影后的结果。"""
 
+    if turn.native_text_send is not None:
+        # Native bindings return transport-safe public text/metadata, never OneBot media refs.
+        return result, None
     diagnostics: list[dict[str, Any]] = []
     tool_media_inputs = await resolve_media_context(
         turn.bot,
@@ -1195,7 +1196,7 @@ async def _apply_discovery(turn: _DialogueTurn, state: _RoundState) -> None:
         )
     if not state.discovered_names:
         return
-    if state.discovered_requires_admin:
+    if state.discovered_requires_admin and turn.native_text_send is None:
         # 可信的发现结果只会在 actor 权限和 bot 角色校验通过后才包含特权
         # 工具；重新读取能力对象，让下一轮能装载这些 schema。
         turn.capabilities = await probe_group_capabilities(turn.bot, turn.group_id)
@@ -1242,8 +1243,7 @@ async def _run_tool_round(
         "content": content or None,
         "tool_calls": [],
     }
-    if deepseek.in_qq_turn() and reasoning is not None:
-        assistant["reasoning_content"] = reasoning
+    deepseek.add_tool_reasoning(assistant, reasoning)
     turn.messages.append(assistant)
     state = _RoundState()
     progress = current_progress()
