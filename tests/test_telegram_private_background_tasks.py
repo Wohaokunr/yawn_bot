@@ -65,6 +65,8 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
     captures: list[dict[str, Any]] = []
     schemas: list[dict[str, Any]] = []
     summarized: list[str] = []
+    final_stage_entered = asyncio.Event()
+    finish_final_stage = asyncio.Event()
 
     async def complete(
         messages: list[Any], tools: list[Any], *, tool_choice: str
@@ -76,7 +78,16 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
             assert "QQ only" not in scoped_text
             assert "files" not in tools[0]["function"]["parameters"]["properties"]
             summarized.append(scoped_text)
-            answer = "一、周四开会。" if "整理提纲" in scoped_text else "周四开会。"
+            answer = (
+                "确认周四开会安排。"
+                if "【整理提纲 的成果】" in scoped_text
+                else "一、周四开会。"
+                if "整理提纲" in scoped_text
+                else "周四开会。"
+            )
+            if "【整理提纲 的成果】" in scoped_text:
+                final_stage_entered.set()
+                await finish_final_stage.wait()
             return ChatCompletionMessage(role="assistant", content=answer)
         if messages[-1]["role"] == "tool":
             captures.append(json.loads(messages[-1]["content"]))
@@ -222,6 +233,49 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
         assert "会议安排在星期四" in extract
         assert "周四开会。" in outline
         assert "会议安排在星期四" not in outline
+        call("delegate_project", goal="整理原文")
+        for unapproved in (
+            "后台项目：提取要点 → 发送邮件",
+            "后台项目：提取要点 → 列待办 → 列待办",
+            "后台项目：整理提纲 → 列待办",
+        ):
+            await send(f"{unapproved}\n会议安排在星期四")
+            assert "delegate_project" not in schemas[-1] and not captures[-1]["ok"]
+        custom = (
+            "后台项目：提取要点 → 整理提纲 → 列待办\n会议安排在星期四，请提前准备。"
+        )
+        preview = await send(custom)
+        assert "预览 t6" in preview and "提取要点 → 整理提纲 → 列待办" in preview
+        assert len(summarized) == 3  # noqa: PLR2004 - no worker before confirmation
+        sixth = preview.split("发送：")[1]
+        assert "没有可确认" in await send(sixth, other)
+        call("delegate_project", goal="整理原文")
+        await send("后台整理：会议安排在星期四")
+        assert not captures[-1]["ok"]  # 3-stage plan consumed three quota units.
+        assert "已排队" in await send(sixth)
+        runners = [r for k, r in private_tasks._running.items() if k.endswith(":t6")]
+        await asyncio.wait_for(final_stage_entered.wait(), 2)
+        try:
+            call("tasks", action="result", id="t6")
+            await send("查看后台任务 t6")
+            assert captures[-1]["result"]["state"] == "running"
+            assert captures[-1]["result"]["plan"] == "2/3 步"
+            assert "details" not in captures[-1]["result"]
+        finally:
+            finish_final_stage.set()
+        await asyncio.wait_for(asyncio.gather(*runners), 2)
+        await send("查看后台任务 t6")
+        project_result = captures[-1]["result"]
+        assert project_result["summary"] == "确认周四开会安排。"
+        assert project_result["plan"] == "3/3 步"
+        assert "整理提纲：一、周四开会。" in project_result["details"]
+        assert "列待办：确认周四开会安排。" in project_result["details"]
+        assert "会议安排在星期四" not in summarized[-1]
+        assert "【整理提纲 的成果】" in summarized[-1]
+        assert "【提取要点 的成果】" not in summarized[-1]
+        call("tasks", action="result", id="t6")
+        await send("查看后台任务 t6", other)
+        assert not captures[-1]["ok"]
         monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", False)
         await send("查看后台任务 t3")
         assert not captures[-1]["ok"] and "tasks" not in schemas[-1]
