@@ -32,6 +32,7 @@ from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
 from .telegram_group_capture import group_agent_admission
 from .telegram_group_context import telegram_group_text_context
+from .telegram_group_proactive import consider_active_interjection
 from .telegram_group_reader import telegram_group_reader
 
 _TEXT_LIMIT = 4000
@@ -93,6 +94,7 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
         wake_enabled=bool(config.explicit_wakeup_enabled),
     )
     if trigger.source is None:
+        await consider_active_interjection(bot, event, incoming, admission)
         return
 
     async def allowed() -> bool:

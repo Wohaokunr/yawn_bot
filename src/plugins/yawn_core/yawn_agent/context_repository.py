@@ -361,6 +361,7 @@ class AgentContextRepository:
         bot_id: int | None,
         exclude_user_ids: set[int] | frozenset[int],
         retention_at: datetime,
+        telegram_before_id: int | None = None,
     ) -> dict[str, Any]:
         clauses: list[Any] = [
             GroupAgentMessage.group_id == group_id,
@@ -374,6 +375,14 @@ class AgentContextRepository:
             clauses.append(GroupAgentMessage.user_id.not_in(exclude_user_ids))
         if bot_id is not None:
             clauses.append(GroupAgentMessage.bot_id == bot_id)
+        if telegram_before_id is not None and bot_id is not None:
+            clauses.extend((
+                self._telegram_history_scope(group_id, bot_id),
+                GroupAgentMessage.message_id < telegram_before_id,
+                func.length(func.trim(GroupAgentMessage.normalized_text)) > 0,
+                func.coalesce(func.json_array_length(GroupAgentMessage.media_refs), 0) == 0,
+                func.coalesce(func.json_array_length(GroupAgentMessage.forward_tree), 0) == 0,
+            ))
         in_window = GroupAgentMessage.received_at >= now - timedelta(hours=1)
         in_5m = GroupAgentMessage.received_at >= now - timedelta(minutes=5)
         is_member = GroupAgentMessage.role != "bot"
