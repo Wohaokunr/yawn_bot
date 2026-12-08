@@ -13,7 +13,8 @@ from pathlib import Path
 import nonebot
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -469,3 +470,77 @@ def test_batch_body_limits():
         )
     with pytest.raises(ValueError, match="at least 1"):
         route_models.FeatureBatchBody(ids=[], feature="rpg", override=True)
+
+
+@pytest.mark.asyncio
+async def test_admin_directories_filter_persisted_platform_before_paging(
+    db, monkeypatch
+):
+    auth = importlib.import_module(f"{_PKG}.webui.auth")
+    monkeypatch.setattr(auth, "_server_key", lambda: b"directory-test-key")
+    factory, _, _ = db
+    async with factory() as session:
+        for index, seen in ((1, NOW), (2, NOW - timedelta(days=1))):
+            session.add(
+                BotGroup(
+                    group_id=-index,
+                    group_name=f"跨平台样例 {index}",
+                    platform="telegram",
+                    platform_id=f"-10012345000{index}",
+                    last_active_at=seen,
+                )
+            )
+            session.add(
+                BotUser(
+                    user_id=-index,
+                    nickname=f"跨平台样例 {index}",
+                    platform="telegram",
+                    platform_id=str(U1 if index == 1 else U2),
+                    last_interaction_at=seen,
+                )
+            )
+        await session.commit()
+
+    app = FastAPI()
+    app.include_router(groups.router)
+    app.include_router(users.router)
+    admin, _ = auth.create_session()
+    guest, _ = auth.create_session(role="guest", credential_version=1)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        for endpoint, key, qq in (("groups", "groupId", G1), ("users", "userId", U1)):
+            path = f"{groups.API_PATH}/{endpoint}"
+            client.cookies.clear()
+            assert (
+                await client.get(path, params={"platform": "telegram"})
+            ).status_code == 401
+            client.cookies.set(auth.COOKIE_NAME, guest)
+            assert (
+                await client.get(path, params={"platform": "telegram"})
+            ).status_code == 403
+            client.cookies.set(auth.COOKIE_NAME, admin)
+            all_rows = (await client.get(path)).json()
+            assert all_rows["meta"]["total"] == 5
+            assert [(row[key], row["platform"]) for row in all_rows["data"][:3]] == [
+                ("-1", "telegram"),
+                (str(qq), "qq"),
+                ("-2", "telegram"),
+            ]
+            page = (
+                await client.get(
+                    path, params={"platform": "telegram", "page": 2, "pageSize": 1}
+                )
+            ).json()
+            assert page["meta"]["total"] == 2 and _ids(page, key) == ["-2"]
+            row = page["data"][0]
+            assert row["platform"] == "telegram" and "platformId" not in row
+            assert (
+                await client.get(path, params={"platform": "telegram", "search": "1"})
+            ).json()["meta"]["total"] == 1
+            qq_only = (await client.get(path, params={"platform": "qq"})).json()
+            assert qq_only["meta"]["total"] == 3
+            assert all(row["platform"] == "qq" for row in qq_only["data"])
+            assert (
+                await client.get(path, params={"platform": "unknown"})
+            ).status_code == 422

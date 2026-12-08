@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import String, and_, delete, exists, func, or_, select
 from sqlalchemy.orm import aliased
@@ -27,6 +27,9 @@ from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
 from ..permission import FEATURE_REGISTRY
 from .service import BEIJING_TZ, iso
+
+if TYPE_CHECKING:
+    from ..platform.identity import Platform
 
 # 批量接口一次最多处理多少个对象；超过就让前端分批，避免一个事务锁太久。
 BATCH_LIMIT = 100
@@ -101,6 +104,7 @@ async def list_groups_v2(
     page: int,
     page_size: int,
     search: str = "",
+    platform: Platform | None = None,
     agent: str = "",
     overrides: str = "",
     active: str = "",
@@ -122,6 +126,8 @@ async def list_groups_v2(
         )
     )
     conditions: list[Any] = []
+    if platform is not None:
+        conditions.append(BotGroup.platform == platform.value)
     clause = _search_clause(search, BotGroup.group_name, BotGroup.group_id)
     if clause is not None:
         conditions.append(clause)
@@ -252,6 +258,7 @@ async def list_groups_v2(
         rows.append(
             {
                 "groupId": str(group_id),
+                "platform": row.platform,
                 "groupName": row.group_name,
                 "firstSeenAt": iso(row.first_seen_at),
                 "lastActiveAt": iso(row.last_active_at),
@@ -767,12 +774,15 @@ async def list_users_v2(
     page: int,
     page_size: int,
     search: str = "",
+    platform: Platform | None = None,
     overrides: str = "",
     activity: str = "",
     sort: str = "recent",
 ) -> tuple[list[dict[str, Any]], int]:
     now = now_naive()
     base = select(BotUser.user_id)
+    if platform is not None:
+        base = base.where(BotUser.platform == platform.value)
     clause = _search_clause(search, BotUser.nickname, BotUser.user_id)
     if clause is not None:
         base = base.where(clause)
@@ -849,6 +859,7 @@ async def list_users_v2(
         result.append(
             {
                 "userId": str(user_id),
+                "platform": row.platform,
                 "nickname": row.nickname,
                 "firstInteractionAt": iso(row.first_interaction_at),
                 "lastInteractionAt": iso(row.last_interaction_at),

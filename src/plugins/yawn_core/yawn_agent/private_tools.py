@@ -55,6 +55,7 @@ from .tool_args import (
 )
 
 if TYPE_CHECKING:
+    from .private_web_scope import ScopedPrivateWeb
     from .telegram_private_history import TelegramTextHistoryKey
 
 
@@ -751,6 +752,7 @@ class PrivateToolContext:
     # 联网搜索：本轮的结果编号（w1…）和已调用次数
     web_refs: dict[str, str] = field(default_factory=dict)
     web_calls: int = 0
+    scoped_web: ScopedPrivateWeb | None = None
     # 虚拟电脑：本轮已运行次数（同一轮重跑不受冷却）
     computer_runs: int = 0
     # 本轮派出的小助手任务数（声明核验与“一轮最多派几个”）

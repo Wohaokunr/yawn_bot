@@ -43,6 +43,8 @@ from .tool_args import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .private_tools import PrivateToolContext
 
 _HISTORY_SNIPPET = 80
@@ -438,11 +440,23 @@ def _web_used_today(record: dict[str, Any], now: datetime) -> int:
     return int(flags.get("web_used", 0)) if flags.get("web_day") == now.date().isoformat() else 0
 
 
-def _web_reserve(ctx: PrivateToolContext, kind: str) -> Any:
+def _web_update(ctx: PrivateToolContext, fn: Callable[[dict[str, Any]], Any]) -> Any:
+    if ctx.scoped_web is not None:
+        return store.update_scoped(ctx.scoped_web.ledger, fn)
+    return store.update(ctx.user_id, fn)
+
+
+async def _web_reserve(ctx: PrivateToolContext, kind: str) -> Any:
     from .web_search_client import find_api_key
     from .web_search_policy import load_settings, usage_snapshot
 
-    if _web_daily() <= 0:
+    scope = ctx.scoped_web
+    if scope is not None:
+        if not await scope.before_call():
+            raise ToolError("Telegram 私聊联网搜索未授权", code=ERROR_PERMISSION)
+    elif ctx.tool_view is not None:
+        raise ToolError("这一轮没有已授权的联网搜索范围", code=ERROR_PERMISSION)
+    if (scope.daily if scope is not None else _web_daily()) <= 0:
         raise ToolError("私聊没有开放联网搜索", code=ERROR_PERMISSION, hint="如实说暂时不能联网查，可以凭已有知识回答但要说明没核实")
     settings = load_settings()
     if not settings.enabled:
@@ -457,18 +471,19 @@ def _web_reserve(ctx: PrivateToolContext, kind: str) -> Any:
     if billed >= settings.global_daily_calls:
         raise ToolError("今天的搜索总预算用完了", code=ERROR_QUOTA)
     day = ctx.now.date().isoformat()
+    daily = scope.daily if scope is not None else _web_daily(ctx.user_id)
 
     def take(record: dict[str, Any]) -> bool:
         flags = record["flags"]
         if flags.get("web_day") != day:
             flags["web_day"], flags["web_used"] = day, 0
-        if int(flags["web_used"]) >= _web_daily(ctx.user_id):
+        if int(flags["web_used"]) >= daily:
             return False
         flags["web_used"] = int(flags["web_used"]) + 1
         return True
 
-    if not store.update(ctx.user_id, take):
-        raise ToolError(f"你今天的联网搜索次数（{_web_daily(ctx.user_id)} 次）用完了", code=ERROR_QUOTA, hint="如实说明，不要换工具绕过")
+    if not _web_update(ctx, take):
+        raise ToolError(f"你今天的联网搜索次数（{daily} 次）用完了", code=ERROR_QUOTA, hint="如实说明，不要换工具绕过")
     ctx.web_calls += 1
     return settings
 
@@ -479,7 +494,7 @@ def _web_refund(ctx: PrivateToolContext) -> None:
         if flags.get("web_day") == ctx.now.date().isoformat() and int(flags.get("web_used", 0)) > 0:
             flags["web_used"] = int(flags["web_used"]) - 1
 
-    store.update(ctx.user_id, give_back)
+    _web_update(ctx, give_back)
 
 
 async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -487,7 +502,7 @@ async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str,
     from .web_search_output import build_query, filter_hits, project_search
     from .web_search_policy import record_admin_call
 
-    settings = _web_reserve(ctx, "search")
+    settings = await _web_reserve(ctx, "search")
     try:
         query = build_query(str(args["query"]), blocked_domains=settings.blocked_domains)
         response = await DeepSeekWebClient().search(query, count=settings.clamp_count(None))
@@ -499,7 +514,8 @@ async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str,
     record_admin_call("search", "billed" if hits else "empty")
     if not hits:
         _web_refund(ctx)
-    dbg(f"私聊用户 {ctx.user_id} 联网搜索 {len(hits)} 条")
+    if ctx.scoped_web is None:
+        dbg(f"私聊用户 {ctx.user_id} 联网搜索 {len(hits)} 条")
     return project_search(
         hits,
         query=response.query,
@@ -520,7 +536,7 @@ async def web_fetch(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
     target = str(args["target"]).strip()
     url = ctx.web_refs.get(target, target)
     ref = target if target in ctx.web_refs else None
-    settings = _web_reserve(ctx, "fetch")
+    settings = await _web_reserve(ctx, "fetch")
     if settings.blocked_domains and domain_matches(host_of(url), settings.blocked_domains):
         _web_refund(ctx)
         raise ToolError("这个网站被管理员屏蔽了", code=ERROR_PERMISSION)

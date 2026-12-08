@@ -597,3 +597,19 @@ v2 时期的数据库迁移曾执行一次性清理（v3 沿用其结果，没�
 - downgrade 仍提供 best-effort 回填，保证迁移链可以回退，但降级后的旧格式不再属于当前运行 API。
 
 以下旧环境变量也已退休，不再作为 Persona 配置入口：`AGENT_PERSONA_IDENTITY`、`AGENT_PERSONA_ROLE`、`AGENT_PERSONA_TONE`、`AGENT_PERSONA_SPEECH_STYLE`、`AGENT_PERSONA_VALUES`、`AGENT_PERSONA_EMOTION_BASELINE`、`AGENT_PERSONA_RESPONSE_LENGTH`、`AGENT_PERSONA_KNOWLEDGE_BOUNDARY`、`AGENT_PERSONA_PRIVACY_BOUNDARY`。
+
+
+### Telegram 群聊 Agent 文字入口（默认关闭）
+
+自检明确确认 Bot 关闭隐私模式、在指定采集群拥有管理员权限后，设置
+`TELEGRAM_GROUP_AGENT_DIALOGUE=1` 并重启 Bot。只面向该 Bot 和授权群的当前成员，
+沿用原群配置的回复唤醒、唤醒词、总开关和退出隐私设置。原生 @Bot、回复本 Bot、
+或说出已启用的唤醒词可触发同一套群 Agent 提示词和模型，群里发送走原生限流。
+此阶段只发送文字，不开放附件理解、主动发言或私聊能力。
+如需跟进群里前面说过的话，另设 `TELEGRAM_GROUP_AGENT_CONTEXT=1` 并重启。
+只读取同一 Bot、同一 Telegram 群的近期文字；已退出或失去权限成员的旧消息、
+转发、附件、其他群及 QQ 不会进入该上下文。开启时只保存 Telegram 确认已发送的文字回复。
+
+需要只读查询时，另设 `TELEGRAM_GROUP_AGENT_READ_TOOLS=1` 再重启。只开放当前群名称、人数，
+以及已登记且仍在群里的成员资料（通过原生 Telegram 数字 ID 查询；不含加入时间、等级或最后发言）。
+沿用现有 Agent 的群资料工具和审计；不开放群成员列表、跨群查找、群管理或发送工具。

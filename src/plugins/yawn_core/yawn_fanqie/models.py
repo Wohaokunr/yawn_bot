@@ -44,6 +44,8 @@ class FanqieJob(Model):
         index=True,
     )
     requester_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    telegram_bot_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    telegram_user_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     group_id: Mapped[Optional[int]] = mapped_column(
         BigInteger, index=True, nullable=True
     )

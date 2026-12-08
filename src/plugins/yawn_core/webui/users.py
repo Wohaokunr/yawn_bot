@@ -12,6 +12,7 @@ from nonebot_plugin_orm import get_session
 from .. import affinity
 from ..checkin_service import checkin_overview
 from ..permission import FEATURE_REGISTRY
+from ..platform.identity import Platform
 from ..private_chat_bridge import (
     PRIVATE_MEMORY_LABELS,
     auto_paused,
@@ -58,6 +59,7 @@ async def get_users(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     search: str = Query(default="", max_length=120),
+    platform: Platform | None = Query(default=None),
     overrides: str = Query(default="", pattern="^(|private|member|any)$"),
     activity: str = Query(default="", pattern="^(|24h|7d|30d|dormant)$"),
     sort: str = Query(default="recent", max_length=20),
@@ -69,6 +71,7 @@ async def get_users(
             page=page,
             page_size=page_size,
             search=search.strip(),
+            platform=platform,
             overrides=overrides,
             activity=activity,
             sort=sort if sort in USER_SORTS else "recent",

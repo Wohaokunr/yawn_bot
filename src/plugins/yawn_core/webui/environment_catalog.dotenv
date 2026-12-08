@@ -255,6 +255,8 @@ AGENT_SANDBOX_INBOX_LOCAL_ROOTS=
 AGENT_WEB_SEARCH_API_KEY=
 # DeepSeek Search / Fetch API 的 Base URL（一般不用改）
 AGENT_WEB_SEARCH_BASE_URL=https://api.deepseek.com
+# Telegram 获准私聊的联网工具每日额度（0 关闭，最多 100；环境文件保存后重启 Bot）
+YAWN_TELEGRAM_PRIVATE_PILOT_WEB_DAILY=0
 
 # ── DeepSeek 应用 API ────────────────────────────────────────────────────────
 # 官方 DeepSeek 密钥；留空则复用指向 https://api.deepseek.com 的模型提供商密钥
@@ -279,6 +281,12 @@ DEEPSEEK_TELEGRAM_TTS=false
 DEEPSEEK_DOCUMENT_MODE=text_recognition
 
 # ── 私聊 Agent ─────────────────────────────────────────────────────────────────
+# 对通过启动自检且明确授权的 Telegram 群开放文字 Agent；默认不响应
+TELEGRAM_GROUP_AGENT_DIALOGUE=0
+# 另行开启获准 Telegram 群的同群近期文字历史；更新环境文件后重启 Bot
+TELEGRAM_GROUP_AGENT_CONTEXT=0
+# Telegram 群只读资料工具；更新环境文件后重启 Bot
+TELEGRAM_GROUP_AGENT_READ_TOOLS=0
 
 # Telegram 私聊文档的本地摘录；另需私聊媒体授权，更新环境文件后重启 Bot
 YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS=0

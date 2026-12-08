@@ -7,6 +7,8 @@ import { AdminEmpty, QueryErrorAlert, useApiQuery } from "../shared";
 import {
   activeFilterCount,
   ACTIVITY_OPTIONS,
+  directoryPlatformLabel,
+  PLATFORM_OPTIONS,
   featureLabel,
   GROUP_OVERRIDE_OPTIONS,
   GROUP_SORT_OPTIONS,
@@ -35,6 +37,10 @@ import type { GroupRow, GroupsSummary } from "./types";
 const { Text } = Typography;
 const RESOURCES = ["group_feature", "agent_config", "user_feature"];
 
+function groupIdLabel(row: GroupRow): string {
+  return row.platform === "qq" ? "群号" : "内部编号";
+}
+
 export function GroupsPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams();
   const filters = parseGroupFilters(params);
@@ -43,6 +49,8 @@ export function GroupsPage(): React.JSX.Element {
   const [searchText, setSearchText] = useState(filters.q);
   const debouncedSearch = useDebouncedValue(searchText.trim());
   const [selected, setSelected] = useState<string[]>([]);
+  // Selections may span pages, but never carry into another platform filter.
+  useEffect(() => setSelected([]), [filters.platform]);
 
   const setFilters = (patch: Partial<GroupFilters>, resetPage = true) => {
     const next = { ...filters, ...patch, page: resetPage ? 1 : patch.page ?? filters.page };
@@ -74,7 +82,7 @@ export function GroupsPage(): React.JSX.Element {
     summaryQuery.reload();
   };
   const summary = summaryQuery.data;
-  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", "agent", "overrides", "active"]);
+  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", "platform", "agent", "overrides", "active"]);
   const resetFilters = () => {
     setSearchText("");
     setParams(updateParams(params, groupFiltersToParams({ sort: filters.sort })), { replace: true });
@@ -91,7 +99,8 @@ export function GroupsPage(): React.JSX.Element {
               {groupDisplayName(row)}
             </Link>
             <Space size={6} wrap>
-              <CopyId value={row.groupId} label="群号" />
+              <Tag className="dir-mini-tag">{directoryPlatformLabel(row.platform)}</Tag>
+              <CopyId value={row.groupId} label={groupIdLabel(row)} />
               {row.personaEnabled && <Tag className="dir-mini-tag">人设</Tag>}
               <Tag className="dir-mini-tag dir-xs-only" color={row.agentEnabled ? "green" : undefined}>Agent {row.agentEnabled ? "开" : "关"}</Tag>
             </Space>
@@ -175,13 +184,13 @@ export function GroupsPage(): React.JSX.Element {
               { key: "agent", icon: <ApiOutlined />, label: "Agent 工作台" },
               { key: "members", icon: <SafetyOutlined />, label: "成员与权限" },
               { type: "divider" },
-              { key: "copy", label: "复制群号" },
+              { key: "copy", label: `复制${groupIdLabel(row)}` },
             ],
             onClick: ({ key, domEvent }) => {
               domEvent.stopPropagation();
               if (key === "agent") navigate(`/agent/${row.groupId}`);
               else if (key === "members") navigate(`/groups/${row.groupId}?group.tab=members`);
-              else if (key === "copy") void navigator.clipboard?.writeText(row.groupId).then(() => message.success("已复制群号"));
+              else if (key === "copy") void navigator.clipboard?.writeText(row.groupId).then(() => message.success(`已复制${groupIdLabel(row)}`));
               else navigate(`/groups/${row.groupId}`);
             },
           }}
@@ -220,11 +229,18 @@ export function GroupsPage(): React.JSX.Element {
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜群名或群号"
+          placeholder="搜群名或编号"
           value={searchText}
           onChange={(event) => setSearchText(event.target.value)}
           className="dir-search"
-          aria-label="搜群名或群号"
+          aria-label="搜群名或编号"
+        />
+        <Select
+          value={filters.platform}
+          onChange={(platform) => setFilters({ platform })}
+          options={PLATFORM_OPTIONS.map((item) => ({ ...item }))}
+          className="dir-select"
+          aria-label="按平台筛选"
         />
         <Segmented
           value={filters.agent}

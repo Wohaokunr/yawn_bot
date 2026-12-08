@@ -368,6 +368,18 @@ class Adapter(TelegramAdapter):
         """Raw capture never implies permission to process messages with AI."""
         return self._group_memory_compaction and self._has_capture_grant(bot, group_id)
 
+    def allows_group_dialogue(self, bot: Bot, group_id: int) -> bool:
+        return (
+            os.getenv("TELEGRAM_GROUP_AGENT_DIALOGUE") == "1"
+            and self._has_capture_grant(bot, group_id)
+        )
+
+    def allows_group_context(self, bot: Bot, group_id: int) -> bool:
+        return (
+            os.getenv("TELEGRAM_GROUP_AGENT_CONTEXT") == "1"
+            and self.allows_group_dialogue(bot, group_id)
+        )
+
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (
             not isinstance(event, GroupMessageEvent)
@@ -505,6 +517,46 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
+    async def send_guarded_group_agent_text(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        text: str,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        key = _numeric_chat_id(chat_id)
+        if key is None or not key.startswith("-") or bot.adapter is not self:
+            msg = "Invalid Telegram group Agent target"
+            raise ValueError(msg)
+
+        async def allowed() -> bool:
+            return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
+
+        result = await self._send_paced(
+            bot,
+            "send_message",
+            _TEXT_API,
+            key,
+            payload={
+                "chat_id": chat_id,
+                "text": text,
+                "link_preview_options": LinkPreviewOptions(is_disabled=True),
+            },
+            before_attempt=allowed,
+        )
+        chat = result.get("chat") if isinstance(result, dict) else None
+        receipt = result.get("message_id") if isinstance(result, dict) else None
+        if (
+            isinstance(chat, dict)
+            and chat.get("id") == chat_id
+            and chat.get("type") in {"group", "supergroup"}
+            and type(receipt) is int
+            and receipt > 0
+        ):
+            return receipt
+        return None
+
     async def send_guarded_private_text(  # noqa: PLR0913 - private transport options
         self,
         bot: Bot,
@@ -604,6 +656,7 @@ class Adapter(TelegramAdapter):
     ) -> Any:
         # Adapters are registered before NoneBot loads yawn_core. Import
         # platform helpers only once an outbound operation is requested.
+        from src.plugins.yawn_core.metrics import record_telegram_outbound
         from src.plugins.yawn_core.platform.identity import (
             ChatIdentity,
             IdentityKind,
@@ -681,8 +734,12 @@ class Adapter(TelegramAdapter):
                 before_attempt=before_attempt,
             )
         except TelegramRateLimitError as exc:
+            record_telegram_outbound("failed")
             msg = "Telegram sending is temporarily rate-limited"
             raise NetworkError(msg) from exc
+        except (ActionFailed, ApiNotAvailable, NetworkError):
+            record_telegram_outbound("failed")
+            raise
 
     async def request(self, setup: Request) -> Response:
         # 适配器 b20 请求服务端等待 30 秒，NoneBot 默认读超时也是 30 秒。

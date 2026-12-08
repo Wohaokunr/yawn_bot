@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from math import ceil
 from typing import TYPE_CHECKING, TypeVar
 
+from src.plugins.yawn_core.metrics import record_telegram_outbound
+
 from .identity import IdentityKind, Platform
 
 if TYPE_CHECKING:
@@ -147,6 +149,7 @@ class TelegramOutboundPacer:
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:
+                    record_telegram_outbound("rate_limited")
                     queue.retry_at = self._clock() + exc.retry_after
                     if not retry or exc.retry_after > _AUTO_WAIT_MAX:
                         raise
@@ -154,6 +157,7 @@ class TelegramOutboundPacer:
                 try:
                     return await operation()
                 except TelegramRateLimitError as exc:
+                    record_telegram_outbound("rate_limited")
                     queue.retry_at = self._clock() + exc.retry_after
                     raise
         finally:

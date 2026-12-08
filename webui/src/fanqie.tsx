@@ -546,9 +546,10 @@ function JobsTab(): React.JSX.Element {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
+  const [platform, setPlatform] = useState("all");
   const load = useCallback(
-    () => api<FanqieJob[]>(`/fanqie/jobs?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}`).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
-    [page, search, status],
+    () => api<FanqieJob[]>(`/fanqie/jobs?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}&platform=${platform}`).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
+    [page, search, status, platform],
   );
   const query = useApiQuery(load, { resources: ["fanqie_job"] });
   // 任务进度靠轮询兜底(entity.changed 只覆盖 WebUI 发起的写操作);
@@ -583,7 +584,7 @@ function JobsTab(): React.JSX.Element {
     }
   };
   const columns: ColumnsType<FanqieJob> = [
-    { title: "任务", width: 70, render: (_, row) => <Text strong>#{row.id}</Text> },
+    { title: "任务", width: 100, render: (_, row) => <><Text strong>#{row.id}</Text><br /><Tag>{row.platform === "telegram" ? "Telegram" : "QQ"}</Tag></> },
     {
       title: "书",
       render: (_, row) => <>{row.title || "未知书名"}<br /><Text type="secondary">{row.author || "未知作者"} · 第 {row.startChapter}-{row.endChapter} 章</Text></>,
@@ -623,6 +624,8 @@ function JobsTab(): React.JSX.Element {
     },
   ];
   return <Card title={<Space>下载任务 <Tag color="processing">5 秒自动刷新</Tag></Space>} extra={<Space>
+    <Select aria-label="任务平台" value={platform} onChange={(value) => { setPage(1); setPlatform(value); }}
+      options={[{ value: "all", label: "全部平台" }, { value: "qq", label: "QQ" }, { value: "telegram", label: "Telegram" }]} />
     <Input.Search placeholder="搜索书名 / 作者 / QQ / 任务号" allowClear onSearch={(value) => { setSearch(value); setPage(1); }} />
     <Select value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={FANQIE_JOB_STATUS_OPTIONS} style={{ width: 120 }} />
     <Button icon={<ReloadOutlined />} loading={query.refreshing} onClick={reload}>刷新</Button>
