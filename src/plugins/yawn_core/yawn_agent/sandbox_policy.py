@@ -487,7 +487,7 @@ class PrivateRunReservation:
         _store.restore_run(f"p:{key}", self.previous_run)
 
 
-async def require_offline_private_runner(client: SandboxClient) -> None:
+async def require_offline_private_runner(client: SandboxClient) -> dict[str, Any]:
     """Telegram requires a fresh, independently offline runner, not a firewall promise."""
     if client.endpoint.transport_label != "unix":
         raise SandboxPolicyError("sandbox_unsafe", "Telegram 执行只使用独立 Unix 沙箱")
@@ -516,6 +516,7 @@ async def require_offline_private_runner(client: SandboxClient) -> None:
         and supports_feature(health, "network_policy")
     ):
         raise SandboxPolicyError("sandbox_unsafe", "未确认虚拟电脑已断网并通过隔离自检")
+    return health
 
 
 async def reserve_private_run(

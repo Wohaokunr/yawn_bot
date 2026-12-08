@@ -14,7 +14,9 @@ from src.plugins.yawn_core.platform.identity import Platform
 
 from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError
+from .sandbox_inbox import Attachment as InboxAttachment
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
+from .telegram_group_inbox import group_inbox_binding
 from .telegram_group_stickers import STICKERS, group_sticker_bindings
 from .tool_args import ERROR_PERMISSION, ToolError
 from .tool_execution import ToolHandlerResult
@@ -23,6 +25,7 @@ from .tool_handlers.sandbox import (
     list_workspace_files,
     read_workspace_file,
 )
+from .tool_support import _tool_result_limit
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -172,6 +175,62 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
 
     async def computer_open() -> bool:
         return await scoped_client() is not None
+
+    native_text = (request_text or incoming.text).strip()
+    if (
+        incoming.attachments
+        and not incoming.forwarded
+        and not event.has_protected_content
+        and incoming.message_id == str(event.message_id)
+        and incoming.text.rstrip().endswith(native_text)
+        and await computer_grant()
+    ):
+        # Only the original speaker's current message: no reply, history, or file ID.
+        rows = tuple(
+            InboxAttachment(
+                str(index),
+                {"document": "file", "photo": "image"}.get(
+                    item.kind.value, item.kind.value
+                ),
+                "current",
+                {"name": item.file_name, "size": item.size_bytes},
+                index,
+            ).summary()
+            for index, item in enumerate(incoming.attachments, 1)
+        )
+
+        async def current_attachments(
+            args: dict[str, Any], context: ToolExecutionContext
+        ) -> ToolHandlerResult:
+            require_context(context)
+            if not await computer_grant():
+                raise _closed()
+            limit = _tool_result_limit(args, default=15, maximum=30)
+            return ToolHandlerResult(
+                {
+                    "current_turn": list(rows[:limit]),
+                    "recent": [],
+                    "note": "仅列本条原始消息的附件，不下载内容或读取群历史。",
+                }
+            )
+
+        bindings["list_chat_attachments"] = NativeToolBinding(
+            available=computer_grant,
+            execute=current_attachments,
+            fields=frozenset({"limit"}),
+        )
+
+        if native_text == "文件入箱" and len(incoming.attachments) == 1:
+            inbox = group_inbox_binding(
+                bot=bot,
+                document=incoming.attachments[0],
+                group_id=group_id,
+                workspace=workspace,
+                allowed=computer_grant,
+                require_context=require_context,
+            )
+            if inbox is not None and await inbox.available():
+                bindings["import_attachments"] = inbox
 
     path = _deletion_path(incoming, event, request_text)
 

@@ -62,7 +62,6 @@ from .tool_args import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from .sandbox_inbox import Attachment, _Fetch
     from .telegram_private_history import TelegramTextHistoryKey
 
 
@@ -934,30 +933,6 @@ async def _read_workspace_for_send(
 # ── 收：私聊发来的附件放进 inbox/ ─────────────────────────────────────────
 
 
-async def _write_private_inbox_file(
-    client: SandboxClient,
-    workspace: str,
-    attachment: Attachment,
-    fetched: _Fetch,
-    *,
-    quota_mb: int,
-    overwrite: bool = True,
-) -> tuple[str, str, Any]:
-    from .sandbox_inbox import inbox_filename
-
-    name = inbox_filename(
-        attachment,
-        fetched.head(64),
-        digest=fetched.sha256(),
-        neutralize=False,
-    )
-    path = f"{INBOX_DIR}/{name}"
-    response = await client.write_file(
-        workspace, path, fetched.upload_source(), quota_mb=quota_mb, overwrite=overwrite
-    )
-    return name, path, response
-
-
 def telegram_inbox_scope(scope: TelegramTextHistoryKey) -> str:
     """Injectively encode the trusted mapping within the runner's 48-character IDs."""
     from .telegram_private_pilot_gate import TelegramPrivatePilotEnrollment
@@ -996,7 +971,13 @@ async def import_scoped_private_document(
     Platform callers authorize their exact identity and handle their own download.
     This is a file write, not an Agent tool, shell invocation, or text extraction.
     """
-    from .sandbox_inbox import Attachment, InboxError, _Fetch, effective_max_bytes
+    from .sandbox_inbox import (
+        Attachment,
+        InboxError,
+        _Fetch,
+        effective_max_bytes,
+        write_inbox_file,
+    )
 
     workspace = telegram_inbox_scope(scope)
     if await before_attempt() is not True:
@@ -1040,7 +1021,7 @@ async def import_scoped_private_document(
         daily_cap=settings.private_inbox_daily_mb * _MB,
     )
 
-    _, path, response = await _write_private_inbox_file(
+    _, path, response = await write_inbox_file(
         SandboxClient(),
         workspace,
         attachment,
@@ -1083,6 +1064,7 @@ async def import_media(
         effective_max_bytes,
         fetch_deadline,
         fetch_file,
+        write_inbox_file,
     )
 
     health, _error = await cached_health()
@@ -1127,7 +1109,7 @@ async def import_media(
                 ):
                     rows.append({**row, "failed": "今天放进电脑的附件总量到上限了"})
                     continue
-                name, path, _response = await _write_private_inbox_file(
+                name, path, _response = await write_inbox_file(
                     client,
                     workspace,
                     attachment,

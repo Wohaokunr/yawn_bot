@@ -17,11 +17,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.plugins.yawn_core.platform.telegram import (
     incoming_from_telegram,
+    incoming_with_attachments_from_telegram,
     native_message_from_telegram,
 )
 from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
+from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 from src.yawn_telegram_adapter import Adapter
 
 from .collector import is_pending_trigger_expired
@@ -48,11 +50,13 @@ from .telegram_group_reader import (
 
 _TEXT_LIMIT = 4000
 
-telegram_group_dialogue = on_message(priority=8, block=False)
+telegram_group_dialogue = on_message(
+    priority=8, block=False, state={_GROUP_ROUTE_KEY: True}
+)
 
 
 @telegram_group_dialogue.handle()
-async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entrypoint
+async def respond_to_native_group_text(  # noqa: C901, PLR0911, PLR0915 - explicit entrypoint
     bot: Bot, event: GroupMessageEvent
 ) -> None:
     adapter = bot.adapter
@@ -68,6 +72,10 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entryp
         return
 
     incoming = incoming_from_telegram(event)
+    if incoming is None and os.getenv("TELEGRAM_GROUP_AGENT_SANDBOX") == "1":
+        incoming = incoming_with_attachments_from_telegram(event)
+        if incoming is None or incoming.forwarded or not incoming.attachments:
+            return
     if incoming is None or not 0 < len(incoming.text) <= _TEXT_LIMIT:
         return
 
@@ -104,6 +112,13 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entryp
         reply_enabled=bool(config.reply_trigger_enabled),
         wake_enabled=bool(config.explicit_wakeup_enabled),
     )
+    request_text = addressed_request(
+        incoming.text, (username, *EXPLICIT_WAKE_WORDS, *persona_call_names(config))
+    )
+    if incoming.attachments and (
+        trigger.source is None or request_text not in {"文件入箱", "查看附件"}
+    ):
+        return
     await route_native_group_participation(
         bot, event, incoming, admission, explicit=trigger.source is not None
     )
@@ -187,9 +202,6 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0915 - explicit entryp
     async def tools_allowed() -> bool:
         return os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1" and await allowed()
 
-    request_text = addressed_request(
-        incoming.text, (username, *EXPLICIT_WAKE_WORDS, *persona_call_names(config))
-    )
     bindings = await enabled_group_bindings(
         request_text=request_text,
         bot=bot,
