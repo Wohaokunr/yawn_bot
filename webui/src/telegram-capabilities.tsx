@@ -15,6 +15,7 @@ const FIELDS = [
   ["YAWN_TELEGRAM_PRIVATE_AUTO_STICKER", "私聊自动选表情", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_INBOX", "私聊接收沙箱文件", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS", "私聊沙箱文件工具", "1"],
+  ["YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION", "私聊沙箱离线执行", "1"],
   ["YAWN_TELEGRAM_PRIVATE_PILOT_OFFERS", "私聊主动提议", "1"],
   ["TELEGRAM_GROUP_AGENT_DIALOGUE", "群聊 Agent", "1"],
   ["TELEGRAM_GROUP_AGENT_CONTEXT", "群聊文本上下文", "1"],
@@ -96,6 +97,7 @@ function CapabilityEditor(): React.JSX.Element {
         <Switch aria-label={label} checked={checked} disabled={disabled || entry.overridden}
           onChange={(enabled) => change(entry, enabled ? on : on === "1" ? "0" : "false")} />
         <Typography.Text>{label}</Typography.Text>
+        {key === "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION" && <Typography.Text type="secondary">另需启用沙箱文件工具，并通过既有授权和离线环境自检。</Typography.Text>}
         {entry.overridden && <Typography.Text type="secondary">由部署环境控制</Typography.Text>}
       </Flex>;
     })}
