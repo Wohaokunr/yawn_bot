@@ -32,7 +32,10 @@ from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
 from .telegram_group_capture import group_agent_admission
 from .telegram_group_context import telegram_group_text_context
-from .telegram_group_proactive import consider_active_interjection
+from .telegram_group_proactive import (
+    route_native_group_participation,
+    start_native_short_conversation,
+)
 from .telegram_group_reader import telegram_group_reader
 
 _TEXT_LIMIT = 4000
@@ -68,7 +71,6 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
             return
 
     user, group, canonical_bot, config = admission
-    reply = event.reply_to_message
     username = f"@{bot.username.casefold()}" if bot.username else ""
     mentioned = any(
         (
@@ -85,7 +87,8 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
     text = " ".join(incoming.text.casefold().split())
     trigger = decide_explicit_group_trigger(
         mentioned=mentioned,
-        replied=isinstance(reply, GroupMessageEvent) and reply.from_.id == bot_id,
+        replied=isinstance(reply := event.reply_to_message, GroupMessageEvent)
+        and reply.from_.id == bot_id,
         wake_word=any(
             contains_word(text, name)
             for name in (*EXPLICIT_WAKE_WORDS, *persona_call_names(config))
@@ -93,8 +96,10 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
         reply_enabled=bool(config.reply_trigger_enabled),
         wake_enabled=bool(config.explicit_wakeup_enabled),
     )
+    await route_native_group_participation(
+        bot, event, incoming, admission, explicit=trigger.source is not None
+    )
     if trigger.source is None:
-        await consider_active_interjection(bot, event, incoming, admission)
         return
 
     async def allowed() -> bool:
@@ -133,6 +138,9 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
                             config.raw_retention_days,
                         )
                         await session.commit()
+                    start_native_short_conversation(
+                        bot, event, group, canonical_bot, config
+                    )
                 except SQLAlchemyError:
                     logger.warning("Telegram 群聊 Agent 回复已发送，历史未保存。")
 

@@ -61,6 +61,7 @@ class ConversationSession:
     batch_message_ids: list[int] = field(default_factory=list)
     wakeup: asyncio.Event = field(default_factory=asyncio.Event)
     evaluating: bool = False
+    followup_handler: FollowupHandler | None = None
 
 
 FollowupHandler = Callable[[ConversationBatch], Awaitable[None]]
@@ -78,9 +79,8 @@ def set_followup_handler(handler: FollowupHandler) -> None:
 def _expired(session: ConversationSession, now: float) -> bool:
     return (
         now - session.started_at >= CONVERSATION_MAX_SECONDS
-        or session.bot_turns >= min(
-            max(int(session.max_bot_turns), 1), CONVERSATION_MAX_BOT_TURNS
-        )
+        or session.bot_turns
+        >= min(max(int(session.max_bot_turns), 1), CONVERSATION_MAX_BOT_TURNS)
     )
 
 
@@ -90,6 +90,7 @@ def _clear_batch(session: ConversationSession) -> None:
     session.batch_cutoff_at = None
     session.batch_user_ids.clear()
     session.batch_message_ids.clear()
+    session.followup_handler = None
     session.wakeup.clear()
 
 
@@ -189,6 +190,7 @@ def observe_member_message(
     message_id: int | None,
     explicit_trigger: bool,
     observed_at: datetime | None = None,
+    followup_handler: FollowupHandler | None = None,
     now: float | None = None,
 ) -> bool:
     """把免 @ 的后续消息加入当前会话；返回是否成功加入合批。"""
@@ -214,6 +216,8 @@ def observe_member_message(
 
     if session.batch_first_at is None:
         session.batch_first_at = current
+    if followup_handler is not None:
+        session.followup_handler = followup_handler
     session.batch_last_at = current
     session.batch_cutoff_at = observed_at or now_beijing()
     member = int(user_id)
@@ -271,10 +275,10 @@ async def _run_batch(key: ConversationKey) -> None:
             session = _sessions.get(key)
             if session is None:
                 return
+            handler = session.followup_handler or _handler_box[0]
             batch = _snapshot_batch(key, session)
             if batch is None:
                 return
-            handler = _handler_box[0]
             if handler is None:
                 dbg(f"群 {key[1]} 短会话缺少 followup handler,关闭")
                 close_conversation(key[0], key[1], reason="处理器未注册")
