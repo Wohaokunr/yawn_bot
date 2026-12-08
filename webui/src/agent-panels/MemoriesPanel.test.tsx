@@ -72,11 +72,22 @@ describe("group memory member identity", () => {
     });
   });
 
+  it("sends the administrator selected platform to the scoped memories route", async () => {
+    apiMock.mockImplementation((path?: string) => Promise.resolve(path?.endsWith("/status")
+      ? { data: { runtimeEnabled: true, countsByType: {} }, meta: {} }
+      : { data: [], meta: { total: 0, platform: "telegram" } }));
+    renderMemoryPanel();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "记忆平台" }));
+    fireEvent.click(await screen.findByText("QQ"));
+    await waitFor(() => expect(apiMock.mock.calls.some(([path]) => String(path).includes("/agent/groups/123/memories?page=1") && String(path).endsWith("&platform=qq"))).toBe(true));
+  });
+
   it("retains the visitor view without a member picker or platform tag", async () => {
     apiMock.mockResolvedValue({ data: [], meta: { total: 0, platform: "telegram" } });
     renderMemoryPanel(true);
     await screen.findByText("暂无记忆");
     expect(screen.queryByText("Telegram")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "记忆平台" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "新增记忆" })).not.toBeInTheDocument();
     expect(apiMock.mock.calls.every(([path]) => String(path).startsWith("/agent/groups/123/memories?"))).toBe(true);
   });

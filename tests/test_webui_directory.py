@@ -544,3 +544,81 @@ async def test_admin_directories_filter_persisted_platform_before_paging(
             assert (
                 await client.get(path, params={"platform": "unknown"})
             ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_group_message_and_memory_platform_filter_preserves_scope(
+    db, monkeypatch
+):
+    auth = importlib.import_module(f"{_PKG}.webui.auth")
+    deps = importlib.import_module(f"{_PKG}.webui.deps")
+    memory = importlib.import_module(f"{_PKG}.webui.agent_memory_routes")
+    messages = importlib.import_module(f"{_PKG}.webui.agent_message_routes")
+    monkeypatch.setattr(auth, "_server_key", lambda: b"agent-platform-test-key")
+    factory, _, _ = db
+
+    @asynccontextmanager
+    async def test_session():
+        async with factory() as session:
+            yield session
+
+    for module in (memory, messages):
+        monkeypatch.setattr(module, "get_session", test_session)
+
+    async with factory() as session:
+        session.add(
+            BotGroup(group_id=-1, platform="telegram", platform_id="-100123450001")
+        )
+        await session.flush()
+        for group, label in ((G1, "QQ"), (-1, "Telegram")):
+            session.add_all(
+                [
+                    memory.AgentMemory(
+                        group_id=group, memory_key="shared-key", content=label
+                    ),
+                    messages.GroupAgentMessage(
+                        group_id=group,
+                        bot_id=77,
+                        message_id=1,
+                        user_id=U1,
+                        normalized_text=label,
+                        expires_at=NOW + timedelta(days=1),
+                    ),
+                ]
+            )
+        await session.commit()
+
+    app = FastAPI()
+    app.include_router(memory.router)
+    app.include_router(messages.router)
+    admin, _ = auth.create_session()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        client.cookies.set(auth.COOKIE_NAME, admin)
+        for endpoint, field in (("memories", "content"), ("messages", "text")):
+            for group, label, matches, mismatch in (
+                (G1, "QQ", "qq", "telegram"),
+                (-1, "Telegram", "telegram", "qq"),
+            ):
+                path = f"{groups.API_PATH}/agent/groups/{group}/{endpoint}"
+                match = (await client.get(path, params={"platform": matches})).json()
+                assert [row[field] for row in match["data"]] == [label]
+                assert match["meta"]["platform"] == matches
+                empty = (await client.get(path, params={"platform": mismatch})).json()
+                assert empty["data"] == [] and empty["meta"]["total"] == 0
+                assert (
+                    await client.get(path, params={"platform": "bogus"})
+                ).status_code == 422
+
+        guest_session = auth.create_session(role="guest", credential_version=1)[1]
+
+        async def fixed_guest():
+            return guest_session
+
+        app.dependency_overrides[deps.require_group_view_access] = fixed_guest
+        path = f"{groups.API_PATH}/agent/groups/{G1}/memories"
+        assert (await client.get(path, params={"platform": "qq"})).status_code == 403
+        unfiltered = (await client.get(path)).json()
+        assert [row["content"] for row in unfiltered["data"]] == ["QQ"]
+        assert "platform" not in unfiltered["meta"]
