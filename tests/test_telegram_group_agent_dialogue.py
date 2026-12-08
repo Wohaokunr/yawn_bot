@@ -143,3 +143,131 @@ async def test_registered_group_mentions_replies_wake_and_current_admission(  # 
     assert len(observed) == len(sent) + 1
     await dispatch("@YawnBot 撤权后不能触发", entities=[mention])
     assert len(observed) == len(sent) + 1
+
+
+@pytest.mark.asyncio
+async def test_registered_text_history_only_uses_current_telegram_group_and_bot(  # noqa: PLR0915
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+
+    capture, db, models, _ = capture_db
+    adapter, bot = _bot()
+    monkeypatch.setattr(bot.adapter, "_capture_target", (bot.self_id, GROUP_ID))
+    monkeypatch.setattr(bot.adapter, "_startup_check_groups", (GROUP_ID,))
+    monkeypatch.setattr(
+        bot.adapter, "startup_self_check", lambda _sid: ("disabled", "admin")
+    )
+    monkeypatch.setattr(nb_message, "_event_preprocessors", set())
+    monkeypatch.setattr(nb_message, "_run_preprocessors", set())
+    monkeypatch.setenv("TELEGRAM_GROUP_AGENT_DIALOGUE", "1")
+    monkeypatch.delenv("TELEGRAM_GROUP_AGENT_CONTEXT", raising=False)
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield db
+
+    monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
+    requests: list[str] = []
+    reply_group = GROUP_ID
+
+    async def complete(messages: Any, **_kwargs: Any) -> LLMToolCompletionResult:
+        requests.append(json.dumps(messages, ensure_ascii=False))
+        return LLMToolCompletionResult(
+            ChatCompletionMessage(role="assistant", content="确认是蓝色钥匙"),
+            "stop",
+            None,
+            None,
+            None,
+            None,
+            "ok",
+            0,
+        )
+
+    async def complete_group(
+        messages: Any, _tools: Any, **kwargs: Any
+    ) -> LLMToolCompletionResult:
+        return await complete(messages, **kwargs)
+
+    async def request(setup: Request) -> Response:
+        assert setup.url.path.endswith("/sendMessage")
+        payload = setup.json
+        assert payload is not None and payload["chat_id"] == str(GROUP_ID)
+        message = _group_update("确认是蓝色钥匙")["message"]
+        message["message_id"] = 40 + len(requests)
+        message["chat"]["id"] = reply_group
+        return Response(200, content=json.dumps({"ok": True, "result": message}))
+
+    monkeypatch.setattr(dialogue, "complete_with_tools_result", complete_group)
+    monkeypatch.setattr(adapter, "request", request_adapter(request))
+
+    history = _group_update("蓝色钥匙放在纸盒里")
+    history["message"]["message_id"] = 5
+    assert await capture(history) == "stored"
+
+    Msg = models["GroupAgentMessage"]  # noqa: N806 - mapped model
+    now = now_beijing()
+    existing = {
+        "bot_id": -4,
+        "group_id": -8,
+        "user_id": -5,
+        "received_at": now,
+        "expires_at": now + timedelta(days=1),
+    }
+    db.add_all(
+        [
+            Msg(**{**existing, **override}, message_id=message_id, normalized_text=text)
+            for message_id, text, override in (
+                (6, "hidden-optout", {"user_id": -3}),
+                (7, "hidden-other-bot", {"bot_id": -9}),
+                (8, "hidden-other-group", {"group_id": GROUP_ID}),
+                (9, "hidden-forward", {"forward_tree": [{"user_id": -5}]}),
+                (10, "hidden-attachment", {"media_refs": [{"file_id": "hidden-file"}]}),
+                (11, "hidden-expired", {"expires_at": now - timedelta(seconds=1)}),
+                (12, "hidden-qq-author", {"user_id": 1234}),
+                (13, "hidden-former-member", {"user_id": -6}),
+                (14, "hidden-disabled-member", {"user_id": -7}),
+                (30, "hidden-future", {}),
+            )
+        ]
+    )
+    db.add_all(
+        [
+            models["AgentPrivacy"](group_id=-8, user_id=-3, opted_out=True),
+            models["BotUser"](user_id=-6, platform="telegram", platform_id="306"),
+            models["BotUser"](user_id=-7, platform="telegram", platform_id="307"),
+            models["UserGroup"](group_id=-8, user_id=-6, is_active=False),
+            models["UserGroup"](group_id=-8, user_id=-7),
+            models["UserFeature"](
+                group_id=-8, user_id=-7, feature="group_agent", enabled=False
+            ),
+        ]
+    )
+    await db.commit()
+
+    async def dispatch(message_id: int) -> None:
+        raw = _group_update("小助手，蓝色钥匙放哪？")
+        raw["message"]["message_id"] = message_id
+        await bot.handle_event(Event.parse_event(raw))
+
+    await dispatch(19)
+    assert "蓝色钥匙放在纸盒里" not in requests[-1]
+    monkeypatch.setenv("TELEGRAM_GROUP_AGENT_CONTEXT", "1")
+    reply_group = GROUP_ID - 1
+    await dispatch(20)
+    assert "蓝色钥匙放在纸盒里" in requests[-1]
+    assert "hidden-" not in requests[-1]
+    assert not (await db.scalars(select(Msg).where(Msg.role == "bot"))).all()
+    reply_group = GROUP_ID
+    await dispatch(21)
+    (row,) = (await db.scalars(select(Msg).where(Msg.role == "bot"))).all()
+    assert (row.bot_id, row.group_id, row.normalized_text) == (-4, -8, "确认是蓝色钥匙")
+    # Past the confirmed receipt, the same bot reply enters its own group history.
+    await dispatch(50)
+    assert "确认是蓝色钥匙" in requests[-1]

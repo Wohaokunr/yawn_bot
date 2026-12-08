@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
@@ -20,6 +20,7 @@ from ..data_models.bot_user import BotUser
 from ..data_models.checkin_user import CheckinUser
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
+from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
 
 if TYPE_CHECKING:
@@ -88,6 +89,7 @@ class AgentContextRepository:
         opted_out: set[int] | frozenset[int],
         message_cutoff: datetime | None,
         exclude_message_id: int | Sequence[int] | None,
+        telegram_before_id: int | None = None,
     ) -> list[GroupAgentMessage]:
         statement = select(GroupAgentMessage).where(
             GroupAgentMessage.group_id == group_id,
@@ -102,6 +104,13 @@ class AgentContextRepository:
             statement = statement.where(GroupAgentMessage.user_id.not_in(opted_out))
         if bot_id is not None:
             statement = statement.where(GroupAgentMessage.bot_id == bot_id)
+        if telegram_before_id is not None:
+            if bot_id is None:
+                return []
+            statement = statement.where(
+                self._telegram_history_scope(group_id, bot_id),
+                GroupAgentMessage.message_id < telegram_before_id,
+            )
         excluded = (
             [int(exclude_message_id)]
             if isinstance(exclude_message_id, int)
@@ -120,6 +129,33 @@ class AgentContextRepository:
             )
             .scalars()
             .all()
+        )
+
+    @staticmethod
+    def _telegram_history_scope(group_id: int, bot_id: int) -> Any:
+        actor = GroupAgentMessage.user_id
+        allowed_member = exists(
+            select(UserGroup.user_id).where(
+                UserGroup.group_id == group_id,
+                UserGroup.user_id == actor,
+                UserGroup.is_active.is_(True),
+            )
+        ) & ~exists(
+            select(UserFeature.user_id).where(
+                UserFeature.group_id == group_id,
+                UserFeature.user_id == actor,
+                UserFeature.feature == "group_agent",
+                UserFeature.enabled.is_(False),
+            )
+        )
+        telegram_author = exists(
+            select(BotUser.user_id).where(
+                BotUser.user_id == actor, BotUser.platform == "telegram"
+            )
+        )
+        return telegram_author & (
+            ((actor == bot_id) & (GroupAgentMessage.role == "bot"))
+            | (allowed_member & (GroupAgentMessage.role != "bot"))
         )
 
     async def load_members(
