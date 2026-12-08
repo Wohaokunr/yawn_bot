@@ -27,6 +27,7 @@ from .collector import is_pending_trigger_expired
 from .context import build_current_turn, now_beijing
 from .dialogue_native_text import process_native_group_text
 from .dialogue_support import contains_word, persist_bot_reply
+from .group_memory_scope import TelegramMemoryReceiver
 from .group_trigger import EXPLICIT_WAKE_WORDS, decide_explicit_group_trigger
 from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
@@ -36,7 +37,11 @@ from .telegram_group_proactive import (
     route_native_group_participation,
     start_native_short_conversation,
 )
-from .telegram_group_reader import telegram_group_history_reader, telegram_group_reader
+from .telegram_group_reader import (
+    telegram_group_history_reader,
+    telegram_group_memory_reader,
+    telegram_group_reader,
+)
 
 _TEXT_LIMIT = 4000
 
@@ -187,6 +192,17 @@ async def respond_to_native_group_text(  # noqa: C901 - explicit entrypoint
                 allowed=tools_allowed,
                 context_allowed=lambda: adapter.allows_group_context(
                     bot, event.chat.id
+                ),
+            ),
+            search_memory=telegram_group_memory_reader(
+                bot,
+                user,
+                get_session,
+                TelegramMemoryReceiver(group, canonical_bot, bot_id, event.chat.id),
+                allowed=tools_allowed,
+                memory_on=lambda: (
+                    adapter.allows_group_context(bot, event.chat.id)
+                    and adapter.allows_group_memory_compaction(bot, event.chat.id)
                 ),
             ),
         )

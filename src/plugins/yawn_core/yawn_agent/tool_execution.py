@@ -10,6 +10,8 @@ from .tool_args import ToolCallLedger
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
+
     from .capabilities import BotGroupCapabilities
 
 
@@ -21,12 +23,15 @@ class NativeGroupReader:
     group_info: Callable[[], Awaitable[dict[str, Any]]]
     group_member: Callable[[int], Awaitable[dict[str, Any]]]
     recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None
+    search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None
 
     @property
     def tools(self) -> frozenset[str]:
         names = {"get_group_info", "get_group_member"}
         if self.recent_messages is not None:
             names.add("get_recent_group_messages")
+        if self.search_memory is not None:
+            names.add("search_group_memory")
         return frozenset(names)
 
     @property

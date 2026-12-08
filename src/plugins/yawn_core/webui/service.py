@@ -1779,6 +1779,7 @@ async def delete_one_memory(
         select(AgentMemory).where(
             AgentMemory.group_id == group_id,
             AgentMemory.id == memory_id,
+            AgentMemory.visibility != "internal",
         )
     )
     if row is None:

@@ -34,6 +34,8 @@ from src.plugins.yawn_core.session_interaction import confirmation_matches, is_c
 from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 
 from .command_definitions import COMMAND_BY_NAME
+from .group_memory_scope import SCOPED_GROUP_VISIBILITY, live_group_summaries
+from .group_message_store import telegram_group_compaction_receiver
 from .memory import (
     delete_group_memories,
     list_member_profile,
@@ -155,17 +157,42 @@ async def _read_or_manage(
         else:
             notes = "这会删除本群 Agent 的记忆、关系和相关缓存，且不可撤销。"
         return f"{notes}\n请另发「{_CONFIRM[name]}」确认，或发送「取消」。"
-    return await _query(session, group_id, user_id, name, arg)
+    return await _query(session, group_id, user_id, name, arg, bot=bot)
 
 
-async def _query(
-    session: async_scoped_session, group_id: int, user_id: int, name: str, arg: str
+async def _query(  # noqa: PLR0913 - existing command arguments and Bot identity
+    session: async_scoped_session,
+    group_id: int,
+    user_id: int,
+    name: str,
+    arg: str,
+    *,
+    bot: Bot,
 ) -> str:
     if not await check_feature_permission(user_id, group_id, "group_agent", session):
         return "本群尚未对你开放 Agent 记忆查询。"
     if name == "/agent画像":
         return await _profile(session, group_id, user_id, arg)
-    rows = await list_memories(session, group_id)
+    receiver = await telegram_group_compaction_receiver(session, group_id)
+    if receiver is not None and str(receiver.native_bot_id) != bot.self_id:
+        receiver = None
+    rows = await list_memories(session, group_id, receiver=receiver)
+    scoped = [row for row in rows if row.visibility == SCOPED_GROUP_VISIBILITY]
+    if scoped and receiver is not None:
+        try:
+            verified = await live_group_summaries(
+                session, bot, receiver, user_id, scoped
+            )
+        except PermissionError:
+            verified = []
+        if await telegram_group_compaction_receiver(session, group_id) != receiver:
+            verified = []
+        safe_ids = {row.id for row in verified}
+        rows = [
+            row
+            for row in rows
+            if row.visibility != SCOPED_GROUP_VISIBILITY or row.id in safe_ids
+        ]
     return (
         "\n".join(f"- {row.memory_key}: {row.content[:120]}" for row in rows)
         or "本群还没有可查看的记忆；可能尚未整理，或未配置 AI。"

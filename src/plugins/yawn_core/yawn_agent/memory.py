@@ -13,7 +13,7 @@ from itertools import pairwise
 from typing import Any
 
 from nonebot import logger
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -28,7 +28,22 @@ from ..llm import NO_OUTPUT_LIMIT, complete, get_client, resolve_llm_request
 from . import media_store
 from .context import now_beijing
 from .config_store import agent_runtime_enabled
-from .group_message_store import is_telegram_raw_only_group, telegram_group_compaction_allowed
+from .group_memory_scope import (
+    MEMORY_CONTRIBUTOR_LIMIT,
+    SCOPED_GROUP_VISIBILITY,
+    ReceiverCursor,
+    TelegramMemoryReceiver,
+    advance_receiver_cursor,
+    confirm_memory_members,
+    group_memory_members,
+    receiver_cursor,
+    summary_visible_to_group,
+)
+from .group_message_store import (
+    is_telegram_raw_only_group,
+    telegram_group_compaction_receiver,
+    telegram_group_memory_bot,
+)
 from .group_mentions import RELATION_MENTION_TYPE, observe_mention
 from .log import dbg, dbg_exc
 from .media import delete_remote_media_files, unlink_cache_file
@@ -1094,7 +1109,9 @@ def _store_model_relations(
 
 
 async def _purge_expired(
-    session: Any, group_id: int, now: datetime, *, compacted_cursor: int = 0
+    session: Any, group_id: int, now: datetime, *, compacted_cursor: int = 0,
+    receiver: TelegramMemoryReceiver | None = None,
+    receiver_position: ReceiverCursor | None = None,
 ) -> int:
     """清理本群超过保留期的原始消息与各层旧记忆；返回删除的消息行数。
 
@@ -1104,24 +1121,28 @@ async def _purge_expired(
     """
 
     hard_deadline = now - timedelta(days=RAW_RETENTION_HARD_CAP_DAYS)
-    deleted = await session.execute(
-        delete(GroupAgentMessage).where(
-            GroupAgentMessage.group_id == group_id,
-            GroupAgentMessage.expires_at.is_not(None),
-            GroupAgentMessage.expires_at < now,
-            or_(
-                GroupAgentMessage.id <= int(compacted_cursor),
-                GroupAgentMessage.expires_at < hard_deadline,
-            ),
-        )
+    consumed = (
+        GroupAgentMessage.id <= int(compacted_cursor)
+        if receiver_position is None else ~receiver_position.pending()
     )
-    await session.execute(
-        delete(AgentMemory).where(
-            AgentMemory.group_id == group_id,
-            AgentMemory.expires_at.is_not(None),
-            AgentMemory.expires_at < now,
-        )
+    raw = delete(GroupAgentMessage).where(
+        GroupAgentMessage.group_id == group_id,
+        GroupAgentMessage.expires_at.is_not(None),
+        GroupAgentMessage.expires_at < now,
+        or_(consumed, GroupAgentMessage.expires_at < hard_deadline),
     )
+    memories = delete(AgentMemory).where(
+        AgentMemory.group_id == group_id,
+        AgentMemory.expires_at.is_not(None),
+        AgentMemory.expires_at < now,
+    )
+    if receiver is not None:
+        raw = raw.where(GroupAgentMessage.bot_id == receiver.bot_id)
+        memories = memories.where(AgentMemory.scope == receiver.memory_scope)
+    deleted = await session.execute(raw)
+    await session.execute(memories)
+    if receiver is not None:
+        return int(deleted.rowcount or 0)
     config = await session.get(GroupAgentConfig, group_id)
     if config is not None and config.cross_group_visibility != "public_summary":
         # 群改回"隔离"后，此前生成的公开摘要不应继续躺在库里等待被重新共享。
@@ -1239,16 +1260,17 @@ def _public_summary_safe(
 
 
 async def _summary_row(
-    session: Any, group_id: int, key: str
+    session: Any, group_id: int, key: str, *, receiver: TelegramMemoryReceiver | None = None
 ) -> AgentMemory | None:
-    return await session.scalar(
-        select(AgentMemory).where(
+    statement = select(AgentMemory).where(
             AgentMemory.group_id == group_id,
             AgentMemory.subject_user_id == 0,
             AgentMemory.memory_type == "summary",
             AgentMemory.memory_key == key,
-        )
     )
+    if receiver is not None:
+        statement = statement.where(*receiver.summary_clauses)
+    return await session.scalar(statement)
 
 
 def _apply_summary(
@@ -1263,6 +1285,8 @@ def _apply_summary(
     salience: float,
     visibility: str,
     now: datetime,
+    scope: str = "group",
+    keep_prior: bool = True,
 ) -> None:
     if existing is not None and existing.source_kind == "manual":
         return
@@ -1271,7 +1295,7 @@ def _apply_summary(
             AgentMemory(
                 group_id=group_id,
                 subject_user_id=0,
-                scope="group",
+                scope=scope,
                 memory_type="summary",
                 memory_key=key,
                 content=content,
@@ -1287,18 +1311,19 @@ def _apply_summary(
         return
     existing.content = content
     existing.salience = max(float(existing.salience or 0.0), salience)
-    merged_evidence: list[int] = list(
-        dict.fromkeys([*(existing.evidence_message_ids or []), *evidence_ids])
-    )
+    prior_evidence = (existing.evidence_message_ids or []) if keep_prior else []
+    prior_members = (existing.related_user_ids or []) if keep_prior else []
+    merged_evidence = list(dict.fromkeys([*prior_evidence, *evidence_ids]))
     existing.evidence_message_ids = merged_evidence[-50:]
     existing.related_user_ids = sorted(
-        set(existing.related_user_ids or []).union(related_user_ids)
+        set(prior_members).union(related_user_ids)
     )
     existing.expires_at = now + timedelta(days=SUMMARY_TTL_DAYS)
 
 
 async def _record_compaction_failure(
-    session: Any, config: GroupAgentConfig, group_id: int, now: datetime, error: str
+    session: Any, config: GroupAgentConfig, group_id: int, now: datetime, error: str,
+    *, receiver: TelegramMemoryReceiver | None = None
 ) -> None:
     config.memory_last_attempt_at = now
     config.memory_last_error = error[:2000]
@@ -1308,6 +1333,10 @@ async def _record_compaction_failure(
         group_id,
         now,
         compacted_cursor=int(config.last_compacted_message_id or 0),
+        receiver=receiver,
+        receiver_position=(
+            await receiver_cursor(session, receiver) if receiver is not None else None
+        ),
     )
     await session.commit()
 
@@ -1322,10 +1351,16 @@ async def record_memory_failure(
     """为调度器和管理端的非模型异常写入统一可观测失败状态。"""
 
     config = await session.get(GroupAgentConfig, group_id)
-    if config is not None:
-        await _record_compaction_failure(
-            session, config, group_id, now or now_beijing(), error
-        )
+    if config is None:
+        return
+    receiver = None
+    if await is_telegram_raw_only_group(session, group_id):
+        receiver = await telegram_group_compaction_receiver(session, group_id)
+        if receiver is None:
+            return
+    await _record_compaction_failure(
+        session, config, group_id, now or now_beijing(), error, receiver=receiver
+    )
 
 
 async def decay_stale_relations(session: Any, now: datetime) -> int:
@@ -1350,27 +1385,50 @@ async def decay_stale_relations(session: Any, now: datetime) -> int:
     return int(result.rowcount or 0)
 
 
-async def _compact_group_memory_locked(
-    session: Any, group_id: int, *, now: datetime, allow_public_summary: bool = True
+def _bounded_member_prefix(
+    rows: list[GroupAgentMessage], people: set[int]
+) -> list[GroupAgentMessage]:
+    seen: set[int] = set()
+    for index, row in enumerate(rows):
+        if row.role == "bot" or row.user_id not in people:
+            continue
+        seen.add(row.user_id)
+        if len(seen) > MEMORY_CONTRIBUTOR_LIMIT:
+            return rows[:index]
+    return rows
+
+
+async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
+    session: Any, group_id: int, *, now: datetime, allow_public_summary: bool = True,
+    receiver: TelegramMemoryReceiver | None = None
 ) -> int:
     config = await session.get(GroupAgentConfig, group_id)
     if config is None:
         return 0
     cursor = int(config.last_compacted_message_id or 0)
+    position = await receiver_cursor(session, receiver) if receiver is not None else None
+    pending = GroupAgentMessage.id > cursor if position is None else position.pending()
+    oldest = (
+        (GroupAgentMessage.id,)
+        if position is None else (GroupAgentMessage.received_at, GroupAgentMessage.id)
+    )
+    raw_scope = [GroupAgentMessage.group_id == group_id]
+    if receiver is not None:
+        raw_scope.append(GroupAgentMessage.bot_id == receiver.bot_id)
     config.memory_last_attempt_at = now
     fetched = list(
         (
             await session.execute(
                 select(GroupAgentMessage)
                 .where(
-                    GroupAgentMessage.group_id == group_id,
+                    *raw_scope,
                     # 不按 expires_at 过滤：已过保留期但未整理的消息也要进
                     # 批次。purge 会把游标之后的过期素材保留到硬上限，若取数
                     # 再排除过期行，整理长期失败的群会把素材留到硬上限删除
                     # 却永远得不到整理。
-                    GroupAgentMessage.id > cursor,
+                    pending,
                 )
-                .order_by(GroupAgentMessage.id)
+                .order_by(*oldest)
                 .limit(_COMPACT_BATCH_LIMIT)
             )
         )
@@ -1387,7 +1445,10 @@ async def _compact_group_memory_locked(
         config.memory_last_success_at = now
         config.memory_last_error = None
         config.memory_consecutive_failures = 0
-        await _purge_expired(session, group_id, now, compacted_cursor=cursor)
+        await _purge_expired(
+            session, group_id, now, compacted_cursor=cursor, receiver=receiver,
+            receiver_position=position,
+        )
         await session.commit()
         return 0
 
@@ -1403,13 +1464,63 @@ async def _compact_group_memory_locked(
         .scalars()
         .all()
     )
+    permitted = None
+    memory_bot = None
+    if receiver is not None:
+        permitted = await group_memory_members(session, group_id)
+        rows = _bounded_member_prefix(rows, permitted)
+        memory_bot = telegram_group_memory_bot(receiver)
+        if memory_bot is None:
+            await session.rollback()
+            return 0
+
     fresh_rows = [row for row in rows if int(row.user_id) not in opted_out]
-    member_rows = [row for row in fresh_rows if row.role != "bot"]
+    if permitted is not None:
+        # Bot replies may quote derived context but don't carry contributor lists.
+        fresh_rows = [
+            row for row in fresh_rows
+            if row.role != "bot" and row.user_id in permitted
+            and not row.forward_tree and not row.media_refs
+        ]
     source_date = rows[0].received_at.date()
     daily_key = f"daily:{source_date:%Y-%m-%d}"
     public_key = f"public_daily:{source_date:%Y-%m-%d}"
-    existing = await _summary_row(session, group_id, daily_key)
-    existing_public = await _summary_row(session, group_id, public_key)
+    if receiver is not None:
+        daily_key = f"tg_{daily_key}"
+    existing = await _summary_row(session, group_id, daily_key, receiver=receiver)
+    keep_prior = bool(
+        existing is not None
+        and (
+            permitted is None
+            or (
+                existing.expires_at is not None and existing.expires_at >= now
+                and summary_visible_to_group(existing, permitted)
+            )
+        )
+    )
+    if receiver is not None and memory_bot is not None:
+        contributors = {row.user_id for row in fresh_rows}
+        prior = set(existing.related_user_ids or ()) if existing is not None and keep_prior else set()
+        if len(contributors | prior) > MEMORY_CONTRIBUTOR_LIMIT:
+            # Keep the earlier digest and begin a new one rather than mixing a
+            # set of authors too big to verify on a subsequent read.
+            daily_key = f"{daily_key}:{rows[0].message_id}"
+            existing = None
+            prior = set()
+            keep_prior = False
+        try:
+            verified = await confirm_memory_members(session, memory_bot, receiver, contributors | prior)
+        except PermissionError:
+            await _record_compaction_failure(
+                session, config, group_id, now, "Telegram 群成员核实暂不可用", receiver=receiver
+            )
+            return 0
+        fresh_rows = [row for row in fresh_rows if row.user_id in verified]
+        keep_prior = keep_prior and prior <= verified
+    member_rows = [row for row in fresh_rows if row.role != "bot"]
+    existing_public = (
+        await _summary_row(session, group_id, public_key) if allow_public_summary else None
+    )
 
     generated: dict[str, Any] | None = None
     if fresh_rows:
@@ -1437,19 +1548,24 @@ async def _compact_group_memory_locked(
                 for row in fresh_rows
                 if not _is_placeholder_only(str(row.normalized_text or ""))
             ]
-            known_facts = await _known_facts_for(
-                session, group_id, {int(row.user_id) for row in member_rows}
+            known_facts = (
+                await _known_facts_for(session, group_id, {int(row.user_id) for row in member_rows})
+                if receiver is None else None
             )
             batch_bots = sorted(
                 {int(row.user_id) for row in fresh_rows if row.role == "bot"}
                 | {int(row.bot_id) for row in fresh_rows if int(row.bot_id or 0)}
             )
-            known_bond_rows = await prefetch_bonds(
-                session, group_id, user_ids={int(row.user_id) for row in member_rows}
+            known_bond_rows = (
+                await prefetch_bonds(session, group_id, user_ids={int(row.user_id) for row in member_rows})
+                if receiver is None else None
             )
+            if receiver is not None and await telegram_group_compaction_receiver(session, group_id) != receiver:
+                await session.rollback()
+                return 0
             generated = await _model_summary(
                 payload,
-                prior_summary=str(existing.content or "") if existing else "",
+                prior_summary=str(existing.content or "") if existing and keep_prior else "",
                 prior_public_summary=(
                     str(existing_public.content or "") if existing_public else ""
                 ),
@@ -1457,9 +1573,25 @@ async def _compact_group_memory_locked(
                 bot_user_ids=batch_bots,
                 known_bonds=known_bonds_payload(list((known_bond_rows or {}).values())),
             )
+            if receiver is not None and memory_bot is not None:
+                contributors = {row.user_id for row in member_rows}
+                if existing is not None and keep_prior:
+                    contributors.update(existing.related_user_ids or [])
+                if await telegram_group_compaction_receiver(session, group_id) != receiver:
+                    await session.rollback()
+                    return 0
+                try:
+                    confirmed = await confirm_memory_members(
+                        session, memory_bot, receiver, contributors
+                    )
+                except PermissionError:
+                    confirmed = set()
+                if not contributors <= confirmed:
+                    await session.rollback()
+                    return 0
             if generated is None:
                 await _record_compaction_failure(
-                    session, config, group_id, now, "记忆模型调用失败或返回无效摘要"
+                    session, config, group_id, now, "记忆模型调用失败或返回无效摘要", receiver=receiver
                 )
                 return 0
             hidden_names = await _opted_out_names(session, group_id, rows, opted_out)
@@ -1476,7 +1608,7 @@ async def _compact_group_memory_locked(
             )
             if not generated["summary"]:
                 await _record_compaction_failure(
-                    session, config, group_id, now, "记忆摘要清洗后为空"
+                    session, config, group_id, now, "记忆摘要清洗后为空", receiver=receiver
                 )
                 return 0
 
@@ -1495,8 +1627,10 @@ async def _compact_group_memory_locked(
                 evidence_ids=evidence_ids,
                 related_user_ids=related_ids,
                 salience=salience,
-                visibility="group",
+                visibility="group" if receiver is None else SCOPED_GROUP_VISIBILITY,
                 now=now,
+                scope="group" if receiver is None else receiver.memory_scope,
+                keep_prior=keep_prior,
             )
             public_text = str(generated.get("public_summary") or "")
             if (
@@ -1527,7 +1661,7 @@ async def _compact_group_memory_locked(
         evidence_user_by_id = {
             int(row.id): int(row.user_id) for row in member_rows
         }
-        valid_member_ids = set(
+        valid_member_ids = permitted if permitted is not None else set(
             (
                 await session.execute(
                     select(UserGroup.user_id).where(UserGroup.group_id == group_id)
@@ -1583,7 +1717,15 @@ async def _compact_group_memory_locked(
 
     # 无可用成员内容（全为隐私退出或 bot）与低信号跳过批次仍安全消费；
     # 有成员内容仅在模型成功或显式跳过后到达这里。
-    config.last_compacted_message_id = int(rows[-1].id)
+    last = rows[-1]
+    if receiver is None:
+        config.last_compacted_message_id = int(last.id)
+    else:
+        if await telegram_group_compaction_receiver(session, group_id) != receiver:
+            await session.rollback()
+            return 0
+        position = ReceiverCursor(int(last.id), last.received_at)
+        await advance_receiver_cursor(session, receiver, position)
     config.memory_last_success_at = now
     config.memory_last_error = None
     config.memory_consecutive_failures = 0
@@ -1591,14 +1733,15 @@ async def _compact_group_memory_locked(
         select(func.count())
         .select_from(GroupAgentMessage)
         .where(
-            GroupAgentMessage.group_id == group_id,
-            GroupAgentMessage.id > int(rows[-1].id),
+            *raw_scope,
+            GroupAgentMessage.id > int(last.id) if position is None else position.pending(),
         )
     )
     if not int(remaining or 0):
         config.memory_rebuild_required = False
     deleted_count = await _purge_expired(
-        session, group_id, now, compacted_cursor=int(rows[-1].id)
+        session, group_id, now, compacted_cursor=int(last.id), receiver=receiver,
+        receiver_position=position,
     )
     try:
         await session.commit()
@@ -1608,7 +1751,7 @@ async def _compact_group_memory_locked(
         fresh_config = await session.get(GroupAgentConfig, group_id)
         if fresh_config is not None:
             await _record_compaction_failure(
-                session, fresh_config, group_id, now, "记忆整理提交冲突"
+                session, fresh_config, group_id, now, "记忆整理提交冲突", receiver=receiver
             )
         return 0
     dbg(
@@ -1730,6 +1873,9 @@ async def compact_group_memory_backlog(
         config = await session.get(GroupAgentConfig, group_id)
         if config is None or int(config.memory_consecutive_failures or 0) > 0:
             break
+        if await is_telegram_raw_only_group(session, group_id):
+            # The compactor enforces and exhausts the receiver-local queue itself.
+            continue
         remaining = await session.scalar(
             select(func.count())
             .select_from(GroupAgentMessage)
@@ -1756,12 +1902,12 @@ async def compact_group_memory(
     telegram_group = await is_telegram_raw_only_group(session, group_id)
     async with _compaction_lock(group_id), _COMPACTION_CONCURRENCY:
         if telegram_group:
-            if not await agent_runtime_enabled(
-                session, group_id
-            ) or not await telegram_group_compaction_allowed(session, group_id):
+            receiver = await telegram_group_compaction_receiver(session, group_id)
+            if receiver is None or not await agent_runtime_enabled(session, group_id):
                 return 0
             return await _compact_group_memory_locked(
-                session, group_id, now=now or now_beijing(), allow_public_summary=False
+                session, group_id, now=now or now_beijing(),
+                allow_public_summary=False, receiver=receiver,
             )
         return await _compact_group_memory_locked(
             session, group_id, now=now or now_beijing()
@@ -1769,7 +1915,8 @@ async def compact_group_memory(
 
 
 async def list_memories(
-    session: Any, group_id: int, limit: int = 20
+    session: Any, group_id: int, limit: int = 20,
+    *, receiver: TelegramMemoryReceiver | None = None
 ) -> list[AgentMemory]:
     now = now_beijing()
     opted_out = set(
@@ -1784,13 +1931,16 @@ async def list_memories(
         .scalars()
         .all()
     )
+    visible = AgentMemory.visibility.in_(("group", "public"))
+    if receiver is not None:
+        visible = or_(visible, and_(*receiver.summary_clauses))
     candidates = list(
         (
             await session.execute(
                 select(AgentMemory)
                 .where(
                     AgentMemory.group_id == group_id,
-                    AgentMemory.visibility.in_(("group", "public")),
+                    visible,
                     (
                         AgentMemory.expires_at.is_(None)
                         | (AgentMemory.expires_at >= now)
@@ -1803,11 +1953,16 @@ async def list_memories(
         .scalars()
         .all()
     )
+    members = await group_memory_members(session, group_id) if receiver is not None else set()
     return [
         row
         for row in candidates
         if int(row.subject_user_id or 0) not in opted_out
         and not opted_out.intersection(set(row.related_user_ids or []))
+        and (
+            row.visibility != SCOPED_GROUP_VISIBILITY
+            or summary_visible_to_group(row, members)
+        )
     ][:limit]
 
 

@@ -28,10 +28,11 @@ from ..llm import (
 from .context import ActivitySnapshot, now_beijing
 from .collector import group_lock
 from .config_store import agent_runtime_enabled, list_agent_group_ids
+from .group_memory_scope import receiver_cursor
 from .group_message_store import (
     expire_telegram_group_messages,
     is_telegram_raw_only_group,
-    telegram_group_compaction_allowed,
+    telegram_group_compaction_receiver,
 )
 from .conversation import (
     CONVERSATION_MAX_BOT_TURNS,
@@ -1265,13 +1266,16 @@ async def _memory_due(
         or not memory_retry_due(config, now)
     ):
         return False
-    if await is_telegram_raw_only_group(
-        session, group_id
-    ) and not await telegram_group_compaction_allowed(session, group_id):
-        return False
+    clauses = [GroupAgentMessage.group_id == group_id]
+    pending = GroupAgentMessage.id > int(config.last_compacted_message_id or 0)
+    if await is_telegram_raw_only_group(session, group_id):
+        receiver = await telegram_group_compaction_receiver(session, group_id)
+        if receiver is None:
+            return False
+        pending = (await receiver_cursor(session, receiver)).pending()
+        clauses.append(GroupAgentMessage.bot_id == receiver.bot_id)
     if force or config.memory_rebuild_required:
         return True
-    cursor = int(config.last_compacted_message_id or 0)
     # 不按 expires_at 过滤：过期但未整理的消息被 purge 保留等待重试，
     # 它们同样要计入触发条件，否则调度器永远不会为它们发起整理。
     count, oldest = (
@@ -1280,8 +1284,8 @@ async def _memory_due(
                 func.count(GroupAgentMessage.id),
                 func.min(GroupAgentMessage.received_at),
             ).where(
-                GroupAgentMessage.group_id == group_id,
-                GroupAgentMessage.id > cursor,
+                *clauses,
+                pending,
             )
         )
     ).one()
@@ -1344,13 +1348,13 @@ async def _compact_tick(*, force: bool = False, cleanup: bool = False) -> None:
         try:
             async with get_session() as session:
                 compacting = [
-                    gid
+                    (receiver.group_id, receiver.bot_id)
                     for gid in group_ids
-                    if await telegram_group_compaction_allowed(session, gid)
-                    and await agent_runtime_enabled(session, gid)
+                    if (receiver := await telegram_group_compaction_receiver(session, gid))
+                    is not None and await agent_runtime_enabled(session, gid)
                 ]
                 await expire_telegram_group_messages(
-                    session, now_beijing(), compacting_groups=compacting
+                    session, now_beijing(), compacting_receivers=compacting
                 )
         except SQLAlchemyError:
             logger.warning("Telegram 群聊过期原始消息清理失败")

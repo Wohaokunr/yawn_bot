@@ -274,18 +274,25 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
         limit = _tool_result_limit(
             args, default=DEFAULT_MEMORY_TOOL_LIMIT, maximum=MAX_MEMORY_TOOL_LIMIT
         )
-        rows = (
-            await search_group_memories(
-                session, group_id, query, limit=limit, now=now
+        reader = context.native_group_reader
+        if reader is not None:
+            if reader.search_memory is None:
+                raise PermissionError("当前群未开放记忆查询")
+            rows = await reader.search_memory(query, limit)
+            images = {}
+        else:
+            rows = (
+                await search_group_memories(
+                    session, group_id, query, limit=limit, now=now
+                )
+                if session is not None
+                else []
             )
-            if session is not None
-            else []
-        )
-        images = (
-            await evidence_images(session, group_id, rows)
-            if session is not None
-            else {}
-        )
+            images = (
+                await evidence_images(session, group_id, rows)
+                if session is not None
+                else {}
+            )
         result = []
         for row in rows:
             item: dict[str, Any] = {
