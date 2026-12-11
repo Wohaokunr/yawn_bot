@@ -594,6 +594,41 @@ class Adapter(TelegramAdapter):
             before_attempt,
         )
 
+    async def send_guarded_group_agent_artifact(
+        self,
+        bot: Bot,
+        *,
+        chat_id: int,
+        name: str,
+        data: bytes,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        """Upload immutable bytes through the same paced group document route."""
+        from src.plugins.yawn_core.platform.capabilities import (
+            MediaKind,
+            platform_capabilities,
+        )
+        from src.plugins.yawn_core.platform.identity import Platform
+
+        limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
+            MediaKind.DOCUMENT
+        )
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", name)
+            or type(data) is not bytes or not data
+            or limit is None or len(data) > limit
+        ):
+            msg = "Invalid Telegram generated document upload"
+            raise ValueError(msg)
+        return await self._send_guarded_group(
+            bot,
+            chat_id,
+            "send_document",
+            "sendDocument",
+            {"document": (f"upload0_{name}", data)},
+            before_attempt,
+        )
+
     async def _send_guarded_group(  # noqa: PLR0913, PLR0917
         self,
         bot: Bot,

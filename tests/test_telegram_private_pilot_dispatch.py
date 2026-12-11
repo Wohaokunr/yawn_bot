@@ -1,6 +1,6 @@
 """Exercise NoneBot dispatcher registration with no live bot or model."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import nonebot
 import pytest
@@ -15,6 +15,9 @@ from test_telegram_private_text_pilot import (
     runtime,
 )
 from test_telegram_private_transport import _update
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 __all__ = ["chat", "pilot", "platform", "runtime"]
 
@@ -158,3 +161,96 @@ async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
         assert "已进入" in sent[-1]["text"]
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rescheduled", [False, True])
+async def test_scheduled_agent_waits_for_live_reply_in_the_same_dm(  # noqa: PLR0915
+    pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch, *, rescheduled: bool
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core.private_chat_bridge import (
+        private_agent_config,
+        private_turn_lock,
+    )
+    from src.plugins.yawn_core.yawn_agent import private_organizer
+    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
+    from src.plugins.yawn_core.yawn_agent.context import as_beijing
+    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+
+    build, enable, sent, bot = pilot
+    await enable()
+    scope = _scope(bot.self_id)
+    assert private_turn_lock(scope) is not private_turn_lock(_scope("34"))
+    for flag in ("enabled", "auto_reply", "proactive"):
+        monkeypatch.setattr(private_agent_config, f"private_agent_{flag}", True)
+    monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
+    monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
+    before = as_beijing(_NOW)
+    due = before + timedelta(minutes=20)
+    created = reminders.handle_telegram_private_reminder(
+        tmp_path, scope,
+        "/提醒 到点摘要 课程 | 每天 2026-12-06 08:20 | 周四带课本。",
+        10, before,
+    )
+    assert "已安排" in created
+
+    live_entered = asyncio.Event()
+    release_live = asyncio.Event()
+    due_claimed = asyncio.Event()
+    guard_calls = 0
+    calls = []
+
+    async def live_complete(*_args: Any, **_kwargs: Any) -> ChatCompletionMessage:
+        calls.append("live")
+        live_entered.set()
+        await release_live.wait()
+        return ChatCompletionMessage(role="assistant", content="私聊回复")
+
+    async def scheduled_complete(*_args: Any, **_kwargs: Any) -> ChatCompletionMessage:
+        calls.append("scheduled")
+        assert sent[-1]["text"] == "私聊回复"
+        return ChatCompletionMessage(role="assistant", content="周四带课本")
+
+    async def current() -> bool:
+        nonlocal guard_calls
+        guard_calls += 1
+        if guard_calls >= 2:  # noqa: PLR2004 - initial check then claimed firing
+            due_claimed.set()
+        return True
+
+    live = asyncio.create_task(
+        build(live_complete).handle(
+            bot, Event.parse_event(_update("普通私聊")), now=_NOW
+        )
+    )
+    due_turn = None
+    try:
+        await asyncio.wait_for(live_entered.wait(), 2)
+        due_turn = asyncio.create_task(reminders.dispatch_telegram_private_reminders(
+            tmp_path, scope, bot, due, current, complete=scheduled_complete,
+        ))
+        await asyncio.wait_for(due_claimed.wait(), 2)
+        assert calls == ["live"] and not sent
+        if rescheduled:
+            changed = reminders.handle_telegram_private_reminder(
+                tmp_path, scope, "/提醒 改期 1 | 每天 2026-12-06 09:20", 11, due
+            )
+            assert "已改期" in changed
+        release_live.set()
+        await asyncio.wait_for(live, 2)
+        assert await asyncio.wait_for(due_turn, 2) == int(not rescheduled)
+        assert calls == (["live"] if rescheduled else ["live", "scheduled"])
+        assert [item["text"] for item in sent] == (
+            ["私聊回复"] if rescheduled else ["私聊回复", "周四带课本"]
+        )
+    finally:
+        release_live.set()
+        for task in (live, due_turn):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

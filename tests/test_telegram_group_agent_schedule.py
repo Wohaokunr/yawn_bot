@@ -65,6 +65,7 @@ async def harness(capture_db: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async with db.begin():
         conn = await db.connection()
         await conn.run_sync(bridge.ScheduledReminder.__table__.create)
+        await conn.run_sync(bridge.AgentScheduledTask.__table__.create)
     adapter, bot = _bot()
     monkeypatch.setattr(bot.adapter, "_capture_target", (bot.self_id, GROUP_ID))
     monkeypatch.setattr(bot.adapter, "_startup_check_groups", (GROUP_ID,))
@@ -200,7 +201,7 @@ async def test_shared_schema_restrictions_current_scope_and_revocation(
         "times": ["08:00"],
     }
     for fields in (
-        {"mode": "agent"},
+        {"mode": "unsupported"},
         {"deliver_to": "private"},
         {"kind": "interval", "every_minutes": 20},
         {"mention_all": True},
@@ -259,3 +260,428 @@ async def test_shared_schema_restrictions_current_scope_and_revocation(
         dry_run=True,
     )
     assert cron["dry_run"]
+
+
+@pytest.mark.asyncio
+async def test_native_agent_confirmation_wake_and_manage_without_reminder_id_collision(  # noqa: PLR0915
+    harness: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from openai.types.chat import ChatCompletionMessage
+
+    from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core.yawn_agent import (
+        dialogue,
+        schedule_runner,
+        telegram_group_schedule_wake,
+    )
+
+    h = harness
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc).replace(tzinfo=None)
+    monkeypatch.setattr(h.bridge, "now_beijing", lambda: now)
+    monkeypatch.setattr(schedule_runner, "get_session", h.factory)
+    monkeypatch.setattr(schedule_runner, "now_beijing", lambda: now)
+    monkeypatch.setattr(schedule_runner, "load_settings", h.ScheduleSettings)
+    monkeypatch.setattr(schedule_runner, "group_runs_today", lambda _group: 0)
+    monkeypatch.setattr(schedule_runner, "record_run_usage", lambda *_args, **_kw: None)
+    monkeypatch.setattr(
+        telegram_group_schedule_wake, "get_bots", lambda: {h.bot.self_id: h.bot},
+    )
+
+    async def native(text: str) -> str:
+        event = _message(f"/定时提醒 Agent {text}")
+        await h.telegram_reminder._handle(h.bot, event, h.db)
+        return h.sent[-1]
+
+    async def complete(messages: Any, tools: Any, **_kw: Any) -> Any:
+        assert not tools
+        assert "到点汇报章节" in str(messages)
+        return LLMToolCompletionResult(
+            ChatCompletionMessage(role="assistant", content="本周读第 4 章"),
+            "stop", None, None, None, None, "ok", 0,
+        )
+
+    monkeypatch.setattr(dialogue, "complete_with_tools_result", complete)
+    plain = {
+        "kind": "daily", "times": ["08:00"], "mode": "notify", "instruction": "交书",
+    }
+    await h.call("schedule_task", **plain)
+    assert "已创建本群提醒 [1]" in await h.confirm(h.receipts[-1])
+
+    agent = {
+        "kind": "once", "delay_minutes": 2, "mode": "agent",
+        "instruction": "到点汇报章节", "title": "读书任务",
+    }
+    preview = await h.call("schedule_task", **agent)
+    assert preview["requires_user_confirmation"] and "到点由 Agent" in h.sent[-1]
+    assert await h.db.scalar(select(h.bridge.AgentScheduledTask.id)) is None
+    receipt = h.receipts[-1]
+    assert "请本人" in await h.bridge.confirm_group_schedule(
+        h.bot, _message("确认", receipt=receipt, uid=301), h.db, (-3, -8),
+    )
+    assert "已创建本群 Agent 任务 A1" in await h.confirm(receipt)
+    assert "请本人" in await h.confirm(receipt)
+    row = await h.db.get(h.bridge.AgentScheduledTask, 1)
+    assert (row.group_id, row.bot_id, row.creator_user_id) == (-8, -4, -5)
+    assert row.next_run_at == now + timedelta(minutes=2)
+    assert "A1 读书任务" in await native("列表")
+
+    # Independent ID space: native Agent changes do not edit reminder [1].
+    assert "暂停本群 Agent 任务 A1" in await native("暂停 A1")
+    assert "已暂停" in await h.confirm(h.receipts[-1])
+    assert "恢复本群 Agent 任务 A1" in await native("恢复 A1")
+    assert "已恢复" in await h.confirm(h.receipts[-1])
+    edit = {"kind": "once", "delay_minutes": 3, "instruction": "到点汇报章节"}
+    assert "修改本群 Agent 任务 A1" in await native(
+        "改任务 A1 " + json.dumps(edit, ensure_ascii=False)
+    )
+    assert "已修改" in await h.confirm(h.receipts[-1])
+    await h.db.refresh(row)
+    assert row.next_run_at == now + timedelta(minutes=3)
+    assert (await h.db.get(h.bridge.ScheduledReminder, 1)).enabled
+
+    now += timedelta(minutes=3)
+    assert await schedule_runner.run_due_tasks(now=now) == 1
+    assert h.sent[-1] == "本周读第 4 章"
+    await h.db.refresh(row)
+    assert row.last_result == schedule_runner.RESULT_SPOKE
+    assert await schedule_runner.run_due_tasks(now=now) == 0
+
+    form = {k: v for k, v in agent.items() if k != "mode"}
+    form["instruction"] = "用[get_group_info] 汇报本群名称和人数"
+    preview_text = await native("新建 " + json.dumps(form, ensure_ascii=False))
+    assert "新建本群 Agent 任务" in preview_text
+    assert "仅查询本群名称和人数" in preview_text
+    assert await h.db.get(h.bridge.AgentScheduledTask, 2) is None
+    assert "本群 Agent 任务 A2" in await h.confirm(h.receipts[-1])
+    read_task = await h.db.get(h.bridge.AgentScheduledTask, 2)
+    grant_key = telegram_group_schedule_wake.NATIVE_READ_GRANT
+    assert read_task.schedule[grant_key] == "get_group_info"
+    await native("新建 " + json.dumps(form, ensure_ascii=False))
+    assert "已有本群 Agent 任务 A2" in await h.confirm(h.receipts[-1])
+    assert "取消本群 Agent 任务 A2" in await native("取消 A2")
+    assert "已取消" in await h.confirm(h.receipts[-1])
+    now += timedelta(minutes=2)
+    assert await schedule_runner.run_due_tasks(now=now) == 0
+    assert (await h.db.get(h.bridge.ScheduledReminder, 1)).enabled
+
+
+@pytest.mark.asyncio
+async def test_agent_schedule_duplicate_is_reused_only_for_the_same_bot(
+    harness: Any,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import schedule_store as store
+
+    h = harness
+    original = store.TaskDraft(
+        instruction="给本群读书提示", schedule={"kind": "daily", "times": ["08:00"]},
+        mode="agent", mention_creator=False,
+    )
+    kwargs = {
+        "group_id": -8, "creator_user_id": -5, "creator_name": "Alice",
+        "draft": original, "settings": h.ScheduleSettings(),
+        "now": h.bridge.now_beijing(),
+        "source_kind": h.bridge.TELEGRAM_AGENT_SOURCE, "match_bot_for_reuse": True,
+    }
+    first, reused, _ = await store.create_task(h.db, bot_id=-4, **kwargs)
+    assert not reused
+    other, reused, _ = await store.create_task(h.db, bot_id=-3, **kwargs)
+    assert not reused and first.id != other.id
+    same, reused, _ = await store.create_task(h.db, bot_id=-4, **kwargs)
+    assert reused and same.id == first.id
+    assert "未找到本人" in await _try_foreign_agent(h, other.id)
+
+
+async def _try_foreign_agent(h: Any, foreign_id: int) -> str:
+    await h.telegram_reminder._handle(
+        h.bot, _message(f"/定时提醒 Agent 取消 A{foreign_id}"), h.db,
+    )
+    return h.sent[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "target", "notice"), [
+        ("web_search", "Python 官方发布说明", "只搜索一次「Python 官方发布说明」"),
+        ("list_group_admins", "查看本群管理员", "仅查询本群已授权"),
+    ],
+)
+async def test_group_agent_read_requires_native_confirmation(
+    harness: Any, tool: str, target: str, notice: str,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+        NATIVE_READ_GRANT,
+    )
+
+    h = harness
+    args = {
+        "kind": "once", "delay_minutes": 2,
+        "instruction": f"用[{tool}] {target}",
+    }
+    command = "/定时提醒 Agent 新建 " + json.dumps(args, ensure_ascii=False)
+    await h.telegram_reminder._handle(h.bot, _message(command), h.db)
+    assert notice in h.sent[-1]
+    assert await h.db.scalar(select(h.bridge.AgentScheduledTask.id)) is None
+    assert "已创建本群 Agent 任务 A1" in await h.confirm(h.receipts[-1])
+    row = await h.db.get(h.bridge.AgentScheduledTask, 1)
+    assert row.instruction == args["instruction"]
+    assert row.schedule[NATIVE_READ_GRANT] == tool
+
+
+@pytest.mark.asyncio
+async def test_group_page_schedule_persists_only_confirmed_fixed_target(
+    harness: Any,
+) -> None:
+    h = harness
+    url = "https://example.com/reading"
+    args = {
+        "kind": "once", "delay_minutes": 2, "mode": "agent", "title": "读书资料",
+    }
+    for invalid in ("w1", "http://127.0.0.1/", "https://name:pw@example.com/"):
+        with pytest.raises(ValueError, match="有效的固定搜索词或公开网址"):
+            h.bridge._agent_operation(
+                {**args, "instruction": f"用[web_fetch] {invalid}"}, None,
+            )
+    result = await h.call(
+        "schedule_task", **args, instruction=f"用[web_fetch] {url}",
+    )
+    assert result["requires_user_confirmation"] and url in h.sent[-1]
+    assert "不打开其他链接" in h.sent[-1]
+    assert await h.db.scalar(select(h.bridge.AgentScheduledTask.id)) is None
+    assert "已创建本群 Agent 任务" in await h.confirm(h.receipts[-1])
+    row = (await h.db.scalars(select(h.bridge.AgentScheduledTask))).one()
+    assert row.instruction == f"用[web_fetch] {url}"
+    assert row.schedule[h.bridge.NATIVE_READ_GRANT] == "web_fetch"
+
+
+@pytest.mark.asyncio
+async def test_group_schedule_kit_requires_confirmation_and_fixed_inbox(
+    harness: Any,
+) -> None:
+    h = harness
+    args = {"kind": "once", "delay_minutes": 2, "mode": "agent", "title": "报表"}
+    instruction = (
+        '用[computer_do] {"capability":"doc.csv_to_xlsx",'
+        '"args":{"path":"sandbox:inbox/sales.csv"}}'
+    )
+    for invalid in (
+        instruction.replace("sandbox:inbox/", "sandbox:out/"),
+        instruction.replace("doc.csv_to_xlsx", "dev.run_python"),
+        instruction.replace('"args":{', '"args":{"output":"out/fake.xlsx",'),
+    ):
+        with pytest.raises(ValueError, match="本群本人入箱"):
+            h.bridge._agent_operation({**args, "instruction": invalid}, None)
+    preview = await h.call("schedule_task", **args, instruction=instruction)
+    assert preview["requires_user_confirmation"] and "新附件只回本群" in h.sent[-1]
+    assert await h.db.scalar(select(h.bridge.AgentScheduledTask.id)) is None
+    assert "已创建" in await h.confirm(h.receipts[-1])
+    row = (await h.db.scalars(select(h.bridge.AgentScheduledTask))).one()
+    assert row.instruction == instruction
+    assert row.schedule[h.bridge.NATIVE_READ_GRANT] == "computer_do"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("harness")
+async def test_group_computer_proposal_is_claimed_once_by_original_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from test_telegram_group_transport import _bot
+
+    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
+
+    _, bot = _bot()
+    scope = (-5, -8, -4)
+    source = '{"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:inbox/data.csv"}}'
+    room = GROUP_ID
+    receipt = 24
+    port._pending.clear()
+    guard = AsyncMock(return_value=True)
+    send = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(bot.adapter, "send_guarded_group_agent_text", send)
+    origin = _message(f"/群电脑 提案 {source}")
+    execute = AsyncMock(return_value="sent")
+    monkeypatch.setattr(port, "run_group_file_kit", execute)
+    monkeypatch.setenv(port.SANDBOX_FILE_PROPOSALS, "1")
+    assert port._command(bot, origin) == f"提案 {source}"
+    assert await port._preview(bot, origin, scope, source, guard) == ""
+    assert "sandbox:inbox/data.csv" in send.await_args.kwargs["text"]
+    execute.assert_not_awaited()
+    for event in (
+        _message("/群电脑 确认", receipt=receipt, uid=TELEGRAM_ID + 1),
+        _message("/群电脑 确认", receipt=receipt, author=601),
+        _message("/群电脑 确认", receipt=receipt, room=room - 1),
+        _message("/群电脑 确认", receipt=receipt + 1),
+    ):
+        assert "回复最新" in await port._confirm(bot, event, scope, guard)
+        execute.assert_not_awaited()
+    confirmation = _message("/群电脑 确认", receipt=receipt)
+    assert await port._confirm(bot, confirmation, scope, guard) == ""
+    execute.assert_awaited_once()
+    assert execute.await_args.kwargs["source"] == source
+    assert execute.await_args.kwargs["scheduled"] is False
+    assert execute.await_args.kwargs["room"] == room
+    assert "回复最新" in await port._confirm(bot, confirmation, scope, guard)
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("harness")
+async def test_agent_file_proposal_cannot_execute_the_qq_computer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
+    from src.plugins.yawn_core.yawn_agent import tools
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tool_execution import NativeGroupReader
+
+    _, bot = _bot()
+    names = {"computer_do"}
+    scope = (-5, -8, -4)
+    ref = "sandbox:inbox/stats.csv"
+    request = f"请把 {ref} 画成柱状图"
+    assert not port._explicit_file_request(f"请把 {ref}.exe 转成 Excel")
+    assert not port._explicit_file_request(f"把 {ref} 作图并转成 XLSX")
+    message = _message(request)
+    incoming = incoming_from_telegram(message)
+    assert incoming is not None
+    allowed = AsyncMock(return_value=True)
+    monkeypatch.setenv(port.SANDBOX_FILE_PROPOSALS, "1")
+    monkeypatch.setattr(port, "_admit", AsyncMock(return_value=scope))
+    preview = AsyncMock(return_value="")
+    execute = AsyncMock(return_value="sent")
+    monkeypatch.setattr(port, "_preview", preview)
+    monkeypatch.setattr(port, "run_group_file_kit", execute)
+    bindings = port.file_proposal_bindings(
+        bot=bot, event=message, incoming=incoming, group_id=scope[1], user_id=scope[0],
+        bot_id=scope[2], allowed=allowed, request_text=request,
+    )
+    reader = NativeGroupReader(
+        allowed, AsyncMock(), AsyncMock(), bindings=bindings, basic_reads=False,
+    )
+    capabilities = BotGroupCapabilities("member", can_manage=False, actions=frozenset())
+    assert not tools.build_tool_schemas(capabilities, include_names=names)
+    (schema,) = tools.build_tool_schemas(
+        capabilities, include_names=names, native_group=reader,
+    )
+    params = schema["function"]["parameters"]["properties"]
+    assert params["capability"]["enum"] == ["data.chart"]
+    assert ref in params["args"]["description"]
+    native = port.ToolExecutionContext(
+        bot, scope[1], scope[0], None, capabilities, native_group_reader=reader,
+    )
+    wrong = {"capability": "data.chart", "args": {"path": "sandbox:inbox/foreign.csv"}}
+    with pytest.raises(PermissionError, match="指定的一项原 QQ 能力"):
+        await bindings["computer_do"].execute(wrong, native)
+    proposed = {"capability": "data.chart", "args": {"path": ref, "kind": "bar"}}
+    decision = await tools.execute_tool_with_meta(
+        "computer_do", proposed, context=native,
+    )
+    assert decision.payload["result"]["proposed"]
+    assert not decision.payload["result"]["executed"]
+    preview.assert_awaited_once()
+    execute.assert_not_awaited()
+    with pytest.raises(PermissionError):
+        await tools._authorize_tool(
+            "computer_do",
+            port.ToolExecutionContext(bot, scope[1], scope[0], None, capabilities),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("harness")
+@pytest.mark.parametrize("outcome", ["sent", "changed", "revoked"])
+async def test_send_file_proposal_pins_original_group_artifact(  # noqa: PLR0915
+    monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
+    from src.plugins.yawn_core.yawn_agent import tools
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tool_execution import NativeGroupReader
+
+    _, bot = _bot()
+    scope = (-5, -8, -4)
+    receipt = 24
+    ref = "sandbox:out/result.csv"
+    request = f"发送文件：`{ref}`"
+    origin = _message(request)
+    incoming = incoming_from_telegram(origin)
+    assert incoming is not None
+    port._pending.clear()
+    allowlist = AsyncMock(return_value=True)
+    read = AsyncMock(return_value=b"a,b\n")
+    send = AsyncMock(return_value=25)
+    monkeypatch.setenv(port.SANDBOX_FILE_PROPOSALS, "1")
+    monkeypatch.setattr(port, "_admit", AsyncMock(return_value=scope))
+    monkeypatch.setattr(port, "_can_send_file", allowlist)
+    monkeypatch.setattr(port, "_read_document", read)
+    monkeypatch.setattr(bot.adapter, "send_guarded_group_agent_artifact", send)
+    monkeypatch.setattr(
+        bot.adapter, "send_guarded_group_agent_text", AsyncMock(return_value=receipt),
+    )
+    guard = AsyncMock(return_value=True)
+    binding = port.file_proposal_bindings(
+        bot=bot, event=origin, incoming=incoming, group_id=scope[1], user_id=scope[0],
+        bot_id=scope[2], allowed=guard, request_text=request,
+    )["send_file"]
+    reader = NativeGroupReader(
+        guard, AsyncMock(), AsyncMock(), bindings={"send_file": binding},
+        basic_reads=False, actor_scope=(scope[1], scope[0]),
+    )
+    caps = BotGroupCapabilities("admin", can_manage=True, actions=reader.actions)
+    config = SimpleNamespace(
+        tool_allowlist=["send_file"], admin_tool_daily_limit=1, admin_tool_count=0,
+        tool_day=tools.now_beijing().strftime("%Y-%m-%d"),
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=config), commit=AsyncMock(),
+        add=Mock(), flush=AsyncMock(), rollback=AsyncMock(),
+    )
+    ctx = port.ToolExecutionContext(
+        None, scope[1], scope[0], session, caps, native_group_reader=reader,
+    )
+    (schema,) = tools.build_tool_schemas(
+        caps, native_group=reader, include_names={"send_file"},
+        allow_admin_tools=True, privileged_allowlist={"send_file"},
+    )
+    assert schema["function"]["parameters"]["properties"]["file"]["enum"] == [ref]
+    assert binding.propose_only and binding.fields == {"file", "name"}
+    with pytest.raises(PermissionError):
+        await binding.execute({"file": ref, "name": "wrong.csv"}, ctx)
+    result = await tools.execute_tool_with_meta(
+        "send_file", {"file": ref, "name": "result.csv"}, context=ctx,
+    )
+    assert result.payload["result"]["requires_user_confirmation"]
+    assert config.admin_tool_count == 1
+    send.assert_not_awaited()
+    assert "回复最新" in await port._confirm(
+        bot, _message("/群电脑 确认", receipt=receipt, uid=TELEGRAM_ID + 1),
+        scope, guard,
+    )
+    assert "回复最新" in await port._confirm(
+        bot, _message("/群电脑 确认", receipt=receipt, room=GROUP_ID - 1), scope, guard,
+    )
+    if outcome == "changed":
+        read.return_value = b"x,y\n"
+    elif outcome == "revoked":
+        allowlist.return_value = False
+    confirmed = _message("/群电脑 确认", receipt=receipt)
+    result_text = await port._confirm(bot, confirmed, scope, guard)
+    if outcome == "sent":
+        assert result_text == ""
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["chat_id"] == GROUP_ID
+        assert send.await_args.kwargs["data"] == b"a,b\n"
+    else:
+        assert "没有交付" in result_text
+        send.assert_not_awaited()
+    assert "回复最新" in await port._confirm(bot, confirmed, scope, guard)

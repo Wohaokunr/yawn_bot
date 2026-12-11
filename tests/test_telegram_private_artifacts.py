@@ -296,3 +296,38 @@ async def test_confirmed_artifact_cannot_be_sent_twice_by_duplicate_marker(
     assert first.status == "confirmed" and first.message_id == "42"
     assert (await sender(item)).status == "not_sent"
     assert len(test.runner) == len(test.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_background_document_uses_native_receipt_without_sending_replaced_file(
+    artifact_fixture: SimpleNamespace, *, changed: bool,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_artifacts import (
+        capture_background_artifact,
+        send_background_artifact,
+    )
+
+    test = artifact_fixture
+    owner = _scope()
+    path = "out/background-0123456789abcdef.xlsx"
+    test.contents[path] = (_DOCUMENT, "other")
+    allowed = AsyncMock(return_value=True)
+    artifact = await capture_background_artifact(
+        owner, f"sandbox:{path}", _receipt(_row(path, kind="other")), current=allowed,
+    )
+    assert artifact is not None
+    if changed:
+        test.contents[path] = (b"*" * len(_DOCUMENT), "other")
+    test.replies.append(_success(_message(42, TELEGRAM_ID)))
+    receipt = await send_background_artifact(
+        test.bot, test.incoming, owner, artifact, before_attempt=allowed,
+    )
+    if changed:
+        assert receipt.status == "not_sent"
+        assert not test.calls
+    else:
+        assert receipt.status == "confirmed" and receipt.message_id == "42"
+        assert len(test.calls) == 1
+        filename, data, *_ = test.calls[0].files[0][1]
+        assert filename.endswith(path.rsplit("/", 1)[1]) and data == _DOCUMENT

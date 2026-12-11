@@ -12,6 +12,7 @@ from .context import now_beijing
 from .context_budget import pack_context
 from .context_history import history_message_payload, select_context_messages
 from .context_repository import AgentContextRepository
+from .schedule_wake import WAKE_TRIGGER_SOURCE, current_wake
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -26,7 +27,8 @@ _TEXT_FIELDS = {"message_id", "user_id", "text", "name", "role", "minutes_ago"}
 
 
 async def telegram_group_text_rows(
-    session: AsyncSession, group_id: int, bot_id: int, before_id: int, *, now: datetime
+    session: AsyncSession, group_id: int, bot_id: int, before_id: int | None,
+    *, now: datetime,
 ) -> list[GroupAgentMessage]:
     """Use the same room, Bot, retention and member consent for both readers."""
     repo = AgentContextRepository(session)
@@ -41,6 +43,7 @@ async def telegram_group_text_rows(
         message_cutoff=now,
         exclude_message_id=None,
         telegram_before_id=before_id,
+        telegram_history=True,
     )
     return [
         row
@@ -96,7 +99,14 @@ async def telegram_group_text_context(
 ) -> dict[str, Any]:
     context: dict[str, Any] = {"group": {"name": "Telegram"}}
     if current.message_id is None:
-        return context
+        wake = current_wake()
+        # A leased wake has no inbound Telegram update or native message ID.
+        if (
+            current.trigger != WAKE_TRIGGER_SOURCE
+            or wake is None or wake.group_id != group_id
+            or wake.creator_user_id != current.user_id
+        ):
+            return context
     now = now_beijing()
     rows = await telegram_group_text_rows(
         session, group_id, bot_id, current.message_id, now=now

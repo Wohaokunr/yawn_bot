@@ -1198,7 +1198,25 @@ TOOL_DEFINITIONS = (
     ),
 )
 
-TOOL_BY_NAME = {item.name: item for item in TOOL_DEFINITIONS}
+NATIVE_FILE_PROPOSAL_TOOL = ToolDefinition(
+    "computer_do",
+    "为本轮明确指定的 CSV 起草一项原虚拟电脑转换或作图提案。只生成预览，不执行。"
+    "参数 args 必须带本轮规定的 path；转表格用 doc.csv_to_xlsx，作图用 data.chart。"
+    "作图可另外指定 kind、x、y（列名数组）、title。需请成员回复预览确认。",
+    {
+        "capability": {"type": "string", "enum": ["doc.csv_to_xlsx", "data.chart"]},
+        "args": {"type": "object", "description": "原 QQ 能力参数，必须使用给定工作区路径"},
+    },
+    required=("capability", "args"),
+    permission_level=TOOL_PERMISSION_STATE_WRITE,
+    family="sandbox",
+    discoverable=False,
+)
+NATIVE_PROPOSAL_TOOLS = (NATIVE_FILE_PROPOSAL_TOOL,)
+TOOL_BY_NAME = {
+    item.name: item for item in (*TOOL_DEFINITIONS, *NATIVE_PROPOSAL_TOOLS)
+}
+NATIVE_PROPOSAL_TOOL_NAMES = frozenset(item.name for item in NATIVE_PROPOSAL_TOOLS)
 ADMIN_TOOLS = frozenset(item.name for item in TOOL_DEFINITIONS if item.admin)
 PRIVILEGED_TOOLS = frozenset(
     item.name

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.telegram.exception import TelegramAdapterException
+from sqlalchemy import case, select
+
+from src.plugins.yawn_core.data_models.bot_user import BotUser
+from src.plugins.yawn_core.data_models.user_group import UserGroup
 
 from .context import now_beijing
 from .group_memory_scope import live_group_summaries
@@ -128,6 +133,51 @@ async def _group_admins(
     return rows
 
 
+async def _consenting_group_member_key(
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    group_key: int,
+    native_id: int,
+) -> int | None:
+    async with session_factory() as session:
+        key = await _mapped_user(session, str(native_id))
+        if key is not None and await _allowed_member(session, group_key, key):
+            return key
+    return None
+
+
+
+_SEARCH_COMMAND = re.compile(r"查找(?:本群)?成员[：:]\s*(.{1,40})")
+_CANDIDATE_LIMIT = 5
+
+
+def explicit_member_search(text: str) -> str | None:
+    if not text.isprintable() or not (match := _SEARCH_COMMAND.fullmatch(text)):
+        return None
+    return match[1].strip().lstrip("@") or None
+
+
+async def _scoped_member_candidates(
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    group_key: int,
+    query: str,
+) -> list[int]:
+    matches = UserGroup.group_nickname.icontains(query, autoescape=True)
+    async with session_factory() as session:
+        rows = await session.scalars(
+            select(BotUser.platform_id)
+            .join(UserGroup, UserGroup.user_id == BotUser.user_id)
+            .where(
+                UserGroup.group_id == group_key,
+                UserGroup.is_active,
+                BotUser.platform == "telegram",
+                (BotUser.platform_id == query) | matches,
+            )
+            .order_by(case((BotUser.platform_id == query, 0), else_=1), BotUser.user_id)
+            .limit(_CANDIDATE_LIMIT)
+        )
+        return [int(value) for value in rows if value.isascii() and value.isdecimal()]
+
+
 def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
     bot: Bot,
     chat_id: int,
@@ -136,6 +186,7 @@ def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
     *,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
     admin_list_requested: bool = False,
+    member_query: str | None = None,
     recent_messages: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None,
     search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None,
 ) -> NativeGroupReader:
@@ -160,12 +211,10 @@ def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
 
     async def group_member(native_id: int) -> dict[str, Any]:
         await require_allowed()
-        async with session_factory() as session:
-            member_key = await _mapped_user(session, str(native_id))
-            permitted = member_key is not None and await _allowed_member(
-                session, group_key, member_key
-            )
-        if not permitted:
+        member_key = await _consenting_group_member_key(
+            session_factory, group_key, native_id
+        )
+        if member_key is None:
             raise PermissionError("只能查询当前群内已登记且授权的成员")
         await require_allowed()
         try:
@@ -175,7 +224,13 @@ def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
             raise ValueError(msg) from exc
         if member is None:
             raise PermissionError("该成员不在当前群")
+        if getattr(member, "is_anonymous", False) or member.user.is_bot:
+            raise PermissionError("不能查询匿名管理员或机器人成员")
         await require_allowed()
+        if member_key != await _consenting_group_member_key(
+            session_factory, group_key, native_id
+        ):
+            raise PermissionError("该成员已撤销授权，或成员绑定已变化")
         role = {"creator": "owner", "administrator": "admin"}.get(
             member.status, "member"
         )
@@ -191,11 +246,29 @@ def telegram_group_reader(  # noqa: C901, PLR0913 - bound room and tool ports
             bot, chat_id, group_key, session_factory, require_allowed
         )
 
+    async def group_member_search(query: str) -> list[dict[str, Any]]:
+        if member_query is None or query != member_query:
+            raise PermissionError("只能搜索发言人本轮明确指定的成员名称")
+        await require_allowed()
+        candidates = await _scoped_member_candidates(
+            session_factory, group_key, member_query
+        )
+        rows = []
+        for native_id in candidates:
+            try:
+                row = await group_member(native_id)
+            except (PermissionError, ValueError):
+                continue
+            rows.append(row)
+        await require_allowed()
+        return rows
+
     return NativeGroupReader(
         allowed,
         group_info,
         group_member,
         group_admins=group_admins if admin_list_requested else None,
+        group_member_search=group_member_search if member_query is not None else None,
         recent_messages=recent_messages,
         search_memory=search_memory,
     )

@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import time
 from contextlib import AsyncExitStack, nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
 
 from . import dialogue as shared
+from .context import build_current_turn
+from .schedule_wake import (
+    WAKE_TRIGGER_SOURCE,
+    current_wake,
+    scheduled_wake,
+    wake_prompt_payload,
+)
+from .telegram_group_schedule_wake import (
+    SCHEDULED_WEB_TOOLS,
+    scheduled_read_request,
+)
 from .tool_registry import CRITICAL_TOOLS
 from .tool_router import has_explicit_critical_intent
 
@@ -19,10 +31,11 @@ if TYPE_CHECKING:
     from typing import Any
 
     from .context import CurrentTurn
+    from .schedule_wake import ScheduledWake
     from .tool_execution import NativeGroupReader
 
 
-async def process_native_group_text(  # noqa: PLR0913 - explicit text and context ports
+async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and context ports
     config: GroupAgentConfig,
     current: CurrentTurn,
     *,
@@ -35,6 +48,26 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
 ) -> None:
     """Use the existing group prompt, model and loop with only a native text port."""
     group_id = int(config.group_id)
+    if current.trigger == WAKE_TRIGGER_SOURCE:
+        wake = current_wake()
+        explicit = scheduled_read_request(current.content)
+        if (
+            wake is None or wake.group_id != group_id
+            or wake.creator_user_id != current.user_id
+            or current.message_id is not None
+            or (
+                group_reader is not None
+                and (
+                    explicit is None or group_reader.tools != {explicit[0]}
+                    or set(group_reader.bindings)
+                    != ({explicit[0]} if explicit[0] in SCHEDULED_WEB_TOOLS else set())
+                    or any(
+                        port.propose_only for port in group_reader.bindings.values()
+                    )
+                )
+            )
+        ):
+            return
     async with (
         shared.group_lock(group_id, bot_id),
         tool_session() as session,
@@ -66,6 +99,11 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
         )
         if load_context is not None and not await allowed():
             return
+        if (
+            current.trigger == WAKE_TRIGGER_SOURCE
+            and (wake_facts := wake_prompt_payload(group_id))
+        ):
+            context = {**context, "scheduled_wake": wake_facts}
         proposals = bool(
             group_reader
             and any(port.propose_only for port in group_reader.bindings.values())
@@ -146,3 +184,52 @@ async def process_native_group_text(  # noqa: PLR0913 - explicit text and contex
         finally:
             shared._TOOL_ROUND_COUNT.reset(token)
             shared._TURN_PROVIDER_CACHE_USAGE.reset(cache_token)
+
+
+
+async def run_native_scheduled_group_text(  # noqa: PLR0913 - scoped delivery port
+    config: GroupAgentConfig,
+    wake: ScheduledWake,
+    instruction: str,
+    *,
+    bot_id: int,
+    allowed: Callable[[], Awaitable[bool]],
+    send: Callable[[str], Awaitable[None]],
+    load_context: Callable[[str, CurrentTurn], Awaitable[dict[str, Any]]] | None = None,
+    group_reader: NativeGroupReader | None = None,
+) -> None:
+    """Deliver one authorized text-only group wake through the original Agent turn.
+
+    The caller owns the scheduler lease and native membership/target check. This
+    port neither creates a Telegram event nor records a synthetic user message.
+    """
+    if not config.enabled or int(config.group_id) != wake.group_id:
+        return
+
+    async def guarded_send(text: str) -> None:
+        if await allowed():
+            await send(text)
+
+    current = build_current_turn(
+        message_id=None, user_id=wake.creator_user_id, name=wake.creator_name,
+        role="member", title=None, content=instruction,
+        trigger=WAKE_TRIGGER_SOURCE, received_at=None,
+    )
+
+    async def load_wake_context(model: str) -> dict[str, Any]:
+        if load_context is None:
+            return {"group": {"name": "Telegram"}}
+        return await load_context(model, current)
+
+    # The text-only transport does not claim delivery of native mentions.
+    native_wake = replace(
+        wake, mention_creator=False, mention_user_ids=(), mention_all_announced=False,
+        # Do not replay text derived from earlier turns under older consent.
+        previous_output="",
+    )
+    with scheduled_wake(native_wake):
+        await process_native_group_text(
+            config, current, bot_id=bot_id, allowed=allowed, send=guarded_send,
+            load_context=load_wake_context if load_context is not None else None,
+            group_reader=group_reader,
+        )

@@ -403,3 +403,86 @@ async def test_original_group_caption_reaches_shared_inbox_tool(  # noqa: PLR091
     runner.write_file.assert_awaited_once()
     assert "sandbox:inbox/notes.txt" in str(result)
     send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["delivered", "revoked", "disabled", "wrong_group", "ungrounded"],
+)
+async def test_scheduled_native_group_text_uses_existing_wake_prompt(
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from datetime import datetime, timezone
+
+    from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent.context import CurrentTurn
+    from src.plugins.yawn_core.yawn_agent.dialogue_native_text import (
+        process_native_group_text,
+        run_native_scheduled_group_text,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule_wake import (
+        WAKE_TRIGGER_SOURCE,
+        ScheduledWake,
+        current_wake,
+    )
+
+    _, db, models, _ = capture_db
+    config = await db.get(models["GroupAgentConfig"], -8)
+    assert config is not None
+    config.enabled = mode != "disabled"
+    creator = 711
+    wake = ScheduledWake(
+        group_id=config.group_id if mode != "wrong_group" else -9,
+        task_id=173, title="每周读书提示", creator_user_id=creator, creator_name="小猫",
+        planned_at=datetime(2026, 12, 10, 18, tzinfo=timezone.utc),
+        run_number=2, max_runs=6,
+        schedule="每周四 18:00", created_at=None, previous_output="读第 3 章",
+        mention_creator=True, mention_user_ids=(712,), mention_all_announced=True,
+    )
+    observed: list[str] = []
+    sent: list[str] = []
+    admitted = True
+
+    async def complete(messages: Any, tools: Any, **_kwargs: Any) -> Any:
+        nonlocal admitted
+        assert tools == []
+        assert current_wake() is not None
+        payload = str(messages)
+        assert "本轮不是有人刚发消息" in payload
+        assert "scheduled_wake" in payload
+        assert "每周读书提示" in payload and "读第 3 章" not in payload
+        assert '"remind_members":' not in payload
+        assert '"mention_all_sent":' not in payload
+        assert "到点给本群读书提示" in payload
+        observed.append(payload)
+        if mode == "revoked":
+            admitted = False
+        return LLMToolCompletionResult(
+            ChatCompletionMessage(role="assistant", content="本次读第 4 章"),
+            "stop", None, None, None, None, "ok", 0,
+        )
+
+    async def allowed() -> bool:
+        return admitted
+
+    async def send(body: str) -> None:
+        sent.append(body)
+
+    monkeypatch.setattr(dialogue, "complete_with_tools_result", complete)
+    if mode == "ungrounded":
+        await process_native_group_text(
+            config,
+            CurrentTurn(
+                None, creator, "小猫", "member", None,
+                "到点给本群读书提示", trigger=WAKE_TRIGGER_SOURCE,
+            ),
+            bot_id=31, allowed=allowed, send=send,
+        )
+    else:
+        await run_native_scheduled_group_text(
+            config, wake, "到点给本群读书提示", bot_id=31, allowed=allowed, send=send,
+        )
+    assert bool(observed) == (mode in {"delivered", "revoked"})
+    assert sent == (["本次读第 4 章"] if mode == "delivered" else [])
+    assert current_wake() is None

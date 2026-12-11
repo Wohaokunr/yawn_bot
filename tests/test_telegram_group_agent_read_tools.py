@@ -60,6 +60,7 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
     api: list[str] = []
     results: list[dict[str, Any]] = []
+    requester_admin = False
 
     async def request(setup: Request) -> Response:
         method = setup.url.path.rsplit("/", 1)[-1]
@@ -84,14 +85,17 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
                 {**_get_member_payload("creator", TELEGRAM_ID), "is_anonymous": True},
             ]
         elif method == "getChatMember":
-            assert str(data["user_id"]) == str(TELEGRAM_ID)
-            result = _get_member_payload("member", TELEGRAM_ID)
+            target = int(data["user_id"])
+            assert target in {TELEGRAM_ID, 301}
+            is_owner = target == TELEGRAM_ID and requester_admin
+            status = "creator" if is_owner else "member"
+            result = _get_member_payload(status, target)
         else:
             assert method == "sendMessage"
             result = _group_update("已查询")["message"]
         return Response(200, content=json.dumps({"ok": True, "result": result}))
 
-    async def complete(
+    async def complete(  # noqa: C901, PLR0912 - configured tool scenarios
         messages: Any, tools: Any, **_kwargs: Any
     ) -> LLMToolCompletionResult:
         user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
@@ -131,6 +135,20 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
             assert "list_group_admins" in names
             assert "list_group_members" not in names
             reply = _proposal(_call("admins", "list_group_admins", {}))
+        elif "查找成员" in user:
+            assert "find_group_member" in names
+            assert "list_group_members" not in names
+            reply = _proposal(
+                _call("explicit", "find_group_member", {"query": "Alice"}),
+                _call("different", "find_group_member", {"query": "Bob"}),
+            )
+        elif "本群成员列表" in user:
+            if requester_admin:
+                assert "list_group_members" in names
+                reply = _proposal(_call("roster", "list_group_members", {}))
+            else:
+                assert "list_group_members" not in names
+                reply = ChatCompletionMessage(role="assistant", content="未开放列表")
         elif "查询现有成员" in user:
             reply = _proposal(
                 _call("member", "get_group_member", {"user_id": TELEGRAM_ID}),
@@ -228,6 +246,37 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         "count": 1,
     }
 
+    candidate = await db.get(models["UserGroup"], (-8, -3))
+    privacy = await db.get(models["AgentPrivacy"], (-8, -3))
+    assert candidate is not None and privacy is not None
+    candidate.group_nickname = "Alice"
+    before = api.count("getChatMember")
+    await db.commit()
+    await dispatch("查找成员：Alice", 28)
+    assert api.count("getChatMember") == before
+    assert results[11]["result"]["items"] == []
+    assert results[12]["error_code"] == "permission"
+    privacy.opted_out = False
+    await db.commit()
+    await dispatch("查找成员：Alice", 29)
+    assert api.count("getChatMember") == before + 1
+    assert results[13]["result"]["items"] == [
+        {"user_id": 301, "name": "Alice", "exact": True}
+    ]
+
+    await dispatch("查看本群成员列表", 30)
+    requester_admin = True
+    privacy.opted_out = True
+    await db.commit()
+    await dispatch("查看本群成员列表", 31)
+    assert results[-1]["result"]["items"] == [{"name": "Alice", "role": "owner"}]
+    assert results[-1]["result"]["complete"] is False
+    privacy.opted_out = False
+    await db.commit()
+    await dispatch("查看本群成员列表", 32)
+    assert results[-1]["result"]["count"] == 2  # noqa: PLR2004
+    assert all("user_id" not in item for item in results[-1]["result"]["items"])
+
     rows = (await db.scalars(select(models["AgentAudit"]))).all()
     assert all((row.group_id, row.actor_user_id) == (-8, -5) for row in rows)
     assert [row.tool_name for row in rows if row.result == "success"] == [
@@ -237,4 +286,57 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
         history_tool,
         "get_message",
         "list_group_admins",
+        "find_group_member",
+        "find_group_member",
+        "list_group_members",
+        "list_group_members",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ("revoked_during_lookup", "anonymous", "bot"))
+async def test_member_reader_returns_no_identity_after_consent_or_privacy_changes(
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+        telegram_group_reader,
+    )
+
+    _, db, models, _ = capture_db
+    adapter_type, bot = _bot()
+    target = 301  # Different from the requesting user.
+    api_calls: list[str] = []
+
+    @asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield db
+
+    async def allowed() -> bool:
+        return True
+
+    async def request(setup: Request) -> Response:
+        name = setup.url.path.rsplit("/", 1)[-1]
+        assert name == "getChatMember" and setup.json is not None
+        assert str(setup.json["chat_id"]) == str(GROUP_ID)
+        assert str(setup.json["user_id"]) == str(target)
+        api_calls.append(name)
+        status = "creator" if case == "anonymous" else "member"
+        payload = _get_member_payload(status, target)
+        if case == "revoked_during_lookup":
+            db.add(models["AgentPrivacy"](group_id=-8, user_id=-3, opted_out=True))
+            await db.commit()
+        elif case == "anonymous":
+            payload["is_anonymous"] = True
+        else:
+            payload["user"]["is_bot"] = True
+        return Response(200, content=json.dumps({"ok": True, "result": payload}))
+
+    monkeypatch.setattr(adapter_type, "request", request_adapter(request))
+    reader = telegram_group_reader(bot, GROUP_ID, -8, allowed, session_factory=session)
+    with pytest.raises(PermissionError):
+        await reader.group_member(target)
+    assert api_calls == ["getChatMember"]
+    if case == "revoked_during_lookup":
+        with pytest.raises(PermissionError):
+            await reader.group_member(target)
+        assert api_calls == ["getChatMember"]

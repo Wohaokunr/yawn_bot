@@ -36,7 +36,7 @@ from .memory_access import record_access
 from .memory_hygiene import contains_pii, looks_like_instruction
 from .memory_link import shared_facts_for_group
 from .persona import effective_persona_card
-from .schedule_wake import current_wake
+from .schedule_wake import wake_prompt_payload
 
 _MEMORY_CONTEXT_CHAR_BUDGET = 6_000
 _MEMORY_CONTEXT_LIMIT = 24
@@ -643,10 +643,9 @@ async def load_context(
         ),
         reference_at=context_now,
     )
-    wake = current_wake()
-    if wake is not None and wake.group_id == group_id:
+    if wake := wake_prompt_payload(group_id):
         # 定时任务到点：任务事实放进实时状态层（易变），不进稳定前缀。
-        context["scheduled_wake"] = wake.prompt_payload()
+        context["scheduled_wake"] = wake
     return context
 
 

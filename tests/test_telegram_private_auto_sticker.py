@@ -90,3 +90,111 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
 
 
 _EXPECTED_PROMPTS = (1, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["confirmed", "foreign", "revoked"])
+async def test_explicit_private_sticker_tool_only_sends_requested_asset(  # noqa: PLR0915
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: "Path",
+    case: str,
+) -> None:
+    from test_telegram_private_sticker_search_turn import _call
+
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import telegram_private_auto_sticker as auto
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, _, bot = pilot
+    await enable()
+    bot.adapter.driver = nonebot.get_driver()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    monkeypatch.setattr(
+        private_agent_config, "private_agent_tool_disclosure", "progressive"
+    )
+    monkeypatch.setattr(auto, "load_settings", StickerSettings)
+    monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
+    own = _directory(tmp_path, _scope(bot.self_id))
+    _index(own)
+    other = "别人的表情"
+    _index(
+        _directory(tmp_path, _scope(bot.self_id, user=TELEGRAM_ID + 1)),
+        fields={"name": other},
+    )
+    enrollment = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
+    config = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        enrollment: f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+    }
+    methods: list[str] = []
+    results: list[dict[str, Any]] = []
+
+    def send(call_id: str, name: str) -> dict[str, object]:
+        return _call(
+            call_id,
+            "use_tool",
+            {"tool": "stickers", "args": {"action": "send", "name": name}},
+        )
+
+    async def complete(messages: Any, tools: Any, **_: Any) -> ChatCompletionMessage:
+        if messages[-1]["role"] == "tool":
+            results.extend(
+                json.loads(m["content"]) for m in messages if m["role"] == "tool"
+            )
+            return ChatCompletionMessage(role="assistant", content="收到。")
+        visible = next(
+            tool["function"]["parameters"]["properties"]["tool"]["enum"]
+            for tool in tools
+            if tool["function"]["name"] == "use_tool"
+        )
+        assert ("stickers" in visible) is (case != "foreign")
+        if case == "foreign":
+            return ChatCompletionMessage(role="assistant", content="找不到。")
+        if case == "revoked":
+            config[enrollment] = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID - 1}"
+        return ChatCompletionMessage.model_validate(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    send("wrong", other),
+                    send("right", _QUERY),
+                    send("twice", _QUERY),
+                ],
+            }
+        )
+
+    async def request(_adapter: Any, setup: Request) -> Response:
+        methods.append(setup.url.path.rsplit("/", 1)[-1])
+        assert str(TELEGRAM_ID) in str(setup.data or setup.json)
+        return _success(_message(len(methods), TELEGRAM_ID))
+
+    monkeypatch.setattr(type(bot.adapter), "request", request)
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot,
+        environ=config,
+        complete=complete,
+    )
+    assert matcher is not None
+    try:
+        name = other if case == "foreign" else _QUERY
+        await bot.handle_event(Event.parse_event(_update(f"发我的表情：{name}")))
+    finally:
+        matcher.destroy()
+    if case == "confirmed":
+        assert not results[0]["ok"]
+        assert results[1].get("result") == {"sent": True, "status": "confirmed"}
+        assert not results[2]["result"]["sent"]
+        assert methods == ["sendPhoto", "sendMessage"]
+    else:
+        assert not results
+        assert "sendPhoto" not in methods
+        assert not (own / "delivery-state").exists()

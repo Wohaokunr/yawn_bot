@@ -59,6 +59,7 @@ SUMMARY_LIMIT = 600
 DETAILS_LIMIT = 2500
 QUESTION_LIMIT = 200
 MAX_FILES = 6
+_MAX_SCOPED_TOOL_CALLS = 3
 COMPLETION_TIMEOUT = 120.0
 _REF_RE = re.compile(r"sandbox:[^\s\"'\\\]】,，)）]{1,300}")
 
@@ -543,6 +544,15 @@ async def run_worker(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ScopedWorkerTool:
+    """One explicitly bound tool; there is no fallback to QQ account tools."""
+
+    name: str
+    schema: dict[str, Any]
+    execute: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
 async def run_scoped_text_worker(
     *,
     title: str,
@@ -550,17 +560,32 @@ async def run_scoped_text_worker(
     brief: str,
     now: datetime,
     complete: Callable[..., Awaitable[llm.LLMToolCompletionResult]],
+    tools: tuple[ScopedWorkerTool, ...] = (),
+    allow_question: bool = False,
+    messages: list[dict[str, Any]] | None = None,
+    answer: str | None = None,
+    on_progress: ProgressHook | None = None,
 ) -> WorkerOutcome:
-    """Reuse the QQ worker prompt and finish protocol without QQ state or tools."""
+    """Reuse the QQ worker and prompt without inheriting QQ tools or state."""
     from .prompt_sections import use_private_user
 
     with use_private_user(None):
         return await _run_worker(
-            {"title": title, "goal": goal, "brief": brief},
+            {
+                "title": title,
+                "goal": goal,
+                "brief": brief,
+                "toolsets": [tool.name for tool in tools],
+            },
             user_id=0,
             now=now,
             max_rounds=2,
             scoped_complete=complete,
+            scoped_tools=tools,
+            scoped_question=allow_question,
+            messages=messages,
+            answer=answer,
+            on_progress=on_progress,
         )
 
 
@@ -575,6 +600,8 @@ async def _run_worker(
     on_progress: ProgressHook | None = None,
     continuations: int = 0,
     scoped_complete: Callable[..., Awaitable[llm.LLMToolCompletionResult]] | None = None,
+    scoped_tools: tuple[ScopedWorkerTool, ...] = (),
+    scoped_question: bool = False,
 ) -> WorkerOutcome:
     """跑一次子智能体；``messages`` + ``answer`` 表示带着上次的上下文续做。
 
@@ -605,9 +632,22 @@ async def _run_worker(
             "properties": {k: v for k, v in finish["properties"].items() if k != "files"},
         }
     specs = [finish] if scoped else tool_specs(toolsets)
+    if scoped and scoped_question:
+        specs.extend(spec for spec in CONTROL_SPECS if spec["name"] == "ask_user")
+    if scoped and on_progress is not None:
+        specs.extend(
+            {
+                **spec, "required": ("note", "step"),
+                "description": "记录已完成的步骤，用户可查询，不主动发送消息。",
+            }
+            for spec in CONTROL_SPECS if spec["name"] == "report_progress"
+        )
     schemas = [_schema(spec) for spec in specs]
     finish_only = [_schema(finish)]
     by_name = {spec["name"]: spec for spec in specs}
+    bound = {tool.name: tool for tool in scoped_tools if tool.name not in by_name}
+    if scoped:
+        schemas[:0] = [tool.schema for tool in bound.values()]
     state: dict[str, Any] = {"runs": 0}
     seen_refs: set[str] = set(task.get("seen_refs") or [])
     # 任务单（含队友成果）里出现的文件引用也算“见过”，可以交付。
@@ -652,7 +692,7 @@ async def _run_worker(
             if note:
                 history.append({"role": "user", "content": note})
         if scoped_complete is not None:
-            result = await scoped_complete(history, schemas)
+            result = await scoped_complete(history, finish_only if final else schemas)
         elif final and _stable_tools():
             # 同一份工具表 + 强制 finish：换成只剩 finish 的工具表会让整段前缀缓存失效。
             result = await _complete(history, schemas, tool_choice=_FINISH_CHOICE)
@@ -694,8 +734,14 @@ async def _run_worker(
             payload: dict[str, Any]
             if stop is not None:
                 payload = {"ok": False, "error": "任务已经结束，忽略后面的调用"}
-            elif scoped and name not in by_name:
-                payload = {"ok": False, "error": "此任务只允许交付文本结果"}
+            elif scoped and (name not in by_name or (final and name != "finish")):
+                if (
+                    name in bound
+                    and not final and outcome.tool_calls <= _MAX_SCOPED_TOOL_CALLS
+                ):
+                    payload = await bound[name].execute(args)
+                else:
+                    payload = {"ok": False, "error": "此任务没有该工具或调用已达上限"}
             elif name in WORKBENCH_NAMES:
                 spec = by_name[name]
                 try:
@@ -735,7 +781,13 @@ async def _run_worker(
                             )
                             if maybe is not None:
                                 await maybe
-                        payload = {"ok": True, "result": "进度已发给用户，继续下一步"}
+                        payload = {
+                            "ok": True,
+                            "result": (
+                                "已收到进度，请继续下一步" if scoped
+                                else "进度已发给用户，继续下一步"
+                            ),
+                        }
                     elif name == "ask_user":
                         stop = WorkerOutcome(
                             "blocked",

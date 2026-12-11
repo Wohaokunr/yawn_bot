@@ -7,7 +7,10 @@ from typing import cast
 
 from nonebot import on_message
 from nonebot.adapters.telegram import Bot  # noqa: TC002 - runtime matcher dependency
-from nonebot.adapters.telegram.event import PrivateMessageEvent
+from nonebot.adapters.telegram.event import (
+    GroupMessageEvent,
+    PrivateMessageEvent,
+)
 from nonebot.exception import SkippedException
 from nonebot.rule import Rule, is_type
 from nonebot_plugin_orm import get_session
@@ -24,7 +27,9 @@ from src.plugins.yawn_core.platform.telegram import (
 from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
+from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
+from src.yawn_telegram_adapter import Adapter
 
 from .commands import (
     _RANK_GENDER_CHOICES,
@@ -36,6 +41,11 @@ from .commands import (
 from .provider import FanqieProvider, FanqieServiceUnavailable, RankGender, RankType
 from .telegram_download import download_command, send_public_chapters
 from .telegram_queue_command import queue_or_status_command, telegram_queue_command
+from .telegram_queue_delivery import (
+    TelegramQueueTarget,
+    telegram_group_queue_enabled,
+    telegram_queue_allowed,
+)
 
 _COMMAND = "/番茄小说"
 _HELP = (
@@ -164,6 +174,68 @@ async def _handle(event: PrivateMessageEvent, bot: Bot) -> None:
     try:
         await TelegramTextOutbound(bot).send_guarded_private_text(
             OutboundText(incoming.chat, reply), before_attempt=allowed
+        )
+    except TelegramOutboundAuthorizationError:
+        return
+
+
+def _group_request(
+    event: GroupMessageEvent, bot: Bot,
+) -> tuple[IncomingMessage, str] | None:
+    from src.plugins.yawn_core.yawn_agent.telegram_group_manage import _original
+
+    if (
+        not telegram_group_queue_enabled()
+        or not isinstance(bot.adapter, Adapter)
+        or not bot.adapter.allows_group_dialogue(bot, event.chat.id)
+        or event.sender_chat is not None or event.from_.is_bot
+        or getattr(event, "edit_date", None) is not None
+        or (incoming := _original(event)) is None
+    ):
+        return None
+    parsed = parse_telegram_command(incoming.text, bot.username)
+    if parsed and parsed[0] == _COMMAND and queue_or_status_command(parsed[1]):
+        return incoming, parsed[1]
+    return None
+
+
+def _group_matches(event: GroupMessageEvent, bot: Bot) -> bool:
+    return _group_request(event, bot) is not None
+
+
+_group_matcher = on_message(
+    rule=Rule(_group_matches), priority=3, block=True, state={_GROUP_ROUTE_KEY: True},
+)
+
+
+@_group_matcher.handle()
+async def _handle_group(event: GroupMessageEvent, bot: Bot) -> None:
+    request = _group_request(event, bot)
+    if request is None or not isinstance(bot.adapter, Adapter):
+        return
+    incoming, argument = request
+    target = TelegramQueueTarget(bot.self_id, incoming.sender.platform_id)
+
+    async def allowed() -> bool:
+        if _group_request(event, bot) is None:
+            return False
+        async with get_session() as db:
+            try:
+                user, group = await command_storage_ids(
+                    CommandActor(incoming.sender, incoming.chat), db,
+                )
+            except SkippedException:
+                return False
+            return group is not None and await telegram_queue_allowed(
+                db, target, user, group_id=group, bot=bot,
+            )
+
+    if not await allowed():
+        return
+    reply = await telegram_queue_command(bot, incoming, argument, allowed)
+    try:
+        await bot.adapter.send_guarded_group_agent_text(
+            bot, chat_id=event.chat.id, text=reply, before_attempt=allowed,
         )
     except TelegramOutboundAuthorizationError:
         return

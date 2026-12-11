@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -11,17 +12,36 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 from test_telegram_media_upload import _message, _success
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
-from test_telegram_private_transport import TELEGRAM_ID
+from test_telegram_private_transport import TELEGRAM_ID, _update
 
 __all__ = ["chat", "pilot", "platform", "runtime"]
 
+_GROUP_ID = -10011
+_GROUP_KEY = -87
+_FOREIGN_GROUP_KEY = -88
+
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("group_run", [False, True])
 async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # noqa: PLR0915 - full worker and platform separation proof
-    pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pilot: Any,
+    chat: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    group_run: bool,
 ) -> None:
+    from nonebot.adapters.telegram.event import Event
+    from sqlalchemy import select
+
+    from src.plugins.yawn_core.data_models.bot_group import BotGroup
     from src.plugins.yawn_core.webui import fanqie as web
+    from src.plugins.yawn_core.yawn_agent import telegram_group_member
     from src.plugins.yawn_core.yawn_fanqie import state
+    from src.plugins.yawn_core.yawn_fanqie import telegram_catalog as catalog
+    from src.plugins.yawn_core.yawn_fanqie import (
+        telegram_queue_command as queue_command,
+    )
     from src.plugins.yawn_core.yawn_fanqie import telegram_queue_delivery as delivery
     from src.plugins.yawn_core.yawn_fanqie.models import (
         FanqieBook,
@@ -37,10 +57,17 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     _, enable, _, bot = pilot
     await enable()
     async with chat.factory() as db:
-        for model in (FanqieBook, FanqieJob, FanqieJobChapter):
+        for model in (FanqieBook, FanqieJob, FanqieJobChapter, BotGroup):
             await db.run_sync(
                 lambda session, model=model: model.__table__.create(
-                    session.connection()
+                    session.connection(),
+                    checkfirst=True,
+                )
+            )
+        if group_run:
+            db.add(
+                BotGroup(
+                    group_id=_GROUP_KEY, platform="telegram", platform_id=str(_GROUP_ID)
                 )
             )
         await db.commit()
@@ -80,10 +107,49 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
             _STORAGE_ID, None, book, chapters, 1, 1, telegram_target=wrong
         )
     )[0] is None
-    job_id, error = await state.submit_job(
-        _STORAGE_ID, None, book, chapters, 1, 1, telegram_target=target
-    )
-    assert job_id is not None and not error
+    group_posts = []
+
+    async def send_group_notice(_bot: Any, **kwargs: Any) -> int:
+        assert await kwargs["before_attempt"]()
+        group_posts.append((kwargs["chat_id"], kwargs["text"]))
+        return 24
+
+    if group_run:
+        monkeypatch.setenv("FANQIE_TELEGRAM_GROUP_QUEUE_ENABLED", "true")
+        monkeypatch.setattr(
+            bot.adapter, "allows_group_dialogue", lambda _b, g: g == _GROUP_ID
+        )
+        member = AsyncMock(
+            return_value=SimpleNamespace(user=SimpleNamespace(is_bot=False))
+        )
+        monkeypatch.setattr(telegram_group_member, "current_group_member", member)
+        monkeypatch.setattr(
+            bot.adapter, "send_guarded_group_agent_text", send_group_notice
+        )
+        monkeypatch.setattr(catalog, "get_session", chat.factory)
+        monkeypatch.setattr(queue_command, "get_session", chat.factory)
+        provider.resolve_book_reference.return_value = book
+        provider.list_chapters.return_value = chapters
+        monkeypatch.setattr(queue_command, "FanqieProvider", lambda _settings: provider)
+        event = Event.parse_event(
+            _update("/番茄小说 排队 12345678 1-1", chat_type="supergroup"),
+        )
+        await catalog._handle_group(event, bot)
+        async with chat.factory() as db:
+            job = await db.scalar(select(FanqieJob))
+            assert job is not None and job.group_id == _GROUP_KEY
+            job_id = job.id
+        assert group_posts == [
+            (
+                _GROUP_ID,
+                f"已创建番茄任务 #{job_id}。用 /番茄小说 任务 {job_id} 查看进度。",
+            ),
+        ]
+    else:
+        job_id, error = await state.submit_job(
+            _STORAGE_ID, None, book, chapters, 1, 1, telegram_target=target
+        )
+        assert job_id is not None and not error
     await state._run_job(job_id)
     qq_id, _ = await state.submit_job(110001, None, book, chapters, 1, 1)
     monkeypatch.setattr(web, "get_session", chat.factory)
@@ -93,6 +159,22 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
         (job_id, "telegram")
     ]
     assert [(row["id"], row["platform"]) for row in qq_rows["data"]] == [(qq_id, "qq")]
+
+    if group_run:
+        assert group_posts[-1] == (
+            _GROUP_ID,
+            f"番茄任务 #{job_id} 已完成，成品已私发给请求者。",
+        )
+        assert "成品已发送" in await queue_command._status(
+            job_id, target, _STORAGE_ID, _GROUP_KEY
+        )
+        assert "没有找到" in await queue_command._status(
+            job_id, target, _STORAGE_ID, _FOREIGN_GROUP_KEY
+        )
+        posts_before = list(group_posts)
+        monkeypatch.setenv("FANQIE_TELEGRAM_GROUP_QUEUE_ENABLED", "false")
+        await delivery.notify_telegram_queue_room(target, _GROUP_KEY, job_id)
+        assert group_posts == posts_before
 
     provider.fetch_chapter.assert_awaited_once_with(
         "100001", book_id="12345678", public_page_only=True

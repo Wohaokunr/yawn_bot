@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from nonebot.adapters.telegram import Bot
-    from nonebot.adapters.telegram.event import Event
+    from nonebot.adapters.telegram.event import Event, GroupMessageEvent
 
     from src.plugins.yawn_core.platform.message import Attachment, IncomingMessage
 
@@ -52,7 +52,7 @@ _TYPES = {
 _HELP = "请回复你自己在本私聊发的原始照片、文件、动画或视频，再发送 /发回附件。"
 
 
-def _original(event: PrivateMessageEvent) -> bool:
+def _original(event: PrivateMessageEvent | GroupMessageEvent) -> bool:
     # The SDK leaves modern forward_origin (and business messages) on nested
     # MessageEvent as extra fields, not as a native Update on the reply.
     return not event.has_protected_content and not any(

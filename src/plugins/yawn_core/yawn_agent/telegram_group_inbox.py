@@ -1,8 +1,10 @@
-"""Bind explicit imports of the speaker's current document to the QQ inbox."""
+"""Bind explicit imports of the speaker's own document to the QQ inbox."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+
+from nonebot.adapters.telegram.event import GroupMessageEvent
 
 from src.plugins.yawn_core.platform.identity import Platform
 from src.plugins.yawn_core.platform.message import AttachmentKind
@@ -10,15 +12,26 @@ from src.plugins.yawn_core.platform.outbound import (
     MediaSizeLimitError,
     check_media_download,
 )
+from src.plugins.yawn_core.platform.telegram import (
+    incoming_with_attachments_from_telegram,
+)
 from src.plugins.yawn_core.platform.telegram_file import (
     TelegramFileDownload,
     TelegramFileDownloadError,
 )
+from src.yawn_telegram_media_update import GROUP_FILE_IMPORT_REQUEST
 
 from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError, supports_feature
-from .sandbox_inbox import Attachment, _Fetch, effective_max_bytes, write_inbox_file
+from .sandbox_inbox import (
+    Attachment,
+    _Fetch,
+    effective_max_bytes,
+    sniff_extension,
+    write_inbox_file,
+)
 from .sandbox_refs import SANDBOX_REF_PREFIX
+from .telegram_private_attachment_export import _original
 from .tool_args import ERROR_PERMISSION, ToolError
 from .tool_execution import NativeToolBinding, ToolHandlerResult
 
@@ -28,8 +41,63 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram import Bot
 
     from src.plugins.yawn_core.platform.message import Attachment as NativeAttachment
+    from src.plugins.yawn_core.platform.message import IncomingMessage
 
     from .tool_execution import ToolExecutionContext
+
+
+# Reuse the original QQ inbox and allow known non-executable document types.
+_REPLY_HANDLE = "quoted-own-document"
+_DOCUMENT_SUFFIXES = (
+    ".txt",
+    ".md",
+    ".csv",
+    ".tsv",
+    ".xlsx",
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+)
+
+
+def _document_matches_type(data: bytes, suffix: str) -> bool:
+    if suffix in {".txt", ".csv"}:
+        return True
+    if suffix in {".md", ".tsv"}:
+        return b"\0" not in data
+    if suffix == ".xlsx":
+        return data.startswith(b"PK\x03\x04")
+    actual = sniff_extension(data)
+    return actual == suffix or (actual == ".jpg" and suffix == ".jpeg")
+
+
+def quoted_group_document(
+    event: GroupMessageEvent,
+    incoming: IncomingMessage,
+    request: str,
+) -> NativeAttachment | None:
+    """A native quote of one original document from this speaker in this room."""
+    if (
+        not GROUP_FILE_IMPORT_REQUEST.fullmatch(request)
+        or not isinstance(event, GroupMessageEvent)
+        or not _original(event)
+        or incoming.forwarded
+        or getattr(event, "edit_date", None) is not None
+        or incoming.message_id != str(event.message_id)
+        or not incoming.text.rstrip().endswith(request)
+        or not isinstance(quoted := event.reply_to_message, GroupMessageEvent)
+        or not 0 < quoted.message_id < event.message_id
+        or quoted.media_group_id is not None
+        or not _original(quoted)
+        or (source := incoming_with_attachments_from_telegram(quoted)) is None
+        or source.forwarded
+        or (source.sender, source.chat) != (incoming.sender, incoming.chat)
+        or len(source.attachments) != 1
+    ):
+        return None
+    (document,) = source.attachments
+    return document if document.kind is AttachmentKind.DOCUMENT else None
 
 
 def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorization
@@ -40,17 +108,26 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
     workspace: str,
     allowed: Callable[[], Awaitable[bool]],
     require_context: Callable[[ToolExecutionContext], None],
+    quoted: bool = False,
 ) -> NativeToolBinding | None:
     name = document.file_name or ""
     declared = document.size_bytes
     if (
         document.kind is not AttachmentKind.DOCUMENT
-        or not name.lower().endswith((".txt", ".csv"))
+        or not name.lower().endswith(_DOCUMENT_SUFFIXES)
         or not declared
     ):
         return None
 
-    attachment = Attachment("1", "file", "current", {"name": name}, 1)
+    attachment = Attachment(
+        "1",
+        "file",
+        "reply" if quoted else "current",
+        {"name": name},
+        1,
+    )
+    expected = {"file_id": _REPLY_HANDLE} if quoted else {}
+    suffix = "." + name.rsplit(".", 1)[-1].lower()
 
     async def available() -> bool:
         return await allowed() and sandbox_policy.load_settings().inbox_allows("file")
@@ -67,8 +144,8 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
         args: dict[str, Any], context: ToolExecutionContext
     ) -> ToolHandlerResult:
         require_context(context)
-        if args or not await available():
-            raise ToolError("只可入箱本人本条消息中的原始附件", code=ERROR_PERMISSION)
+        if args != expected or not await available():
+            raise ToolError("只可入箱本人本轮明确指定的原始附件", code=ERROR_PERMISSION)
         client = SandboxClient()
         try:
             health = await sandbox_policy.require_offline_private_runner(client)
@@ -86,6 +163,9 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
                 raise ToolError(
                     "附件大小不符或授权已变化，未写入", code=ERROR_PERMISSION
                 )
+            if not _document_matches_type(data, suffix):
+                message = "附件内容与文件类型不符，未写入"
+                raise ToolError(message, code=ERROR_PERMISSION)
             _, path, response = await write_inbox_file(
                 client,
                 workspace,
@@ -121,4 +201,17 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
             {"imported": [{"path": f"{SANDBOX_REF_PREFIX}{path}", "size": declared}]}
         )
 
+    if quoted:
+        return NativeToolBinding(
+            available=available,
+            execute=execute,
+            fields=frozenset({"file_id"}),
+            options={"file_id": (_REPLY_HANDLE,)},
+            property_overrides={
+                "file_id": {
+                    "type": "string",
+                    "description": "仅限本轮本人原始引用的文档",
+                },
+            },
+        )
     return NativeToolBinding(available=available, execute=execute, fields=frozenset())

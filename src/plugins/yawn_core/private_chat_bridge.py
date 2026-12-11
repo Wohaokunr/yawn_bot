@@ -15,11 +15,12 @@ import asyncio
 import json
 import os
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
 from datetime import datetime  # noqa: TC003
 from pathlib import Path
 from typing import Any, Literal, Optional
+from weakref import WeakValueDictionary
 
 from nonebot import get_plugin_config, logger
 from pydantic import BaseModel, Field
@@ -314,17 +315,36 @@ def describe_media(media: list[dict[str, Any]]) -> str:
 # 对话 worker 的一轮和子任务完成后的汇报轮都要持有它，保证同一个人的私聊里
 # 不会两轮交错发消息、交错写会话。
 
-_turn_locks: dict[int, asyncio.Lock] = {}
+class _PrivateTurnLock(asyncio.Lock):
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending = 0
+
+    def busy(self) -> bool:
+        """Include the handoff between releasing and the first waiter waking."""
+        return self.locked() or self._pending > 0
+
+    async def acquire(self) -> Literal[True]:
+        self._pending += 1
+        try:
+            return await super().acquire()
+        finally:
+            self._pending -= 1
+
+
+_turn_locks: WeakValueDictionary[Hashable, _PrivateTurnLock] = WeakValueDictionary()
 
 
 def user_turn_lock(user_id: int) -> asyncio.Lock:
-    lock = _turn_locks.get(int(user_id))
+    return private_turn_lock(int(user_id))
+
+
+def private_turn_lock(identity: Hashable) -> _PrivateTurnLock:
+    """Serialize a fully qualified private conversation for any adapter."""
+    lock = _turn_locks.get(identity)
     if lock is None:
-        if len(_turn_locks) > 4096:  # noqa: PLR2004
-            for key in [k for k, v in _turn_locks.items() if not v.locked()]:
-                _turn_locks.pop(key, None)
-        lock = asyncio.Lock()
-        _turn_locks[int(user_id)] = lock
+        lock = _PrivateTurnLock()
+        _turn_locks[identity] = lock
     return lock
 
 
@@ -476,6 +496,7 @@ __all__ = [
     "media_accepted",
     "private_agent_config",
     "private_memory_query",
+    "private_turn_lock",
     "register_private_handler",
     "reset_state_for_tests",
     "set_auto_paused",

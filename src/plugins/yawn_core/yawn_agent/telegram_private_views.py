@@ -23,6 +23,7 @@ from .telegram_private_profile import (
     load_telegram_private_profile,
     read_telegram_private_record,
 )
+from .telegram_web_login import CODE_SECONDS, LOGIN_COMMAND, telegram_space_address
 from .tool_args import ERROR_NOT_FOUND, ERROR_PERMISSION, ToolError
 
 if TYPE_CHECKING:
@@ -36,7 +37,14 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
     from .telegram_private_personal import PersonalTools
 
-READ_VIEWS = frozenset({"my_data", "my_persona", "offers", "bot_status", "reminders"})
+READ_VIEWS = frozenset({
+    "my_data", "my_persona", "offers", "bot_status", "reminders", "webui_account",
+})
+_WEB_LOGIN_GUIDE = re.compile(
+    r"(?:请告诉我|请问)?(?:怎么|如何)(?:用\s*(?:TG|Telegram)\s*)?"
+    r"登录(?:网页|WebUI|我的空间)[？?。]?",
+    re.IGNORECASE,
+)
 
 _REMINDER_LIST = re.compile(
     r"(?:请|帮我)?(?:查看|列出)(?:我的|本人)?(?:私聊)?提醒(?:列表)?[。？?]?"
@@ -58,7 +66,7 @@ def _offer_settings(personal: PersonalTools) -> OfferSettings | None:
     return None
 
 
-def permits_view(personal: PersonalTools, name: str) -> bool:
+def permits_view(personal: PersonalTools, name: str) -> bool:  # noqa: PLR0911
     if not personal.enrolled():
         return False
     if name == "bot_status":
@@ -74,6 +82,12 @@ def permits_view(personal: PersonalTools, name: str) -> bool:
         )
     if name == "my_persona":
         return personal.profile_root is not None
+    if name == "webui_account":
+        return (
+            personal.organizer_original
+            and _WEB_LOGIN_GUIDE.fullmatch(personal.text) is not None
+            and telegram_space_address() is not None
+        )
     if name == "reminders":
         return (
             _REMINDER_LIST.fullmatch(personal.text) is not None
@@ -88,6 +102,7 @@ def available_views(personal: PersonalTools) -> Iterator[tuple[str, str, list[st
         ("my_data", "只看本 Bot 私聊的数据类别和条数，不导出原文。", ["summary"]),
         ("my_persona", "查看本人在本 Bot 的私聊人设，不改设置。", ["view"]),
         ("offers", "查看私聊主动提议设置或次数，不返回原话。", ["status", "history"]),
+        ("webui_account", "只提供已配置的网页登录说明，不生成登录码。", ["guide"]),
         ("reminders", "只查本人此 Bot 的待发提醒标题及时间，不返回正文。", ["list"]),
     )
     for name, description, actions in definitions:
@@ -190,6 +205,19 @@ async def read_view(
         return await _data(personal, db, now)
     if name == "reminders" and args == {"action": "list"}:
         return await _reminders(personal)
+    if name == "webui_account" and args == {"action": "guide"}:
+        if (address := telegram_space_address()) is None:
+            raise _unavailable()
+        return {
+            "step": "telegram_one_time_code",
+            "login_url": address,
+            "next": (
+                f"请本人在与本 Bot 的 Telegram 私聊中发送 {LOGIN_COMMAND}，"
+                "然后在该页面输入系统私发的一次性码。"
+            ),
+            "code_valid_seconds": CODE_SECONDS,
+            "note": "不要把密码或登录码发给 Agent，也不要转发。",
+        }
     if name == "offers" and args in ({"action": "status"}, {"action": "history"}):
         return await _offers(personal, args["action"], now)
     raise _unavailable()

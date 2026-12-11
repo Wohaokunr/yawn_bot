@@ -1207,6 +1207,30 @@ def _clean_summary(text: str) -> str | None:
     return value[:_SUMMARY_CHARS]
 
 
+def _summary_period(key: str) -> str:
+    period = key.split(":", 1)[-1]
+    return period.partition(":")[0] if key.startswith("tg_daily:") else period
+
+
+def recent_summary_projection(
+    rows: list[AgentMemory], now: datetime,
+) -> list[tuple[AgentMemory, dict[str, str]]]:
+    """Reuse the original private digest formatting and privacy scrub."""
+    summaries: list[tuple[AgentMemory, dict[str, str]]] = []
+    for row in rows:
+        if row.expires_at is not None and row.expires_at < now:
+            continue
+        text = _clean_summary(str(row.content or ""))
+        if text:
+            summaries.append((
+                row,
+                {"period": _summary_period(str(row.memory_key)), "summary": text},
+            ))
+        if len(summaries) >= _MAX_SUMMARIES:
+            break
+    return summaries
+
+
 async def _group_recent(ctx: PrivateToolContext, raw: str) -> dict[str, Any]:
     group = _single_group(ctx, raw)
     if not group.agent_readable:
@@ -1232,17 +1256,7 @@ async def _group_recent(ctx: PrivateToolContext, raw: str) -> dict[str, Any]:
         .scalars()
         .all()
     )
-    summaries = []
-    for row in rows:
-        if row.expires_at is not None and row.expires_at < ctx.now:
-            continue
-        text = _clean_summary(str(row.content or ""))
-        if text:
-            summaries.append(
-                {"period": str(row.memory_key).split(":", 1)[-1], "summary": text}
-            )
-        if len(summaries) >= _MAX_SUMMARIES:
-            break
+    summaries = [item for _, item in recent_summary_projection(rows, ctx.now)]
     payload: dict[str, Any] = {"group": group.name, "summaries": summaries, "empty": not summaries}
     link = _link(ctx)
     if link is not None and not link.group_visible_in_private(group.group_id):
@@ -1621,10 +1635,12 @@ async def execute_private_tool(  # noqa: PLR0915
         args = validate_tool_arguments(
             name, tool.properties, tool.required, raw_args or {}
         )
-        if ctx.tool_view is not None and name in ctx.scoped_leaf_runners:
+        if name in TASK_NAMES:
+            result = await _task_tool(name, args, ctx)
+        elif ctx.tool_view is not None and name in ctx.scoped_leaf_runners:
             result = await ctx.scoped_leaf_runners[name](args, ctx)
         elif ctx.tool_view is not None and name in {
-            *TASK_NAMES, "list_commands", "my_status", "checkin", "chat_prefs", "recall",
+            "list_commands", "my_status", "checkin", "chat_prefs", "recall",
             "remember_about_me", "forget_about_me", "group_bridge", "group_manage",
             "bot_status", "my_data", "my_persona", "offers",
         }:
@@ -1670,8 +1686,6 @@ async def execute_private_tool(  # noqa: PLR0915
                 )
             if name in {"run_code", "computer_do"}:
                 ctx.computer_runs += 1
-        elif name in TASK_NAMES:
-            result = _task_tool(name, args, ctx)
         elif name == "my_persona":
             result = _persona_tool(args, ctx)
         elif name == "webui_account":
@@ -1758,19 +1772,36 @@ def _offers_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[str, Any
 MAX_DELEGATIONS_PER_TURN = 3
 
 
-def _task_tool(
+async def _task_tool(
+    name: str, args: dict[str, Any], ctx: PrivateToolContext
+) -> dict[str, Any]:
+    """Route the same task tools through either QQ data or a bound platform port."""
+    delegating = name in {"delegate_task", "delegate_project"}
+    if delegating and ctx.delegated >= MAX_DELEGATIONS_PER_TURN:
+        raise ToolError(
+            "这一轮已经派了好几个任务了",
+            code=ERROR_PERMISSION,
+            hint="先告诉他已经安排的，别再派",
+        )
+    if ctx.tool_view is None:
+        result = _qq_task_tool(name, args, ctx)
+    else:
+        runner = ctx.scoped_leaf_runners.get(name)
+        if runner is None:
+            raise ToolError("当前没有获准的数据来源", code=ERROR_PERMISSION)
+        result = await runner(args, ctx)
+    if delegating:
+        ctx.delegated += 1
+    return result
+
+
+def _qq_task_tool(
     name: str, args: dict[str, Any], ctx: PrivateToolContext
 ) -> dict[str, Any]:
     from . import private_tasks
     from .private_organizer import clean_text
 
     if name == "delegate_task":
-        if ctx.delegated >= MAX_DELEGATIONS_PER_TURN:
-            raise ToolError(
-                "这一轮已经派了好几个任务了",
-                code=ERROR_PERMISSION,
-                hint="先告诉他已经安排的，别再派",
-            )
         from .private_voice import infer_toolsets, short_title
 
         goal = clean_text(args.get("goal"), limit=600, field="目标")
@@ -1792,7 +1823,7 @@ def _task_tool(
             else short_title(goal)
         )
         follow_up = str(args.get("follow_up_of") or "").strip() or None
-        result = private_tasks.start_task(
+        return private_tasks.start_task(
             ctx.bot,
             ctx.user_id,
             title=title,
@@ -1804,12 +1835,8 @@ def _task_tool(
             **_hand_context(ctx),
             follow_up_of=follow_up,
         )
-        ctx.delegated += 1
-        return result
     if name == "delegate_project":
-        if ctx.delegated >= MAX_DELEGATIONS_PER_TURN:
-            raise ToolError("这一轮已经派了好几个任务了", code=ERROR_PERMISSION, hint="先告诉他已经安排的，别再派")
-        result = private_tasks.start_project(
+        return private_tasks.start_project(
             ctx.bot,
             ctx.user_id,
             title=clean_text(args.get("title"), limit=20, field="标题"),
@@ -1820,8 +1847,6 @@ def _task_tool(
             now=ctx.now,
             **_hand_context(ctx),
         )
-        ctx.delegated += 1
-        return result
     action = str(args.get("action") or "list")
     if action == "list":
         payload: dict[str, Any] = {"tasks": private_tasks.list_tasks(ctx.user_id)}

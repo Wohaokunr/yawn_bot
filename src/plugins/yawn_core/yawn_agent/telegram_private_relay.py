@@ -616,6 +616,34 @@ async def group_bridge_bindings(
     }
 
 
+async def private_group_recent_scope(
+    bot: Bot, event: PrivateMessageEvent,
+) -> "tuple[ScopedPrivateLeaf, Callable[[], Awaitable[bool]]] | None":
+    """An existing relay binding plus a separate explicit digest opt-in."""
+    from .telegram_private_group_recent import (
+        GROUP_RECENT_FLAG,
+        explicit_group_recent,
+        group_recent_leaf,
+    )
+
+    if os.getenv(GROUP_RECENT_FLAG) != "1":
+        return None
+    incoming = incoming_from_telegram(event)
+    if incoming is None or not explicit_group_recent(incoming.text):
+        return None
+    relay = await _agent_port(bot, event)
+    access = await relay.access() if relay is not None else None
+    if relay is None or access is None:
+        return None
+    target = access.scope
+
+    async def current() -> bool:
+        updated = await relay.access()
+        return updated is not None and updated.scope == target
+
+    return await group_recent_leaf(bot, target, get_session, current)
+
+
 async def private_bridge_leaves(  # noqa: C901
     bot: Bot, event: PrivateMessageEvent
 ) -> tuple["ScopedPrivateLeaf", ...]:

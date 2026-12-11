@@ -466,7 +466,7 @@ def self_edit_limit(base: int, user_id: int) -> int:
         return int(base)
 
 
-def _apply(
+def _apply(  # noqa: C901 - one policy, history and revision path for both stores
     user_id: int,
     *,
     mode: str,
@@ -478,10 +478,16 @@ def _apply(
     action: str,
     expected_revision: int | None,
     count_self: bool,
+    scoped_record: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """统一写入：校验锁/次数/版本 → 记历史 → 写回；返回新状态里的要点。"""
 
     policy = load_policy()
+
+    def resolve(record: dict[str, Any]) -> ResolvedUserPersona | None:
+        if scoped_record is not None:
+            return _custom_persona(_raw_state(record)) if policy.enabled else None
+        return resolve_from_record(record, policy)
 
     def change(record: dict[str, Any]) -> dict[str, Any]:
         raw = dict(_raw_state(record))
@@ -491,12 +497,15 @@ def _apply(
         if by == BY_SELF:
             if raw.get("locked"):
                 raise PersonaEditError("管理员锁定了你的私聊人设，暂时不能自己改", status=403, code="permission")
-            edit_limit = self_edit_limit(policy.self_edit_daily, user_id)
+            edit_limit = (
+                policy.self_edit_daily if scoped_record is not None
+                else self_edit_limit(policy.self_edit_daily, user_id)
+            )
             if count_self and self_edits_today(raw) >= edit_limit:
                 raise PersonaEditError(
                     f"今天已经改了 {edit_limit} 次人设，明天再来吧", status=429, code="quota"
                 )
-        before = resolve_from_record(record, policy)
+        before = resolve(record)
         history = [item for item in raw.get("history") or [] if isinstance(item, dict)]
         history.append(
             {
@@ -524,18 +533,21 @@ def _apply(
         if by == BY_SELF and count_self:
             raw["self_edits"] = {"date": _today(), "count": self_edits_today(raw) + 1}
         record["persona"] = raw
-        after = resolve_from_record(record, policy)
-        changed = card_changes(before.card, after.card)
+        after = resolve(record)
+        changed = card_changes(before.card if before else None, after.card if after else None)
         raw["history"][-1]["changed"] = changed
         return {
             "revision": raw["revision"],
-            "source": after.source,
-            "label": after.label,
+            "source": after.source if after else MODE_FOLLOW,
+            "label": after.label if after else "未启用个人私聊人设",
             "changed": changed,
-            "summary": persona_card_summary(after.card),
+            "summary": persona_card_summary(after.card) if after else "",
         }
 
-    return private_store.update(user_id, change)
+    return (
+        change(scoped_record) if scoped_record is not None
+        else private_store.update(user_id, change)
+    )
 
 
 def _validate(card: PersonaCard, *, by: str) -> None:
@@ -612,6 +624,35 @@ def use_template(
         action="template",
         expected_revision=expected_revision,
         count_self=True,
+    )
+
+
+def apply_scoped_persona_preset(
+    record: dict[str, Any], preset_id: str | None,
+) -> dict[str, Any]:
+    """Apply the QQ preset policy and record mutation to an authorized private scope.
+
+    No QQ user record, affinity bonus, or operator persona library is read.
+    The supplied record is already locked by the platform persistence adapter.
+    """
+    policy = load_policy()
+    card = None
+    if preset_id is not None:
+        if not policy.enabled or not policy.allow_presets:
+            raise PersonaEditError("管理员没有开放自己套用模板", status=403, code="permission")
+        preset = PERSONA_PRESETS.get(preset_id)
+        if preset is None:
+            raise PersonaEditError("没有这个模板", status=404, code="not_found")
+        current = scoped_custom_persona(_raw_state(record))
+        card = preset.card
+        if current is not None:
+            card = card.model_copy(update={"name": current.card.name})
+        _validate(card, by=BY_SELF)
+    return _apply(
+        0, mode=MODE_CUSTOM if card else MODE_FOLLOW, card=card,
+        template_id=None, template_name=None, by=BY_SELF, actor="",
+        action="preset" if card else "reset", expected_revision=None,
+        count_self=card is not None, scoped_record=record,
     )
 
 

@@ -25,17 +25,23 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from nonebot import get_driver, logger
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from nonebot.adapters.telegram.exception import TelegramAdapterException
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
+from ..data_models.bot_group import BotGroup
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
+from ..data_models.group_feature import GroupFeature
+from ..permission import check_feature_permission
+from ..platform.identity import Platform
 from ..platform.qq_bots import get_qq_bots as get_bots
+from ..platform.telegram_rate_limit import TelegramOutboundAuthorizationError
 from .capabilities import get_segment_capabilities
 from .config_store import agent_runtime_enabled
 from .context import now_beijing
@@ -69,7 +75,27 @@ from .schedule_store import (
     remaining_runs,
     task_mentions,
 )
-from .schedule_wake import WAKE_TRIGGER_SOURCE, ScheduledWake, scheduled_wake
+from .schedule_wake import (
+    TELEGRAM_AGENT_SOURCE,
+    WAKE_TRIGGER_SOURCE,
+    ScheduledWake,
+    scheduled_wake,
+)
+from .telegram_group_schedule_wake import (
+    GROUP_ADMINS_TOOL,
+    GROUP_FILE_KIT,
+    GROUP_FILE_PREFIX,
+    GROUP_INFO_TOOL,
+    NATIVE_READ_GRANT,
+    SCHEDULED_WEB_TOOLS,
+    TelegramWakeRoute,
+    resolve_group_wake_route,
+    scheduled_read_request,
+    scheduled_web_argument,
+)
+
+if TYPE_CHECKING:
+    from .context import CurrentTurn
 
 JOB_ID = "yawn_core_agent:schedule"
 TICK_SECONDS = 20
@@ -195,9 +221,12 @@ class _RunSnapshot:
     planned_at: datetime
     late_minutes: int
     once: bool
+    revision: int = 0
+    lease_until: datetime | None = None
     source_kind: str = "agent"
     mention_all: bool = False
     mention_user_ids: tuple[int, ...] = ()
+    confirmed_read: str | None = None
 
 
 @dataclass(slots=True)
@@ -382,11 +411,9 @@ def _wake_trace_id(group_id: int, actor_user_id: int, since: datetime) -> str | 
     return None
 
 
-async def _run_agent(bot: Any, snapshot: _RunSnapshot, member: dict[str, Any], settings: ScheduleSettings) -> RunOutcome:
-    from .dialogue import process_group_message
-
-    event, normalized = build_wake_turn(snapshot, member)
-    wake = ScheduledWake(
+def _wake_from_snapshot(snapshot: _RunSnapshot, *, mention_all_announced: bool = False) -> ScheduledWake:
+    """Construct the same wake facts for both transport ports."""
+    return ScheduledWake(
         group_id=snapshot.group_id,
         task_id=snapshot.task_id,
         title=snapshot.title,
@@ -402,8 +429,16 @@ async def _run_agent(bot: Any, snapshot: _RunSnapshot, member: dict[str, Any], s
         mention_creator=snapshot.mention_creator,
         source_kind=snapshot.source_kind,
         mention_user_ids=snapshot.mention_user_ids,
-        mention_all_announced=await _announce_mention_all(bot, snapshot, settings) if snapshot.mention_all else False,
+        mention_all_announced=mention_all_announced,
     )
+
+
+async def _run_agent(bot: Any, snapshot: _RunSnapshot, member: dict[str, Any], settings: ScheduleSettings) -> RunOutcome:
+    from .dialogue import process_group_message
+
+    event, normalized = build_wake_turn(snapshot, member)
+    announced = await _announce_mention_all(bot, snapshot, settings) if snapshot.mention_all else False
+    wake = _wake_from_snapshot(snapshot, mention_all_announced=announced)
     started_at = now_beijing().replace(microsecond=0)
     bot_id = _bot_id(bot)
     with scheduled_wake(wake):
@@ -448,6 +483,287 @@ async def _announce_mention_all(bot: Any, snapshot: _RunSnapshot, settings: Sche
     return bool(result.sent)
 
 
+async def _task_transport(session: Any, task: Any, *, force: bool = False) -> Any:
+    group = await session.get(BotGroup, int(task.group_id))
+    telegram_group = group is not None and group.platform == Platform.TELEGRAM.value
+    if telegram_group or task.source_kind == TELEGRAM_AGENT_SOURCE:
+        if force or task.source_kind != TELEGRAM_AGENT_SOURCE or task.mode != "agent":
+            return None
+        return await resolve_group_wake_route(
+            session, group, task.bot_id, int(task.creator_user_id)
+        )
+    if group is not None and group.platform != Platform.QQ.value:
+        return None
+    bots = [bot for bot in get_bots().values() if bot is not None]
+    return pick_bot(
+        bots, (
+            int(task.bot_id) if task.bot_id else None,
+            await _latest_group_bot_id(session, int(task.group_id)),
+        ),
+    )
+
+
+async def _telegram_wake_config(
+    route: TelegramWakeRoute, snapshot: _RunSnapshot,
+) -> GroupAgentConfig | None:
+    from .telegram_group_capture import _allowed_member
+
+    if not route.is_current():
+        return None
+    group_id, actor = snapshot.group_id, snapshot.creator_user_id
+    settings = load_settings()
+    if (
+        not settings.enabled or not settings.allow_agent_mode
+        or not settings.group_open(group_id)
+    ):
+        return None
+    async with get_session() as session:
+        task = await get_task(session, snapshot.task_id, group_id=group_id)
+        if (
+            task is None or task.status != STATUS_ACTIVE
+            or task.source_kind != TELEGRAM_AGENT_SOURCE
+            or task.revision != snapshot.revision
+            or task.lease_until is None or task.lease_until != snapshot.lease_until
+            or task.lease_until <= now_beijing()
+            or snapshot.confirmed_read != (task.schedule or {}).get(NATIVE_READ_GRANT)
+            or task.mode != "agent"
+            or task.creator_user_id != actor or task.bot_id != snapshot.bot_id
+        ):
+            return None
+        group = await session.get(BotGroup, group_id)
+        # Re-resolve the exact stored mapping before consuming this task.
+        if await resolve_group_wake_route(session, group, task.bot_id, actor) != route:
+            return None
+        config = await session.get(GroupAgentConfig, group_id)
+        feature = await session.get(GroupFeature, (group_id, "group_agent"))
+        if (
+            config is None or feature is None
+            or not await agent_runtime_enabled(session, group_id, config=config)
+            or not await _allowed_member(session, group_id, actor)
+            or not await check_feature_permission(actor, group_id, "reminder", session)
+        ):
+            return None
+        return config
+
+
+async def _run_telegram_scheduled_file(
+    route: TelegramWakeRoute, snapshot: _RunSnapshot, settings: ScheduleSettings,
+) -> RunOutcome:
+    from .capabilities import BotGroupCapabilities
+    from .dialogue import group_lock
+    from .telegram_group_media_computer_ports import run_group_file_kit
+    from .telegram_group_member import current_group_member
+    from .tool_execution import ToolExecutionContext
+
+    if snapshot.confirmed_read != GROUP_FILE_KIT or snapshot.bot_id is None:
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+
+    async def current() -> bool:
+        if await _telegram_wake_config(route, snapshot) is None:
+            return False
+        member = await current_group_member(route.bot, route.chat_id, route.creator_id)
+        return (
+            member is not None and member.status in {"creator", "administrator"}
+            and not member.user.is_bot
+        )
+
+    async def run_bound() -> str:
+        assert snapshot.bot_id is not None
+        async with group_lock(snapshot.group_id, snapshot.bot_id):
+            if not await current():
+                return "disabled"
+            return await run_group_file_kit(
+                route.bot, room=route.chat_id, actor=route.creator_id,
+                bot_key=snapshot.bot_id, source=snapshot.instruction.removeprefix(
+                    GROUP_FILE_PREFIX,
+                ).strip(),
+                context=ToolExecutionContext(
+                    route.bot, snapshot.group_id, snapshot.creator_user_id, None,
+                    BotGroupCapabilities(role="admin", can_manage=False, actions=frozenset()),
+                ),
+                current=current,
+            )
+
+    try:
+        status = await asyncio.wait_for(run_bound(), timeout=settings.run_timeout_seconds)
+    except (TelegramAdapterException, asyncio.TimeoutError):
+        return RunOutcome(RESULT_UNKNOWN)
+    if status == "sent":
+        return RunOutcome(RESULT_SPOKE)
+    if status == "unconfirmed":
+        return RunOutcome(RESULT_UNKNOWN)
+    if status == "disabled":
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    return RunOutcome(RESULT_FAILED, error="本群定时文件任务未交付附件")
+
+
+async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and delivery
+    route: TelegramWakeRoute, snapshot: _RunSnapshot, settings: ScheduleSettings,
+) -> RunOutcome:
+    from .dialogue_native_text import run_native_scheduled_group_text
+    from .progress_notice import strip_rhythm_markup
+    from .telegram_group_context import telegram_group_text_context
+    from .telegram_group_member import current_group_member
+    from .telegram_group_reader import telegram_group_reader
+    from .tool_execution import NativeToolBinding, ToolExecutionContext
+    from .tool_handlers import web
+
+    async def creator_is_admin() -> bool:
+        member = await current_group_member(route.bot, route.chat_id, route.creator_id)
+        return member is not None and member.status in {"creator", "administrator"}
+
+    config = await _telegram_wake_config(route, snapshot)
+    if config is None:
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    member = await current_group_member(route.bot, route.chat_id, route.creator_id)
+    if member is None:
+        return RunOutcome(RESULT_CREATOR_LEFT)
+    if member.status not in {"creator", "administrator"}:
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+
+    if snapshot.instruction.startswith(GROUP_FILE_PREFIX):
+        return await _run_telegram_scheduled_file(route, snapshot, settings)
+
+    requested = scheduled_read_request(snapshot.instruction)
+    read_name, read_value = requested if requested is not None else ("", "")
+    if read_name and (read_name != snapshot.confirmed_read or not read_value):
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    web_field = scheduled_web_argument(read_name, read_value)
+    if read_name in SCHEDULED_WEB_TOOLS and web_field is None:
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    read_done = False
+    web_used = False
+    sent: list[str] = []
+    attempted = False
+    used_history = False
+
+    async def allowed() -> bool:
+        return await _telegram_wake_config(route, snapshot) is not None and (
+            not used_history or route.allows_history()
+        ) and (not read_name or route.allows_read_tool(read_name, snapshot.group_id))
+
+    async def allow_read() -> bool:
+        return await allowed() and await creator_is_admin() and route.allows_read_tool(
+            read_name, snapshot.group_id,
+        )
+
+    reader = None
+    if read_name:
+        native = telegram_group_reader(
+            route.bot, route.chat_id, snapshot.group_id, allow_read,
+            session_factory=get_session,
+            admin_list_requested=read_name == GROUP_ADMINS_TOOL,
+        )
+
+        async def read_group_info() -> dict[str, Any]:
+            nonlocal read_done
+            result = await native.group_info()
+            read_done = True
+            return result
+
+        async def read_group_admins() -> list[dict[str, Any]]:
+            nonlocal read_done
+            if native.group_admins is None:
+                raise PermissionError("本群没有授权查询管理员")
+            result = await native.group_admins()
+            read_done = True
+            return result
+
+        async def read_public(args: dict[str, Any], ctx: ToolExecutionContext) -> Any:
+            nonlocal read_done, web_used
+            if (
+                web_used or web_field is None or args != {web_field: read_value}
+                or not await allow_read()
+            ):
+                raise PermissionError("只会读取任务中由管理员确认的固定目标一次")
+            web_used = True
+            result = await web.handle(read_name, args, ctx, before_call=allow_read)
+            read_done = True
+            return result
+
+        if read_name == GROUP_INFO_TOOL:
+            reader = replace(
+                native, group_info=read_group_info,
+                basic_read_tools=frozenset({GROUP_INFO_TOOL}),
+            )
+        elif read_name == GROUP_ADMINS_TOOL:
+            reader = replace(
+                native, group_admins=read_group_admins, basic_read_tools=frozenset(),
+            )
+        elif web_field is not None:
+            reader = replace(
+                native, basic_reads=False, discover_bindings=False, bindings={
+                    read_name: NativeToolBinding(
+                        allow_read, read_public, fields=frozenset({web_field}),
+                        options={web_field: (read_value,)},
+                    ),
+                },
+            )
+
+    async def load_context(model: str, current: CurrentTurn) -> dict[str, Any]:
+        nonlocal used_history
+        empty = {"group": {"name": "Telegram"}}
+        if not route.allows_history():
+            return empty
+        if not await creator_is_admin() or not await allowed() or not route.allows_history():
+            return empty
+        async with get_session() as session:
+            context = await telegram_group_text_context(
+                session, snapshot.group_id, int(snapshot.bot_id or 0), current, model=model
+            )
+        if not route.allows_history():
+            return empty
+        used_history = bool(context.get("messages"))
+        return context
+
+    async def before_delivery() -> bool:
+        nonlocal attempted
+        if not await creator_is_admin() or not await allowed():
+            return False
+        attempted = True
+        return True
+
+    async def send(text: str) -> None:
+        body = strip_rhythm_markup(text).strip()[:4000]
+        if not body or (read_name and not read_done):
+            return
+        receipt = await route.adapter.send_guarded_group_agent_text(
+            route.bot, chat_id=route.chat_id, text=body,
+            before_attempt=before_delivery, verify_sent_text=True,
+        )
+        if receipt is not None:
+            sent.append(body)
+
+    try:
+        await asyncio.wait_for(
+            run_native_scheduled_group_text(
+                config, _wake_from_snapshot(snapshot), snapshot.instruction,
+                bot_id=int(snapshot.bot_id or 0), allowed=allowed, send=send,
+                load_context=load_context, group_reader=reader,
+            ),
+            timeout=settings.run_timeout_seconds,
+        )
+    except (TelegramAdapterException, asyncio.TimeoutError):
+        if attempted:
+            # The network may already have accepted the message: do not retry it.
+            return RunOutcome(RESULT_UNKNOWN)
+        raise
+    except TelegramOutboundAuthorizationError:
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    if sent:
+        # History and scoped lookup output belong in the Telegram room only.
+        no_receipt_text = used_history or read_name in SCHEDULED_WEB_TOOLS | {GROUP_ADMINS_TOOL}
+        preview = "" if no_receipt_text else clip(" / ".join(sent), 300)
+        return RunOutcome(RESULT_SPOKE, preview=preview)
+    if attempted:
+        return RunOutcome(RESULT_UNKNOWN)
+    if not await allowed():
+        return RunOutcome(RESULT_SKIPPED_DISABLED)
+    if read_name and not read_done:
+        return RunOutcome(RESULT_FAILED, error="未成功执行已授权的定时查询")
+    return RunOutcome(RESULT_SILENT)
+
+
 async def _prepare(task_id: int, settings: ScheduleSettings, now: datetime) -> tuple[_RunSnapshot | None, list[Any]]:
     """锁定一次执行：推进 next_run_at 并提交；返回执行快照和候选机器人。"""
 
@@ -457,6 +773,10 @@ async def _prepare(task_id: int, settings: ScheduleSettings, now: datetime) -> t
             if task is not None:
                 task.lease_until = None
                 await session.commit()
+            return None, []
+        if task.source_kind == TELEGRAM_AGENT_SOURCE and (
+            task.lease_until is None or task.lease_until <= now
+        ):
             return None, []
         plan = plan_due(task, settings, now)
         group_id = int(task.group_id)
@@ -491,12 +811,7 @@ async def _prepare(task_id: int, settings: ScheduleSettings, now: datetime) -> t
             record_run_usage(group_id, skip_result, counts=False)
             dbg(f"群 {group_id} 定时任务 {task_id} 跳过: {skip_result}")
             return None, []
-        bots = [bot for bot in get_bots().values() if bot is not None]
-        preferred = (
-            int(task.bot_id) if task.bot_id else None,
-            await _latest_group_bot_id(session, group_id),
-        )
-        bot = pick_bot(bots, preferred)
+        bot = await _task_transport(session, task)
         if bot is None:
             _finish_skip(task, RESULT_SKIPPED_OFFLINE, plan, following_run(task, now), now, settings)
             await session.commit()
@@ -522,7 +837,13 @@ async def _prepare(task_id: int, settings: ScheduleSettings, now: datetime) -> t
             planned_at=plan.planned_at,
             late_minutes=plan.late_minutes,
             once=task.schedule_kind == "once",
+            revision=int(task.revision or 0),
+            lease_until=task.lease_until,
             source_kind=str(task.source_kind or "agent"),
+            confirmed_read=(
+                (task.schedule or {}).get(NATIVE_READ_GRANT)
+                if task.source_kind == TELEGRAM_AGENT_SOURCE else None
+            ),
         )
         # 执行前推进下一次并提交：执行中途进程退出也不会重复触发同一次。
         task.next_run_at = plan.next_run_at
@@ -553,11 +874,18 @@ def _finish_skip(task: Any, result: str, plan: DuePlan, next_run: datetime | Non
     task.revision = int(task.revision or 0) + 1
 
 
-async def _record(snapshot: _RunSnapshot, outcome: RunOutcome, settings: ScheduleSettings) -> None:
+async def _record(  # noqa: PLR0915 - shared history and outcome transitions
+    snapshot: _RunSnapshot, outcome: RunOutcome, settings: ScheduleSettings,
+) -> None:
     now = now_beijing()
     async with get_session() as session:
         task = await get_task(session, snapshot.task_id)
         if task is None:
+            return
+        native = snapshot.source_kind == TELEGRAM_AGENT_SOURCE
+        if native and (
+            task.revision != snapshot.revision or task.lease_until != snapshot.lease_until
+        ):
             return
         ran = outcome.result in RAN_RESULTS
         task.last_run_at = now
@@ -573,6 +901,8 @@ async def _record(snapshot: _RunSnapshot, outcome: RunOutcome, settings: Schedul
             task.failure_count = 0
             if task.status == STATUS_ACTIVE:
                 task.status_reason = ""
+        elif native and outcome.result in SKIPPED_RESULTS:
+            task.skip_count = int(task.skip_count or 0) + 1
         elif outcome.result == RESULT_CREATOR_LEFT:
             pause_task(task, now=now, reason="设任务的人已经不在群里，已自动暂停")
         else:
@@ -588,7 +918,10 @@ async def _record(snapshot: _RunSnapshot, outcome: RunOutcome, settings: Schedul
                     task.status_reason = f"执行失败，{backoff} 分钟后重试"
         if task.status == STATUS_ACTIVE and task.next_run_at is None:
             task.status = STATUS_COMPLETED
-            task.status_reason = "已按规则执行完毕" if ran else "执行失败且没有下一次了"
+            if native and outcome.result in SKIPPED_RESULTS:
+                task.status_reason = RESULT_LABELS[outcome.result]
+            else:
+                task.status_reason = "已按规则执行完毕" if ran else "执行失败且没有下一次了"
         push_history(
             task,
             {
@@ -609,7 +942,7 @@ async def _record(snapshot: _RunSnapshot, outcome: RunOutcome, settings: Schedul
         pause_reason = str(task.status_reason or "")
         await session.commit()
     record_run_usage(snapshot.group_id, outcome.result, counts=outcome.result in RAN_RESULTS or outcome.result == RESULT_FAILED)
-    if auto_paused:
+    if auto_paused and not native:
         # 自动暂停（连续失败/设任务的人退群）：私聊告诉设任务的人一声（策略可关，只对好友）。
         from .schedule_hub import notify_creator_paused
 
@@ -636,18 +969,25 @@ async def execute_task(task_id: int, *, now: datetime | None = None, force: bool
     started = time.monotonic()
     outcome: RunOutcome
     try:
-        member = await _member_info(bot, snapshot.group_id, snapshot.creator_user_id)
-        if member is None:
-            outcome = RunOutcome(RESULT_CREATOR_LEFT, error="设任务的人已经不在群里")
-        elif snapshot.mode == "notify":
-            outcome = await _run_notify(bot, snapshot, settings)
+        if isinstance(bot, TelegramWakeRoute):
+            outcome = await _run_telegram_agent(bot, snapshot, settings)
         else:
-            outcome = await _run_agent(bot, snapshot, member, settings)
+            member = await _member_info(bot, snapshot.group_id, snapshot.creator_user_id)
+            if member is None:
+                outcome = RunOutcome(RESULT_CREATOR_LEFT, error="设任务的人已经不在群里")
+            elif snapshot.mode == "notify":
+                outcome = await _run_notify(bot, snapshot, settings)
+            else:
+                outcome = await _run_agent(bot, snapshot, member, settings)
     except asyncio.TimeoutError:
         outcome = RunOutcome(RESULT_FAILED, error=f"执行超过 {settings.run_timeout_seconds} 秒")
     except Exception as exc:  # noqa: BLE001
-        logger.exception("Agent 定时任务执行失败: %s", task_id)
-        outcome = RunOutcome(RESULT_FAILED, error=f"{type(exc).__name__}: {str(exc)[:160]}")
+        if isinstance(bot, TelegramWakeRoute):
+            logger.warning("Telegram Agent 定时任务执行失败: {}", task_id)
+        else:
+            logger.exception("Agent 定时任务执行失败: %s", task_id)
+        detail = "Telegram scheduled delivery error" if isinstance(bot, TelegramWakeRoute) else str(exc)[:160]
+        outcome = RunOutcome(RESULT_FAILED, error=f"{type(exc).__name__}: {detail}")
     outcome.duration_ms = (time.monotonic() - started) * 1000
     try:
         await _record(snapshot, outcome, settings)
@@ -666,8 +1006,7 @@ async def _prepare_forced(task_id: int, settings: ScheduleSettings, now: datetim
         task = await get_task(session, task_id)
         if task is None:
             return None, []
-        bots = [bot for bot in get_bots().values() if bot is not None]
-        bot = pick_bot(bots, (int(task.bot_id) if task.bot_id else None, await _latest_group_bot_id(session, int(task.group_id))))
+        bot = await _task_transport(session, task, force=True)
         if bot is None:
             return None, []
         snapshot = _RunSnapshot(
@@ -690,6 +1029,8 @@ async def _prepare_forced(task_id: int, settings: ScheduleSettings, now: datetim
             planned_at=now_beijing().replace(second=0, microsecond=0),
             late_minutes=0,
             once=task.schedule_kind == "once",
+            revision=int(task.revision or 0),
+            lease_until=task.lease_until,
             source_kind=str(task.source_kind or "agent"),
         )
         # 手动执行不改规则：单次任务的 next_run_at 保持原样（还会按时再跑）。

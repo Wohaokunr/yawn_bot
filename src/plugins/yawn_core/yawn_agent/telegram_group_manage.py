@@ -694,19 +694,12 @@ _model_confirm = on_message(
 )
 
 
-@_model_confirm.handle()
-async def confirm_model_proposal(
-    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
-) -> None:
-    scope = (bot.self_id, event.chat.id, event.from_.id)
-    pair = _model_pending.get(scope)
+def matches_group_preview(bot: Bot, event: GroupMessageEvent, receipt: int) -> bool:
     quoted = event.reply_to_message
-    incoming = _original(event)
-    if not pair or incoming is None or not isinstance(quoted, GroupMessageEvent):
-        return
-    receipt, item = pair
+    if not isinstance(quoted, GroupMessageEvent):
+        return False
     native_quote = native_message_from_telegram(quoted)
-    if (
+    return not (
         quoted.sender_chat is not None
         or quoted.via_bot is not None
         or quoted.forward_date
@@ -715,11 +708,26 @@ async def confirm_model_proposal(
         or quoted.forward_sender_name
         or (native_quote and native_quote.forward_origin)
         or not quoted.from_.is_bot
-        or quoted.from_.id != int(bot.self_id)
+        or str(quoted.from_.id) != bot.self_id
         or quoted.chat.id != event.chat.id
         or quoted.message_id != receipt
         or event.message_id <= receipt
-        or item.expires <= time.monotonic()
+    )
+
+
+@_model_confirm.handle()
+async def confirm_model_proposal(
+    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
+) -> None:
+    scope = (bot.self_id, event.chat.id, event.from_.id)
+    pair = _model_pending.get(scope)
+    incoming = _original(event)
+    if not pair or incoming is None:
+        return
+    receipt, item = pair
+    if (
+        item.expires <= time.monotonic()
+        or not matches_group_preview(bot, event, receipt)
     ):
         return
     del _model_pending[scope]

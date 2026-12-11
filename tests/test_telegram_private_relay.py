@@ -264,6 +264,7 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     assert group_posts == [message]
     await say(confirm, quote=private_preview)
     assert "明天还书" in group_posts[-1]["text"]
+    await _check_recent_digest(db, models, bot, roles, monkeypatch)
     bridge.reset_for_tests()
 
     monkeypatch.setenv("TELEGRAM_GROUP_MANAGE", "1")
@@ -393,3 +394,102 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
         == 0
     )
     bridge.reset_for_tests()
+
+
+async def _check_recent_digest(
+    db: Any,
+    models: dict[str, Any],
+    bot: Bot,
+    roles: dict[int, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+
+    from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
+
+    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+        SCOPED_GROUP_VISIBILITY,
+        TelegramMemoryReceiver,
+    )
+    from src.plugins.yawn_core.yawn_agent.private_tools import (
+        PrivateToolContext,
+        execute_private_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_group_recent import (
+        GROUP_RECENT_FLAG,
+    )
+
+    ask = Event.parse_event(_update("绑定群最近聊了什么？"))
+    assert isinstance(ask, PrivateMessageEvent)
+    assert await relay.private_group_recent_scope(bot, ask) is None
+    with monkeypatch.context() as mp:
+        mp.setenv(GROUP_RECENT_FLAG, "1")
+        mp.setenv("TELEGRAM_GROUP_AGENT_CONTEXT", "1")
+        own = TelegramMemoryReceiver(-8, -4, 600, GROUP_ID)
+        other = TelegramMemoryReceiver(-8, -9, 601, GROUP_ID)
+        model = models["AgentMemory"]
+        now = now_beijing()
+        db.add_all(
+            [
+                model(
+                    group_id=-8,
+                    scope=scope,
+                    visibility=SCOPED_GROUP_VISIBILITY,
+                    memory_key=key,
+                    content=content,
+                    related_user_ids=[-5, -3],
+                    expires_at=expiry,
+                )
+                for scope, key, content, expiry in (
+                    (
+                        own.memory_scope,
+                        "tg_daily:2026-12-01:932",
+                        "聊了读书计划 12345678。",
+                        now + timedelta(days=1),
+                    ),
+                    (
+                        other.memory_scope,
+                        "tg_daily:2026-12-02",
+                        "不读另一个 Bot",
+                        now + timedelta(days=1),
+                    ),
+                    (
+                        "group",
+                        "daily:2026-12-03",
+                        "不读旧 QQ 摘要",
+                        now + timedelta(days=1),
+                    ),
+                    (
+                        own.memory_scope,
+                        "tg_daily:2026-12-04",
+                        "不读过期摘要",
+                        now - timedelta(days=1),
+                    ),
+                )
+            ]
+        )
+        await db.commit()
+        candidate = await relay.private_group_recent_scope(bot, ask)
+        assert candidate is not None
+        leaf, before_delivery = candidate
+        ctx = PrivateToolContext(
+            None,
+            -5,
+            600,
+            [],
+            now,
+            tool_view={"group_recent": leaf.tool},
+            available=frozenset({"group_recent"}),
+            scoped_leaf_runners={"group_recent": leaf.run},
+        )
+        denied = await execute_private_tool("group_recent", {"group": "其他群"}, ctx)
+        assert not denied["ok"]
+        result = await execute_private_tool("group_recent", {"group": "绑定群"}, ctx)
+        assert result["result"]["summaries"] == [
+            {"period": "2026-12-01", "summary": "聊了读书计划 [号码]。"},
+        ]
+        assert await before_delivery()
+        mp.setitem(roles, 301, "left")
+        assert not await before_delivery()

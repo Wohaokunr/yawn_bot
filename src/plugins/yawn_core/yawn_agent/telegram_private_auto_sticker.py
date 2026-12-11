@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
+    TelegramRateLimitError,
 )
 
 from .private_delivery import NativeArtifactReceipt
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from nonebot.adapters.telegram.event import PrivateMessageEvent
 
     from .private_delivery import OutItem
+    from .sticker_library import Sticker
     from .sticker_policy import StickerSettings
     from .telegram_private_history import TelegramTextHistoryKey
 
@@ -71,6 +73,7 @@ class TelegramAutoSticker:
         self.root = telegram_private_sticker_root(scope)
         self.offered: frozenset[str] = frozenset()
         self.attempted = False
+        self.explicit: Sticker | None = None
 
     def menu(self) -> str:
         if self.root is None or (path := _state_path(self.root)) is None:
@@ -95,7 +98,35 @@ class TelegramAutoSticker:
             else ""
         )
 
-    async def send(  # noqa: PLR0911 - result maps to the shared native delivery receipt
+    def offer_explicit(self, query: str) -> bool:
+        """Pin exactly one approved name or alias, not an ID, tag or path."""
+        from .private_sticker_tool import _safe_search_label
+
+        root = self.root
+        if (
+            root is None
+            or not _sticker_enabled(load_settings())
+            or _state_path(root) is None
+        ):
+            return False
+        mode, matches = match_stickers(
+            query, None, stickers=read_scoped_private_stickers(root)
+        )
+        if mode not in {"name", "alias"} or len(matches) != 1:
+            return False
+        (item,) = matches
+        if (
+            item.origin.get("via") == "group"
+            or item.origin.get("group_id") is not None
+            or not _safe_search_label(item.name, item)
+            or not _safe_search_label(query, item)
+        ):
+            return False
+        self.explicit = item
+        self.offered = frozenset({query})
+        return True
+
+    async def send(  # noqa: C901, PLR0911 - result maps to the shared native delivery receipt
         self,
         bot: Bot,
         event: PrivateMessageEvent,
@@ -118,6 +149,8 @@ class TelegramAutoSticker:
                 return skipped
             rows = await asyncio.to_thread(read_scoped_private_stickers, root)
             _, matches = match_stickers(item.value, None, stickers=rows)
+            if self.explicit is not None:
+                matches = [item for item in matches if item == self.explicit]
             chosen = pick_sticker(
                 0,
                 matches,
@@ -150,6 +183,8 @@ class TelegramAutoSticker:
                 )
             except TelegramOutboundAuthorizationError:
                 return NativeArtifactReceipt("authorization_lost")
+            except TelegramRateLimitError:
+                return NativeArtifactReceipt("unknown")
             if not ids:
                 return NativeArtifactReceipt("unknown")
             await asyncio.to_thread(

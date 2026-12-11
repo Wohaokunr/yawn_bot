@@ -43,6 +43,7 @@ from .telegram_group_proactive import (
     start_native_short_conversation,
 )
 from .telegram_group_reader import (
+    explicit_member_search,
     telegram_group_history_reader,
     telegram_group_memory_reader,
     telegram_group_reader,
@@ -228,6 +229,9 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0911, PLR0915 - explic
             admin_list_requested=not incoming.forwarded
             and request_text.strip(" 。？！?!")
             in {"管理员有谁", "谁是管理员", "群主是谁", "查看管理名单", "列出管理员"},
+            member_query=(
+                explicit_member_search(request_text) if not incoming.forwarded else None
+            ),
             recent_messages=telegram_group_history_reader(
                 get_session,
                 group,

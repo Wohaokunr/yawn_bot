@@ -36,6 +36,8 @@ from .tool_registry import (
     MESSAGE_SEGMENT_FIELDS as _MESSAGE_SEGMENT_FIELDS,
     MESSAGE_SEGMENT_SCHEMA as _MESSAGE_SEGMENT_SCHEMA,
     MESSAGE_SEND_TOOLS as _MESSAGE_SEND_TOOLS,
+    NATIVE_PROPOSAL_TOOL_NAMES,
+    NATIVE_PROPOSAL_TOOLS,
     TOOL_BY_NAME as _TOOL_BY_NAME,
     TOOL_DEFINITIONS as _TOOL_DEFINITIONS,
     TOOL_PERMISSION_CRITICAL,
@@ -130,7 +132,7 @@ def _wake_blocks(definition: _ToolDefinition) -> bool:
     return in_scheduled_wake() and (
         definition.permission_level
         in {TOOL_PERMISSION_PRIVILEGED, TOOL_PERMISSION_CRITICAL}
-        or definition.name in WAKE_BLOCKED_TOOLS
+        or definition.name in WAKE_BLOCKED_TOOLS | NATIVE_PROPOSAL_TOOL_NAMES
     )
 
 
@@ -208,7 +210,17 @@ def build_tool_schemas(
         max_permission_level=max_permission_level,
     )
     tools: list[dict[str, Any]] = []
-    for definition in _TOOL_DEFINITIONS:
+    definitions = (
+        _TOOL_DEFINITIONS if native_group is None
+        else (*_TOOL_DEFINITIONS, *NATIVE_PROPOSAL_TOOLS)
+    )
+    for definition in definitions:
+        if definition.name in NATIVE_PROPOSAL_TOOL_NAMES and (
+            native_group is None
+            or (port := native_group.bindings.get(definition.name)) is None
+            or not port.propose_only
+        ):
+            continue
         if native_group is not None and definition.name not in native_group.tools:
             continue
         if include_names is not None and definition.name not in include_names:
@@ -766,6 +778,8 @@ async def _authorize_tool(
     reader = context.native_group_reader
     binding = reader.bindings.get(name) if reader is not None else None
     native_proposal = bool(binding is not None and binding.propose_only)
+    if name in NATIVE_PROPOSAL_TOOL_NAMES and not native_proposal:
+        raise PermissionError("本工具只能生成已绑定的原生预览")
     if reader is not None and (
         (reader.actor_scope is not None and reader.actor_scope != (context.group_id, context.actor_user_id))
         or not await reader.permits(name)

@@ -335,3 +335,153 @@ async def test_model_lists_original_reminders_only_on_owners_explicit_request(
         assert not (await ask(text, "reminders", {"action": "list"}))["ok"]
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_mood_uses_exact_owner_input_and_only_its_scoped_record(
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: datetime,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_mood import run_scoped_mood
+
+    matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
+    request = "记录我的心情 4 分：散步之后好多了"
+    valid = {"action": "log", "score": 4, "note": "散步之后好多了"}
+    history = {"action": "history", "days": 7}
+    view = "查看我的心情记录"
+    try:
+        other = dict(valid, note="其他机器人的记录")
+        assert "logged" in run_scoped_mood(tmp_path, _scope("13"), other, clock, 1)
+        assert not (await ask("今天随便聊聊", "mood", valid))["ok"]
+        assert not (await ask(request, "mood", dict(valid, note="模型替我写")))["ok"]
+        assert (await ask(request, "mood", valid))["result"]["logged"]["note"] == valid[
+            "note"
+        ]
+        assert not (await ask(view, "mood", dict(history, days=30)))["ok"]
+        result = await ask(view, "mood", history)
+        assert result["ok"]
+        (entry,) = result["result"]["entries"]
+        assert entry["note"] == valid["note"]
+        assert entry["score"] == valid["score"]
+        system_messages = [m for m in captured["initial"] if m["role"] == "system"]
+        assert valid["note"] not in str(system_messages)
+        assert other["note"] not in str(result)
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_notes_are_explicit_and_stay_in_the_bound_notebook(
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: datetime,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
+
+    matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
+    first = {"action": "add", "content": "周末去图书馆"}
+    second = {"action": "add", "content": "手稿需要复查"}
+    lookup = {"action": "search", "keyword": "图书馆"}
+    try:
+        other = dict(first, content="图书馆的其他机器人笔记")
+        assert "saved" in run_scoped_notes(tmp_path, _scope("13"), other, clock, 1)
+        assert not (await ask("聊聊我的计划", "notes", {"action": "list"}))["ok"]
+        assert not (await ask("保存我的笔记：周末去图书馆", "notes", second))["ok"]
+        for row, expected_id in ((first, 1), (second, 2)):
+            saved = await ask(f"保存我的笔记：{row['content']}", "notes", row)
+            assert saved["result"]["saved"]["id"] == expected_id
+        pinned = await ask("置顶笔记 #1", "notes", {"action": "pin", "id": 1})
+        assert pinned["result"]["note"]["pinned"]
+        listing = await ask("查看我的笔记", "notes", {"action": "list"})
+        assert [row["id"] for row in listing["result"]["notes"]] == [1, 2]
+        assert not (await ask("搜索笔记：手稿", "notes", lookup))["ok"]
+        result = await ask("搜索笔记：图书馆", "notes", lookup)
+        assert result["ok"]
+        (row,) = result["result"]["notes"]
+        assert row["content"] == first["content"]
+        assert other["content"] not in str(captured["initial"])
+        deleted = await ask("删除笔记 #1", "notes", {"action": "delete", "id": 1})
+        assert deleted["result"]["deleted"] == 1
+        again = await ask("搜索笔记：图书馆", "notes", lookup)
+        assert again["result"]["notes"] == []
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_qq_countdown_leaf_uses_same_record_as_telegram_commands(
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: datetime,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+        handle_telegram_countdown,
+    )
+
+    matcher, ask, _ = await _client(pilot, chat, monkeypatch, tmp_path)
+    request = "添加我的倒数日：2026-12-25 | 提交读书笔记"
+    args = {"action": "add", "date": "2026-12-25", "title": "提交读书笔记"}
+    scope = _scope("12")
+    try:
+        assert not (await ask("聊聊日期", "countdowns", args))["ok"]
+        assert not (await ask(request, "countdowns", dict(args, notify=True)))["ok"]
+        result = await ask(request, "countdowns", args)
+        assert result["result"]["added"]["notify"] is False
+        assert "提交读书笔记" in handle_telegram_countdown(
+            tmp_path, scope, "/倒数日 列表", 100, clock
+        )
+        listing = await ask("查看我的倒数日", "countdowns", {"action": "list"})
+        (entry,) = listing["result"]["countdowns"]
+        assert entry["title"] == args["title"]
+        deleted = await ask(
+            "删除我的倒数日 #1", "countdowns", {"action": "delete", "id": 1}
+        )
+        assert deleted["result"]["deleted"] == 1
+        assert "还没有" in handle_telegram_countdown(
+            tmp_path, scope, "/倒数日 列表", 101, clock
+        )
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_explicit_web_login_guide_has_no_credential_capabilities(
+    pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from unittest.mock import Mock
+
+    from src.plugins.yawn_core.yawn_agent import telegram_private_views as views
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+
+    configured = Mock(return_value="https://example.test/webui/telegram-space")
+    monkeypatch.setattr(views, "telegram_space_address", configured)
+    issue = Mock(side_effect=AssertionError("The Agent must not generate login codes"))
+    monkeypatch.setattr(telegram_web_login.logins, "issue", issue)
+    matcher, ask, _ = await _client(pilot, chat, monkeypatch, tmp_path)
+    try:
+        request = "如何用 Telegram 登录我的空间？"
+        result = await ask(request, "webui_account", {"action": "guide"})
+        assert result["ok"]
+        payload = result["result"]
+        assert payload["login_url"] == configured.return_value
+        assert telegram_web_login.LOGIN_COMMAND in payload["next"]
+        assert payload["code_valid_seconds"] == telegram_web_login.CODE_SECONDS
+
+        for action in ("setup_code", "ask_password", "sessions", "logout_all"):
+            result = await ask(request, "webui_account", {"action": action})
+            assert not result["ok"]
+        denied = await ask("查查我的最近登录", "webui_account", {"action": "guide"})
+        assert not denied["ok"]
+        configured.return_value = None
+        disabled = await ask(request, "webui_account", {"action": "guide"})
+        assert not disabled["ok"]
+        issue.assert_not_called()
+    finally:
+        matcher.destroy()

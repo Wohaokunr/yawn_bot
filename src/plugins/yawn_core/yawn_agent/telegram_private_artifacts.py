@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from hashlib import sha256
+from typing import TYPE_CHECKING, TypedDict
 
 from nonebot.adapters.telegram import Bot
 
@@ -197,3 +199,126 @@ def telegram_private_artifact_sender(
         return await _send_native_artifact(bot, plan, data, before_attempt)
 
     return send
+
+
+_BACKGROUND_ARTIFACT = re.compile(r"sandbox:out/background-[0-9a-f]{16}\.(?:png|xlsx)")
+
+
+class BackgroundArtifact(TypedDict):
+    ref: str
+    size: int
+    kind: str
+    digest: str
+
+
+def parse_background_artifact(value: object) -> BackgroundArtifact | None:
+    if not isinstance(value, dict):
+        return None
+    ref, size = value.get("ref"), value.get("size")
+    kind, digest = value.get("kind"), value.get("digest")
+    limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
+        MediaKind.DOCUMENT
+    )
+    if not (
+        isinstance(ref, str) and _BACKGROUND_ARTIFACT.fullmatch(ref)
+        and type(size) is int and 0 < size <= (limit or 0)
+        and isinstance(kind, str) and kind
+        and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        return None
+    return {"ref": ref, "size": size, "kind": kind, "digest": digest}
+
+
+async def capture_background_artifact(
+    owner: TelegramTextHistoryKey,
+    ref: str,
+    run: Mapping[str, object] | None,
+    *,
+    current: Callable[[], Awaitable[bool]],
+) -> BackgroundArtifact | None:
+    """Bind a task to one generated file, not future content at the same path."""
+    workspace = telegram_inbox_scope(owner)
+    proof = _attested_outputs(workspace, run).get(ref)
+    limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
+        MediaKind.DOCUMENT
+    )
+    if (
+        proof is None or not _BACKGROUND_ARTIFACT.fullmatch(ref)
+        or proof.size > (limit or 0) or not await current()
+    ):
+        return None
+    try:
+        data, kind, _ = await _read_workspace_for_send(
+            workspace, ref, max_bytes=proof.size
+        )
+    except ToolError:
+        return None
+    if not _matches_file(data, kind, proof, as_photo=False) or not await current():
+        return None
+    return {
+        "ref": ref, "size": proof.size, "kind": proof.kind,
+        "digest": sha256(data).hexdigest(),
+    }
+
+
+async def verify_background_artifact(
+    owner: TelegramTextHistoryKey, artifact: BackgroundArtifact,
+    *, current: Callable[[], Awaitable[bool]],
+) -> bool:
+    if not await current():
+        return False
+    try:
+        data, kind, _ = await _read_workspace_for_send(
+            telegram_inbox_scope(owner), artifact["ref"], max_bytes=artifact["size"],
+        )
+    except ToolError:
+        return False
+    return _same_content(artifact, data, kind) and await current()
+
+
+def _same_content(artifact: BackgroundArtifact, data: bytes, kind: str) -> bool:
+    return (
+        len(data) == artifact["size"] and kind == artifact["kind"]
+        and sha256(data).hexdigest() == artifact["digest"]
+    )
+
+
+async def send_background_artifact(
+    bot: Bot,
+    incoming: IncomingMessage,
+    owner: TelegramTextHistoryKey,
+    artifact: BackgroundArtifact,
+    *,
+    before_attempt: Callable[[], Awaitable[bool]],
+) -> NativeArtifactReceipt:
+    """Use the normal native upload and receipt without accepting a model marker."""
+    if not _same_private_target(bot, incoming, owner):
+        return NativeArtifactReceipt("authorization_lost")
+    return await send_scoped_background_artifact(
+        bot, owner, artifact, before_attempt=before_attempt,
+    )
+
+
+async def send_scoped_background_artifact(
+    bot: Bot,
+    owner: TelegramTextHistoryKey,
+    artifact: BackgroundArtifact,
+    *,
+    before_attempt: Callable[[], Awaitable[bool]],
+) -> NativeArtifactReceipt:
+    """For an authorized original request or current scheduled DM firing."""
+    if bot.self_id != str(owner.bot_id) or not await before_attempt():
+        return NativeArtifactReceipt("authorization_lost")
+    try:
+        data, kind, filename = await _read_workspace_for_send(
+            telegram_inbox_scope(owner), artifact["ref"], max_bytes=artifact["size"],
+        )
+        if not _same_content(artifact, data, kind):
+            return NativeArtifactReceipt("not_sent")
+        plan = OutboundMediaPlan(
+            owner.actor.user,
+            (OutboundMediaItem(MediaKind.DOCUMENT, filename, len(data)),),
+        )
+    except (ToolError, MediaSizeLimitError):
+        return NativeArtifactReceipt("not_sent")
+    return await _send_native_artifact(bot, plan, data, before_attempt)

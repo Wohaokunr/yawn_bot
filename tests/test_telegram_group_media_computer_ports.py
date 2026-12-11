@@ -31,6 +31,7 @@ def ports(platform: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any
 
     monkeypatch.delenv(media.STICKERS, raising=False)
     monkeypatch.delenv(media.SANDBOX, raising=False)
+    monkeypatch.delenv(media.SANDBOX_PYTHON, raising=False)
     monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
     monkeypatch.setattr(
         media_stickers.sticker_policy,
@@ -45,12 +46,15 @@ def ports(platform: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any
     settings = media.sandbox_policy.SandboxSettings()
     monkeypatch.setattr(media.sandbox_policy, "load_settings", lambda: settings)
     args = {
-        "bot": SimpleNamespace(self_id="42"),
+        "bot": SimpleNamespace(
+            self_id="42", get_chat_member=AsyncMock(side_effect=TimeoutError),
+        ),
         "event": SimpleNamespace(
             message_id=14,
             has_protected_content=False,
             chat=SimpleNamespace(id=-901, type="supergroup"),
-            from_=SimpleNamespace(id=17),
+            sender_chat=None,
+            from_=SimpleNamespace(id=17, is_bot=False),
         ),
         "incoming": IncomingMessage(
             sender=platform.ChatIdentity(
@@ -264,7 +268,7 @@ async def test_only_provisioned_disconnected_room_actor_outputs_are_readable(
     settings.admin_only = False
     samples.clear()
     assert not await read.available()
-    assert await media.media_computer_bindings(**args) == {}
+    assert set(await media.media_computer_bindings(**args)) == {"sandbox_info"}
 
 
 @pytest.mark.asyncio
@@ -387,11 +391,42 @@ async def test_group_attachment_metadata_only_from_original_speaker(
         await binding.execute({}, context)
 
 
+def _quoted_document_event(
+    native_id: str, size: int, name: str, *, foreign: bool,
+) -> tuple[Any, Any]:
+    from test_telegram_group_transport import _group_update
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.yawn_telegram_media_update import has_native_media, parse_media_update
+
+    raw = _group_update("小助手，导入这份群文件")
+    message = raw["message"]
+    reply = {key: message[key] for key in ("chat", "date", "from")}
+    reply["from"] = dict(reply["from"])
+    reply["message_id"] = message["message_id"] - 1
+    reply["document"] = {
+        "file_id": native_id, "file_unique_id": "stable-file-id",
+        "file_name": name, "file_size": size,
+    }
+    if foreign:
+        reply["from"]["id"] += 1
+    message["reply_to_message"] = reply
+    assert has_native_media(raw)
+    event = parse_media_update(raw)
+    incoming = incoming_from_telegram(event)
+    assert incoming is not None
+    return event, incoming
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["stored", "missing_guard", "oversize", "revoked", "bad_receipt"]
+    "case",
+    [
+        "stored", "stored_pdf", "quoted", "foreign_quote", "missing_guard",
+        "oversize", "revoked", "bad_receipt",
+    ],
 )
-async def test_group_inbox_native_document_and_shared_upload(  # noqa: PLR0915 - full boundary contract
+async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR0915 - full boundary contract
     ports: Any, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     from src.plugins.yawn_core.platform.message import Attachment, AttachmentKind
@@ -404,20 +439,28 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: PLR0915 -
     monkeypatch.setattr(
         type(settings), "group_open", lambda _, group: group == args["group_id"]
     )
-    data = b"list,of,items"
+    data = b"%PDF-1.7" if case == "stored_pdf" else b"list,of,items"
+    file_name = "notes.pdf" if case == "stored_pdf" else "notes.csv"
     file_id = "original-native-id"
     size = (21 * 1024 * 1024) if case == "oversize" else len(data)
     original = replace(
         args["incoming"],
         text="文件入箱",
         attachments=(
-            Attachment(AttachmentKind.DOCUMENT, file_id, size, file_name="notes.csv"),
+            Attachment(AttachmentKind.DOCUMENT, file_id, size, file_name=file_name),
         ),
     )
     args["incoming"] = original
+    quoted = case in {"quoted", "foreign_quote"}
+    if quoted:
+        args["event"], original = _quoted_document_event(
+            file_id, size, file_name, foreign=case == "foreign_quote",
+        )
+        args["incoming"] = original
+        args["request_text"] = "导入这份群文件"
     client = AsyncMock()
     client.list_files.return_value = {"items": []}
-    path = "inbox/notes.csv"
+    path = f"inbox/{file_name}"
     client.write_file.return_value = {
         "file": {
             "path": "inbox/not-mine" if case == "bad_receipt" else path,
@@ -447,40 +490,56 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: PLR0915 -
     monkeypatch.setattr(
         inbox, "TelegramFileDownload", lambda _: SimpleNamespace(download=fetch)
     )
+    tool = "import_group_file" if quoted else "import_attachments"
     for wrong in (
         replace(original, forwarded=True),
         replace(original, message_id="999"),
         replace(original, text="帮我处理文件"),
     ):
-        assert "import_attachments" not in await media.media_computer_bindings(
+        assert tool not in await media.media_computer_bindings(
             **{**args, "incoming": wrong}
         )
     args["event"].has_protected_content = True
-    assert "import_attachments" not in await media.media_computer_bindings(**args)
+    assert tool not in await media.media_computer_bindings(**args)
     args["event"].has_protected_content = False
-    binding = (await media.media_computer_bindings(**args))["import_attachments"]
+    bindings = await media.media_computer_bindings(**args)
+    if case == "foreign_quote":
+        assert tool not in bindings
+        fetch.assert_not_awaited()
+        return
+    binding = bindings[tool]
+    tool_args = {"file_id": "quoted-own-document"} if quoted else {}
+    if quoted:
+        assert binding.properties({"file_id": {}, "name": {}, "busid": {}}).keys() == {
+            "file_id",
+        }
+        with pytest.raises(media.ToolError):
+            await binding.execute({"file_id": file_id}, context)
     assert binding.properties({"ids": {}, "path": {}}) == {}
     with pytest.raises(media.ToolError):
         await binding.execute({"ids": ["foreign"]}, context)
     with pytest.raises(media.ToolError):
-        await binding.execute({}, SimpleNamespace(group_id=-11, actor_user_id=-99))
+        await binding.execute(
+            tool_args, SimpleNamespace(group_id=-11, actor_user_id=-99),
+        )
     fetch.assert_not_awaited()
-    if case == "stored":
-        result = (await binding.execute({}, context)).result
+    if case in {"stored", "stored_pdf", "quoted"}:
+        result = (await binding.execute(tool_args, context)).result
         assert result == {"imported": [{"path": f"sandbox:{path}", "size": size}]}
         usage.assert_called_once_with(-11, files=1, size=size)
     else:
         with pytest.raises(media.ToolError):
-            await binding.execute({}, context)
+            await binding.execute(tool_args, context)
         usage.assert_not_called()
 
-    if case in {"stored", "bad_receipt", "revoked"}:
-        fetch.assert_awaited_once_with(file_id, file_name="notes.csv", size_bytes=size)
+    if case in {"stored", "stored_pdf", "quoted", "bad_receipt", "revoked"}:
+        fetch.assert_awaited_once_with(file_id, file_name=file_name, size_bytes=size)
     else:
         fetch.assert_not_awaited()
-    if case in {"stored", "bad_receipt"}:
+    if case in {"stored", "stored_pdf", "quoted", "bad_receipt"}:
+        event = args["event"]
         workspace = media.group_actor_workspace(
-            42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12
+            42, event.chat.id, event.from_.id, bot_key=-13, room_key=-11, actor_key=-12
         )
         client.write_file.assert_awaited_once_with(
             workspace, path, data, quota_mb=settings.disk_quota_mb, overwrite=False
@@ -488,3 +547,475 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: PLR0915 -
     else:
         client.write_file.assert_not_awaited()
     client.run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_workspace_exposes_status_without_making_other_tools_available(
+    ports: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media, args, context, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    settings.enabled = True
+    settings.admin_only = False
+    monkeypatch.setattr(
+        type(settings), "group_open", lambda _, group: group == args["group_id"]
+    )
+    own = media.group_actor_workspace(
+        42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12
+    )
+    runner = SimpleNamespace(
+        endpoint=SimpleNamespace(transport_label="unix"),
+        health=AsyncMock(return_value=_health()),
+        list_files=AsyncMock(return_value={"items": []}),
+        write_file=AsyncMock(),
+    )
+    monkeypatch.setattr(media, "SandboxClient", lambda: runner)
+    found = await media.media_computer_bindings(**args)
+    assert set(found) == {"sandbox_info"}
+    info = found["sandbox_info"]
+    assert info.properties({"workspace": {"type": "string"}}) == {}
+    with pytest.raises(media.ToolError):
+        await info.execute({"workspace": "other"}, context)
+    with pytest.raises(media.ToolError):
+        await info.execute({}, SimpleNamespace(group_id=-11, actor_user_id=-14))
+    result = (await info.execute({}, context)).result
+    assert result["available"] and result["read_only"]
+    assert not result["execution"] and not result["network"] and result["tools"] == []
+    assert own not in str(result)
+    runner.list_files.assert_awaited_with(own, limit=1)
+    runner.write_file.assert_not_awaited()
+    args["allowed"].return_value = False
+    assert not await info.available()
+    with pytest.raises(media.ToolError):
+        await info.execute({}, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "role", ["creator", "administrator", "member", "other", "timeout"],
+)
+async def test_admin_only_workspace_uses_current_role_in_exact_native_room(
+    ports: Any, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    media, args, context, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    settings.admin_only = True
+    own = media.group_actor_workspace(
+        42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12
+    )
+    actor = SimpleNamespace(id=18 if role == "other" else 17, is_bot=False)
+    status = "administrator" if role == "other" else role
+    member = SimpleNamespace(user=actor, status=status)
+    lookup = args["bot"].get_chat_member
+    if role != "timeout":
+        lookup.side_effect = None
+        lookup.return_value = member
+    runner = SimpleNamespace(
+        endpoint=SimpleNamespace(transport_label="unix"),
+        health=AsyncMock(return_value=_health()),
+        list_files=AsyncMock(return_value={"items": [{"path": "summary.txt"}]}),
+        read_file=AsyncMock(return_value=(b"protected", "text/plain", "text")),
+        run=AsyncMock(),
+    )
+    monkeypatch.setattr(media, "SandboxClient", lambda: runner)
+    found = await media.media_computer_bindings(**args)
+    lookup.assert_awaited_with(chat_id=-901, user_id=17)
+    if role not in {"creator", "administrator"}:
+        assert found == {}
+        runner.health.assert_not_awaited()
+        return
+    assert set(found) == {"sandbox_info", "list_sandbox_files", "read_sandbox_file"}
+    read = found["read_sandbox_file"]
+    assert (await read.execute({"path": "summary.txt"}, context)).result["content"] == (
+        "protected"
+    )
+
+    async def lose_role(*_args: Any, **_kwargs: Any) -> tuple[bytes, str, str]:
+        member.status = "member"
+        return b"withheld", "text/plain", "text"
+
+    runner.read_file.side_effect = lose_role
+    with pytest.raises(media.ToolError):
+        await read.execute({"path": "summary.txt"}, context)
+    assert runner.read_file.await_args.args == (own, "summary.txt")
+    assert not await read.available()
+    runner.run.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["anonymous", "forwarded", "bot", "event_mismatch"])
+async def test_admin_only_sandbox_never_checks_unattributed_requests(
+    ports: Any, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    media, args, _, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    settings.admin_only = True
+    if kind == "anonymous":
+        args["event"].sender_chat = SimpleNamespace(id=-901)
+    elif kind == "forwarded":
+        args["incoming"] = replace(args["incoming"], forwarded=True)
+    elif kind == "bot":
+        args["event"].from_.is_bot = True
+    else:
+        args["event"].message_id += 1
+    runner = Mock(side_effect=AssertionError("do not open a runner"))
+    monkeypatch.setattr(media, "SandboxClient", runner)
+    assert await media.media_computer_bindings(**args) == {}
+    args["bot"].get_chat_member.assert_not_awaited()
+    runner.assert_not_called()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    ["normal", "revoked_before", "revoked_after", "runner_reconnected", "member"],
+)
+async def test_group_python_shares_qq_run_but_not_its_workspace_or_network(  # noqa: C901, PLR0915
+    ports: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.tool_handlers import sandbox
+
+    media, args, context, settings = ports
+    monkeypatch.setenv(media.SANDBOX, "1")
+    monkeypatch.setenv(media.SANDBOX_PYTHON, "1")
+    settings.group_network = True  # the legacy QQ policy still cannot connect TG
+    code = "print(6 * 7)"
+    directive = "运行 Python"
+    if mode == "normal":
+        directive += " 并回传 out/report.csv"
+    native = f"{directive}\n```python\n{code}\n```"
+    delivered = {"status": "sent", "message_id": 83}
+    delivery = AsyncMock(return_value=delivered)
+    monkeypatch.setattr(media, "deliver_group_sandbox_output", delivery)
+    args["incoming"] = replace(args["incoming"], text=native)
+    lookup = args["bot"].get_chat_member
+    lookup.side_effect = None
+    member = SimpleNamespace(
+        status="member" if mode == "member" else "administrator",
+        user=SimpleNamespace(id=17, is_bot=False),
+    )
+    lookup.return_value = member
+    health = _health()
+    client = SimpleNamespace(
+        endpoint=SimpleNamespace(transport_label="unix"),
+        health=AsyncMock(return_value=health),
+        list_files=AsyncMock(return_value={"items": []}),
+    )
+    monkeypatch.setattr(media, "SandboxClient", lambda: client)
+    reservation = SimpleNamespace(settings=settings, refund=Mock(), waited_seconds=0)
+
+    async def reserve(*_args: Any, **_kwargs: Any) -> Any:
+        if mode == "revoked_before":
+            member.status = "member"
+        if mode == "runner_reconnected":
+            health["network"]["attached"] = True
+        return reservation
+
+    async def run(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        if mode == "revoked_after":
+            member.status = "member"
+        return {"status": "ok", "stdout": "42", "duration_ms": 1}
+
+    client.run = AsyncMock(side_effect=run)
+    reserve_run = AsyncMock(side_effect=reserve)
+    monkeypatch.setattr(sandbox, "reserve_run", reserve_run)
+    monkeypatch.setattr(sandbox, "quota_status", lambda *_: {"member_left": 1})
+    scoped = media.group_actor_workspace(
+        42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12,
+    )
+    context.ledger = SimpleNamespace(sandbox_runs=0)
+    found = await media.media_computer_bindings(**args)
+    if mode == "member":
+        assert set(found) == {"sandbox_info"}
+        reserve_run.assert_not_awaited()
+        return
+    assert "run_shell" not in found
+    binding = found["run_python"]
+    assert binding.options["code"] == (code,)
+    for invalid in ({"code": "print(0)"}, {"code": code, "network": True}):
+        with pytest.raises(media.ToolError):
+            await binding.execute(invalid, context)
+    reserve_run.assert_not_awaited()
+    if mode == "normal":
+        receipt = (await binding.execute({"code": code}, context)).result
+        assert receipt["stdout"] == "42" and receipt["document"] == delivered
+        delivery.assert_awaited_once()
+        assert delivery.await_args.kwargs["path"] == "out/report.csv"
+        assert delivery.await_args.kwargs["workspace"] == scoped
+        with pytest.raises(media.ToolError):
+            await binding.execute({"code": code}, context)
+    else:
+        with pytest.raises(media.ToolError):
+            await binding.execute({"code": code}, context)
+    lookup.assert_awaited_with(chat_id=-901, user_id=17)
+    reserve_run.assert_awaited_once_with(
+        -11, -12, actor_is_admin=True, skip_cooldown=False,
+    )
+    if mode in {"revoked_before", "runner_reconnected"}:
+        client.run.assert_not_awaited()
+        reservation.refund.assert_called_once()
+        assert context.ledger.sandbox_runs == 0
+    else:
+        client.run.assert_awaited_once()
+        assert client.run.await_args.args == (scoped, code)
+        assert client.run.await_args.kwargs["network"] is False
+        assert client.run.await_args.kwargs["language"] == "python"
+        assert context.ledger.sandbox_runs == 1
+        reservation.refund.assert_not_called()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sent", "old_file", "revoked", "wrong_room"])
+async def test_group_sandbox_returns_only_current_run_named_output(
+    ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    media, args, _, _ = ports
+    outbound, calls, replies = wire
+    bot = outbound._bot
+    room = args["event"].chat.id
+    monkeypatch.setattr(
+        type(bot.adapter), "allows_group_dialogue",
+        lambda _self, candidate, chat: candidate is bot and chat == room,
+    )
+    path = "out/report.csv"
+    body = b"item,total\nbooks,42\n"
+    current = AsyncMock(return_value=True)
+
+    async def read(scope: str, file_path: str, **_kwargs: Any) -> Any:
+        assert (scope, file_path) == ("scoped-test", path)
+        if mode == "revoked":
+            current.return_value = False
+        return body, "text/csv", "table"
+
+    reader = AsyncMock(side_effect=read)
+    message_id = 83
+    if mode in {"sent", "wrong_room"}:
+        reply_room = room if mode == "sent" else room - 1
+        replies.append(_success(_message(message_id, reply_room)))
+    result = await media.deliver_group_sandbox_output(
+        bot, room=room, client=SimpleNamespace(read_file=reader),
+        workspace="scoped-test", path=path,
+        output={"ok": True, "files": [
+            {"ref": "sandbox:out/other.csv", "new": True},
+            {"ref": f"sandbox:{path}", "new": mode != "old_file"},
+        ]},
+        current=current,
+    )
+    expected = {"sent": "sent", "wrong_room": "unconfirmed"}
+    assert result["status"] == expected.get(mode, "not_sent")
+    if mode == "old_file":
+        reader.assert_not_awaited()
+    if mode in {"old_file", "revoked"}:
+        assert not calls
+    else:
+        (request,) = calls
+        assert request.url.path.endswith("/sendDocument")
+        assert request.data["chat_id"] == str(room)
+        assert request.files == [
+            ("upload0_report.csv", ("upload0_report.csv", body, None)),
+        ]
+    assert (result.get("message_id") == message_id) is (mode == "sent")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sent", "revoked", "disabled", "wrong_result"])
+async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(
+    ports: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.computer_kits import MARK
+    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+        TELEGRAM_GROUP_SCHEDULE_FILES,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_handlers import sandbox
+
+    media, args, context, settings = ports
+    bot = args["bot"]
+    monkeypatch.setenv(media.SANDBOX, "1")
+    monkeypatch.setenv(
+        TELEGRAM_GROUP_SCHEDULE_FILES, "0" if mode == "disabled" else "1",
+    )
+    room = -901
+    context.ledger = SimpleNamespace(sandbox_runs=0)
+    reservation = SimpleNamespace(settings=settings, refund=Mock(), waited_seconds=0)
+    reserve = AsyncMock(return_value=reservation)
+    monkeypatch.setattr(sandbox, "reserve_run", reserve)
+    monkeypatch.setattr(sandbox, "quota_status", lambda *_: {"member_left": 1})
+    current = AsyncMock(return_value=True)
+    target = "out/scheduled-0123456789abcdef.xlsx"
+    result = {
+        "status": "ok", "stdout": f'{MARK}{{"ok":true}}{MARK}', "duration_ms": 1,
+        "files": [{
+            "path": "out/old.xlsx" if mode == "wrong_result" else target,
+            "created": True,
+        }],
+    }
+
+    async def run(*_args: Any, **_kwargs: Any) -> Any:
+        if mode == "revoked":
+            current.return_value = False
+        return result
+
+    client = SimpleNamespace(
+        endpoint=SimpleNamespace(transport_label="unix"),
+        health=AsyncMock(return_value=_health()),
+        run=AsyncMock(side_effect=run),
+    )
+    monkeypatch.setattr("secrets.token_hex", lambda _: "0123456789abcdef")
+    monkeypatch.setattr(media, "SandboxClient", lambda: client)
+
+    async def deliver(_bot: Any, **kwargs: Any) -> dict[str, str]:
+        assert kwargs["room"] == room and await kwargs["current"]()
+        assert kwargs["path"] == target
+        rows = kwargs["output"]["files"]
+        assert rows[0]["ref"] == f"sandbox:{target}"
+        return {"status": "sent"}
+
+    # Use the real proof check for an unrelated result (no runner read/send).
+    delivery = AsyncMock(side_effect=deliver)
+    if mode != "wrong_result":
+        monkeypatch.setattr(media, "deliver_group_sandbox_output", delivery)
+    received = await media.run_group_file_kit(
+        bot, room=room, actor=17, bot_key=-13, context=context,
+        source='{"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:inbox/a.csv"}}',
+        current=current,
+    )
+    assert received == {
+        "sent": "sent", "revoked": "disabled", "disabled": "disabled",
+        "wrong_result": "not_sent",
+    }[mode]
+    assert client.run.await_count == int(mode != "disabled")
+    assert delivery.await_count == int(mode == "sent")
+    if client.run.await_count:
+        scope, code = client.run.await_args.args
+        assert scope == media.group_actor_workspace(
+            42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12,
+        )
+        assert "doc.csv_to_xlsx" in code and "inbox/a.csv" in code and target in code
+        assert client.run.await_args.kwargs["network"] is False
+        reserve.assert_awaited_once_with(
+            -11, -12, actor_is_admin=True, skip_cooldown=False,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["saved", "foreign", "member", "revoked"])
+async def test_group_collection_reuses_intake_for_explicit_own_photo(  # noqa: PLR0915 - wire and scope cases
+    ports: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    wire: Any,
+) -> None:
+    from test_telegram_group_transport import _group_update
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent import telegram_group_sticker_intake as intake
+    from src.yawn_telegram_media_update import has_native_media, parse_media_update
+
+    media, args, _, _ = ports
+    raw = _group_update("收藏表情 眨眼")
+    message = raw["message"]
+    reply = {key: message[key] for key in ("chat", "date", "from")}
+    reply["from"] = dict(reply["from"])
+    reply["message_id"] = message["message_id"] - 1
+    reply["photo"] = [
+        {
+            "file_id": "my-photo",
+            "file_unique_id": "unique",
+            "file_size": len(_PNG),
+            "width": 16,
+            "height": 16,
+        }
+    ]
+    if case == "foreign":
+        reply["from"]["id"] += 1
+    message["reply_to_message"] = reply
+    assert has_native_media(raw)
+    event = parse_media_update(raw)
+    incoming = incoming_from_telegram(event)
+    assert incoming is not None
+    bot = wire[0]._bot
+    args.update(event=event, incoming=incoming, bot=bot)
+    actor = message["from"]["id"]
+    catalog = intake._root(int(bot.self_id), event.chat.id)
+    assert catalog.is_relative_to(tmp_path)
+    _seed(catalog, [])
+    monkeypatch.setenv(media.STICKERS, "1")
+    members = AsyncMock(
+        return_value=SimpleNamespace(
+            status="member" if case == "member" else "administrator",
+            user=SimpleNamespace(id=actor, is_bot=False),
+        )
+    )
+    monkeypatch.setattr(intake, "current_group_member", members)
+
+    async def load(*_args: object, **_kwargs: object) -> bytes:
+        if case == "revoked":
+            members.return_value = None
+        return _PNG
+
+    download = AsyncMock(side_effect=load)
+    monkeypatch.setattr(
+        intake, "TelegramFileDownload", lambda _: SimpleNamespace(download=download)
+    )
+    bindings = await media.media_computer_bindings(**args)
+    if case in {"foreign", "member"}:
+        assert "save_sticker" not in bindings
+        download.assert_not_awaited()
+        return
+    assert "save_sticker" in bindings
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+        telegram_group_reader,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
+
+    reader = telegram_group_reader(
+        args["bot"],
+        event.chat.id,
+        args["group_id"],
+        args["allowed"],
+        session_factory=Mock(side_effect=AssertionError("no QQ database")),
+    )
+    context = ToolExecutionContext(
+        bot=None,
+        session=SimpleNamespace(
+            scalar=AsyncMock(return_value=args["user_id"]),
+            rollback=AsyncMock(), add=Mock(), flush=AsyncMock(),
+        ),
+        capabilities=BotGroupCapabilities(
+            role="admin", can_manage=False, actions=frozenset()
+        ),
+        group_id=args["group_id"],
+        actor_user_id=args["user_id"],
+        native_group_reader=replace(
+            reader,
+            basic_reads=False,
+            bindings=bindings,
+            actor_scope=(args["group_id"], args["user_id"]),
+        ),
+    )
+    denied = await execute_tool_with_meta(
+        "save_sticker", {"name": "替换"}, context=context
+    )
+    assert not denied.payload["ok"]
+    download.assert_not_awaited()
+    result = await execute_tool_with_meta(
+        "save_sticker", {"name": "眨眼"}, context=context
+    )
+    download.assert_awaited_once_with(
+        "my-photo", file_name="sticker", size_bytes=len(_PNG)
+    )
+    if case == "revoked":
+        assert not result.payload["ok"]
+        assert not list(catalog.glob("*.png"))
+    else:
+        assert result.payload["result"]["created"]
+        assert (await media.media_computer_bindings(**args)).keys() >= {
+            "search_reactions"
+        }
+        assert len(list(catalog.glob("*.png"))) == 1

@@ -67,6 +67,7 @@ RESULT_LABELS = {
     "done": "已替他办",
     "fallback": "没办成，改发了提醒",
     "failed": "发送失败",
+    "unconfirmed": "未确认送达",
     "retry": "发送失败，稍后重试",
     "skipped_stale": "错过太久已跳过",
 }
@@ -433,6 +434,27 @@ def _log(record: dict[str, Any], item: dict[str, Any], now: datetime, result: st
     ][:30]
 
 
+def recent_run_receipts(
+    record: dict[str, Any], item_id: int, *, limit: int = 3,
+) -> list[dict[str, str]]:
+    """Project times and status codes from one record's bounded run ledger."""
+    flags = record.get("flags")
+    log = flags.get("reminder_log") if isinstance(flags, dict) else None
+    if not isinstance(log, list) or limit <= 0:
+        return []
+    receipts: list[dict[str, str]] = []
+    for row in log:
+        if not isinstance(row, dict) or row.get("id") != item_id:
+            continue
+        at, result = parse(row.get("at")), row.get("result")
+        if at is None or not isinstance(result, str):
+            continue
+        receipts.append({"at": fmt(at), "result": result})
+        if len(receipts) >= limit:
+            break
+    return receipts
+
+
 def finish(record: dict[str, Any], firing: Firing, result: str, now: datetime, *, retry_limit: int) -> str:
     """写回一次执行结果；返回最终结果（失败且还能重试时是 ``retry``）。"""
 
@@ -534,6 +556,7 @@ __all__ = [
     "parse",
     "pause",
     "push_history",
+    "recent_run_receipts",
     "remaining",
     "resume",
     "schedule_from_args",

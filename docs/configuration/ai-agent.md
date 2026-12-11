@@ -611,6 +611,25 @@ v2 时期的数据库迁移曾执行一次性清理（v3 沿用其结果，没�
 只读取同一 Bot、同一 Telegram 群的近期文字；已退出或失去权限成员的旧消息、
 转发、附件、其他群及 QQ 不会进入该上下文。开启时只保存 Telegram 确认已发送的文字回复。
 
+群定时 Agent 默认只处理任务说明。若希望定时唤醒也参考同群近期文字，需同时开启
+`TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS=1`、`TELEGRAM_GROUP_AGENT_CONTEXT=1` 和
+`TELEGRAM_GROUP_AGENT_SCHEDULE_CONTEXT=1` 并重启。它使用同样的文字范围、成员退出和保留期，
+默认不调用工具，不把上次任务输出再次送入模型；参照群历史生成的回复只发本群，不存入任务预览。
+管理员可确认以 `用[get_group_info] ` 开头的定时任务说明；同时开启
+`TELEGRAM_GROUP_AGENT_READ_TOOLS=1` 和 `TELEGRAM_GROUP_AGENT_SCHEDULE_READ=1` 后，
+该任务仅能用原工具查询当前群的名称和人数。也可确认以 `用[web_search] ` 开头、后接固定关键词的任务；
+需同时开启 `TELEGRAM_GROUP_AGENT_WEB_TOOLS=1` 和 `TELEGRAM_GROUP_AGENT_SCHEDULE_READ=1`，
+沿用原群搜索开关和额度，每次仅搜一次，不抓正文，不会把群历史或模型改写的词发给搜索服务。
+另开 `TELEGRAM_GROUP_AGENT_SCHEDULE_FILES=1` 和 `TELEGRAM_GROUP_AGENT_SANDBOX=1` 后，实名管理员可确认
+`用[computer_do] {"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:inbox/sales.csv"}}`，
+或指定 `data.chart`。只执行这项固定离线文件能力，使用原群额度和创建人的本群工作区；附件只回原群。
+要立即运行上述固定文件能力，另开 `TELEGRAM_GROUP_AGENT_SANDBOX_FILE_PROPOSALS=1`，实名管理员发送
+`/群电脑 提案 {"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:inbox/sales.csv"}}`，
+再用 `/群电脑 确认` 回复这条预览。不开启模型自动运行或定时任务。
+也可以 @ Bot 并用自然语言点名一个 `sandbox:inbox/xxx.csv` 和操作，例如「请把
+`sandbox:inbox/sales.csv` 画成柱状图」。Agent 只能起草预览，仍需原管理员回复确认；不能更换路径或直接执行。
+群入箱支持 TXT、MD、CSV、TSV、XLSX、PDF 和作为文档发送的 PNG/JPG，每次仅一份，不覆盖旧文件。
+
 需要只读查询时，另设 `TELEGRAM_GROUP_AGENT_READ_TOOLS=1` 再重启。基础工具可查看当前群名称、人数，
 以及已登记且仍在群里的成员资料（通过原生 Telegram 数字 ID 查询；不含加入时间、等级或最后发言）。
 若同时开启上面的群文本上下文，Agent 也能用原有 `get_recent_group_messages` 查询当前消息之前

@@ -731,6 +731,18 @@ def read_scoped_private_stickers(
 
 _scoped_sticker_write_lock = threading.Lock()
 _PRIVATE_STICKER_SCOPE_DEPTH = 3
+_GROUP_STICKER_SCOPE_DEPTH = 2
+
+
+def _telegram_group_sticker_root(root: Path) -> bool:
+    prefix = agent_files_root() / "telegram" / "group_stickers"
+    if not root.is_relative_to(prefix):
+        return False
+    parts = root.relative_to(prefix).parts
+    return len(parts) == _GROUP_STICKER_SCOPE_DEPTH and all(
+        value.isascii() and value.isdecimal() and value[0] != "0"
+        for value in (parts[0], parts[1].removeprefix("-"))
+    ) and parts[1].startswith("-")
 
 
 def _write_scoped_sticker_index(
@@ -779,10 +791,11 @@ def disable_scoped_private_sticker(root: Path, expected: Sticker) -> bool:
 
 
 def _scoped_intake_payload(
-    root: Path,
+    root: Path, *, include_group: bool = False,
 ) -> tuple[Any, list[Any], tuple[int, int, int, int, int]] | None:
     prefix = agent_files_root() / "telegram" / "private_stickers"
-    if not root.is_relative_to(prefix) or len(root.relative_to(prefix).parts) != _PRIVATE_STICKER_SCOPE_DEPTH:
+    private = root.is_relative_to(prefix) and len(root.relative_to(prefix).parts) == _PRIVATE_STICKER_SCOPE_DEPTH
+    if not private and not (include_group and _telegram_group_sticker_root(root)):
         return None
     stamp = _private_index_stamp(root)
     if stamp is not None:
@@ -838,7 +851,7 @@ def approve_scoped_pending_sticker(root: Path, expected: Sticker) -> bool:
 
 def scoped_sticker_intake_ready(root: Path) -> bool:
     """Collection only uses a preprovisioned catalog for the authorized scope."""
-    return _scoped_intake_payload(root) is not None
+    return _scoped_intake_payload(root, include_group=True) is not None
 
 
 def _add_scoped_sticker(
@@ -846,9 +859,9 @@ def _add_scoped_sticker(
 ) -> tuple[Sticker, bool]:
     from .telegram_private_profile import _install_new_record
 
-    msg = "暂时无法写入你的私聊表情库。"
+    msg = "暂时无法写入这个表情库。"
     with _scoped_sticker_write_lock:
-        current = _scoped_intake_payload(root)
+        current = _scoped_intake_payload(root, include_group=True)
         if current is None:
             raise StickerError("catalog_unavailable", msg)
         payload, rows, stamp = current
@@ -948,7 +961,7 @@ def _write_qq_sticker_file(file_name: str, data: bytes) -> None:
         temporary.replace(target)
 
 
-def add_sticker(
+def add_sticker(  # noqa: PLR0915 - shared storage and scoped admission
     data: bytes,
     *,
     name: str = "",
@@ -975,11 +988,15 @@ def add_sticker(
     - 这张图被拉黑了：除非 ``allow_blocked``（管理员上传，同时解除拉黑），否则报 ``blocked``。
     """
 
-    if private_root is not None and (
-        source != "member" or status != STATUS_PENDING or allow_blocked or restore_trashed
-    ):
-        msg = "私聊只允许收藏为待审核表情。"
-        raise StickerError("invalid_scope", msg)
+    if private_root is not None:
+        group = _telegram_group_sticker_root(private_root)
+        valid = (
+            status == STATUS_ACTIVE and origin == {"via": "telegram_group_collect"}
+            if group else status == STATUS_PENDING
+        )
+        if source != "member" or not valid or allow_blocked or restore_trashed:
+            msg = "这个表情库不允许以该方式收藏。"
+            raise StickerError("invalid_scope", msg)
     if not data:
         raise StickerError("empty", "图片是空的")
     if len(data) > max_bytes:

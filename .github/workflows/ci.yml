@@ -230,13 +230,14 @@ jobs:
         run: uv python install 3.10
       - name: Install dependencies
         run: uv sync --all-groups --locked --python 3.10
-      - name: Test Telegram registration, dispatch and scheduled delivery offline
+      - name: Test Telegram adapter and dual-platform parity offline
         run: >-
           uv run --python 3.10 pytest -q
           tests/test_telegram_configuration.py tests/test_telegram_private_transport.py
           tests/test_telegram_group_transport.py tests/test_telegram_reminder.py
           tests/test_telegram_group_gifts.py
           tests/test_telegram_group_quests.py
+          tests/test_platform_parity_matrix.py tests/test_platform_parity_agent_privacy.py
       - name: Validate optional Telegram Compose configuration without NapCat
         shell: bash
         run: |

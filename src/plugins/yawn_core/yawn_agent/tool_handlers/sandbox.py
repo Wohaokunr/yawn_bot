@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..capabilities import user_can_manage_group
 from ..log import dbg
@@ -48,6 +49,9 @@ from ..tool_args import (
 )
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 from ..tool_support import _tool_result_limit, readable_size
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 FAMILY = "sandbox"
 NAMES = frozenset(
@@ -223,27 +227,53 @@ async def _submit(
     limits: dict[str, int],
     meta: dict[str, Any],
     network: bool | None = None,
+    before_attempt: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """提交一次运行；runner 忙或刚好离线时各自重试一次。超时不重试（代码可能已经跑了）。"""
 
     retried_offline = False
-    for attempt in range(2):
+    for attempt in range(1 if before_attempt is not None else 2):
+        if before_attempt is not None:
+            await before_attempt()
         try:
             result = await client.run(
                 workspace, code, limits=limits, meta=meta, language=language, network=network
             )
         except SandboxError as exc:
-            if exc.code == "offline" and not retried_offline and attempt == 0:
+            if exc.code == "offline" and not retried_offline and attempt == 0 and before_attempt is None:
                 retried_offline = True
                 await cached_health(refresh=True)
                 await asyncio.sleep(_OFFLINE_RETRY_SECONDS)
                 continue
             raise
-        if str(result.get("status") or "") == "busy" and attempt == 0:
+        if str(result.get("status") or "") == "busy" and attempt == 0 and before_attempt is None:
             await asyncio.sleep(_BUSY_RETRY_SECONDS)
             continue
         return result
     return result  # pyright: ignore[reportPossiblyUnboundVariable]
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedGroupPython:
+    """A native room authority, associated with one isolated runner workspace."""
+
+    client: SandboxClient
+    workspace: str
+    current: Callable[[], Awaitable[bool]]
+
+    async def require_current(self) -> None:
+        if not await self.current():
+            raise ToolError("当前群代码执行授权已变化", code=ERROR_PERMISSION)
+
+
+async def run_scoped_group_python(
+    code: str, context: ToolExecutionContext, scope: ScopedGroupPython,
+) -> ToolHandlerResult:
+    await scope.require_current()
+    payload = await _execute(code, language="python", args={}, context=context, scope=scope)
+    # QQ's generic next-step hint may mention tools the native room cannot use.
+    payload.pop("next", None)
+    return ToolHandlerResult(payload)
 
 
 async def _execute(
@@ -252,6 +282,7 @@ async def _execute(
     language: str,
     args: dict[str, Any],
     context: ToolExecutionContext,
+    scope: ScopedGroupPython | None = None,
 ) -> dict[str, Any]:
     if not code.strip():
         raise ToolError(
@@ -272,12 +303,12 @@ async def _execute(
     # 这样“帮我处理这张图”不会因为文件不在工作区而白跑一次。
     from .inbox import auto_import_for_run
 
-    attachments_note = await auto_import_for_run(context)
+    attachments_note = await auto_import_for_run(context) if scope is None else None
     try:
         reservation = await reserve_run(
             context.group_id,
             context.actor_user_id,
-            actor_is_admin=await _actor_is_admin(context),
+            actor_is_admin=scope is not None or await _actor_is_admin(context),
             # 同一回合里“报错 → 修正 → 再跑”是一件事，不该被冷却打断；
             # 每次运行仍照常计入每日配额。
             skip_cooldown=bool(ledger is not None and ledger.sandbox_runs > 0),
@@ -295,14 +326,18 @@ async def _execute(
     }
     try:
         result = await _submit(
-            SandboxClient(),
-            workspace_for_group(context.group_id),
+            scope.client if scope is not None else SandboxClient(),
+            scope.workspace if scope is not None else workspace_for_group(context.group_id),
             code,
             language=language,
             limits=limits,
             meta=meta,
-            network=reservation.settings.group_network,
+            network=False if scope is not None else reservation.settings.group_network,
+            before_attempt=scope.require_current if scope is not None else None,
         )
+    except ToolError:
+        reservation.refund()
+        raise
     except SandboxError as exc:
         reservation.refund()
         raise _sandbox_error(exc) from exc
@@ -321,6 +356,8 @@ async def _execute(
         )
     if ledger is not None:
         ledger.sandbox_runs += 1
+    if scope is not None:
+        await scope.require_current()
     dbg(
         f"群 {context.group_id} {_LANGUAGE_LABEL.get(language, language)}: status={status} "
         f"run={result.get('run_id')} {result.get('duration_ms')}ms"

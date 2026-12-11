@@ -29,6 +29,9 @@ from .private_tools import (
     _commands,
 )
 from .telegram_group_capture import group_agent_admission
+from .telegram_private_countdowns import explicit_countdown_args, run_scoped_countdown
+from .telegram_private_mood import explicit_mood_args, run_scoped_mood
+from .telegram_private_notes import explicit_notes_args, run_scoped_notes
 from .telegram_private_profile import load_telegram_turn_profile
 from .telegram_private_views import READ_VIEWS, available_views, permits_view, read_view
 from .tool_args import ERROR_INVALID_ARGS, ERROR_PERMISSION, ERROR_UPSTREAM, ToolError
@@ -59,6 +62,11 @@ _CATEGORIES = "|".join(_FACT_TYPES)
 _SAVE = re.compile(rf"(?:请)?(?:帮我)?记住我的({_CATEGORIES})[：:]\s*(.+)")
 _FORGET = re.compile(rf"(?:请)?忘记我的({_CATEGORIES}|全部私聊资料)[。！!]?")
 _READ = re.compile(rf"(?:请)?(?:查看|回忆)你记住的我的({_CATEGORIES}|私聊资料)[。？?]?")
+_ORGANIZER_TOOLS = {
+    "mood": (explicit_mood_args, run_scoped_mood),
+    "notes": (explicit_notes_args, run_scoped_notes),
+    "countdowns": (explicit_countdown_args, run_scoped_countdown),
+}
 _CHECK_IN = re.compile(r"(?:请)?(?:帮我|替我|给我)?(?:在这个群|在绑定群)?签到[。！!]?")
 
 
@@ -96,6 +104,7 @@ class PersonalTools:
     agenda_root: Path | None = None
     reminders_root: Callable[[], Path | None] = lambda: None
     enrolled: Callable[[], bool] = lambda: False
+    organizer_original: bool = False
     bound_target: int | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -112,6 +121,16 @@ class PersonalTools:
     @property
     def text(self) -> str:
         return self.incoming.text.strip()
+
+    def organizer_args(self, name: str) -> dict[str, Any] | None:
+        if (
+            self.profile_root is None
+            or not self.organizer_original
+            or not self.enrolled()
+        ):
+            return None
+        read_args, _run_tool = _ORGANIZER_TOOLS[name]
+        return read_args(self.text)
 
     def projection(self, tools: Iterable[PrivateTool]) -> tuple[ScopedPrivateLeaf, ...]:  # noqa: C901
         if not self.same_inbox():
@@ -155,6 +174,21 @@ class PersonalTools:
                 "查看本人在这个 Bot 的私聊回复长短偏好，不修改设置。",
                 action=["get"],
             )
+        for name in _ORGANIZER_TOOLS:
+            if (tool := definitions.get(name)) and (
+                request := self.organizer_args(name)
+            ):
+                include(
+                    name,
+                    tool.description,
+                    **{
+                        key: (
+                            None if key in {"note", "content", "keyword", "title"}
+                            else [value]
+                        )
+                        for key, value in request.items()
+                    },
+                )
         if self.memory_enabled:
             if match := _SAVE.fullmatch(self.text):
                 include(
@@ -226,12 +260,14 @@ class PersonalTools:
         except SQLAlchemyError as exc:
             raise ToolError("本人数据暂时不可用。", code=ERROR_UPSTREAM) from exc
 
-    async def dispatch(  # noqa: PLR0911 - each branch is a different QQ tool
+    async def dispatch(
         self, db: AsyncSession, name: str, args: dict[str, Any], ctx: PrivateToolContext
     ) -> dict[str, Any]:
         scoped = replace(ctx, session=db)
         if name in READ_VIEWS:
             return await read_view(self, db, name, args, ctx.now)
+        if name in _ORGANIZER_TOOLS or name == "chat_prefs":
+            return await self.organizer(name, args, ctx)
         if name == "list_commands":
             return await _commands(scoped, args, platform=Platform.TELEGRAM)
         if name in {"my_status", "checkin"}:
@@ -248,7 +284,16 @@ class PersonalTools:
             await db.commit()
             ctx.mutated = scoped.mutated
             return result
-        if name == "chat_prefs" and self.profile_root is not None:
+        if not self.memory_enabled:
+            raise _denied()
+        return await self.facts(db, name, args, ctx.now)
+
+    async def organizer(
+        self, name: str, args: dict[str, Any], ctx: PrivateToolContext
+    ) -> dict[str, Any]:
+        if self.profile_root is None:
+            raise _denied()
+        if name == "chat_prefs":
             prefs = await asyncio.to_thread(
                 load_telegram_turn_profile, self.profile_root, self.key
             )
@@ -259,9 +304,21 @@ class PersonalTools:
                     prefs.reply_length.value
                 ]
             }
-        if not self.memory_enabled:
+        request = self.organizer_args(name)
+        if request is None or args != request:
             raise _denied()
-        return await self.facts(db, name, args, ctx.now)
+        _read_args, run_tool = _ORGANIZER_TOOLS[name]
+        result = await asyncio.to_thread(
+            run_tool,
+            self.profile_root,
+            self.key,
+            request,
+            ctx.now,
+            int(self.incoming.message_id),
+        )
+        if args["action"] not in {"history", "list", "search"}:
+            ctx.mutated = True
+        return result
 
     async def facts(
         self, db: AsyncSession, name: str, args: dict[str, Any], now: datetime

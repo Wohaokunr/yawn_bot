@@ -14,6 +14,13 @@ _MATRIX = _REPO / "docs/platform-parity.md"
 _MILESTONES = _REPO / "docs/platform-parity-milestones.md"
 _TOOL = re.compile(r"`([a-z][a-z0-9_]*)`")
 _LINK = re.compile(r"\]\((\.\./[^)#]+)(?:#[^)]*)?\)")
+_MIN_TABLE_LINES = 3  # Header, separator, and at least one data row.
+_TABLE_SEPARATOR = re.compile(r":?-{3,}:?")
+_TABLE_PIPE = re.compile(r"(?<!\\)\|")
+_TEST_PATH = re.compile(
+    r"(?:\.\./tests/test_[^/]+\.py|"
+    r"\.\./webui/src/(?:[^/]+/)*[^/]+\.test\.tsx?)"
+)
 _DIFFERENCE = "已接受差异（拍板 2026-12-05）"
 
 
@@ -22,11 +29,36 @@ def _section(source: str, header: str) -> str:
 
 
 def _rows(section: str, columns: int) -> list[list[str]]:
-    return [
-        [cell.strip() for cell in line.strip("|").split("|")]
-        for line in section.splitlines()
-        if line.startswith("| ") and len(line.strip("|").split("|")) == columns
-    ][1:]
+    table: list[list[str]] = []
+    for line in section.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        parts = _TABLE_PIPE.split(line.strip())
+        assert parts[0] == parts[-1] == "", f"表格缺少左右边界：{line}"
+        cells = [cell.strip() for cell in parts[1:-1]]
+        assert len(cells) == columns and all(cells), f"表格列数或内容无效：{line}"
+        table.append(cells)
+    assert len(table) >= _MIN_TABLE_LINES, "表格缺少表头、分隔线或验收记录"
+    assert all(_TABLE_SEPARATOR.fullmatch(cell) for cell in table[1]), "表格分隔线无效"
+    rows = table[2:]
+    names = [row[0] for row in rows]
+    assert len(names) == len(set(names)), "矩阵功能行重复"
+    return rows
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["| 漏列 | 🟡 |", "| 多列 | 🟡 | 证据 | 额外 |", "| 空证据 | 🟡 | |"],
+)
+def test_matrix_parser_rejects_malformed_rows_instead_of_skipping(line: str) -> None:
+    table = f"| 功能 | 状态 | 证据 |\n|---|---|---|\n{line}\n"
+    with pytest.raises(AssertionError, match="表格列数或内容无效"):
+        _rows(table, 3)
+
+
+def test_matrix_parser_allows_escaped_pipes_in_evidence() -> None:
+    table = "| 功能 | 状态 | 证据 |\n|---|---|---|\n| 范例 | 🟡 | A \\| B |"
+    assert _rows(table, 3) == [["范例", "🟡", r"A \| B"]]
 
 
 @pytest.mark.usefixtures("core")
@@ -35,18 +67,25 @@ def test_matrix_lists_every_registered_qq_tool_once() -> None:
         FAMILY_OF,
         META_TOOLS,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_registry import TOOL_BY_NAME
+    from src.plugins.yawn_core.yawn_agent.tool_registry import (
+        NATIVE_PROPOSAL_TOOL_NAMES,
+        TOOL_DEFINITIONS,
+    )
 
     source = _MATRIX.read_text(encoding="utf-8")
     private = _rows(_section(source, "私聊 Agent："), 3)
     group = _rows(_section(source, "群 Agent："), 3)
     for rows, registered in (
         (private, set(FAMILY_OF) | META_TOOLS),
-        (group, set(TOOL_BY_NAME)),
+        # Registry lookup also contains Telegram-only confirmation adapters.
+        (group, {tool.name for tool in TOOL_DEFINITIONS}),
     ):
         names = Counter(name for row in rows for name in _TOOL.findall(row[1]))
         assert names == Counter(registered)
         assert all("[" in row[2] and "]" in row[2] for row in rows)
+    assert not NATIVE_PROPOSAL_TOOL_NAMES & {
+        name for row in group for name in _TOOL.findall(row[1])
+    }
 
 
 def test_matrix_accepted_differences_apply_only_to_telegram_and_have_evidence() -> None:
@@ -84,8 +123,7 @@ def test_verified_matrix_rows_point_to_executable_tests() -> None:
         evidence = " ".join((state, *details))
         assert state.startswith(("✅", "🟡", "❌", "⛔", "⏸", _DIFFERENCE)), label
         has_test = any(
-            path.startswith(("../tests/test_", "../webui/src/"))
-            and path.endswith((".py", ".test.ts", ".test.tsx"))
+            _TEST_PATH.fullmatch(path) and (_MATRIX.parent / path).is_file()
             for path in _LINK.findall(evidence)
         )
         tracked = any(ref in evidence for ref in ("[group]", "[bridge]", "[parity]"))

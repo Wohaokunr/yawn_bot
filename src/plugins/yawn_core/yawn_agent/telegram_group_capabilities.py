@@ -58,6 +58,12 @@ async def enabled_group_bindings(  # noqa: PLR0913
         allowed=allowed,
         session_factory=session_factory,
     )
+    if os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1":
+        from .telegram_group_member_list import member_list_bindings
+
+        candidates.update(await member_list_bindings(
+            **port_args, request_text=request_text, session_factory=session_factory,
+        ))
     if (
         os.getenv("TELEGRAM_GROUP_AGENT_STICKERS") == "1"
         or os.getenv("TELEGRAM_GROUP_AGENT_SANDBOX") == "1"
@@ -66,6 +72,12 @@ async def enabled_group_bindings(  # noqa: PLR0913
 
         candidates.update(
             await media_computer_bindings(**port_args, request_text=request_text)
+        )
+    if os.getenv("TELEGRAM_GROUP_AGENT_SANDBOX_FILE_PROPOSALS") == "1":
+        from .telegram_group_file_proposals import file_proposal_bindings
+
+        candidates.update(
+            file_proposal_bindings(**port_args, request_text=request_text)
         )
     if os.getenv("TELEGRAM_GROUP_AGENT_PROFILE_TOOLS") == "1":
         from .telegram_group_profile_tools import profile_bindings

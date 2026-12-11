@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING
 
 from nonebot import get_bots
 from nonebot.adapters.telegram import Bot
+from nonebot.adapters.telegram.exception import TelegramAdapterException
 from nonebot_plugin_orm import async_scoped_session, get_session
 
+from src.plugins.yawn_core.data_models.bot_group import BotGroup
 from src.plugins.yawn_core.data_models.bot_user import BotUser
 from src.plugins.yawn_core.permission import check_feature_permission
 from src.plugins.yawn_core.platform.capabilities import MediaKind
@@ -24,7 +26,14 @@ from src.plugins.yawn_core.platform.outbound import (
 )
 from src.plugins.yawn_core.platform.telegram import TelegramTextOutbound
 from src.plugins.yawn_core.platform.telegram_media import TelegramMediaOutbound
+from src.plugins.yawn_core.platform.telegram_rate_limit import (
+    TelegramOutboundAuthorizationError,
+    TelegramRateLimitError,
+)
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
+from src.yawn_telegram_adapter import Adapter
+
+from .models import FanqieJob
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -63,12 +72,66 @@ class TelegramQueueTarget:
             raise TelegramQueueDeliveryError("Telegram 任务目标无效。")
 
 
-async def telegram_queue_allowed(
+def telegram_group_queue_enabled() -> bool:
+    return telegram_queue_enabled() and os.getenv(
+        "FANQIE_TELEGRAM_GROUP_QUEUE_ENABLED", "",
+    ).strip().lower() in {"1", "true"}
+
+
+def _bound_bot(target: TelegramQueueTarget) -> Bot | None:
+    return next(
+        (
+            bot for bot in get_bots().values()
+            if isinstance(bot, Bot) and bot.self_id == target.bot_id
+        ),
+        None,
+    )
+
+
+async def telegram_queue_room(
+    db: AsyncSession | async_scoped_session,
+    target: TelegramQueueTarget, storage_user_id: int, group_id: int,
+    *, bot: Bot | None = None,
+) -> int | None:
+    """Resolve the original opted-in room, and recheck live membership."""
+    from src.plugins.yawn_core.yawn_agent.telegram_group_member import (
+        current_group_member,
+    )
+
+    if group_id >= 0 or not telegram_group_queue_enabled():
+        return None
+    group = await db.get(BotGroup, group_id)
+    if (
+        group is None or group.platform != Platform.TELEGRAM.value
+        or not group.platform_id.startswith("-")
+        or not group.platform_id[1:].isascii() or not group.platform_id[1:].isdecimal()
+        or len(group.platform_id) > _MAX_NATIVE_ID_CHARS
+    ):
+        return None
+    room = int(group.platform_id)
+    bot = bot if bot is not None else _bound_bot(target)
+    if (
+        bot is None or bot.self_id != target.bot_id
+        or not isinstance(bot.adapter, Adapter)
+        or not bot.adapter.allows_group_dialogue(bot, room)
+        or not await check_feature_permission(storage_user_id, group_id, "fanqie", db)
+    ):
+        return None
+    try:
+        member = await current_group_member(bot, room, int(target.user_id))
+    except (TelegramAdapterException, TimeoutError):
+        return None
+    return room if member is not None and not member.user.is_bot else None
+
+
+async def telegram_queue_allowed(  # noqa: PLR0913 - private plus optional group scope
     db: AsyncSession | async_scoped_session,
     target: TelegramQueueTarget,
     storage_user_id: int,
     *,
     feature: bool = True,
+    group_id: int | None = None,
+    bot: Bot | None = None,
 ) -> bool:
     if not telegram_queue_enabled():
         return False
@@ -82,26 +145,28 @@ async def telegram_queue_allowed(
             not feature
             or await check_feature_permission(storage_user_id, None, "fanqie", db)
         )
+        and (
+            group_id is None
+            or await telegram_queue_room(
+                db, target, storage_user_id, group_id, bot=bot,
+            ) is not None
+        )
     )
 
 
 async def send_telegram_job(
-    target: TelegramQueueTarget, storage_user_id: int, path: Path, filename: str
+    target: TelegramQueueTarget, storage_user_id: int, path: Path, filename: str,
+    *, group_id: int | None = None,
 ) -> None:
-    bot = next(
-        (
-            item
-            for item in get_bots().values()
-            if isinstance(item, Bot) and item.self_id == target.bot_id
-        ),
-        None,
-    )
+    bot = _bound_bot(target)
     if bot is None:
         raise TelegramQueueDeliveryError("任务绑定的 Telegram Bot 暂未连接。")
 
     async def still_allowed() -> bool:
         async with get_session() as db:
-            return await telegram_queue_allowed(db, target, storage_user_id)
+            return await telegram_queue_allowed(
+                db, target, storage_user_id, group_id=group_id, bot=bot,
+            )
 
     if not await still_allowed():
         raise TelegramQueueDeliveryError("Telegram 私聊授权已变化，未发送。")
@@ -135,3 +200,56 @@ async def send_telegram_job(
         raise TelegramQueueDeliveryError(
             "Telegram 文件发送未确认，请先查看私聊，不会自动重发。"
         ) from None
+
+
+async def notify_telegram_queue_room(
+    target: TelegramQueueTarget, group_id: int, job_id: int,
+) -> None:
+    """Report only terminal status to the authorized original room."""
+    bot = _bound_bot(target)
+    if bot is None or not isinstance(bot.adapter, Adapter):
+        return
+
+    async def snapshot() -> tuple[int, str] | None:
+        async with get_session() as db:
+            job = await db.get(FanqieJob, job_id)
+            if (
+                job is None or job.group_id != group_id
+                or job.telegram_bot_id != target.bot_id
+                or job.telegram_user_id != target.user_id
+                or not await telegram_queue_allowed(
+                    db, target, job.requester_user_id, group_id=group_id, bot=bot,
+                )
+            ):
+                return None
+            # Grant above requires a valid Telegram group row with this key.
+            group = await db.get(BotGroup, group_id)
+            if group is None:
+                return None
+            if job.status == "completed":
+                status = (
+                    "已完成，成品已私发给请求者。" if job.send_status == "sent"
+                    else "已完成，未确认私聊成品送达。"
+                )
+            elif job.status == "failed":
+                status = "未完成，请请求者在私聊查看。"
+            else:
+                return None
+            return int(group.platform_id), f"番茄任务 #{job_id} {status}"
+
+    if (receipt := await snapshot()) is None:
+        return
+
+    async def allowed() -> bool:
+        return await snapshot() == receipt
+
+    try:
+        await bot.adapter.send_guarded_group_agent_text(
+            bot, chat_id=receipt[0], text=receipt[1], before_attempt=allowed,
+        )
+    except (
+        TelegramAdapterException,
+        TelegramOutboundAuthorizationError,
+        TelegramRateLimitError,
+    ):
+        return

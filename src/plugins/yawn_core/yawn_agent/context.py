@@ -18,6 +18,11 @@ _MESSAGE_CONTEXT_CHAR_BUDGET = 6_000
 _TOPIC_BREAK_MINUTES = 30
 
 
+def as_beijing(moment: datetime) -> datetime:
+    """Convert an aware timestamp to Beijing wall time; naive values already use it."""
+    return moment.astimezone(_CST).replace(tzinfo=None) if moment.tzinfo else moment
+
+
 def now_beijing() -> datetime:
     """北京时间 naive；与 yawn_core 其余模块的时间约定保持一致。"""
 

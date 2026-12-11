@@ -18,7 +18,13 @@ from .memory_hygiene import (
     looks_like_instruction,
     scrub_pii,
 )
-from .private_persona import scoped_custom_persona_prompt
+from .persona import PERSONA_PRESETS, resolve_preset_id
+from .private_organizer import set_chat_prefs
+from .private_persona import (
+    PersonaEditError,
+    apply_scoped_persona_preset,
+    scoped_custom_persona_prompt,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,8 +82,11 @@ class TelegramPrivateRecord(Enum):
     PROFILE = "private_profiles"
     AGENDA = "private_agendas"
     REMINDERS = "private_reminders"
+    COUNTDOWNS = "private_countdowns"
+    MOODS = "private_moods"
     TASKS = "private_background_tasks"
     NOTE = "private_notes"
+    ORGANIZER_NOTES = "private_organizer_notes"
     SHARED_NOTE = "explicit_group_notes"
 
 
@@ -361,6 +370,111 @@ def _update_scoped_record(
         return result
 
 
+_REPLY_LENGTH_COMMAND = "/回复长度"
+_REPLY_LENGTH_CHOICES = {"简短": "short", "详细": "long", "默认": "normal"}
+_QQ_LENGTH_TO_TELEGRAM = {"short": "brief", "long": "detailed"}
+
+
+def is_reply_length_command(text: str) -> bool:
+    return text.split(maxsplit=1)[:1] == [_REPLY_LENGTH_COMMAND]
+
+
+def update_telegram_reply_length(
+    root: Path, scope: TelegramTextHistoryKey, text: str, message_id: int
+) -> str:
+    """Update just one explicit preference, preserving the rest of the profile."""
+    tail = text.split(maxsplit=1)[1:]
+    choice = tail[0].strip() if tail else ""
+    if choice not in _REPLY_LENGTH_CHOICES or message_id < 1:
+        return "用法：/回复长度 简短、/回复长度 详细或 /回复长度 默认。"
+
+    def change(record: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        prefs = record.get("preferences")
+        last = record.get("reply_length_request_id", 0)
+        if (
+            not isinstance(prefs, dict)
+            or not isinstance(record.get("persona"), dict)
+            or type(last) is not int or last < 0
+        ):
+            msg = "Invalid private profile"
+            raise OSError(msg)
+        if message_id <= last:
+            return record, "这条回复长度设置已处理或已过时。"
+        selected: dict[str, Any] = {}
+        set_chat_prefs(selected, {"reply_length": _REPLY_LENGTH_CHOICES[choice]})
+        value = _QQ_LENGTH_TO_TELEGRAM.get(selected["reply_length"])
+        updated = dict(prefs)
+        if value is None:
+            updated.pop("reply_length", None)
+        else:
+            updated["reply_length"] = value
+        return {
+            **record,
+            "preferences": updated,
+            "reply_length_request_id": message_id,
+        }, f"已将回复长度设为{choice}。"
+
+    try:
+        return _update_scoped_record(
+            root, scope, TelegramPrivateRecord.PROFILE,
+            {"persona": {}, "preferences": {}}, change,
+        )
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return "暂时无法保存回复长度，请稍后再试。"
+
+
+
+_PERSONA_PRESET_COMMAND = "/私聊人设"
+_MAX_PRESET_LABEL_LENGTH = 32
+
+
+def is_persona_preset_command(text: str) -> bool:
+    return text.split(maxsplit=1)[:1] == [_PERSONA_PRESET_COMMAND]
+
+
+def update_telegram_persona_preset(
+    root: Path, scope: TelegramTextHistoryKey, text: str, message_id: int,
+) -> str:
+    tail = text.split(maxsplit=1)[1:]
+    choice = tail[0].strip() if tail else ""
+    try:
+        preset = (
+            resolve_preset_id(choice)
+            if 0 < len(choice) <= _MAX_PRESET_LABEL_LENGTH else None
+        )
+    except ValueError:
+        preset = None
+    if message_id < 1 or (choice != "默认" and preset not in PERSONA_PRESETS):
+        options = "、".join(item.label for item in PERSONA_PRESETS.values())
+        return f"用法：/私聊人设 模板名，或 /私聊人设 默认。内置模板：{options}。"
+
+    def change(record: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        last = record.get("persona_preset_request_id", 0)
+        if (
+            not isinstance(record.get("preferences"), dict)
+            or not isinstance(record.get("persona"), dict)
+            or type(last) is not int or last < 0
+        ):
+            msg = "Invalid private profile"
+            raise OSError(msg)
+        if message_id <= last:
+            return record, "这条私聊人设设置已处理或已过时。"
+        apply_scoped_persona_preset(record, preset)
+        record["persona_preset_request_id"] = message_id
+        label = PERSONA_PRESETS[preset].label if preset is not None else "默认"
+        return record, f"已将此处私聊人设设为{label}。只影响你和这个机器人。"
+
+    try:
+        return _update_scoped_record(
+            root, scope, TelegramPrivateRecord.PROFILE,
+            {"persona": {}, "preferences": {}}, change,
+        )
+    except PersonaEditError as exc:
+        return str(exc)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return "暂时无法保存私聊人设，请稍后再试。"
+
+
 def update_telegram_agenda_record(
     root: Path,
     scope: TelegramTextHistoryKey,
@@ -394,6 +508,45 @@ def update_telegram_reminder_record(
         root, scope, TelegramPrivateRecord.REMINDERS,
         {"next_id": 1, "reminders": []}, apply,
     )
+
+def update_telegram_countdown_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], _RecordResult],
+) -> _RecordResult:
+    """Atomically update only the already authorized scope's countdowns."""
+    return _update_scoped_record(
+        root, scope, TelegramPrivateRecord.COUNTDOWNS,
+        {"next_id": 1, "countdowns": []}, lambda record: (record, change(record)),
+    )
+
+
+
+def update_telegram_mood_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], _RecordResult],
+) -> _RecordResult:
+    """Atomically update only the already authorized scope's mood log."""
+    return _update_scoped_record(
+        root, scope, TelegramPrivateRecord.MOODS,
+        {"moods": []}, lambda record: (record, change(record)),
+    )
+
+
+
+def update_telegram_notes_record(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    change: Callable[[dict[str, Any]], _RecordResult],
+) -> _RecordResult:
+    """Update the scoped organizer notebook, not the old private memory note."""
+    return _update_scoped_record(
+        root, scope, TelegramPrivateRecord.ORGANIZER_NOTES,
+        {"next_id": 1, "notes": []}, lambda record: (record, change(record)),
+    )
+
+
 
 def update_telegram_background_tasks(
     root: Path,

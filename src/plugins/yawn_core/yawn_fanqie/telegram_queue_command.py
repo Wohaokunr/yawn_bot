@@ -38,7 +38,9 @@ def queue_or_status_command(argument: str) -> bool:
     return argument.split(maxsplit=1)[:1] in (["排队"], ["任务"])
 
 
-async def _status(job_id: int, target: TelegramQueueTarget, owner: int) -> str:
+async def _status(
+    job_id: int, target: TelegramQueueTarget, owner: int, group_id: int | None,
+) -> str:
     async with get_session() as db:
         job = await db.get(FanqieJob, job_id)
         if (
@@ -46,13 +48,14 @@ async def _status(job_id: int, target: TelegramQueueTarget, owner: int) -> str:
             or job.telegram_bot_id != target.bot_id
             or job.telegram_user_id != target.user_id
             or job.requester_user_id != owner
+            or (group_id is not None and job.group_id != group_id)
         ):
-            return "没有找到你在这个 Telegram 私聊里的任务。"
+            return "没有找到你可以在这里查看的 Telegram 任务。"
         state = _STATUS_LABEL.get(job.status, "未知状态")
         sending = (
             "成品已发送。"
             if job.send_status == "sent"
-            else (job.send_error or job.last_error or "")
+            else (job.send_error or job.last_error or "") if group_id is None else ""
         )
         return (
             f"番茄任务 #{job.id}：{state}"
@@ -74,11 +77,13 @@ async def telegram_queue_command(  # noqa: PLR0911 - explicit command outcomes
         return "排队：/番茄小说 排队 书籍ID 1-10；查看：/番茄小说 任务 编号。"
     target = TelegramQueueTarget(bot.self_id, incoming.sender.platform_id)
     async with get_session() as db:
-        owner, _ = await command_storage_ids(
+        owner, group = await command_storage_ids(
             CommandActor(incoming.sender, incoming.chat), db
         )
+    if not await allowed():
+        return "Telegram 授权已变化。"
     if status is not None:
-        return await _status(int(status[1]), target, owner)
+        return await _status(int(status[1]), target, owner, group)
     assert request is not None
     book_id, interval = request.groups()
     try:
@@ -89,9 +94,9 @@ async def telegram_queue_command(  # noqa: PLR0911 - explicit command outcomes
     except (ValueError, FanqieProviderError):
         return "没有找到公开书目或有效章节范围。"
     if not await allowed():
-        return "Telegram 私聊授权已变化，未创建任务。"
+        return "Telegram 授权已变化，未创建任务。"
     job_id, error = await submit_job(
-        owner, None, book, chapters, start, end, telegram_target=target
+        owner, group, book, chapters, start, end, telegram_target=target
     )
     if job_id is None:
         return error or "暂时不能创建下载任务。"

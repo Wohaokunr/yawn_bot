@@ -56,8 +56,9 @@ def _catalog(root: Path) -> list[sticker_library.Sticker]:
             extra={},
         )
         for item in sticker_library.read_scoped_private_stickers(root)
-        if item.source == "manual"
-        and not item.origin
+        if (item.source, item.origin) in (
+            ("manual", {}), ("member", {"via": "telegram_group_collect"}),
+        )
         and item.added_by is None
         and _safe_search_label(item.name, item)
     ]
