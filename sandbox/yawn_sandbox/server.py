@@ -8,19 +8,23 @@ from __future__ import annotations
 
 import contextlib
 import grp
+import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import socketserver
 import threading
 import time
+from functools import wraps
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlparse
+from weakref import WeakValueDictionary
 
 from . import API_VERSION, FEATURES, RUNNER_VERSION
 from .config import RunnerConfig, load_config
@@ -30,6 +34,7 @@ from .limits import resolve_limits
 from .netpolicy import NetPolicy
 from .system import installed_packages, isolation_report, resource_report
 from .workspace import (
+    FILE_SCAN_LIMIT,
     TEXT_KINDS,
     WorkspaceError,
     WorkspaceStore,
@@ -40,6 +45,7 @@ from .workspace import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 logger = logging.getLogger("yawn_sandbox")
@@ -79,6 +85,21 @@ def _clean_meta(raw: Any) -> dict[str, Any]:
     return meta
 
 
+def _serialize_file_change(
+    method: Callable[..., dict[str, Any]],
+) -> Callable[..., dict[str, Any]]:
+    """Native writes in one workspace must not race a checked copy or move."""
+
+    @wraps(method)
+    def change(
+        service: RunnerService, workspace_id: str, *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        with service.file_change_lock(validate_workspace_id(workspace_id)):
+            return method(service, workspace_id, *args, **kwargs)
+
+    return change
+
+
 class RunnerService:
     """与传输无关的业务层；测试直接调用它。"""
 
@@ -98,6 +119,12 @@ class RunnerService:
         self.history = RunHistory(config.meta_dir / "history.jsonl", limit=config.history_limit)
         self.transport = "unix" if config.socket_path else "tcp"
         self.last_prune: dict[str, Any] = {}
+        self._file_locks: WeakValueDictionary[str, threading.RLock] = WeakValueDictionary()
+        self._file_locks_guard = threading.Lock()
+
+    def file_change_lock(self, workspace_id: str) -> threading.RLock:
+        with self._file_locks_guard:
+            return self._file_locks.setdefault(workspace_id, threading.RLock())
 
     # ── 状态 ────────────────────────────────────────────────────────────────
 
@@ -261,20 +288,28 @@ class RunnerService:
 
     def workspace_files(self, workspace_id: str, query: dict[str, str]) -> dict[str, Any]:
         workspace = self.store.get(validate_workspace_id(workspace_id))
+        filtered = query.get("direct") == "1" or bool(query.get("name_contains"))
         if workspace is None:
-            return {"items": [], "total": 0, "usage": {"bytes": 0, "files": 0}}
+            return {
+                "items": [], "total": 0, "usage": {"bytes": 0, "files": 0},
+                **({"scan_complete": True} if filtered else {}),
+            }
         try:
             limit = max(1, min(int(query.get("limit") or 200), 1000))
         except ValueError:
             limit = 200
         items, total = self.store.list_files(
-            workspace, prefix=query.get("prefix") or "", limit=limit
+            workspace, prefix=query.get("prefix") or "", limit=limit,
+            direct=query.get("direct") == "1", name_contains=(query.get("name_contains") or "")[:80],
         )
         payload: dict[str, Any] = {
             "items": [item.to_dict() for item in items],
             "total": total,
             "usage": self.store.usage(workspace),
         }
+        if filtered:
+            # The store's recursive scan is resource bounded, even before the page limit.
+            payload["scan_complete"] = payload["usage"]["files"] < FILE_SCAN_LIMIT
         if query.get("dirs") in {"1", "true"}:
             payload["dirs"] = self.store.dir_summary(workspace)
         return payload
@@ -289,6 +324,7 @@ class RunnerService:
         data = self.store.read_file(workspace, path, max_bytes=max_bytes)
         return data, file_mime(path), file_kind(path)
 
+    @_serialize_file_change
     def write_file(self, workspace_id: str, query: dict[str, str], data: bytes) -> dict[str, Any]:
         if len(data) > self.config.max_upload_mb * 1024 * 1024:
             raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too_large", "上传文件过大")
@@ -315,6 +351,7 @@ class RunnerService:
                 ceiling = max(1, min(int(query["quota_mb"]), ceiling))
         return ceiling * 1024 * 1024
 
+    @_serialize_file_change
     def write_file_stream(
         self, workspace_id: str, query: dict[str, str], length: int, chunks: Any
     ) -> dict[str, Any]:
@@ -345,9 +382,76 @@ class RunnerService:
             raise ApiError(HTTPStatus.BAD_REQUEST, "incomplete", "上传中断，文件不完整")
         return {"file": entry.to_dict()}
 
+    @_serialize_file_change
+    def transfer_regular_file(
+        self, workspace_id: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        """One existing file only, via the regular QQ file-store ports; never run a job."""
+        op, source, target, digest = (
+            body.get(k) for k in ("operation", "source", "target", "sha256")
+        )
+        if (
+            op not in ("copy", "move")
+            or not isinstance(source, str)
+            or not isinstance(target, str)
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)
+        ):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "invalid_args", "整理请求无效")
+        src, dst = split_relative_path(source), split_relative_path(target)
+        if (
+            not 2 <= len(src) <= 9
+            or src[0] not in {"inbox", "out"}
+            or not 2 <= len(dst) <= 9
+            or dst[0] != "out"
+            or any(part.startswith(".") for part in (*src, *dst))
+            or src == dst
+            or source != "/".join(src)
+            or target != "/".join(dst)
+        ):
+            raise WorkspaceError("invalid_path", "只能整理指定的单个工作区文件到 out/")
+        quota = body.get("quota_mb")
+        if type(quota) is not int or quota < 1:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "invalid_args", "缺少工作区配额")
+        workspace = self._workspace(validate_workspace_id(workspace_id))
+        job_lock = self.executor.workspace_lock(workspace.id)
+        if not job_lock.acquire(blocking=False):
+            raise ApiError(
+                HTTPStatus.CONFLICT, "busy", "工作区正在执行任务，请稍后重新确认"
+            )
+        try:
+            # The same lock excludes running workspace processes; native file edits are serialized above.
+            data = self.read_file(
+                workspace.id, {"path": source, "max_bytes": str(4 * 1024 * 1024)}
+            )[0]
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ApiError(
+                    HTTPStatus.CONFLICT, "source_changed", "原文件已变更，请重新预览"
+                )
+            if op == "copy":
+                result = self.write_file(
+                    workspace.id,
+                    {"path": target, "overwrite": "0", "quota_mb": str(quota)},
+                    data,
+                )
+            else:
+                result = self.rename_file(
+                    workspace.id, {"from": source, "to": target, "overwrite": False}
+                )
+            return {
+                **result,
+                "workspace": workspace.id,
+                "operation": op,
+                "source": source,
+                "sha256": digest,
+            }
+        finally:
+            job_lock.release()
+
     def network(self) -> dict[str, Any]:
         return self.netpolicy.report()
 
+    @_serialize_file_change
     def rename_file(self, workspace_id: str, body: dict[str, Any]) -> dict[str, Any]:
         workspace = self._workspace(validate_workspace_id(workspace_id))
         entry = self.store.rename(
@@ -358,15 +462,25 @@ class RunnerService:
         )
         return {"file": entry.to_dict()}
 
+    @_serialize_file_change
     def make_dir(self, workspace_id: str, body: dict[str, Any]) -> dict[str, Any]:
         workspace = self._workspace(validate_workspace_id(workspace_id), create=True)
         return {"path": self.store.make_dir(workspace, str(body.get("path") or ""))}
 
-    def delete_file(self, workspace_id: str, query: dict[str, str]) -> dict[str, Any]:
+    @_serialize_file_change
+    def delete_file(
+        self, workspace_id: str, query: dict[str, str], *, file_only: bool = False,
+    ) -> dict[str, Any]:
         workspace = self._workspace(validate_workspace_id(workspace_id))
-        removed = self.store.delete_path(workspace, str(query.get("path") or ""))
+        path = str(query.get("path") or "")
+        removed = (
+            self.store.delete_regular_file(workspace, path)
+            if file_only
+            else self.store.delete_path(workspace, path)
+        )
         return {"removed": removed}
 
+    @_serialize_file_change
     def reset_workspace(self, workspace_id: str, query: dict[str, str]) -> dict[str, Any]:
         workspace_id = validate_workspace_id(workspace_id)
         cancelled = self.executor.cancel_workspace(workspace_id)
@@ -448,6 +562,10 @@ def _dispatch(  # noqa: PLR0912
             return service.write_file(workspace_id, query, body)
         case ("DELETE", ["workspaces", workspace_id, "file"]):
             return service.delete_file(workspace_id, query)
+        case ("DELETE", ["workspaces", workspace_id, "regular-file"]):
+            return service.delete_file(workspace_id, query, file_only=True)
+        case ("POST", ["workspaces", workspace_id, "regular-file-transfer"]):
+            return service.transfer_regular_file(workspace_id, _json())
         case ("POST", ["workspaces", workspace_id, "rename"]):
             return service.rename_file(workspace_id, _json())
         case ("POST", ["workspaces", workspace_id, "mkdir"]):

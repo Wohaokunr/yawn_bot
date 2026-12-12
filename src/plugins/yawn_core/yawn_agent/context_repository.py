@@ -90,6 +90,7 @@ class AgentContextRepository:
         message_cutoff: datetime | None,
         exclude_message_id: int | Sequence[int] | None,
         telegram_before_id: int | None = None,
+        telegram_history: bool = False,
     ) -> list[GroupAgentMessage]:
         statement = select(GroupAgentMessage).where(
             GroupAgentMessage.group_id == group_id,
@@ -104,13 +105,13 @@ class AgentContextRepository:
             statement = statement.where(GroupAgentMessage.user_id.not_in(opted_out))
         if bot_id is not None:
             statement = statement.where(GroupAgentMessage.bot_id == bot_id)
-        if telegram_before_id is not None:
+        telegram_history = telegram_history or telegram_before_id is not None
+        if telegram_history:
             if bot_id is None:
                 return []
-            statement = statement.where(
-                self._telegram_history_scope(group_id, bot_id),
-                GroupAgentMessage.message_id < telegram_before_id,
-            )
+            statement = statement.where(self._telegram_history_scope(group_id, bot_id))
+        if telegram_before_id is not None:
+            statement = statement.where(GroupAgentMessage.message_id < telegram_before_id)
         excluded = (
             [int(exclude_message_id)]
             if isinstance(exclude_message_id, int)
@@ -125,7 +126,7 @@ class AgentContextRepository:
         # IDs (unlike row IDs) are the chronology used by the before-ID boundary.
         newest = (
             GroupAgentMessage.id
-            if telegram_before_id is None
+            if not telegram_history
             else GroupAgentMessage.message_id
         )
         return list(

@@ -64,6 +64,43 @@ async def _admin_rows(context: ToolExecutionContext) -> list[dict[str, Any]]:
     return [member for member in rows if member.get("role") in {"owner", "admin"}]
 
 
+async def _search_rows(
+    context: ToolExecutionContext, query: str
+) -> list[dict[str, Any]]:
+    reader = context.native_group_reader
+    if reader is None:
+        return await _member_rows(context.bot, context.group_id)
+    if reader.group_member_search is None:
+        raise PermissionError("当前群不提供成员搜索")
+    return await reader.group_member_search(query)
+
+
+def project_member_list(
+    members: list[dict[str, Any]], args: dict[str, Any], *, partial: bool = False,
+) -> dict[str, Any]:
+    """Shared role filter and compact member view, without claiming a full roster."""
+    limit = _tool_result_limit(
+        args, default=DEFAULT_MEMBER_TOOL_LIMIT, maximum=MAX_MEMBER_TOOL_LIMIT
+    )
+    role = str(args.get("role") or "").strip()
+    if role:
+        members = [
+            member for member in members if str(member.get("role") or "member") == role
+        ]
+    items = [_compact_group_member(member) for member in members[:limit]]
+    if partial:
+        for item in items:
+            item.pop("user_id", None)
+            item.pop("title", None)
+        return {
+            "items": items,
+            "count": len(items),
+            "complete": False,
+            "note": "只列部分仍在本群且未关闭 Agent 查询的已登记成员。",
+        }
+    return {"items": items, "total": len(members), "truncated": len(members) > limit}
+
+
 async def handle(
     name: str, args: dict[str, Any], context: ToolExecutionContext
 ) -> ToolHandlerResult:
@@ -81,23 +118,7 @@ async def handle(
             )
         )
     elif name == "list_group_members":
-        members = await _member_rows(bot, group_id)
-        limit = _tool_result_limit(
-            args, default=DEFAULT_MEMBER_TOOL_LIMIT, maximum=MAX_MEMBER_TOOL_LIMIT
-        )
-        role = str(args.get("role") or "").strip()
-        if role:
-            members = [
-                member
-                for member in members
-                if str(member.get("role") or "member") == role
-            ]
-        compact_members = [_compact_group_member(member) for member in members]
-        result = {
-            "items": compact_members[:limit],
-            "total": len(members),
-            "truncated": len(members) > limit,
-        }
+        result = project_member_list(await _member_rows(bot, group_id), args)
     elif name == "find_group_member":
         query = str(args.get("query") or "").strip()
         if not query:
@@ -105,7 +126,7 @@ async def handle(
         limit = _tool_result_limit(args, default=5, maximum=10)
         self_id = int(getattr(bot, "self_id", 0) or 0)
         scored: list[tuple[int, dict[str, Any]]] = []
-        for member in await _member_rows(bot, group_id):
+        for member in await _search_rows(context, query):
             try:
                 if int(member.get("user_id") or 0) == self_id:
                     continue

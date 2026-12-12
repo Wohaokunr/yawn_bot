@@ -50,6 +50,9 @@ class TelegramNotices:
     group_key: int
     after: int
     allowed: Callable[[], Awaitable[bool]]
+    # Only a verified private relay may set this canonical, never model-supplied ID.
+    # Legacy/group receipts with no issuer are deliberately invisible in private.
+    private_issuer: int | None = None
 
     def _rows(self) -> list[dict[str, Any]]:
         return [
@@ -60,10 +63,13 @@ class TelegramNotices:
             if row.get("bot") == self.bot.self_id and row.get("chat") == self.chat
         ]
 
+    def _mine(self, row: dict[str, Any]) -> bool:
+        return self.private_issuer is None or row.get("issuer") == self.private_issuer
+
     def listed(self) -> list[dict[str, Any]]:
         return [
             {k: row[k] for k in ("notice_id", "content", "publish_time")}
-            for row in self._rows()
+            for row in self._rows() if self._mine(row)
         ]
 
     async def require_allowed(self) -> None:
@@ -76,7 +82,8 @@ class TelegramNotices:
     async def publish(self, content: str, *, pinned: bool) -> dict[str, Any]:
         async with self._lock():
             await self.require_allowed()
-            if duplicate_notice(self.listed(), content):
+            # Duplicate suppression is group-wide, including other administrators.
+            if duplicate_notice(self._rows(), content):
                 raise group_manage.ManageError("本群已有相同公告，未重复发布。")
             receipt = await self.adapter.send_guarded_group_agent_text(
                 self.bot,
@@ -99,6 +106,9 @@ class TelegramNotices:
                 "created": time.time(),
                 "publish_time": now_beijing().strftime("%Y-%m-%d %H:%M:%S"),
             }
+
+            if self.private_issuer is not None:
+                row["issuer"] = self.private_issuer
 
             def record(data: dict[str, Any]) -> None:
                 data["telegram_notices"] = [*data["telegram_notices"], row][
@@ -139,6 +149,7 @@ class TelegramNotices:
             )
             if (
                 row is None
+                or not self._mine(row)
                 or notice_id != f"tg:{self.bot.self_id}:{self.chat}:{row['receipt']}"
             ):
                 raise group_manage.ManageError(

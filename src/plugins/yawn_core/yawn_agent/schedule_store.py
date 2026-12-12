@@ -301,21 +301,25 @@ async def count_open(session: Any, group_id: int, *, creator_user_id: int | None
 
 
 async def find_duplicate(
-    session: Any, group_id: int, creator_user_id: int, validated: ValidatedDraft
+    session: Any, group_id: int, creator_user_id: int, validated: ValidatedDraft,
+    *, scoped_bot: tuple[str, int] | None = None,
+    scoped_metadata: dict[str, Any] | None = None,
 ) -> AgentScheduledTask | None:
     """同一个人在同一群里重复让 Bot 设一模一样的任务时，复用已有的那条。"""
 
-    rows = (
-        await session.execute(
-            select(AgentScheduledTask).where(
-                AgentScheduledTask.group_id == group_id,
-                AgentScheduledTask.creator_user_id == creator_user_id,
-                AgentScheduledTask.status == STATUS_ACTIVE,
-                AgentScheduledTask.instruction == validated.instruction,
-            )
+    stmt = select(AgentScheduledTask).where(
+        AgentScheduledTask.group_id == group_id,
+        AgentScheduledTask.creator_user_id == creator_user_id,
+        AgentScheduledTask.status == STATUS_ACTIVE,
+        AgentScheduledTask.instruction == validated.instruction,
+    )
+    if scoped_bot is not None:
+        source, bot = scoped_bot
+        stmt = stmt.where(
+            AgentScheduledTask.source_kind == source, AgentScheduledTask.bot_id == bot,
         )
-    ).scalars().all()
-    target = validated.spec.as_dict()
+    rows = (await session.execute(stmt)).scalars().all()
+    target = {**validated.spec.as_dict(), **(scoped_metadata or {})}
     for row in rows:
         if dict(row.schedule or {}) == target and row.mode == validated.mode:
             return row
@@ -334,10 +338,17 @@ async def create_task(
     now: datetime,
     source_kind: str = "agent",
     enforce_quota: bool = True,
+    match_bot_for_reuse: bool = False,
+    scoped_metadata: dict[str, Any] | None = None,
 ) -> tuple[AgentScheduledTask, bool, ValidatedDraft]:
     """校验并新建任务；返回 (任务, 是否复用了已有任务, 校验结果)。只 flush 不 commit。"""
 
     validated = validate_draft(draft, settings=settings, now=now)
+    if scoped_metadata and (
+        not match_bot_for_reuse or not bot_id
+        or any(not key.startswith("_") for key in scoped_metadata)
+    ):
+        raise ValueError("Scoped schedule metadata requires a bound Bot and private keys")
     validated.mention_targets = list(validated.mention_targets or [])
     if creator_user_id in validated.mention_targets:
         validated.mention_targets = [item for item in validated.mention_targets if item != creator_user_id]
@@ -351,7 +362,11 @@ async def create_task(
                 code="group_limit",
                 hint="先取消不需要的任务（list_scheduled_tasks 查看）",
             )
-    duplicate = await find_duplicate(session, group_id, creator_user_id, validated)
+    duplicate = await find_duplicate(
+        session, group_id, creator_user_id, validated,
+        scoped_bot=(source_kind, int(bot_id)) if match_bot_for_reuse and bot_id else None,
+        scoped_metadata=scoped_metadata,
+    )
     if duplicate is not None:
         return duplicate, True, validated
     if enforce_quota:
@@ -370,7 +385,7 @@ async def create_task(
         title=validated.title,
         instruction=validated.instruction,
         mode=validated.mode,
-        schedule=validated.spec.as_dict(),
+        schedule={**validated.spec.as_dict(), **(scoped_metadata or {})},
         schedule_kind=validated.spec.kind,
         description=validated.description,
         status=STATUS_ACTIVE,

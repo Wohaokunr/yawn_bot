@@ -181,6 +181,20 @@ async def _feature_ok(event: MessageEvent, session: async_scoped_session) -> boo
     return allowed
 
 
+def _selected_book(results: list[BookSummary], text: str) -> BookSummary | None:
+    if not text.isdecimal() or len(text) > 6 or not 1 <= int(text) <= len(results):  # noqa: PLR2004
+        return None
+    return results[int(text) - 1]
+
+
+def _range_prompt(book: BookSummary, count: int) -> str:
+    return f"已选择《{book.title}》（作者：{book.author}），共 {count} 章。"
+
+
+def _confirmation_prompt(book: BookSummary, start: int, end: int) -> str:
+    return f"将下载《{book.title}》第 {start}-{end} 章，共 {end - start + 1} 章。"
+
+
 async def _set_book_and_ask_range(
     matcher: Matcher,
     book: BookSummary,
@@ -195,8 +209,7 @@ async def _set_book_and_ask_range(
     )
     await fanqie_cmd.reject_arg(
         _FANQIE_CHOICE_KEY,
-        f"已选择《{book.title}》（作者：{book.author}），共 {len(chapters)} 章。\n"
-        "请输入章节范围：全书，或 起始章-结束章（例如 1-20）。",
+        _range_prompt(book, len(chapters)) + "\n请输入章节范围：全书，或 起始章-结束章（例如 1-20）。",
     )
 
 
@@ -377,13 +390,13 @@ async def handle_fanqie_choice(  # noqa: PLR0911
 
 async def _handle_fanqie_book(matcher: Matcher, text: str) -> None:
     results = cast("list[BookSummary]", matcher.state.get("search_results", []))
-    if not text.isdigit() or not 1 <= int(text) <= len(results):
+    book = _selected_book(results, text)
+    if book is None:
         matcher.state["fanqie_step"] = _FANQIE_STEP_BOOK
         await fanqie_cmd.reject_arg(
             _FANQIE_CHOICE_KEY, "请输入搜索结果编号，例如 1。"
         )
         return
-    book = results[int(text) - 1]
     logger.debug(
         f"番茄搜索结果选择：selection={text} book_id={book.book_id}"
     )
@@ -531,8 +544,7 @@ async def _handle_fanqie_range(matcher: Matcher, text: str) -> None:
     matcher.state["fanqie_step"] = _FANQIE_STEP_CONFIRM
     await fanqie_cmd.reject_arg(
         _FANQIE_CHOICE_KEY,
-        f"将下载《{book.title}》第 {start}-{end} 章，共 {end - start + 1} 章。\n"
-        "发送“确认”开始后台下载，发送“取消”退出。",
+        _confirmation_prompt(book, start, end) + "\n发送“确认”开始后台下载，发送“取消”退出。",
     )
 
 

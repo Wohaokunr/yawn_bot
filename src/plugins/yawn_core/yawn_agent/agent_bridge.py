@@ -316,11 +316,13 @@ def reserve_scoped_relay(scope: RelayScope) -> None:
     _scoped_relay_attempts.append((now, time.monotonic(), scope))
 
 
-def relay_text(kind: str, name: str, text: str) -> str:
+def relay_text(
+    kind: str, name: str, text: str, *, ask_suffix: str = ASK_SUFFIX,
+) -> str:
     prefix = RELAY_PREFIX.get(kind, RELAY_PREFIX["post"]).format(name=(name or "有人")[:20])
     body = prefix + text
     if kind == "ask":
-        body += ASK_SUFFIX
+        body += ask_suffix
     return body
 
 
@@ -339,8 +341,8 @@ def normalize_relay(kind: str, raw: Any) -> str:
     return text
 
 
-def record_relay(
-    user_id: int,
+def append_relay_record(
+    data: dict[str, Any],
     *,
     group_id: int,
     group_name: str,
@@ -353,26 +355,45 @@ def record_relay(
     now = now or now_beijing()
     hours = int(_cfg("agent_bridge_ask_hours", 6))
 
+    items: list[dict[str, Any]] = data["relays"]
+    item: dict[str, Any] = {
+        "id": _new_id("r", {str(row.get("id")) for row in items}),
+        "group_id": int(group_id),
+        "group_name": str(group_name or group_id)[:60],
+        "kind": kind,
+        "text": text,
+        "message_id": int(message_id) if message_id else None,
+        "created": fmt(now),
+        "status": "open" if kind == "ask" and message_id else "sent",
+        "replies": [],
+    }
+    if kind == "ask":
+        item["until"] = fmt(now + timedelta(hours=hours))
+    if handoff_id:
+        item["handoff_id"] = handoff_id
+    items.append(item)
+    del items[:-MAX_RELAYS]
+    return dict(item)
+
+
+def record_relay(
+    user_id: int,
+    *,
+    group_id: int,
+    group_name: str,
+    kind: str,
+    text: str,
+    message_id: int | None,
+    now: datetime | None = None,
+    handoff_id: str | None = None,
+) -> dict[str, Any]:
+    now = now or now_beijing()
+
     def apply(data: dict[str, Any]) -> dict[str, Any]:
-        items: list[dict[str, Any]] = data["relays"]
-        item: dict[str, Any] = {
-            "id": _new_id("r", {str(row.get("id")) for row in items}),
-            "group_id": int(group_id),
-            "group_name": str(group_name or group_id)[:60],
-            "kind": kind,
-            "text": text,
-            "message_id": int(message_id) if message_id else None,
-            "created": fmt(now),
-            "status": "open" if kind == "ask" and message_id else "sent",
-            "replies": [],
-        }
-        if kind == "ask":
-            item["until"] = fmt(now + timedelta(hours=hours))
-        if handoff_id:
-            item["handoff_id"] = handoff_id
-        items.append(item)
-        del items[:-MAX_RELAYS]
-        return dict(item)
+        return append_relay_record(
+            data, group_id=group_id, group_name=group_name, kind=kind, text=text,
+            message_id=message_id, now=now, handoff_id=handoff_id,
+        )
 
     item = _update(user_id, apply)
     _note_group_sent(group_id)
@@ -497,6 +518,38 @@ def reply_target(group_id: int, message_id: int, now: datetime | None = None) ->
     return int(row["user_id"]), str(row["relay_id"])
 
 
+def append_relay_reply(
+    item: dict[str, Any],
+    *,
+    from_id: int,
+    from_name: str,
+    text: str,
+    message_id: int | None,
+    now: datetime,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Apply the original reply rules to an authorized ask record."""
+    text = clean(text, limit=REPLY_MAX_CHARS)
+    if item.get("status") != "open" or not _MEANINGFUL_RE.search(text):
+        return None, False
+    limit = int(_cfg("agent_bridge_reply_limit", 20))
+    replies = item.setdefault("replies", [])
+    if message_id and any(row.get("message_id") == message_id for row in replies):
+        return None, False
+    reply = {
+        "from_id": int(from_id),
+        "from_name": str(from_name or from_id)[:30],
+        "text": text,
+        "message_id": message_id,
+        "at": fmt(now),
+        "delivered": False,
+    }
+    replies.append(reply)
+    full = len(replies) >= limit
+    if full:
+        item["status"] = "closed"
+    return dict(reply), full
+
+
 def add_reply(
     user_id: int,
     relay_id: str,
@@ -510,31 +563,14 @@ def add_reply(
     """记一条群友回复；同一条消息只记一次，超过上限后不再收（并关掉提问）。"""
 
     now = now or now_beijing()
-    text = clean(text, limit=REPLY_MAX_CHARS)
-    if not _MEANINGFUL_RE.search(text):
-        return None
-    limit = int(_cfg("agent_bridge_reply_limit", 20))
 
     def apply(data: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
         for item in data["relays"]:
-            if str(item.get("id")) != str(relay_id) or item.get("status") != "open":
-                continue
-            replies = item.setdefault("replies", [])
-            if message_id and any(row.get("message_id") == message_id for row in replies):
-                return None, False
-            reply = {
-                "from_id": int(from_id),
-                "from_name": str(from_name or from_id)[:30],
-                "text": text,
-                "message_id": message_id,
-                "at": fmt(now),
-                "delivered": False,
-            }
-            replies.append(reply)
-            full = len(replies) >= limit
-            if full:
-                item["status"] = "closed"
-            return dict(reply), full
+            if str(item.get("id")) == str(relay_id):
+                return append_relay_reply(
+                    item, from_id=from_id, from_name=from_name, text=text,
+                    message_id=message_id, now=now,
+                )
         return None, False
 
     reply, full = _update(user_id, apply)
@@ -545,41 +581,41 @@ def add_reply(
     return reply
 
 
+def reply_batches(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Snapshot unacknowledged replies from an already-authorized relay store."""
+    out = []
+    for item in items:
+        fresh = [row for row in item.get("replies") or [] if not row.get("delivered")]
+        if not fresh:
+            continue
+        out.append({
+            "id": item.get("id"), "group_name": item.get("group_name"),
+            "text": item.get("text"), "replies": [dict(row) for row in fresh],
+        })
+    return out
+
+
 def pending_replies(user_id: int) -> list[dict[str, Any]]:
     """读取待转发回复；只有发送成功才能确认送达。"""
+    return reply_batches(_load_bridge(user_id)["relays"])
 
-    def apply(data: dict[str, Any]) -> list[dict[str, Any]]:
-        out = []
-        for item in data["relays"]:
-            fresh = [row for row in item.get("replies") or [] if not row.get("delivered")]
-            if not fresh:
+
+def confirm_reply_snapshot(
+    items: list[dict[str, Any]], batches: list[dict[str, Any]],
+) -> None:
+    """Only acknowledge exact replies present in the sent snapshot."""
+    for batch in batches:
+        for item in items:
+            if item.get("id") != batch["id"]:
                 continue
-            out.append(
-                {
-                    "id": item.get("id"),
-                    "group_name": item.get("group_name"),
-                    "text": item.get("text"),
-                    "replies": [dict(row) for row in fresh],
-                }
-            )
-        return out
-
-    return apply(_load_bridge(user_id))
+            for row in item.get("replies") or []:
+                if row in batch["replies"]:
+                    row["delivered"] = True
 
 
 def confirm_replies(user_id: int, batches: list[dict[str, Any]]) -> None:
     """只确认刚刚成功发送的快照，发送期间新收到的回答留待下一批。"""
-
-    def apply(data: dict[str, Any]) -> None:
-        for batch in batches:
-            for item in data["relays"]:
-                if item.get("id") != batch["id"]:
-                    continue
-                for row in item.get("replies") or []:
-                    if row in batch["replies"]:
-                        row["delivered"] = True
-
-    _update(user_id, apply)
+    _update(user_id, lambda data: confirm_reply_snapshot(data["relays"], batches))
 
 
 def format_replies(batches: list[dict[str, Any]]) -> str:
@@ -599,13 +635,17 @@ _delivery_tasks: dict[int, asyncio.Task[None]] = {}
 REPLY_RETRY_SECONDS = (30.0, 120.0, 300.0)
 
 
+def reply_batch_seconds() -> float:
+    return float(_cfg("agent_bridge_reply_batch_seconds", 20.0))
+
+
 def schedule_reply_delivery(bot: Any, user_id: int) -> None:
     """攒一会儿再转：几个人前后脚回复时合成一条私聊。"""
 
     existing = _delivery_tasks.get(int(user_id))
     if existing is not None and not existing.done():
         return
-    delay = float(_cfg("agent_bridge_reply_batch_seconds", 20.0))
+    delay = reply_batch_seconds()
 
     async def run() -> None:
         try:
@@ -767,7 +807,11 @@ def create_pending(
     _gc()
     if scope is not None and (
         (scope.user_id, scope.group_id) != (user_id, group_id)
-        or kind not in {"post", "document", "handoff", "link", "rename"} or origin not in {"private", "group"}
+        or kind not in {
+            "post", "ask", "document", "handoff", "link", "rename", "announce", "delete_notice",
+        }
+        or origin not in {"private", "group"}
+        or (kind in {"announce", "delete_notice"} and origin != "private")
         or request_message_id <= 0 or handoff_id is not None
     ):
         raise BridgeError("转告申请没有绑定到本人的当前群。")
@@ -820,6 +864,24 @@ def note_relay_preview(item: PendingRelay, receipt: int) -> None:
     _gc()
     if item.scope is not None and _pending.get(item.id) is item and receipt > item.request_message_id:
         item.preview_message_id = receipt
+
+
+def private_relay_preview_scope(
+    *, bot_id: str, actor: ChatIdentity, user_id: int, reply_to: int
+) -> RelayScope | None:
+    """Route only the caller's receipt, never a group ID from quoted text."""
+    if reply_to <= 0:
+        return None
+    _gc()
+    scopes = {
+        scope
+        for item in _pending.values()
+        if (scope := item.scope) is not None
+        and item.origin == "private"
+        and item.preview_message_id == reply_to
+        and (scope.bot_id, scope.actor, scope.user_id) == (bot_id, actor, user_id)
+    }
+    return next(iter(scopes)) if len(scopes) == 1 else None
 
 
 def take_pending(

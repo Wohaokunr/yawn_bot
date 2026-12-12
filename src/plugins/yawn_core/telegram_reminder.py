@@ -23,13 +23,15 @@ from .platform.telegram import (
     reminder_reply_attachment,
     resolve_telegram_group_actor,
 )
+from .platform.telegram_rate_limit import TelegramOutboundAuthorizationError
 
 _HELP = (
     "/定时提醒 创建 名称 | 每天 08:00 | 提醒内容\n"
     "时间也可写 一次 2099-01-02 08:00（北京时间）。\n"
     "可写 @用户名 或从群成员列表选人；正文以 @全体成员 加空格开头则尝试置顶。\n"
     "回复本群图片、语音或文件创建提醒，即可带上该附件。\n"
-    "/定时提醒 列表 [页码]，或 查看/停用/启用/确认删除 编号。"
+    "/定时提醒 列表 [页码]，或 查看/停用/启用/确认删除 编号。\n"
+    "定时 Agent 任务：/定时提醒 Agent 列表。"
 )
 _MAX_ID_DIGITS = 18
 _CREATE_FIELDS = 3
@@ -268,10 +270,21 @@ async def _handle(
                     reply = await confirm_group_schedule(
                         bot, event, session, (user_id, group_id)
                     )
+                elif argument.strip().startswith("Agent "):
+                    from .yawn_agent.telegram_group_schedule_tools import (
+                        native_group_agent_schedule,
+                    )
+
+                    reply = await native_group_agent_schedule(
+                        bot, event, session, argument.strip().removeprefix("Agent "),
+                    )
                 else:
                     reply = await _manage(
                         session, group_id, user_id, bot.self_id, argument, event=event
                     )
+            except TelegramOutboundAuthorizationError:
+                return
             except ValueError as exc:
                 reply = str(exc)
-    await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, reply))
+    if reply:
+        await TelegramTextOutbound(bot).send_text(OutboundText(incoming.chat, reply))

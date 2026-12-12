@@ -900,9 +900,17 @@ async def _prefetch_relations(
 
 
 def _forgotten_by_member(
-    user_id: int, key: str, content: str, *, group_id: int, now: datetime
+    user_id: int, key: str, content: str, *, group_id: int, now: datetime,
+    scoped_filters: dict[int, Any] | None = None,
 ) -> bool:
     from .memory_link import suppressed
+
+    if scoped_filters is not None:
+        # Never fall back to an unscoped QQ record for a native sender.
+        state = scoped_filters.get(user_id)
+        return state is not None and suppressed(
+            user_id, key, content, now=now, scope="group", group_id=group_id, state=state
+        )
 
     try:
         return suppressed(user_id, key, content, now=now, scope="group", group_id=group_id)
@@ -921,6 +929,7 @@ def _store_model_facts(
     profiles: dict[tuple[int, str], AgentMemory],
     *,
     receiver: TelegramMemoryReceiver | None = None,
+    scoped_filters: dict[int, Any] | None = None,
 ) -> None:
     if not isinstance(facts, list):
         return
@@ -959,7 +968,7 @@ def _store_model_facts(
             content = normalize_list_fact(content, separator=_LIST_FACT_SEPARATOR)
         if not content:
             continue
-        if _forgotten_by_member(user_id, key, content, group_id=group_id, now=now):
+        if _forgotten_by_member(user_id, key, content, group_id=group_id, now=now, scoped_filters=scoped_filters):
             # 他让我忘掉的事（本群或“各处都忘掉”，memory_link 墓碑），整理时不再记回来。
             dbg(f"群 {group_id} 记忆整理: 成员 {user_id} 的 {key} 他让我忘掉过，跳过")
             continue
@@ -1685,6 +1694,11 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
         edges = await _prefetch_relations(
             session, group_id, receiver_bot_id=receiver.bot_id if receiver else 0
         )
+        scoped_filters = None
+        if receiver is not None:
+            from .group_memory_filters import load_filters
+
+            scoped_filters = await load_filters(session, receiver, valid_user_ids, now)
         if generated is not None:
             _store_model_facts(
                 session,
@@ -1696,6 +1710,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 now,
                 profiles,
                 receiver=receiver,
+                scoped_filters=scoped_filters,
             )
             _store_model_relations(
                 session,
@@ -1719,6 +1734,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
             edges,
             valid_member_ids=valid_member_ids,
             receiver=receiver,
+            scoped_filters=scoped_filters,
         )
         # Bot 与成员的关系：结构化互动零成本照跑，模型观察只在有模型结果时并入。
         await update_group_bonds(
@@ -2277,6 +2293,7 @@ def _extract_structured_memories(
     *,
     valid_member_ids: set[int] | None = None,
     receiver: TelegramMemoryReceiver | None = None,
+    scoped_filters: dict[int, Any] | None = None,
 ) -> None:
     """从明确的自述句提取低风险画像，避免把整段原文当长期事实。"""
 
@@ -2286,6 +2303,10 @@ def _extract_structured_memories(
         if matched is not None:
             content, confidence = matched
             key = "display_name"
+            if scoped_filters is not None and _forgotten_by_member(
+                int(row.user_id), key, content, group_id=group_id, now=now, scoped_filters=scoped_filters,
+            ):
+                continue
             existing = profiles.get((int(row.user_id), key))
             if existing is None:
                 record = AgentMemory(

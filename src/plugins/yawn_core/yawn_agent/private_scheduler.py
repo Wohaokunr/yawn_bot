@@ -18,7 +18,10 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
@@ -133,6 +136,10 @@ def plan_user(record: dict[str, Any], now: datetime, *, proactive_ok: bool) -> t
     return messages, pending
 
 
+def checkin_nudge_text(missing: int) -> str:
+    return f"今天还有 {missing} 个群没签到哦，回我一句“帮我签到”就好～"
+
+
 async def _unchecked_groups(user_id: int, now: datetime) -> int:
     from nonebot_plugin_orm import get_session
 
@@ -206,7 +213,7 @@ async def run_tick(
                 missing = 0
             if missing:
                 messages.append(
-                    _voice(store.load(user_id), f"今天还有 {missing} 个群没签到哦，回我一句“帮我签到”就好～")
+                    _voice(store.load(user_id), checkin_nudge_text(missing))
                 )
         if proactive_ok:
             messages.extend(await _affinity_nudges(user_id, now))
@@ -248,28 +255,125 @@ def _settle_record(
     return update(partial(ps.finish, firing=firing, result=result, now=now, retry_limit=retry_limit))
 
 
+def _firing_fallback_text(firing: ps.Firing) -> str:
+    if firing.mode == "notify":
+        return ps.notify_text(firing)
+    return f"⏰ 到点了{ps.late_note(firing.late)}：{firing.content}"
+
+
+def _claim_scoped_firings(
+    record: dict[str, Any], now: datetime
+) -> list[tuple[ps.Firing, dict[str, Any]]]:
+    firings = ps.collect_due(record, now)
+    return [
+        (firing, deepcopy(store.find(record, "reminders", firing.item_id) or {}))
+        for firing in firings
+    ]
+
+
+def _is_current_firing(
+    record: dict[str, Any] | None, firing: ps.Firing, snapshot: dict[str, Any]
+) -> bool:
+    return record is not None and store.find(record, "reminders", firing.item_id) == snapshot
+
+
+def _settle_current_firing(
+    record: dict[str, Any], *,
+    firing: ps.Firing, snapshot: dict[str, Any], result: str, now: datetime,
+) -> str:
+    if not _is_current_firing(record, firing, snapshot):
+        return result
+    return ps.finish(record, firing, result, now, retry_limit=0)
+
+
+_FiringGate = Callable[[], Awaitable[bool]]
+_ScopedSend = Callable[[str, _FiringGate], Awaitable[bool]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedWakeText:
+    text: str
+    may_send: _FiringGate
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedWakeDelivery:
+    deliver: Callable[[_FiringGate, _ScopedSend], Awaitable[tuple[bool, str]]]
+
+
+_ScopedWake = str | ScopedWakeText | ScopedWakeDelivery | None
+
+
+async def _send_scoped_wake(
+    firing: ps.Firing, output: _ScopedWake,
+    current: _FiringGate, send: _ScopedSend,
+) -> tuple[bool, str]:
+    if isinstance(output, ScopedWakeDelivery):
+        return await output.deliver(current, send)
+    guard: _FiringGate = current
+    if isinstance(output, ScopedWakeText):
+        protected = output
+
+        async def guarded() -> bool:
+            return await current() and await protected.may_send()
+
+        if await guarded():
+            output = protected.text
+            guard = guarded
+        else:
+            output = None
+    delivered = await send(output or _firing_fallback_text(firing), guard)
+    if not delivered:
+        return False, "unconfirmed"
+    return True, "done" if output else "fallback"
+
+
 async def run_scoped_private_notifications(
     update: ps.ReminderRecordUpdate,
     now: datetime,
-    before_attempt: Callable[[], Awaitable[bool]],
-    send: Callable[[str], Awaitable[bool]],
+    before_attempt: _FiringGate,
+    send: _ScopedSend,
+    *,
+    read: Callable[[], dict[str, Any] | None],
+    wake_text: Callable[[ps.Firing, Mapping[str, Any], _FiringGate], Awaitable[_ScopedWake]] | None = None,
+    agent_turn: Callable[[], AbstractAsyncContextManager[Any]] = nullcontext,
 ) -> int:
-    """Process one authorized private record using the original reminder lifecycle.
-
-    An unconfirmed attempt isn't retried by this worker; that could duplicate a
-    notification the platform already accepted. The native port guards the wire.
-    """
+    """Process an authorized record without sending or settling superseded firings."""
     if not await before_attempt():
         return 0
     sent = 0
-    for firing in ps.claim_due(update, now):
-        delivered = (
-            firing.mode == "notify"
-            and await before_attempt()
-            and await send(ps.notify_text(firing))
-        )
-        result = "sent" if delivered else "unconfirmed"
-        _settle_record(update, firing, result, now, retry_limit=0)
+    for firing, snapshot in update(partial(_claim_scoped_firings, now=now)):
+        matches = partial(_is_current_firing, firing=firing, snapshot=snapshot)
+
+        async def current(
+            match: Callable[[dict[str, Any] | None], bool] = matches,
+        ) -> bool:
+            return await before_attempt() and match(read())
+
+        result = "unconfirmed"
+        delivered = False
+        if await current():
+            if firing.mode == "notify":
+                delivered = await send(_firing_fallback_text(firing), current)
+                if delivered:
+                    result = "sent"
+            elif firing.mode == "agent" and wake_text is not None:
+                async with agent_turn():
+                    if await current():
+                        try:
+                            text = await wake_text(firing, snapshot, current)
+                        except Exception:  # noqa: BLE001 - mirror the original QQ wake fallback
+                            logger.warning("私聊定时回合异常，改用原文提醒")
+                            text = None
+                        if await current():
+                            delivered, result = await _send_scoped_wake(
+                                firing, text, current, send
+                            )
+
+        update(partial(
+            _settle_current_firing, firing=firing, snapshot=snapshot,
+            result=result, now=now,
+        ))
         sent += int(delivered)
     return sent
 
@@ -303,7 +407,7 @@ async def _run_firing(
         if result == "done":
             delivered = 1
     if result != "done":
-        text = ps.notify_text(firing) if firing.mode == "notify" else f"⏰ 到点了{ps.late_note(firing.late)}：{firing.content}"
+        text = _firing_fallback_text(firing)
         if await send(user_id, text):
             delivered = 1
             result = "sent" if firing.mode == "notify" else "fallback"

@@ -299,6 +299,7 @@ async def label_image(
     known_names: tuple[str, ...] | list[str] = (),
     style: str = "",
     use_cache: bool = True,
+    ephemeral: bool = False,
     background: bool = False,
     timeout: float = LABEL_TIMEOUT_SECONDS,
     retry: bool = False,
@@ -314,7 +315,7 @@ async def label_image(
     style = str(style or "").strip()[:MAX_STYLE_CHARS]
     digest = hashlib.sha256(data).hexdigest()
     key = _cache_key(digest, style, known)
-    if use_cache:
+    if use_cache and not ephemeral:
         cached = _cache_get(key)
         if cached is not None:
             _stats["cached"] += 1
@@ -362,13 +363,18 @@ async def label_image(
         label.model = resolve_llm_request("agent_image").model
     except Exception:  # noqa: BLE001
         label.model = ""
+    _record_label_result(key, label, ephemeral=ephemeral)
+    return label
+
+
+def _record_label_result(key: str, label: StickerLabel, *, ephemeral: bool) -> None:
     if label.ok:
         _stats["ok"] += 1
-        _cache_put(key, label)
+        if not ephemeral:
+            _cache_put(key, label)
     else:
         _stats["failed"] += 1
         _last_error.update({"at": _now_text(), "error": label.reason})
-    return label
 
 
 def merge_label(

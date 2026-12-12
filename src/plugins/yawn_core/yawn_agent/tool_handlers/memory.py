@@ -527,6 +527,13 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             await _mirror_self_fact(
                 session, group_id, int(context.actor_user_id), result, now=now
             )
+        else:
+            from ..group_memory_filters import update_filter
+
+            await update_filter(
+                session, receiver, int(context.actor_user_id), now=now,
+                key=result["key"], remember=result["content"],
+            )
         dbg(
             f"群 {group_id} remember_about_me: 成员 {context.actor_user_id} "
             f"key={result['key']} created={result['created']}"
@@ -611,11 +618,12 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
         result = await note_member_bond(
             session,
             group_id=group_id,
-            bot_id=int(getattr(context.bot, "self_id", 0) or 0),
+            bot_id=receiver.bot_id if receiver else int(getattr(context.bot, "self_id", 0) or 0),
             user_id=actor_id,
             kind=str(args.get("kind") or ""),
             content=str(args.get("content") or ""),
             now=now,
+            receiver=receiver,
         )
         dbg(
             f"群 {group_id} note_our_bond: 成员 {actor_id} kind={result['kind']} "
@@ -627,7 +635,8 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
         if context.actor_user_id is None:
             raise PermissionError("记忆删除需要明确的调用者")
         forgotten = await forget_member_bond(
-            session, group_id=group_id, user_id=int(context.actor_user_id)
+            session, group_id=group_id, user_id=int(context.actor_user_id),
+            receiver=receiver,
         )
         result = {
             "removed": (
@@ -654,7 +663,13 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             receiver=receiver,
         )
         if receiver is not None:
-            # Delete only this Bot's current group fact; no QQ mirror or tombstone.
+            from ..group_memory_filters import update_filter
+
+            if await update_filter(
+                session, receiver, int(context.actor_user_id), now=now,
+                key=args.get("key"), keyword=args.get("keyword"),
+            ):
+                result["wont_relearn"] = True
             return ToolHandlerResult(result, mutated_db=True, needs_commit=True)
         result.update(
             await _forget_linked(

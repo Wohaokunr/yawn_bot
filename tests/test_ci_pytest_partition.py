@@ -77,3 +77,17 @@ def test_ci_routes_shared_rpg_schema_changes_to_all_rpg_suites() -> None:
         "rpg_playtest=true",
     ):
         assert output in shared_block
+
+
+
+def test_ci_runs_parity_gate_even_for_documentation_only_changes() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    contract = workflow.split("\n  telegram-adapter-contract:\n", 1)[1].split(
+        "\n  rpg-tool-core:\n", 1
+    )[0]
+    assert "\n    if:" not in contract
+    assert "\n    needs:" not in contract
+    for filename in ("matrix", "agent_privacy"):
+        assert f"tests/test_platform_parity_{filename}.py" in contract

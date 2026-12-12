@@ -316,8 +316,9 @@ async def test_qq_entry_still_ingests_media_and_keeps_native_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("multi", [False, True])
 async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa: PLR0915
-    capture_db: Any, monkeypatch: pytest.MonkeyPatch
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch, *, multi: bool
 ) -> None:
     _, db, models, _ = capture_db
     orm = importlib.import_module("nonebot_plugin_orm")
@@ -333,6 +334,27 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
         },
     )
     requests = []
+    diagnostic_group = GROUP_ID - 1
+    companion_group_key = -18
+    if multi:
+        db.add(
+            models["BotGroup"](
+                group_id=companion_group_key,
+                platform="telegram",
+                platform_id=str(diagnostic_group),
+            )
+        )
+        await db.flush()
+        db.add_all(
+            [
+                models["UserGroup"](group_id=companion_group_key, user_id=-5),
+                models["GroupAgentConfig"](group_id=companion_group_key),
+                models["GroupFeature"](
+                    group_id=companion_group_key, feature="group_agent", enabled=True
+                ),
+            ]
+        )
+        await db.commit()
 
     async def request(setup: Request) -> Response:
         method = setup.url.path.rsplit("/", 1)[-1]
@@ -345,8 +367,11 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
                 "can_read_all_group_messages": True,
             }
         elif method == "getChatMember":
-            assert setup.json == {"chat_id": str(GROUP_ID), "user_id": "600"}
-            value = _get_member_payload("creator", 600)
+            assert setup.json and setup.json["user_id"] == "600"
+            room = int(setup.json["chat_id"])
+            assert room in {GROUP_ID, diagnostic_group}
+            role = "creator" if room == GROUP_ID or multi else "member"
+            value = _get_member_payload(role, 600)
         else:
             raise AssertionError(method)
         return Response(200, content=json.dumps({"result": value}))
@@ -361,22 +386,40 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
 
     monkeypatch.setattr(orm, "get_session", session)
     monkeypatch.setattr(adapter_mod.Adapter, "request", request_adapter(request))
-    monkeypatch.setenv("TELEGRAM_SELF_CHECK_GROUP_IDS", str(GROUP_ID))
+    groups = f"{GROUP_ID},{diagnostic_group}"
+    monkeypatch.setenv("TELEGRAM_SELF_CHECK_GROUP_IDS", groups)
     monkeypatch.delenv("TELEGRAM_GROUP_CAPTURE_TARGET", raising=False)
     _, disabled = _bot()
     disabled_adapter = cast("Adapter", disabled.adapter)
     await disabled_adapter._Adapter__handle_update(disabled, _group_update("no opt in"))
     assert opens == 0
-    monkeypatch.setenv("TELEGRAM_GROUP_CAPTURE_TARGET", f"600:{GROUP_ID}")
+    configured = f"600:{GROUP_ID}"
+    if multi:
+        configured += f",600:{diagnostic_group}"
+    monkeypatch.setenv("TELEGRAM_GROUP_CAPTURE_TARGET", configured)
     _, bot = _bot()
     adapter = cast("Adapter", bot.adapter)
     await adapter._Adapter__handle_update(bot, _group_update("not checked"))
     assert opens == 0
     await bot.get_me()
     await asyncio.wait_for(adapter._startup_check_tasks[bot.self_id], timeout=3)
-    assert adapter.startup_self_check(bot.self_id) == ("disabled", "admin")
+    assert adapter.startup_self_check(bot.self_id) == (
+        "disabled",
+        "admin" if multi else "not_admin",
+    )
+    monkeypatch.setenv("TELEGRAM_GROUP_AGENT_DIALOGUE", "1")
+    assert adapter.allows_group_dialogue(bot, GROUP_ID)
+    assert adapter.allows_group_dialogue(bot, diagnostic_group) is multi
+    assert adapter.current_group_agent_target(bot) == (None if multi else GROUP_ID)
+    wake = importlib.import_module(PKG + "yawn_agent.telegram_group_schedule_wake")
+    monkeypatch.setattr(wake, "get_bots", lambda: {bot.self_id: bot})
+    monkeypatch.setenv(wake.TELEGRAM_GROUP_SCHEDULE_SWITCH, "1")
+    primary_wake = wake.TelegramWakeRoute(bot, adapter, GROUP_ID, TELEGRAM_ID)
+    companion_wake = wake.TelegramWakeRoute(bot, adapter, diagnostic_group, TELEGRAM_ID)
+    assert primary_wake.is_current()
+    assert companion_wake.is_current() is multi
     another = _group_update("wrong group")
-    another["message"]["chat"]["id"] -= 1
+    another["message"]["chat"]["id"] -= 2
     await adapter._Adapter__handle_update(bot, another)
     assert opens == 0
     await adapter._Adapter__handle_update(bot, _group_update("a normal group message"))
@@ -408,7 +451,23 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
     await adapter._Adapter__handle_update(bot, admin_changed)
     await adapter._Adapter__handle_update(bot, _group_update("no longer authorized"))
     assert opens == len(rows)
-    assert requests == ["getMe", "getChatMember"]
+    assert not adapter.allows_group_dialogue(bot, GROUP_ID)
+    assert not primary_wake.is_current()
+    if multi:
+        assert adapter.allows_group_dialogue(bot, diagnostic_group)
+        assert companion_wake.is_current()
+        assert adapter.current_group_agent_target(bot) is None
+        companion = _group_update("仍在授权的第二个群")
+        companion["message"]["chat"]["id"] = diagnostic_group
+        await adapter._Adapter__handle_update(bot, companion)
+        assert opens == len(rows) + 1
+        second = await db.scalar(
+            select(models["GroupAgentMessage"]).where(
+                models["GroupAgentMessage"].group_id == companion_group_key
+            )
+        )
+        assert second and second.normalized_text == "仍在授权的第二个群"
+    assert requests == ["getMe", "getChatMember", "getChatMember"]
 
 
 @pytest.mark.asyncio

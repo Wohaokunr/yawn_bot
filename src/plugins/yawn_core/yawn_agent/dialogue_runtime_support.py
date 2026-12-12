@@ -219,7 +219,7 @@ def trace_prompt_shape(messages: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def visible_tool_send_ends_turn(result: dict[str, Any]) -> bool:
-    return result.get("sent") is True
+    return result.get("sent") is True or result.get("stop_delivery") is True
 
 
 async def send_unless_expired(

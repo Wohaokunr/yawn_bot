@@ -39,6 +39,13 @@ def wake_payload(firing: Firing) -> dict[str, Any]:
     return data
 
 
+def scheduled_notice(payload: dict[str, Any]) -> str:
+    from .private_prompt import PRIVATE_SCHEDULED_NOTICE
+    from .prompt_sections import apply_section
+
+    return apply_section("private.scheduled_notice", PRIVATE_SCHEDULED_NOTICE) + "\n" + json.dumps(payload, ensure_ascii=False)
+
+
 async def run_scheduled_turn(bot: Any, user_id: int, firing: Firing) -> str:
     """跑一轮；送达返回 ``done``，模型没回复/出错返回 ``fallback_needed``。"""
 
@@ -49,12 +56,10 @@ async def run_scheduled_turn(bot: Any, user_id: int, firing: Firing) -> str:
         _recent_history,
         handle_private_turn,
     )
-    from .private_prompt import PRIVATE_SCHEDULED_NOTICE
     from .private_scheduler import record_outgoing
-    from .prompt_sections import apply_section
 
     payload = wake_payload(firing)
-    notice = apply_section("private.scheduled_notice", PRIVATE_SCHEDULED_NOTICE) + "\n" + json.dumps(payload, ensure_ascii=False)
+    notice = scheduled_notice(payload)
     async with user_turn_lock(user_id):
         text: str | None = None
         try:

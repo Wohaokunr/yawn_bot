@@ -1,4 +1,4 @@
-# ruff: noqa: E501, C901, RUF003, PERF203, TRY003, PLR0911
+# ruff: noqa: E501, C901, RUF003, PERF203, TRY003
 """私聊个人助理工具：笔记、待办、提醒、倒数日、心情、聊天偏好。
 
 数据都在 ``private_store``（每人一个 JSON），只作用于发消息的本人。
@@ -132,52 +132,55 @@ def _sorted_notes(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(notes, key=lambda n: (not n.get("pinned"), -int(n["id"])))
 
 
-def notes(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+def notes_for_record(
+    record: dict[str, Any], args: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Apply QQ note rules to an already selected record."""
     action = str(args.get("action") or "list")
+    items = record["notes"]
+    if action == "add":
+        _check_room(record, "notes", "笔记")
+        item = {
+            "id": store.next_id(record),
+            "content": clean_text(args.get("content"), limit=300),
+            "at": fmt(now),
+        }
+        if args.get("tag"):
+            item["tag"] = clean_text(args["tag"], limit=12, field="标签")
+        items.append(item)
+        return {"saved": _note_view(item), "total": len(items)}
+    if action in {"list", "search"}:
+        keyword = str(args.get("keyword") or "").strip().casefold()
+        tag = str(args.get("tag") or "").strip()
+        hits = [
+            n
+            for n in items
+            if (not keyword or keyword in str(n["content"]).casefold())
+            and (not tag or n.get("tag") == tag)
+        ]
+        limit = int(args.get("limit") or 10)
+        ordered = _sorted_notes(hits)
+        return {
+            "notes": [_note_view(n) for n in ordered[:limit]],
+            "matched": len(hits),
+            "total": len(items),
+            "tags": sorted({str(n["tag"]) for n in items if n.get("tag")}),
+        }
+    item_id = _require_id(args)
+    item = store.find(record, "notes", item_id)
+    if item is None:
+        raise _not_found("笔记", item_id)
+    if action == "delete":
+        items.remove(item)
+        return {"deleted": item_id, "total": len(items)}
+    if action in {"pin", "unpin"}:
+        item["pinned"] = action == "pin"
+        return {"note": _note_view(item)}
+    raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
-    def run(record: dict[str, Any]) -> dict[str, Any]:
-        items = record["notes"]
-        if action == "add":
-            _check_room(record, "notes", "笔记")
-            item = {
-                "id": store.next_id(record),
-                "content": clean_text(args.get("content"), limit=300),
-                "at": fmt(now),
-            }
-            if args.get("tag"):
-                item["tag"] = clean_text(args["tag"], limit=12, field="标签")
-            items.append(item)
-            return {"saved": _note_view(item), "total": len(items)}
-        if action in {"list", "search"}:
-            keyword = str(args.get("keyword") or "").strip().casefold()
-            tag = str(args.get("tag") or "").strip()
-            hits = [
-                n
-                for n in items
-                if (not keyword or keyword in str(n["content"]).casefold())
-                and (not tag or n.get("tag") == tag)
-            ]
-            limit = int(args.get("limit") or 10)
-            ordered = _sorted_notes(hits)
-            return {
-                "notes": [_note_view(n) for n in ordered[:limit]],
-                "matched": len(hits),
-                "total": len(items),
-                "tags": sorted({str(n["tag"]) for n in items if n.get("tag")}),
-            }
-        item_id = _require_id(args)
-        item = store.find(record, "notes", item_id)
-        if item is None:
-            raise _not_found("笔记", item_id)
-        if action == "delete":
-            items.remove(item)
-            return {"deleted": item_id, "total": len(items)}
-        if action in {"pin", "unpin"}:
-            item["pinned"] = action == "pin"
-            return {"note": _note_view(item)}
-        raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
-    return store.update(user_id, run)
+def notes(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    return store.update(user_id, lambda record: notes_for_record(record, args, now))
 
 
 # ── 待办 ─────────────────────────────────────────────────
@@ -341,6 +344,20 @@ def _reminder_room(record: dict[str, Any]) -> None:
         raise ToolError(f"提醒已经有 {cap} 条了，先删掉一些", code=ERROR_QUOTA)
 
 
+def checked_reminder_content(value: Any, *, mode: str) -> str:
+    """Normalize and validate the literal target of a private reminder."""
+    from .schedule_store import ScheduleRuleError, validate_instruction
+
+    content = clean_text(value, limit=300 if mode == "agent" else 120)
+    if mode == "agent":
+        # 到点要交给私聊的我执行：和群定时任务同一套安全检查（不许覆盖规则、伪造消息）。
+        try:
+            content = validate_instruction(content)
+        except ScheduleRuleError as exc:
+            raise ToolError(str(exc), code=ERROR_INVALID_ARGS, hint=exc.hint) from exc
+    return content
+
+
 def add_reminder(
     record: dict[str, Any],
     args: dict[str, Any],
@@ -350,17 +367,9 @@ def add_reminder(
 ) -> dict[str, Any]:
     """新建一条私聊提醒（原地改 ``record``）；同内容同规则的有效提醒直接复用。"""
 
-    from .schedule_store import ScheduleRuleError, validate_instruction
-
     schedule, due, fires, rule = _reminder_rule(args, now)
     mode = _reminder_mode(args)
-    content = clean_text(args.get("content"), limit=300 if mode == "agent" else 120)
-    if mode == "agent":
-        # 到点要交给私聊的我执行：和群定时任务同一套安全检查（不许覆盖规则、伪造消息）。
-        try:
-            content = validate_instruction(content)
-        except ScheduleRuleError as exc:
-            raise ToolError(str(exc), code=ERROR_INVALID_ARGS, hint=exc.hint) from exc
+    content = checked_reminder_content(args.get("content"), mode=mode)
     for existing in record["reminders"]:
         same_rule = existing.get("schedule") == schedule or (
             not existing.get("schedule") and existing.get("due") == fmt(due)
@@ -460,6 +469,63 @@ def cancel_reminder_for_record(
     return {"cancelled": item_id}
 
 
+def reminder_pause_for_record(
+    record: dict[str, Any], item_id: int, now: datetime, *, pause: bool
+) -> dict[str, Any]:
+    """Use the QQ scheduling primitives for an already selected record."""
+    from . import private_schedule as ps
+
+    item = store.find(record, "reminders", item_id)
+    if item is None:
+        raise _not_found("提醒", item_id)
+    if pause:
+        ps.pause(item)
+        return {"paused": item_id, "reminder": _reminder_view(item)}
+    nxt = ps.resume(item, now)
+    if nxt is None:
+        record["reminders"].remove(item)
+        return {"resumed": False, "note": "这条是一次性的，时间已经过了，已删掉；需要的话重新设"}
+    return {"resumed": True, "reminder": _reminder_view(item)}
+
+
+def edit_reminder_for_record(
+    record: dict[str, Any],
+    item_id: int,
+    args: dict[str, Any],
+    now: datetime,
+    *,
+    preserve_pause: bool = False,
+) -> dict[str, Any]:
+    """Use the QQ edit rules, optionally preserving the scoped pause flag."""
+    item = store.find(record, "reminders", item_id)
+    if item is None:
+        raise _not_found("提醒", item_id)
+    paused = preserve_pause and bool(item.get("paused"))
+    _edit_reminder(item, args, now)
+    if paused:
+        item["paused"] = True
+    return {"updated": True, "reminder": _reminder_view(item, detail=True)}
+
+
+def reminder_history_for_record(record: dict[str, Any], item_id: int) -> dict[str, Any]:
+    item = store.find(record, "reminders", item_id)
+    if item is None:
+        raise _not_found("提醒", item_id)
+    return {"reminder": _reminder_view(item, detail=True)}
+
+
+def snooze_reminder_for_record(
+    record: dict[str, Any], item_id: int, minutes: int, now: datetime
+) -> dict[str, Any]:
+    from . import private_schedule as ps
+
+    item = store.find(record, "reminders", item_id)
+    if item is None:
+        raise _not_found("提醒", item_id)
+    ps.snooze(item, minutes, now)
+    return {"reminder": _reminder_view(item)}
+
+
 def reminders(
     user_id: int,
     args: dict[str, Any],
@@ -467,8 +533,6 @@ def reminders(
     *,
     origin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    from . import private_schedule as ps
-
     action = str(args.get("action") or "list")
     if action == "add":
         return persist_reminder(partial(store.update, user_id), args, now, origin=origin)
@@ -476,33 +540,22 @@ def reminders(
         return preview_reminder(args, now)
 
     def run(record: dict[str, Any]) -> dict[str, Any]:
-        items = record["reminders"]
         if action == "list":
             return list_reminders_for_record(record)
         item_id = _require_id(args)
         if action == "cancel":
             return cancel_reminder_for_record(record, item_id)
-        item = store.find(record, "reminders", item_id)
-        if item is None:
-            raise _not_found("提醒", item_id)
+        if action in {"pause", "resume"}:
+            return reminder_pause_for_record(record, item_id, now, pause=action == "pause")
+        if action == "edit":
+            return edit_reminder_for_record(record, item_id, args, now)
         if action == "snooze":
             minutes = int(args.get("snooze_minutes") or 10)
-            ps.snooze(item, minutes, now)
-            return {"reminder": _reminder_view(item)}
-        if action == "pause":
-            ps.pause(item)
-            return {"paused": item_id, "reminder": _reminder_view(item)}
-        if action == "resume":
-            nxt = ps.resume(item, now)
-            if nxt is None:
-                items.remove(item)
-                return {"resumed": False, "note": "这条是一次性的，时间已经过了，已删掉；需要的话重新设"}
-            return {"resumed": True, "reminder": _reminder_view(item)}
-        if action == "edit":
-            _edit_reminder(item, args, now)
-            return {"updated": True, "reminder": _reminder_view(item, detail=True)}
+            return snooze_reminder_for_record(record, item_id, minutes, now)
         if action == "history":
-            return {"reminder": _reminder_view(item, detail=True)}
+            return reminder_history_for_record(record, item_id)
+        if store.find(record, "reminders", item_id) is None:
+            raise _not_found("提醒", item_id)
         raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
     return store.update(user_id, run)
@@ -524,81 +577,88 @@ def _countdown_view(item: dict[str, Any], today: date) -> dict[str, Any]:
     }
 
 
-def countdowns(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+def countdowns_for_record(
+    record: dict[str, Any], args: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Apply the original QQ countdown data rules to a selected record."""
     action = str(args.get("action") or "list")
     today = now.date()
+    items = record["countdowns"]
+    if action == "add":
+        _check_room(record, "countdowns", "倒数日")
+        item = {
+            "id": store.next_id(record),
+            "title": clean_text(args.get("title"), limit=40, field="名称"),
+            "date": parse_day(args.get("date") or "").isoformat(),
+            "notify": bool(args.get("notify", True)),
+        }
+        items.append(item)
+        return {"added": _countdown_view(item, today)}
+    if action == "list":
+        views = [_countdown_view(c, today) for c in items]
+        views.sort(key=lambda v: (v["days_left"] < 0, abs(v["days_left"])))
+        return {"countdowns": views}
+    item_id = _require_id(args)
+    item = store.find(record, "countdowns", item_id)
+    if item is None:
+        raise _not_found("倒数日", item_id)
+    if action == "delete":
+        items.remove(item)
+        return {"deleted": item_id}
+    raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
-    def run(record: dict[str, Any]) -> dict[str, Any]:
-        items = record["countdowns"]
-        if action == "add":
-            _check_room(record, "countdowns", "倒数日")
-            item = {
-                "id": store.next_id(record),
-                "title": clean_text(args.get("title"), limit=40, field="名称"),
-                "date": parse_day(args.get("date") or "").isoformat(),
-                "notify": bool(args.get("notify", True)),
-            }
-            items.append(item)
-            return {"added": _countdown_view(item, today)}
-        if action == "list":
-            views = [_countdown_view(c, today) for c in items]
-            views.sort(key=lambda v: (v["days_left"] < 0, abs(v["days_left"])))
-            return {"countdowns": views}
-        item_id = _require_id(args)
-        item = store.find(record, "countdowns", item_id)
-        if item is None:
-            raise _not_found("倒数日", item_id)
-        if action == "delete":
-            items.remove(item)
-            return {"deleted": item_id}
-        raise ToolError("未知操作", code=ERROR_INVALID_ARGS)
 
-    return store.update(user_id, run)
+def countdowns(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    return store.update(user_id, lambda record: countdowns_for_record(record, args, now))
 
 
 # ── 心情 ─────────────────────────────────────────────────
 
 
-def mood(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+def mood_for_record(
+    record: dict[str, Any], args: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Apply the QQ mood rules to the caller's already selected record."""
     action = str(args.get("action") or "history")
-
-    def run(record: dict[str, Any]) -> dict[str, Any]:
-        items = record["moods"]
-        if action == "log":
-            score = int(args.get("score") or 3)
-            entry = {"at": fmt(now), "score": score}
-            if args.get("note"):
-                entry["note"] = clean_text(args["note"], limit=60, field="备注")
-            items.append(entry)
-            del items[: max(len(items) - store.LIMITS["moods"], 0)]
-            return {"logged": {**entry, "label": MOOD_SCORES.get(score, "一般")}}
-        days = int(args.get("days") or 7)
-        since = fmt(now - timedelta(days=days))
-        recent = [m for m in items if str(m.get("at", "")) >= since]
-        if not recent:
-            return {"days": days, "entries": [], "empty": True}
-        avg = sum(int(m.get("score", 3)) for m in recent) / len(recent)
-        half = len(recent) // 2
-        trend = "持平"
-        if half:
-            first = sum(int(m["score"]) for m in recent[:half]) / half
-            second = sum(int(m["score"]) for m in recent[half:]) / (len(recent) - half)
-            if second - first >= 0.5:  # noqa: PLR2004
-                trend = "在变好"
-            elif first - second >= 0.5:  # noqa: PLR2004
-                trend = "在变差"
-        return {
-            "days": days,
-            "entries": [
-                {**m, "label": MOOD_SCORES.get(int(m.get("score", 3)), "一般")}
-                for m in recent[-10:]
-            ],
-            "average": round(avg, 1),
-            "average_label": MOOD_SCORES.get(round(avg), "一般"),
-            "trend": trend,
-        }
-
+    items = record["moods"]
     if action == "log":
+        score = int(args.get("score") or 3)
+        entry = {"at": fmt(now), "score": score}
+        if args.get("note"):
+            entry["note"] = clean_text(args["note"], limit=60, field="备注")
+        items.append(entry)
+        del items[: max(len(items) - store.LIMITS["moods"], 0)]
+        return {"logged": {**entry, "label": MOOD_SCORES.get(score, "一般")}}
+    days = int(args.get("days") or 7)
+    since = fmt(now - timedelta(days=days))
+    recent = [m for m in items if str(m.get("at", "")) >= since]
+    if not recent:
+        return {"days": days, "entries": [], "empty": True}
+    avg = sum(int(m.get("score", 3)) for m in recent) / len(recent)
+    half = len(recent) // 2
+    trend = "持平"
+    if half:
+        first = sum(int(m["score"]) for m in recent[:half]) / half
+        second = sum(int(m["score"]) for m in recent[half:]) / (len(recent) - half)
+        if second - first >= 0.5:  # noqa: PLR2004
+            trend = "在变好"
+        elif first - second >= 0.5:  # noqa: PLR2004
+            trend = "在变差"
+    return {
+        "days": days,
+        "entries": [
+            {**m, "label": MOOD_SCORES.get(int(m.get("score", 3)), "一般")}
+            for m in recent[-10:]
+        ],
+        "average": round(avg, 1),
+        "average_label": MOOD_SCORES.get(round(avg), "一般"),
+        "trend": trend,
+    }
+
+
+def mood(user_id: int, args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    run = partial(mood_for_record, args=args, now=now)
+    if str(args.get("action") or "history") == "log":
         return store.update(user_id, run)
     return run(store.load(user_id))
 
@@ -647,25 +707,25 @@ def _apply_pref(prefs: dict[str, Any], key: str, value: Any) -> None:
         prefs[key] = f"{int(match.group(1)):02d}-{int(match.group(2)):02d}"
 
 
+def set_chat_prefs(prefs: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Apply the original private preference rules to a selected record."""
+    changed = []
+    for key in PREF_FIELDS:
+        if key in args:
+            _apply_pref(prefs, key, args[key])
+            changed.append(key)
+    if not changed:
+        raise ToolError("没有要改的设置", code=ERROR_INVALID_ARGS, hint="传要改的字段")
+    if bool(prefs.get("quiet_start")) != bool(prefs.get("quiet_end")):
+        raise ToolError("免打扰要同时给开始和结束时间", code=ERROR_INVALID_ARGS)
+    return {"changed": changed, "prefs": prefs_view(prefs)}
+
+
 def chat_prefs(user_id: int, args: dict[str, Any], _now: datetime) -> dict[str, Any]:
     action = str(args.get("action") or "get")
     if action == "get":
         return {"prefs": prefs_view(store.load(user_id)["prefs"])}
-
-    def run(record: dict[str, Any]) -> dict[str, Any]:
-        prefs = record["prefs"]
-        changed = []
-        for key in PREF_FIELDS:
-            if key in args:
-                _apply_pref(prefs, key, args[key])
-                changed.append(key)
-        if not changed:
-            raise ToolError("没有要改的设置", code=ERROR_INVALID_ARGS, hint="传要改的字段")
-        if bool(prefs.get("quiet_start")) != bool(prefs.get("quiet_end")):
-            raise ToolError("免打扰要同时给开始和结束时间", code=ERROR_INVALID_ARGS)
-        return {"changed": changed, "prefs": prefs_view(prefs)}
-
-    return store.update(user_id, run)
+    return store.update(user_id, lambda record: set_chat_prefs(record["prefs"], args))
 
 
 def in_quiet_hours(prefs: dict[str, Any], now: datetime) -> bool:

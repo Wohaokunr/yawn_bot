@@ -467,11 +467,27 @@ async def checkin_overview(  # noqa: PLR0913
 
 
 async def group_checkin_board(
-    session: Any, group_id: int, *, now: datetime | None = None, limit: int = 10
+    session: Any, group_id: int, *, now: datetime | None = None, limit: int = 10,
+    only_user: int | None = None,
 ) -> list[tuple[int, int]]:
     """今天本群的签到顺序：[(user_id, 名次)]。"""
 
     today = checkin_today(now)
+    if only_user is not None:
+        # Keep the same insertion order without loading anyone else's identity.
+        own = select(CheckinRecord.id).where(
+            CheckinRecord.user_id == only_user,
+            CheckinRecord.group_id == group_id,
+            CheckinRecord.checkin_date == today,
+        ).correlate(None).scalar_subquery()
+        rank = await session.scalar(
+            select(func.count()).select_from(CheckinRecord).where(
+                CheckinRecord.group_id == group_id,
+                CheckinRecord.checkin_date == today,
+                CheckinRecord.id <= own,
+            )
+        )
+        return [(only_user, int(rank))] if rank else []
     rows = (
         await session.execute(
             select(CheckinRecord.user_id)

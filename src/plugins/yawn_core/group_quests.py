@@ -14,6 +14,7 @@ from .data_models.user_group import UserGroup
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
+    from sqlalchemy.sql.selectable import ScalarSelect
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,51 @@ DAILY = CheckinQuest("daily_checkin", 1, 2)
 WEEKLY = CheckinQuest("weekly_checkin", 3, 5)
 
 
+def period(quest: CheckinQuest, today: date) -> date:
+    return today - timedelta(days=today.weekday()) if quest == WEEKLY else today
+
+
+def _earned_days(
+    group_id: int, user_id: int, start: date, today: date
+) -> "ScalarSelect[int]":
+    return (
+        select(func.count(CheckinRecord.id))
+        .where(
+            CheckinRecord.group_id == group_id,
+            CheckinRecord.user_id == user_id,
+            CheckinRecord.checkin_date.between(start, today),
+        )
+        .scalar_subquery()
+    )
+
+
+async def task_progress(
+    db: "AsyncSession | async_scoped_session",
+    group_id: int,
+    user_id: int,
+    quest: CheckinQuest,
+    today: date,
+) -> tuple[int, int | None]:
+    """Read progress and the existing receipt for one member, group and period."""
+    start = period(quest, today)
+    credited = (
+        select(GroupQuestClaim.reward_points)
+        .where(
+            GroupQuestClaim.group_id == group_id,
+            GroupQuestClaim.user_id == user_id,
+            GroupQuestClaim.quest_key == quest.key,
+            GroupQuestClaim.period_start == start,
+        )
+        .scalar_subquery()
+    )
+    count, paid = (
+        await db.execute(
+            select(_earned_days(group_id, user_id, start, today), credited)
+        )
+    ).one()
+    return int(count or 0), paid
+
+
 async def checkin_task(  # noqa: PLR0913 - explicit scope, period and action
     db: "AsyncSession | async_scoped_session",
     group_id: int,
@@ -37,16 +83,8 @@ async def checkin_task(  # noqa: PLR0913 - explicit scope, period and action
     claim: bool,
 ) -> str:
     weekly = quest == WEEKLY
-    start = today - timedelta(days=today.weekday()) if weekly else today
-    days = (
-        select(func.count(CheckinRecord.id))
-        .where(
-            CheckinRecord.group_id == group_id,
-            CheckinRecord.user_id == user_id,
-            CheckinRecord.checkin_date.between(start, today),
-        )
-        .scalar_subquery()
-    )
+    start = period(quest, today)
+    days = _earned_days(group_id, user_id, start, today)
     wallet = (CheckinUser.group_id == group_id, CheckinUser.user_id == user_id)
     if claim:
         # 首条写语句同时核对成员、钱包、日期和门槛。SQLite 写锁 + 唯一键
@@ -81,15 +119,7 @@ async def checkin_task(  # noqa: PLR0913 - explicit scope, period and action
                 .values(points=CheckinUser.points + paid)
             )
             return f"领取成功：+{paid} 本群签到积分。"
-    credited = await db.scalar(
-        select(GroupQuestClaim.reward_points).where(
-            GroupQuestClaim.group_id == group_id,
-            GroupQuestClaim.user_id == user_id,
-            GroupQuestClaim.quest_key == quest.key,
-            GroupQuestClaim.period_start == start,
-        )
-    )
-    count = (await db.scalar(select(days))) or 0
+    count, credited = await task_progress(db, group_id, user_id, quest, today)
     command = "周任务" if weekly else "好感任务"
     if weekly:
         fact = f"你本周在本群签到 {count} 天。周一到周日累计签到 {quest.days} 天可领取"

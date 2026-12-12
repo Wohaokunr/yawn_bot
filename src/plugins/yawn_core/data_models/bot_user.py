@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
 from nonebot_plugin_orm import Model
-from sqlalchemy import BigInteger, String, UniqueConstraint, event, func
+from sqlalchemy import BigInteger, String, Text, UniqueConstraint, event, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .identity import stamp_qq_identity
@@ -43,6 +43,12 @@ class BotUser(Model):
 
     # 全局好感度
     affinity: Mapped[int] = mapped_column(default=0)
+
+    # Short-lived, authoritative inventory projection. Never load private records
+    # as part of ordinary account or group lookups.
+    pending_affinity: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, deferred=True, deferred_raiseload=True
+    )
 
     groups: Mapped[list["UserGroup"]] = relationship(
         "UserGroup",

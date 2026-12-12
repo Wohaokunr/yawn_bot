@@ -196,6 +196,24 @@ def test_project_rejects_cycles_and_bad_members() -> None:
         )
 
 
+def test_text_only_projects_use_same_graph_validation_without_worker_tools() -> None:
+    members = [
+        {"name": "extract", "goal": "extract key points", "tools": []},
+        {"name": "outline", "goal": "outline the points", "tools": [], "depends_on": ["extract"]},
+    ]
+    assert ptasks._clean_members(members, scoped_toolsets=frozenset()) == [
+        {**members[0], "depends_on": []},
+        members[1],
+    ]
+    with pytest.raises(ptasks.ToolError, match="tools"):
+        ptasks._clean_members(members)
+    with pytest.raises(ptasks.ToolError, match="不能使用工具"):
+        ptasks._clean_members(_members(), scoped_toolsets=frozenset())
+    members[0]["depends_on"] = ["outline"]
+    with pytest.raises(ptasks.ToolError, match="环"):
+        ptasks._clean_members(members, scoped_toolsets=frozenset())
+
+
 @pytest.mark.asyncio
 async def test_project_runs_members_in_dependency_order(monkeypatch) -> None:
     spawned: list[str] = []

@@ -20,7 +20,7 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 
 
 @pytest.mark.asyncio
-async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa: PLR0915
+async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa: C901, PLR0915
     pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
@@ -58,6 +58,8 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
     provider: list[tuple[str, str]] = []
     payloads: list[list[dict[str, Any]]] = []
     site = "https://example.com/read"
+    revoke_during = ""
+    hidden_result = "撤权后的正文不能交给模型"
 
     def forbid_qq(*_: object) -> None:
         pytest.fail("Telegram called the QQ personal store")
@@ -65,12 +67,21 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
     class SyntheticProvider:
         async def search(self, query: str, **_kwargs: Any) -> client.SearchResponse:
             provider.append(("search", query))
-            hit = client.SearchHit(title="测试结果", url=site, summary="离线摘要")
+            if revoke_during == "search":
+                env[flag] = "0"
+            summary = hidden_result if revoke_during == "search" else "离线摘要"
+            hit = client.SearchHit(title="测试结果", url=site, summary=summary)
             return client.SearchResponse(query, (hit,), 1, 0)
 
         async def fetch(self, url: str) -> client.FetchedPage:
             provider.append(("fetch", url))
-            return client.FetchedPage(url, "测试正文", "离线正文", 0)
+            if revoke_during == "fetch":
+                settings = policy.load_settings().model_copy(
+                    update={"fetch_enabled": False},
+                )
+                policy.save_settings(settings)
+            body = hidden_result if revoke_during == "fetch" else "离线正文"
+            return client.FetchedPage(url, "测试正文", body, 0)
 
     monkeypatch.setattr(client, "DeepSeekWebClient", SyntheticProvider)
     monkeypatch.setattr(private_store, "update", forbid_qq)
@@ -97,6 +108,8 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
         assert {"web_search", "web_fetch"} <= names
         if user == "中途关闭":
             env[flag] = "0"
+        if user == "抓取返回前关闭":
+            return _proposal(_call("read-direct", "web_fetch", {"target": site}))
         return _proposal(_call("find", "web_search", {"query": "公开资料"}))
 
     matcher = boot.install_configured_telegram_private_pilot(
@@ -128,5 +141,99 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
         assert json.loads(stored)["flags"]["web_used"] == len(provider)
         assert "公开资料" not in stored
         assert sent[-1]["text"] == "已处理。"
+        # The external request was already made and remains charged. No response
+        # body or reference may reach the model after the scoped grant is lost.
+        for revoked, text in (
+            ("search", "搜索返回前关闭"), ("fetch", "抓取返回前关闭"),
+        ):
+            revoke_during = revoked
+            env[flag] = "10"
+            seen = len(provider)
+            await bot.handle_event(_event(text, 34 + int(revoked == "fetch")))
+            query = site if revoked == "fetch" else "公开资料"
+            assert provider[seen:] == [(revoked, query)]
+            assert payloads[-1][0]["error_code"] == "permission"
+            assert hidden_result not in str(payloads[-1])
+        final_ledger = await asyncio.to_thread(ledger.read_text)
+        assert json.loads(final_ledger)["flags"]["web_used"] == len(provider)
+        assert hidden_result not in final_ledger
     finally:
         matcher.destroy()
+        policy.reset_state_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("platform")
+async def test_scoped_web_bonus_and_config_never_use_qq_or_another_bot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core import affinity_perks, affinity_policy
+    from src.plugins.yawn_core.yawn_agent import (
+        private_services,
+        private_store,
+        web_search_client,
+        web_search_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.private_tools import PrivateToolContext
+    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+        telegram_private_web_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+
+    allowed = AsyncMock(return_value=True)
+    monkeypatch.setattr(web_search_policy, "STATE_DIR", tmp_path / "usage")
+    monkeypatch.setattr(web_search_policy, "_store", web_search_policy._Store())
+    monkeypatch.setattr(web_search_client, "find_api_key", lambda: "offline")
+    monkeypatch.setattr(affinity_perks, "_points", {})
+    policy = affinity_policy.AffinityPolicy()
+    monkeypatch.setattr(affinity_perks, "load_policy", lambda: policy)
+    forbid_qq = AsyncMock(side_effect=AssertionError("not the QQ ledger"))
+    monkeypatch.setattr(private_store, "update", forbid_qq)
+    owner = _scope("39")
+    assert telegram_private_web_scope(owner, 0, allowed) is None
+    scope = telegram_private_web_scope(owner, 1, allowed)
+    assert scope is not None
+    ctx = PrivateToolContext(
+        session=None, user_id=_STORAGE_ID, bot_id=39, groups=[],
+        now=datetime(2026, 12, 7, tzinfo=timezone.utc), scoped_web=scope,
+    )
+    reserve = private_services._web_reserve
+    for wrong in (replace(ctx, bot_id=40), replace(ctx, user_id=TELEGRAM_ID)):
+        with pytest.raises(ToolError, match="未授权"):
+            await reserve(wrong, "search")
+    assert not scope.ledger.exists()
+    affinity_perks.remember_points(TELEGRAM_ID, 50000)
+    assert scope.effective_daily() == 1
+    await reserve(ctx, "search")
+    with pytest.raises(ToolError, match="用完了"):
+        await reserve(ctx, "fetch")
+    affinity_perks.remember_points(_STORAGE_ID, 50000)
+    assert scope.effective_daily() > 1
+    assert replace(scope, daily=100).effective_daily() == 100  # noqa: PLR2004
+    await reserve(ctx, "fetch")
+    policy = policy.model_copy(update={"enabled": False})
+    with pytest.raises(ToolError, match="用完了"):
+        await reserve(ctx, "search")
+    settings = web_search_policy.WebSearchSettings()
+    for changes, kind, reason in (
+        ({"enabled": False}, "search", "关闭"),
+        ({"fetch_enabled": False}, "fetch", "抓取"),
+        ({"global_daily_calls": 0}, "search", "总预算"),
+        ({"max_calls_per_turn": 1}, "search", "这一轮"),
+    ):
+        web_search_policy.save_settings(settings.model_copy(update=changes))
+        with pytest.raises(ToolError, match=reason):
+            await reserve(ctx, kind)
+    web_search_policy.save_settings(settings)
+    monkeypatch.setattr(web_search_client, "find_api_key", lambda: None)
+    with pytest.raises(ToolError, match="密钥"):
+        await reserve(ctx, "search")
+    ledger = json.loads(await asyncio.to_thread(scope.ledger.read_text))
+    assert ledger["flags"]["web_used"] == 2  # noqa: PLR2004
+    forbid_qq.assert_not_called()

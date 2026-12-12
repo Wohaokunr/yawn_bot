@@ -51,6 +51,24 @@ def parse_capture_target(value: object) -> tuple[str, int] | None:
     return (bot, groups[0])
 
 
+def parse_capture_targets(value: object) -> tuple[tuple[str, int], ...]:
+    """Fail closed on an invalid roster; each room binds to exactly one Bot."""
+    if not isinstance(value, str) or len(value) > _CONFIG_LENGTH_LIMIT:
+        return ()
+    rooms: dict[int, str] = {}
+    for raw in value.split(","):
+        target = parse_capture_target(raw.strip(" \t"))
+        if target is None:
+            return ()
+        bot, room = target
+        if room in rooms:
+            return ()
+        rooms[room] = bot
+        if len(rooms) > _GROUP_LIMIT:
+            return ()
+    return tuple((bot, room) for room, bot in rooms.items())
+
+
 def privacy_state(value: object) -> Literal["disabled", "enabled", "unknown"]:
     """Map getMe.can_read_all_group_messages, without guessing when absent."""
     if value is True:
@@ -76,21 +94,36 @@ async def _read_role(
     return "unknown"
 
 
+async def check_group_roles(
+    groups: tuple[int, ...], get_role: Callable[[int], Awaitable[object]]
+) -> dict[int, AdminState] | None:
+    """Check configured groups and keep room-specific results internally."""
+    if len(groups) > _GROUP_LIMIT or not all(
+        type(group) is int and -_MAX_CHAT_ID <= group < 0 for group in groups
+    ):
+        return None
+    keys = tuple(dict.fromkeys(groups))
+    roles = await asyncio.gather(*(_read_role(group, get_role) for group in keys))
+    return dict(zip(keys, roles, strict=True))
+
+
+def aggregate_group_roles(
+    roles: dict[int, AdminState] | None,
+) -> Literal["not_configured", "admin", "not_admin", "unknown"]:
+    """Return a diagnostic label without exposing any group identifiers."""
+    if roles is None:
+        return "unknown"
+    if not roles:
+        return "not_configured"
+    if "not_admin" in roles.values():
+        return "not_admin"
+    if "unknown" in roles.values():
+        return "unknown"
+    return "admin"
+
+
 async def check_group_admin(
     groups: tuple[int, ...], get_role: Callable[[int], Awaitable[object]]
 ) -> Literal["not_configured", "admin", "not_admin", "unknown"]:
     """Aggregate bounded, concurrent lookups; never expose IDs or API responses."""
-    if not groups:
-        return "not_configured"
-    if len(groups) > _GROUP_LIMIT or not all(
-        type(group) is int and -_MAX_CHAT_ID <= group < 0 for group in groups
-    ):
-        return "unknown"
-    roles = await asyncio.gather(
-        *(_read_role(g, get_role) for g in dict.fromkeys(groups))
-    )
-    if "not_admin" in roles:
-        return "not_admin"
-    if "unknown" in roles:
-        return "unknown"
-    return "admin"
+    return aggregate_group_roles(await check_group_roles(groups, get_role))

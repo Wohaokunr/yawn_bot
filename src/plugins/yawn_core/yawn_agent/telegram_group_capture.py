@@ -169,10 +169,20 @@ async def group_agent_admission(
     bot_id: int,
 ) -> tuple[int, int, int, GroupAgentConfig] | None:
     """Map consenting members, the exact Bot and group to shared storage."""
+    return await group_agent_identity_admission(
+        session, CommandActor(incoming.sender, incoming.chat), bot_id=bot_id,
+    )
+
+
+async def group_agent_identity_admission(
+    session: AsyncSession | async_scoped_session,
+    actor: CommandActor,
+    *,
+    bot_id: int,
+) -> tuple[int, int, int, GroupAgentConfig] | None:
+    """Check the authorized identity pair without fabricating a message."""
     try:
-        user, group = await command_storage_ids(
-            CommandActor(incoming.sender, incoming.chat), session
-        )
+        user, group = await command_storage_ids(actor, session)
     except SkippedException:
         return None
     if group is None or group >= 0:

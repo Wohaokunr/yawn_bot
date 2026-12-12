@@ -65,9 +65,10 @@ def _progress_words(progress: float) -> str:
 # ── 关系与好感明细 ───────────────────────────────────────
 
 
-async def affinity_detail(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
+async def affinity_detail(ctx: PrivateToolContext, args: dict[str, Any], *, private_only: bool = False) -> dict[str, Any]:
     view = str(args.get("view") or "progress")
-    snap = await affinity.snapshot(ctx.session, ctx.user_id, now=ctx.now)
+    scope = {"private_only": True} if private_only else {}
+    snap = await affinity.snapshot(ctx.session, ctx.user_id, now=ctx.now, **scope)
     if view == "progress":
         progress = snap.level.progress(snap.points)
         payload: dict[str, Any] = {
@@ -87,7 +88,7 @@ async def affinity_detail(ctx: PrivateToolContext, args: dict[str, Any]) -> dict
         payload["how_to_grow"] = "每天签到、私聊聊天、在群里和我互动；连签有里程碑奖励"
         return payload
     if view == "sources":
-        breakdown = await affinity.source_breakdown(ctx.session, ctx.user_id, days=30, now=ctx.now)
+        breakdown = await affinity.source_breakdown(ctx.session, ctx.user_id, days=30, now=ctx.now, **scope)
         if breakdown is None:
             return {"unavailable": True}
         ranked = sorted(breakdown.items(), key=lambda item: -abs(item[1]))
@@ -103,7 +104,7 @@ async def affinity_detail(ctx: PrivateToolContext, args: dict[str, Any]) -> dict
                 if value
             ],
         }
-    events = await affinity.recent_events(ctx.session, ctx.user_id, limit=int(args.get("limit") or 10))
+    events = await affinity.recent_events(ctx.session, ctx.user_id, limit=int(args.get("limit") or 10), **scope)
     if events is None:
         return {"unavailable": True}
     return {
@@ -122,12 +123,15 @@ async def affinity_detail(ctx: PrivateToolContext, args: dict[str, Any]) -> dict
 # ── 签到榜与里程碑 ───────────────────────────────────────
 
 
-async def checkin_board(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
+async def checkin_board(ctx: PrivateToolContext, args: dict[str, Any], *, self_only: bool = False) -> dict[str, Any]:
     from .private_tools import _single_group
 
     group = _single_group(ctx, str(args["group"]))
-    board = await group_checkin_board(ctx.session, group.group_id, now=ctx.now, limit=_BOARD_LIMIT)
-    ids = [uid for uid, _rank in board]
+    board = await group_checkin_board(
+        ctx.session, group.group_id, now=ctx.now, limit=_BOARD_LIMIT,
+        **({"only_user": ctx.user_id} if self_only else {}),
+    )
+    ids = [] if self_only else [uid for uid, _rank in board]
     names: dict[int, str] = {}
     if ids:
         rows = (
@@ -452,7 +456,7 @@ async def _web_reserve(ctx: PrivateToolContext, kind: str) -> Any:
 
     scope = ctx.scoped_web
     if scope is not None:
-        if not await scope.before_call():
+        if (ctx.user_id, ctx.bot_id) != (scope.owner_id, scope.bot_id) or not await scope.before_call():
             raise ToolError("Telegram 私聊联网搜索未授权", code=ERROR_PERMISSION)
     elif ctx.tool_view is not None:
         raise ToolError("这一轮没有已授权的联网搜索范围", code=ERROR_PERMISSION)
@@ -471,7 +475,7 @@ async def _web_reserve(ctx: PrivateToolContext, kind: str) -> Any:
     if billed >= settings.global_daily_calls:
         raise ToolError("今天的搜索总预算用完了", code=ERROR_QUOTA)
     day = ctx.now.date().isoformat()
-    daily = scope.daily if scope is not None else _web_daily(ctx.user_id)
+    daily = scope.effective_daily() if scope is not None else _web_daily(ctx.user_id)
 
     def take(record: dict[str, Any]) -> bool:
         flags = record["flags"]
@@ -497,6 +501,27 @@ def _web_refund(ctx: PrivateToolContext) -> None:
     _web_update(ctx, give_back)
 
 
+async def _require_current_scoped_web(ctx: PrivateToolContext, kind: str) -> None:
+    """Recheck a Telegram grant without changing the original QQ flow."""
+    scope = ctx.scoped_web
+    if scope is None:
+        return
+    from .web_search_policy import load_settings
+
+    allowed = await scope.before_call()
+    settings = load_settings()
+    if not allowed or not settings.enabled or (kind == "fetch" and not settings.fetch_enabled):
+        raise ToolError("Telegram 私聊联网授权已变化", code=ERROR_PERMISSION)
+
+
+async def _check_scoped_web_before_provider(ctx: PrivateToolContext, kind: str) -> None:
+    try:
+        await _require_current_scoped_web(ctx, kind)
+    except ToolError:
+        _web_refund(ctx)
+        raise
+
+
 async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
     from .web_search_client import DeepSeekWebClient, WebSearchError
     from .web_search_output import build_query, filter_hits, project_search
@@ -505,6 +530,7 @@ async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str,
     settings = await _web_reserve(ctx, "search")
     try:
         query = build_query(str(args["query"]), blocked_domains=settings.blocked_domains)
+        await _check_scoped_web_before_provider(ctx, "search")
         response = await DeepSeekWebClient().search(query, count=settings.clamp_count(None))
     except WebSearchError as exc:
         _web_refund(ctx)
@@ -514,6 +540,7 @@ async def web_search(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str,
     record_admin_call("search", "billed" if hits else "empty")
     if not hits:
         _web_refund(ctx)
+    await _require_current_scoped_web(ctx, "search")
     if ctx.scoped_web is None:
         dbg(f"私聊用户 {ctx.user_id} 联网搜索 {len(hits)} 条")
     return project_search(
@@ -541,12 +568,14 @@ async def web_fetch(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
         _web_refund(ctx)
         raise ToolError("这个网站被管理员屏蔽了", code=ERROR_PERMISSION)
     try:
+        await _check_scoped_web_before_provider(ctx, "fetch")
         page = await DeepSeekWebClient().fetch(url)
     except WebSearchError as exc:
         _web_refund(ctx)
         record_admin_call("fetch", "failed")
         raise ToolError(str(exc), code=ERROR_UPSTREAM, hint="换一条结果，或根据摘要回答") from exc
     record_admin_call("fetch", "billed")
+    await _require_current_scoped_web(ctx, "fetch")
     return project_page(
         page,
         ref=ref,

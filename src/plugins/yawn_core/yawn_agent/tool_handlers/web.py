@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..capabilities import user_can_manage_group
 from ..context import now_beijing
@@ -55,6 +55,9 @@ from ..web_search_policy import (
 )
 
 FAMILY = "web"
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 NAMES = frozenset(["web_search", "web_fetch", "web_search_info"])
 # 成员当天剩余次数不多时才把余量告诉模型，免得每次都提。
 _LOW_QUOTA_WARNING = 5
@@ -129,7 +132,18 @@ def _recent(context: ToolExecutionContext, **fields: Any) -> None:
     record_recent({"group_id": context.group_id, "user_id": context.actor_user_id, **fields})
 
 
-async def _web_search(args: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+async def _require_current(
+    before_call: Callable[[], Awaitable[bool]] | None,
+) -> None:
+    if before_call is not None and not await before_call():
+        raise ToolError("当前联网授权已变化", code=ERROR_PERMISSION)
+
+
+async def _web_search(  # noqa: PLR0915 - shared policies, cache and reservation
+    args: dict[str, Any], context: ToolExecutionContext, *,
+    before_call: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
+    await _require_current(before_call)
     settings = load_settings()
     ledger = context.ledger
     try:
@@ -178,6 +192,11 @@ async def _web_search(args: dict[str, Any], context: ToolExecutionContext) -> di
             raise _policy_error(exc) from exc
         ledger.web_calls += 1
         try:
+            await _require_current(before_call)
+        except ToolError:
+            reservation.settle("failed")
+            raise
+        try:
             response = await DeepSeekWebClient().search(
                 query, count=count, need_content=include_content
             )
@@ -189,6 +208,7 @@ async def _web_search(args: dict[str, Any], context: ToolExecutionContext) -> di
         reservation.settle("billed" if response.billed else "empty")
         if response.hits:
             _search_cache.put(key, response, ttl)
+    await _require_current(before_call)
     hits, duplicates, blocked = filter_hits(response.hits, blocked_domains=settings.blocked_domains)
     payload = project_search(
         hits,
@@ -236,7 +256,11 @@ def _resolve_target(args: dict[str, Any], context: ToolExecutionContext) -> tupl
     return raw, by_url.get(raw)
 
 
-async def _web_fetch(args: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+async def _web_fetch(
+    args: dict[str, Any], context: ToolExecutionContext, *,
+    before_call: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
+    await _require_current(before_call)
     settings = load_settings()
     ledger = context.ledger
     url, ref = _resolve_target(args, context)
@@ -285,6 +309,11 @@ async def _web_fetch(args: dict[str, Any], context: ToolExecutionContext) -> dic
             raise _policy_error(exc) from exc
         ledger.web_calls += 1
         try:
+            await _require_current(before_call)
+        except ToolError:
+            reservation.settle("failed")
+            raise
+        try:
             page = await DeepSeekWebClient().fetch(url)
         except WebSearchError as exc:
             reservation.settle("failed")
@@ -293,6 +322,7 @@ async def _web_fetch(args: dict[str, Any], context: ToolExecutionContext) -> dic
             raise _client_error(exc) from exc
         reservation.settle("billed")
         _fetch_cache.put(key, page, ttl)
+    await _require_current(before_call)
     payload = project_page(page, ref=ref, offset=offset, max_chars=max_chars, cached=cached)
     duration = int((time.monotonic() - started) * 1000)
     _recent(
@@ -324,11 +354,14 @@ def _info(context: ToolExecutionContext) -> dict[str, Any]:
     }
 
 
-async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext) -> ToolHandlerResult:
+async def handle(
+    name: str, args: dict[str, Any], context: ToolExecutionContext, *,
+    before_call: Callable[[], Awaitable[bool]] | None = None,
+) -> ToolHandlerResult:
     if name == "web_search":
-        return ToolHandlerResult(await _web_search(args, context))
+        return ToolHandlerResult(await _web_search(args, context, before_call=before_call))
     if name == "web_fetch":
-        return ToolHandlerResult(await _web_fetch(args, context))
+        return ToolHandlerResult(await _web_fetch(args, context, before_call=before_call))
     if name == "web_search_info":
         return ToolHandlerResult(_info(context))
     raise ValueError(f"未知工具: {name}")

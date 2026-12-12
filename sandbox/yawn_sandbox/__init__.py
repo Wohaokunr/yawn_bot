@@ -13,6 +13,8 @@ API_VERSION = 1
 FEATURES = (
     "shell",
     "upload_guard",
+    "delete_file_only",
+    "confirmed_file_transfer",
     "rename",
     "mkdir",
     "dir_summary",

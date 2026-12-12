@@ -301,10 +301,18 @@ TELEGRAM_GROUP_AGENT_PROFILE_TOOLS=0
 TELEGRAM_GROUP_AGENT_WEB_TOOLS=0
 # Telegram 群模型可使用获准的本群提醒
 TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS=0
+# 另行允许群定时 Agent 参考同群近期文字；仍需打开群文本上下文
+TELEGRAM_GROUP_AGENT_SCHEDULE_CONTEXT=0
+# 明确确认的群定时任务才可仅查本群概况或按固定搜索词联网
+TELEGRAM_GROUP_AGENT_SCHEDULE_READ=0
+# 经实名管理员确认的群定时文件任务只处理自己的固定 CSV，附件只回本群
+TELEGRAM_GROUP_AGENT_SCHEDULE_FILES=0
 # Telegram 群模型只可检索或按本人明确请求发送本群配置且已批准的表情
 TELEGRAM_GROUP_AGENT_STICKERS=0
 # Telegram 群模型只读当前群的离线虚拟电脑；须通过既有授权和隔离检查
 TELEGRAM_GROUP_AGENT_SANDBOX=0
+# Telegram 群仅本人回复确认后运行一项固定原 QQ CSV 文件能力
+TELEGRAM_GROUP_AGENT_SANDBOX_FILE_PROPOSALS=0
 # Telegram 群聊主动插话；需要本群文本上下文，默认关闭。
 TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION=0
 # Telegram 群短会话续聊；需要本群文本上下文，默认关闭。
@@ -334,6 +342,8 @@ YAWN_TELEGRAM_PRIVATE_PILOT_TASKS=0
 YAWN_TELEGRAM_PRIVATE_PILOT_TASKS_ROOT=
 # Telegram 私聊只可由本人二次确认后转告到同一 Bot 预先授权的群；默认关闭。
 YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY=0
+# 额外允许绑定群管理员从本人私聊明确查询同 Bot 群摘要；需开启转告绑定和群历史，不给原始消息
+YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RECENT=0
 
 # 私聊交给 Agent（同一份人设、跨群关系、签到/记忆工具）；关闭后私聊退回原来的纯对话
 PRIVATE_AGENT_ENABLED=true

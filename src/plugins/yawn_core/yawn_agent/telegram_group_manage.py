@@ -33,7 +33,8 @@ from src.plugins.yawn_core.superuser import is_superuser
 from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 from src.yawn_telegram_adapter import Adapter
 
-from . import group_manage
+from . import group_manage, telegram_group_defaults
+from .memory_hygiene import contains_pii, looks_like_instruction
 from .telegram_group_capture import _allowed_member, _mapped_user, group_agent_admission
 from .telegram_group_notices import TOOL_FOR_ACTION, TelegramNotices
 from .tool_registry import allowlist_covers
@@ -50,7 +51,10 @@ _NAMES = {
 }
 _SWITCH = "TELEGRAM_GROUP_MANAGE"
 _NATIVE_ACTIONS = frozenset(
-    {"rename", "mute", "unmute", "kick", "recall", "title", "announce", "delete_notice"}
+    {
+        "rename", "mute", "unmute", "kick", "recall", "title", "announce",
+        "delete_notice", "whole_mute",
+    }
 )
 _FAILED = "Telegram 未确认操作成功。"
 _OWN_MESSAGE = "请引用同一群中这个 Bot 的原消息。"
@@ -87,6 +91,9 @@ class _Request:
     native_target: int | None = None
     native_message: int | None = None
     pinned: bool = False
+    agent_tool: str | None = None
+    defaults: telegram_group_defaults.Defaults | None = None
+    message_expires: int | None = None
 
 
 @dataclass(slots=True)
@@ -166,6 +173,7 @@ async def native_group_role(bot: Bot, chat: int, uid: int, action: str) -> str |
                 "pin_notice": member.can_pin_messages,
                 "delete_notice": member.can_delete_messages,
                 "mute": member.can_restrict_members,
+                "whole_mute": member.can_restrict_members,
                 "unmute": member.can_restrict_members,
                 "kick": member.can_restrict_members,
             }
@@ -208,7 +216,8 @@ class _Native:
             msg = "Bot 不是本群管理员，或缺少执行该操作需要的权限。"
             raise group_manage.ManageError(msg)
         access = group_manage.Access(group, user, actor, bot_role, policy, native=self)
-        if self.request.action in TOOL_FOR_ACTION:
+        tool = self.request.agent_tool or TOOL_FOR_ACTION.get(self.request.action)
+        if tool is not None:
             from src.plugins.yawn_core.data_models.group_agent_config import (
                 GroupAgentConfig,
             )
@@ -216,11 +225,10 @@ class _Native:
             cfg = await self.session.get(
                 GroupAgentConfig, group, populate_existing=True
             )
-            if cfg is None or not allowlist_covers(
-                TOOL_FOR_ACTION[self.request.action], set(cfg.tool_allowlist or ())
-            ):
-                msg = "此公告操作不在本群 Agent 工具白名单中。"
+            if cfg is None or not allowlist_covers(tool, set(cfg.tool_allowlist or ())):
+                msg = "此操作不在本群 Agent 工具白名单中，未修改本群。"
                 raise group_manage.ManageError(msg)
+        if self.request.action in TOOL_FOR_ACTION:
             adapter = self.bot.adapter
             if not isinstance(adapter, Adapter):
                 msg = "当前 Telegram 适配器不可用。"
@@ -231,11 +239,11 @@ class _Native:
                 self.event.chat.id,
                 group,
                 self.event.message_id,
-                self.notice_allowed,
+                self.action_allowed,
             )
         return access
 
-    async def notice_allowed(self) -> bool:
+    async def action_allowed(self) -> bool:
         from nonebot_plugin_orm import get_session
 
         async with get_session() as fresh:
@@ -285,15 +293,8 @@ class _Native:
         if action == "title":
             eligible = member.status == "administrator" and member.can_be_edited
         if action == "unmute":
-            saved = _own_mutes.get((self.bot.self_id, self.event.chat.id, uid))
-            eligible = bool(
-                member.status == "restricted"
-                and member.is_member
-                and not member.can_send_messages
-                and saved is not None
-                and saved[0] == member.until_date
-                and saved[0] > time.time()
-                and saved[1] == _permitted_rights(member)
+            eligible = _still_own_mute(
+                self.bot.self_id, self.event.chat.id, uid, member,
             )
         if member.user.id != uid or member.user.is_bot or not eligible:
             msg = {
@@ -346,7 +347,23 @@ class _Native:
         if action != self.request.action:
             raise group_manage.ManageError("群管操作已变更。")
         chat = self.event.chat.id
+        if action == "whole_mute":
+            expected = self.request.defaults
+            if expected is None or expected.enable is not args["enable"]:
+                raise group_manage.ManageError("未核对群权限预览。")
+            await telegram_group_defaults.apply(
+                self.bot, chat, self.keys[1], expected, self.action_allowed,
+            )
+            return
         if action == "recall":
+            if self.request.native_target is not None:
+                member = await self.member()
+                if (
+                    member["user_id"] != args.get("target_id")
+                    or (self.request.message_expires or 0) <= time.time()
+                    or not await self.action_allowed()
+                ):
+                    raise group_manage.ManageError("成员或授权已变更，或原消息已过期。")
             if (
                 not self.request.native_message
                 or str(self.request.native_message) != args["message_id"]
@@ -410,6 +427,54 @@ def _permitted_rights(permissions: object) -> frozenset[str]:
 _own_mutes: dict[tuple[str, int, int], tuple[int, frozenset[str]]] = {}
 
 
+_MUTE_VIEW_LIMIT = 8
+
+
+def _still_own_mute(bot_id: str, chat: int, uid: int, member: Any) -> bool:
+    saved = _own_mutes.get((bot_id, chat, uid))
+    return bool(
+        member.status == "restricted"
+        and member.user.id == uid
+        and not member.user.is_bot
+        and member.is_member
+        and not member.can_send_messages
+        and saved is not None
+        and saved[0] == member.until_date
+        and saved[0] > time.time()
+        and saved[1] == _permitted_rights(member)
+    )
+
+
+async def list_native_mutes(native: _Native) -> list[dict[str, Any]]:
+    """Read only the current Bot's live, unchanged restrictions in this chat."""
+    bot = native.bot
+    chat = native.event.chat.id
+    now = time.time()
+    candidates = sorted(
+        (expiry, uid) for (bid, cid, uid), (expiry, _) in _own_mutes.items()
+        if (bid, cid) == (bot.self_id, chat) and expiry > now
+    )
+    rows = []
+    for expiry, uid in candidates[:_MUTE_VIEW_LIMIT]:
+        user = await _mapped_user(native.session, str(uid))
+        if user is None or not await _allowed_member(
+            native.session, native.keys[1], user,
+        ):
+            continue
+        try:
+            member = await bot.get_chat_member(chat_id=chat, user_id=uid)
+        except TelegramAdapterException:
+            continue
+        if not _still_own_mute(bot.self_id, chat, uid, member):
+            continue
+        name = " ".join(
+            f"{member.user.first_name} {member.user.last_name or ''}".split()
+        )[:64]
+        if name and not contains_pii(name) and not looks_like_instruction(name):
+            rows.append({"nickname": name, "shut_up_timestamp": expiry})
+    return rows
+
+
 def _request_args(request: _Request) -> dict[str, Any]:
     if request.action == "announce":
         return {"content": request.argument, "pinned": request.pinned}
@@ -419,10 +484,17 @@ def _request_args(request: _Request) -> dict[str, Any]:
         return {"text": request.argument}
     if request.action == "mute":
         return {"minutes": request.argument}
+    if request.action == "whole_mute":
+        if request.argument not in {"on", "off"}:
+            raise group_manage.ManageError("请明确开启或关闭全员禁言。")
+        return {"enable": request.argument == "on"}
     if request.action == "recall" and request.native_message is None:
         raise group_manage.ManageError(_OWN_MESSAGE)
     return (
-        {"message_id": str(request.native_message)}
+        {
+            "message_id": str(request.native_message),
+            "member_reply": request.native_target is not None,
+        }
         if request.action == "recall"
         else {}
     )
@@ -439,13 +511,15 @@ def _confirmation(request: _Request, args: dict[str, Any]) -> str:  # noqa: PLR0
         return f"确认禁言 {request.native_target} {args['minutes']}分钟"
     if request.action == "title":
         return f"确认头衔 {request.native_target} {args['title']}".rstrip()
+    if request.action == "whole_mute":
+        return "确认开启全员禁言" if args["enable"] else "确认关闭全员禁言"
     if request.action == "recall":
         return f"确认撤回 {request.native_message}"
     verb = "移出" if request.action == "kick" else "解禁"
     return f"确认{verb} {request.native_target}"
 
 
-async def _handle_request(  # noqa: C901, PLR0911 - preview and confirmation share authorization
+async def _handle_request(  # noqa: C901, PLR0911, PLR0912 - preview and confirmation share authorization
     native: _Native,
     state: dict[str, Any],
     preview: _Preview | None,
@@ -457,6 +531,14 @@ async def _handle_request(  # noqa: C901, PLR0911 - preview and confirmation sha
         summary, args = await group_manage.describe(
             access, request.action, raw, native.event.chat.title or "本群"
         )
+        if request.action == "whole_mute":
+            if preview is None:
+                defaults = await telegram_group_defaults.plan(
+                    native.bot, native.event.chat.id, native.keys[1],
+                    enable=args["enable"],
+                )
+                request = replace(request, defaults=defaults)
+            summary += "（只改普通成员默认发言权限；关闭时仅恢复本 Bot 保存的原权限）"
         if request.action == "mute" and (
             not request.argument or args["minutes"] > _MAX_MINUTES
         ):
@@ -552,14 +634,28 @@ def _from_command(
         "/群移出": "kick",
         "/群头衔": "title",
         "/群撤回": "recall",
+        "/撤回成员消息": "recall",
+        "/全员禁言": "whole_mute",
         "/群公告": "announce",
         "/删群公告": "delete_notice",
     }[command]
-    if action in {"rename", "announce", "delete_notice"}:
+    if action in {"rename", "announce", "delete_notice", "whole_mute"}:
         return _Request(action, argument)
     quote = event.reply_to_message
     if not isinstance(quote, GroupMessageEvent) or quote.chat.id != event.chat.id:
         return _Request(action, argument)
+    if command == "/撤回成员消息":
+        expires = quote.date + 48 * 60 * 60
+        if (
+            _original(quote) is None
+            or not 0 < quote.message_id < event.message_id
+            or not quote.date <= time.time() < expires
+            or getattr(quote, "edit_date", None) is not None
+        ):
+            return _Request(action, argument)
+        return _Request(
+            action, argument, quote.from_.id, quote.message_id, message_expires=expires,
+        )
     if action == "recall":
         native = native_message_from_telegram(quote)
         own = (
@@ -633,14 +729,20 @@ _MODEL_COMMANDS = {
     "kick_member": "/群移出",
     "set_special_title": "/群头衔",
     "recall_bot_message": "/群撤回",
+    "recall_message": "/撤回成员消息",
+    "set_whole_group_mute": "/全员禁言",
     "create_group_announcement": "/群公告",
     "delete_group_notice": "/删群公告",
 }
 
 
-def _model_request(
+def _model_request(  # noqa: C901 - one argument contract per native action
     bot: Bot, event: GroupMessageEvent, name: str, args: dict[str, Any]
 ) -> _Request:
+    if name == "set_whole_group_mute":
+        if type(args.get("enable")) is not bool:
+            raise ValueError("请明确开启或关闭全员禁言。")
+        return _Request("whole_mute", "on" if args["enable"] else "off")
     if name == "create_group_announcement":
         from .speech_format import strip_announcement_markup
 
@@ -667,6 +769,10 @@ def _model_request(
     elif name == "kick_member" and args.get("reject_add_request"):
         raise ValueError("不能禁止重新加入。")
     request = _from_command(bot, event, _MODEL_COMMANDS[name], argument)
+    if name == "recall_message" and (
+        not request.native_target or args.get("message_id") != request.native_message
+    ):
+        raise ValueError("只能撤回本次直接回复的本群成员原消息。")
     if name == "recall_bot_message" and (
         not request.native_message
         or args.get("message_id", request.native_message) != request.native_message
@@ -694,19 +800,12 @@ _model_confirm = on_message(
 )
 
 
-@_model_confirm.handle()
-async def confirm_model_proposal(
-    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
-) -> None:
-    scope = (bot.self_id, event.chat.id, event.from_.id)
-    pair = _model_pending.get(scope)
+def matches_group_preview(bot: Bot, event: GroupMessageEvent, receipt: int) -> bool:
     quoted = event.reply_to_message
-    incoming = _original(event)
-    if not pair or incoming is None or not isinstance(quoted, GroupMessageEvent):
-        return
-    receipt, item = pair
+    if not isinstance(quoted, GroupMessageEvent):
+        return False
     native_quote = native_message_from_telegram(quoted)
-    if (
+    return not (
         quoted.sender_chat is not None
         or quoted.via_bot is not None
         or quoted.forward_date
@@ -715,11 +814,26 @@ async def confirm_model_proposal(
         or quoted.forward_sender_name
         or (native_quote and native_quote.forward_origin)
         or not quoted.from_.is_bot
-        or quoted.from_.id != int(bot.self_id)
+        or str(quoted.from_.id) != bot.self_id
         or quoted.chat.id != event.chat.id
         or quoted.message_id != receipt
         or event.message_id <= receipt
-        or item.expires <= time.monotonic()
+    )
+
+
+@_model_confirm.handle()
+async def confirm_model_proposal(
+    bot: Bot, event: GroupMessageEvent, session: async_scoped_session
+) -> None:
+    scope = (bot.self_id, event.chat.id, event.from_.id)
+    pair = _model_pending.get(scope)
+    incoming = _original(event)
+    if not pair or incoming is None:
+        return
+    receipt, item = pair
+    if (
+        item.expires <= time.monotonic()
+        or not matches_group_preview(bot, event, receipt)
     ):
         return
     del _model_pending[scope]

@@ -28,6 +28,8 @@ class NativeToolBinding:
     propose_only: bool = False
     fields: frozenset[str] | None = None
     property_overrides: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    platform_description: str | None = None
+    allows_owner_only_proposal: bool = False
 
     def properties(self, original: dict[str, Any]) -> dict[str, Any]:
         """A non-mutating projection, used by schema and progressive discovery."""
@@ -55,21 +57,26 @@ class NativeGroupReader:
     search_memory: Callable[[str, int], Awaitable[list[AgentMemory]]] | None = None
 
     group_admins: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None
+    group_member_search: Callable[[str], Awaitable[list[dict[str, Any]]]] | None = None
     bindings: dict[str, NativeToolBinding] = field(default_factory=dict)
     basic_reads: bool = True
     actor_scope: tuple[int, int] | None = None
     read_grant: Callable[[], Awaitable[bool]] | None = None
+    basic_read_tools: frozenset[str] = frozenset({"get_group_info", "get_group_member"})
+    discover_bindings: bool = True
 
     @property
     def tools(self) -> frozenset[str]:
         names = set(self.bindings)
-        if names:
+        if names and self.discover_bindings:
             names.add("discover_tools")
         if not self.basic_reads:
             return frozenset(names)
-        names.update(("get_group_info", "get_group_member"))
+        names.update(self.basic_read_tools)
         if self.group_admins is not None:
             names.add("list_group_admins")
+        if self.group_member_search is not None:
+            names.add("find_group_member")
         if self.recent_messages is not None:
             names.update(("get_recent_group_messages", "get_message"))
         if self.search_memory is not None:
@@ -111,8 +118,9 @@ class NativeGroupReader:
             actions.update(TOOL_BY_NAME[name].actions)
         if not self.basic_reads:
             return frozenset(actions)
-        actions.update(("get_group_info", "get_group_member_info"))
-        if self.group_admins is not None:
+        for name in self.basic_read_tools:
+            actions.update(TOOL_BY_NAME[name].actions)
+        if self.group_admins is not None or self.group_member_search is not None:
             actions.add("get_group_member_list")
         if self.recent_messages is not None:
             actions.update(("get_group_msg_history", "get_msg"))
@@ -164,6 +172,7 @@ class ToolHandlerResult:
     ends_turn: bool = False
     # 副作用其实没有发生（例如同名文件夹已存在），执行器据此退还预扣配额。
     refund_quota: bool = False
+    delivery_confirmed: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

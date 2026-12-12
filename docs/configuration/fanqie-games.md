@@ -89,6 +89,12 @@ FANQIE_MOBILE_HELPER_TIMEOUT=120
 并用 `/番茄小说 任务 编号` 查进度。后台成品只发往该任务原来的 Telegram Bot 与账号，
 WebUI 的下载任务可以按 QQ / Telegram 筛选；QQ 原命令与数据不变。
 
+如需让同一 Bot 的已授权 Telegram 群提交任务，再设置
+`FANQIE_TELEGRAM_GROUP_QUEUE_ENABLED=true`（默认关闭）。
+使用同样的 `/番茄小说 排队 书籍ID 1-10`，本人需已开通该 Bot 的私聊。
+本人可在原群查询进度，终态只通知原群，文件始终私发，不在群里发送正文。
+群权限取消后不会继续发送；原有个人和群配额、公开免费章节限制不变。
+
 ## RPG
 
 首次部署不使用模型服务时建议：

@@ -17,6 +17,14 @@ class ScopedPrivateWeb:
     ledger: Path
     daily: int
     before_call: Callable[[], Awaitable[bool]]
+    owner_id: int
+    bot_id: int
+
+    def effective_daily(self) -> int:
+        """Reuse perks only for the authorized canonical key, never a platform ID."""
+        from src.plugins.yawn_core.affinity_perks import bonus_limit
+
+        return min(100, bonus_limit(self.daily, self.owner_id, "private_web_bonus"))
 
 
 def telegram_private_web_scope(
@@ -36,4 +44,6 @@ def telegram_private_web_scope(
         / str(int(key.actor.user.platform_id))
         / f"{key.actor.storage_user_id}.json"
     )
-    return ScopedPrivateWeb(path, daily, before_call)
+    return ScopedPrivateWeb(
+        path, daily, before_call, key.actor.storage_user_id, key.bot_id,
+    )

@@ -25,10 +25,12 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 WAKE_TRIGGER_SOURCE = "scheduled_task"
+TELEGRAM_AGENT_SOURCE = "telegram_agent"
 # 唤醒回合里禁止的工具：再建任务会让一个任务无限繁殖；偷图要有人在场时才偷。
 WAKE_BLOCKED_TOOLS = frozenset({"schedule_task", "steal_sticker", "affinity_moment"})
 SOURCE_LABELS = {
     "agent": "群里让我设的",
+    TELEGRAM_AGENT_SOURCE: "Telegram 群管理员确认设置的",
     "private": "他在私聊里让我给本群设的",
     "manual": "管理员在网页上设的",
     "webui_user": "他在网页上给本群设的",
@@ -93,6 +95,11 @@ def current_wake() -> ScheduledWake | None:
     return _CURRENT.get()
 
 
+def wake_prompt_payload(group_id: int) -> dict[str, Any] | None:
+    wake = current_wake()
+    return wake.prompt_payload() if wake is not None and wake.group_id == group_id else None
+
+
 def in_scheduled_wake() -> bool:
     return _CURRENT.get() is not None
 
@@ -108,10 +115,12 @@ def scheduled_wake(wake: ScheduledWake) -> Iterator[ScheduledWake]:
 
 __all__ = [
     "SOURCE_LABELS",
+    "TELEGRAM_AGENT_SOURCE",
     "WAKE_BLOCKED_TOOLS",
     "WAKE_TRIGGER_SOURCE",
     "ScheduledWake",
     "current_wake",
     "in_scheduled_wake",
     "scheduled_wake",
+    "wake_prompt_payload",
 ]

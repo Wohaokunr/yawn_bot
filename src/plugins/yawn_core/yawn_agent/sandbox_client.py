@@ -212,12 +212,17 @@ class SandboxClient:
         return await self._request("GET", "/workspaces", timeout=20.0)
 
     async def list_files(
-        self, workspace: str, *, prefix: str = "", limit: int = 200, dirs: bool = False
+        self, workspace: str, *, prefix: str = "", limit: int = 200, dirs: bool = False,
+        direct: bool = False, name_contains: str = "",
     ) -> dict[str, Any]:
         return await self._request(
             "GET",
             f"/workspaces/{quote(workspace, safe='')}/files",
-            params={"prefix": prefix or None, "limit": limit, "dirs": "1" if dirs else None},
+            params={
+                "prefix": prefix or None, "limit": limit, "dirs": "1" if dirs else None,
+                **({"direct": "1"} if direct else {}),
+                **({"name_contains": name_contains} if name_contains else {}),
+            },
         )
 
     async def read_file(self, workspace: str, path: str, *, max_bytes: int | None = None) -> tuple[bytes, str, str]:
@@ -270,6 +275,19 @@ class SandboxClient:
     async def network(self) -> dict[str, Any]:
         return await self._request("GET", "/network")
 
+    async def transfer_regular_file(
+        self, workspace: str, *, operation: str, source: str, target: str,
+        sha256: str, quota_mb: int,
+    ) -> dict[str, Any]:
+        """This route never falls back to an older overwrite-capable API."""
+        return await self._request(
+            "POST", f"/workspaces/{quote(workspace, safe='')}/regular-file-transfer",
+            json_body={
+                "operation": operation, "source": source, "target": target,
+                "sha256": sha256, "quota_mb": quota_mb,
+            },
+        )
+
     async def rename_file(
         self, workspace: str, source: str, target: str, *, overwrite: bool = False
     ) -> dict[str, Any]:
@@ -286,10 +304,13 @@ class SandboxClient:
             json_body={"path": path},
         )
 
-    async def delete_file(self, workspace: str, path: str) -> dict[str, Any]:
+    async def delete_file(
+        self, workspace: str, path: str, *, file_only: bool = False,
+    ) -> dict[str, Any]:
+        resource = "regular-file" if file_only else "file"
         return await self._request(
             "DELETE",
-            f"/workspaces/{quote(workspace, safe='')}/file",
+            f"/workspaces/{quote(workspace, safe='')}/{resource}",
             params={"path": path},
         )
 

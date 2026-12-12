@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from nonebot.adapters.telegram.event import (
@@ -35,7 +36,13 @@ _PRIVATE_MEDIA = {
     "audio": TypeAdapter(Audio),
     "sticker": TypeAdapter(Sticker),
 }
-_GROUP_REMINDER_MEDIA = {kind: _MEDIA[kind] for kind in ("photo", "voice", "document")}
+_GROUP_QUOTE_MEDIA = {
+    kind: _MEDIA[kind] for kind in ("photo", "voice", "document", "animation", "video")
+}
+GROUP_FILE_IMPORT_REQUEST = re.compile(r"导入(?:这份|这个)群文件[。！!]?$")
+GROUP_STICKER_COLLECTION_REQUEST = re.compile(
+    r"/?收藏表情[ \t:：]+([^|\r\n]{1,18}(?:\|[^|\r\n]{0,80}(?:\|[^|\r\n]{0,122})?)?)"
+)
 _EXPORT_MEDIA = {
     kind: _MEDIA[kind] for kind in ("photo", "document", "animation", "video")
 }
@@ -62,6 +69,14 @@ def _group_quote(message: dict[str, Any]) -> object:
         or not isinstance(text, str)
     ):
         return None
+    if GROUP_FILE_IMPORT_REQUEST.search(text.strip()) or (
+        "本群" in text
+        and text.strip().endswith(("[原图]", "[原语音]", "[原视频]", "[原动图]"))
+    ):
+        return message.get("reply_to_message")
+    match = GROUP_STICKER_COLLECTION_REQUEST.search(text.strip())
+    if match is not None and match.end() == len(text.strip()):
+        return message.get("reply_to_message")
     words = text.split(maxsplit=2)
     command_and_action = 2
     if (
@@ -79,7 +94,7 @@ def has_native_media(update: dict[str, Any]) -> bool:
         return False
     quote = _group_quote(message)
     return any(key in message for key in _validators(message)) or (
-        isinstance(quote, dict) and any(key in quote for key in _GROUP_REMINDER_MEDIA)
+        isinstance(quote, dict) and any(key in quote for key in _GROUP_QUOTE_MEDIA)
     )
 
 
@@ -116,7 +131,7 @@ def parse_media_update(
         else {}
     )
     quoted = (
-        _validated_media(_group_quote(message), _GROUP_REMINDER_MEDIA)
+        _validated_media(_group_quote(message), _GROUP_QUOTE_MEDIA)
         if isinstance(message, dict)
         else {}
     )

@@ -409,8 +409,15 @@ class AffinitySnapshot:
         return payload
 
 
+def _private_events(*, private_only: bool) -> tuple[Any, ...]:
+    """Filter before summing or limiting. Unknown source labels are not public."""
+    if not private_only:
+        return ()
+    return (AffinityEvent.group_id.is_(None), AffinityEvent.source.in_(SOURCE_RULES))
+
+
 async def snapshot(
-    session: Any, user_id: int, *, now: datetime | None = None
+    session: Any, user_id: int, *, now: datetime | None = None, private_only: bool = False
 ) -> AffinitySnapshot:
     """好感余额、等级和今天各来源已加的量。"""
 
@@ -428,6 +435,7 @@ async def snapshot(
                     .where(
                         AffinityEvent.user_id == user_id,
                         AffinityEvent.day == day,
+                        *_private_events(private_only=private_only),
                     )
                     .group_by(AffinityEvent.source)
                 )
@@ -442,23 +450,26 @@ async def snapshot(
 
 
 async def recent_events(
-    session: Any, user_id: int, *, limit: int = 20
+    session: Any, user_id: int, *, limit: int = 20, private_only: bool = False
 ) -> list[dict[str, Any]] | None:
     """最近的流水（新到旧）；表缺失时返回 None。"""
 
     try:
-        rows = (
-            (
-                await session.execute(
-                    select(AffinityEvent)
-                    .where(AffinityEvent.user_id == user_id)
-                    .order_by(AffinityEvent.id.desc())
-                    .limit(max(1, min(int(limit), 200)))
-                )
-            )
-            .scalars()
-            .all()
+        # For scoped private views never load free-form notes, balances or IDs.
+        fields = (AffinityEvent.day, AffinityEvent.source, AffinityEvent.delta)
+        stmt = select(*fields) if private_only else select(AffinityEvent)
+        result = await session.execute(
+            stmt.where(AffinityEvent.user_id == user_id, *_private_events(private_only=private_only))
+            .order_by(AffinityEvent.id.desc())
+            .limit(max(1, min(int(limit), 200)))
         )
+        if private_only:
+            return [
+                {"day": day.isoformat(), "source_label": SOURCE_RULES[source].label,
+                 "delta": delta, "note": None}
+                for day, source, delta in result.all()
+            ]
+        rows = result.scalars().all()
     except (OperationalError, ProgrammingError) as error:
         if not _table_missing(error):
             raise
@@ -483,7 +494,7 @@ def event_dict(row: AffinityEvent) -> dict[str, Any]:
 
 
 async def source_breakdown(
-    session: Any, user_id: int, *, days: int = 30, now: datetime | None = None
+    session: Any, user_id: int, *, days: int = 30, now: datetime | None = None, private_only: bool = False
 ) -> dict[str, int] | None:
     """近 N 天各来源的净变化；表缺失时返回 None。"""
 
@@ -492,7 +503,7 @@ async def source_breakdown(
         rows = (
             await session.execute(
                 select(AffinityEvent.source, func.sum(AffinityEvent.delta))
-                .where(AffinityEvent.user_id == user_id, AffinityEvent.day >= since)
+                .where(AffinityEvent.user_id == user_id, AffinityEvent.day >= since, *_private_events(private_only=private_only))
                 .group_by(AffinityEvent.source)
             )
         ).all()

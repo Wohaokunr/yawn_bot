@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from copy import deepcopy
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -34,6 +35,7 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     tmp_path: Path,
 ) -> None:
     import nonebot_plugin_orm as orm
+    from nonebot.adapters.telegram.model import ChatMemberRestricted
 
     from src.plugins.yawn_core import telegram_group
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
@@ -79,8 +81,10 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     actor_role = "creator"
     bot_right = True
     received = True
+    preview_echo = True
     target = 301
     target_role = "member"
+    mute_shift = 0
     restrict_right = True
     mutes: list[dict[str, Any]] = []
     extra_writes: list[tuple[str, dict[str, Any]]] = []
@@ -102,6 +106,15 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
                 ),
                 uid,
             )
+            if uid == target and target_role == "restricted":
+                result.update({
+                    k: k == "can_invite_users"
+                    for k in ChatMemberRestricted.model_fields if k.startswith("can_")
+                })
+                result.update(
+                    is_member=True,
+                    until_date=int(mutes[-1]["until_date"]) + mute_shift,
+                )
             if uid == int(bot.self_id):
                 result["can_change_info"] = bot_right
                 result["can_restrict_members"] = restrict_right
@@ -132,7 +145,9 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
             assert method == "sendMessage"
             sent.append(data["text"])
             seq += 1
-            result = _group_update("receipt")["message"]
+            result = _group_update(
+                data["text"] if preview_echo else "different receipt text"
+            )["message"]
             result["message_id"] = seq
             result["from"].update(id=int(bot.self_id), is_bot=True)
         return Response(200, content=json.dumps({"ok": True, "result": result}))
@@ -317,7 +332,10 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
         NativeGroupReader,
         ToolExecutionContext,
     )
-    from src.plugins.yawn_core.yawn_agent.tools import _run_handler_with_policy
+    from src.plugins.yawn_core.yawn_agent.tools import (
+        _run_handler_with_policy,
+        build_tool_schemas,
+    )
 
     received = True  # Reset the earlier deliberately missing Telegram receipt.
 
@@ -365,6 +383,18 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
         current_intent_text=incoming.text,
     )
     before = list(writes)
+    preview_echo = False
+    declined = await _run_handler_with_policy(
+        "set_group_name", {"group_name": "周末书房"}, ctx
+    )
+    assert not declined.result["proposed"] and writes == before
+    rejected = _group_update("different receipt text")["message"]
+    rejected["message_id"] = seq
+    rejected["from"].update(id=int(bot.self_id), is_bot=True)
+    await say("/确认群管", reply_to_message=rejected)
+    assert writes == before
+
+    preview_echo = True
     projected = await _run_handler_with_policy(
         "set_group_name", {"group_name": "周末书房"}, ctx
     )
@@ -382,6 +412,101 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     await say("/确认群管", reply_to_message=bound)
     assert writes == [*before, (GROUP_ID, "周末书房")]
     group_config = await db.get(models["GroupAgentConfig"], -8)
+    projected = await _run_handler_with_policy(
+        "set_group_name", {"group_name": "迟到的改名请求"}, ctx
+    )
+    assert projected.result["proposed"]
+    revoked_quote = deepcopy(bound)
+    revoked_quote["message_id"] = seq
+    group_config.tool_allowlist = []
+    await db.commit()
+    before = list(writes)
+    assert "白名单" in await say("/确认群管", reply_to_message=revoked_quote)
+    group_config.tool_allowlist = ["set_group_name"]
+    await db.commit()
+    await say("/确认群管", reply_to_message=revoked_quote)
+    assert writes == before
+    target_role = "administrator"
+    group_config.tool_allowlist = ["set_special_title"]
+    await db.commit()
+    raw = _group_update("给这位管理员设置头衔：周末主持")
+    seq += 1
+    raw["message"].update(message_id=seq, reply_to_message=deepcopy(quoted))
+    title_event = Event.parse_event(raw)
+    assert isinstance(title_event, GroupMessageEvent)
+    title_incoming = incoming_from_telegram(title_event)
+    assert title_incoming is not None
+    title_bindings = await admin_bindings(
+        bot=bot, event=title_event, incoming=title_incoming,
+        group_id=-8, user_id=-5, bot_id=-4, allowed=still_allowed,
+    )
+    title_reader = replace(reader, bindings=title_bindings)
+    title_caps = BotGroupCapabilities(
+        role="admin", can_manage=True, actions=title_reader.actions,
+    )
+    filters = {
+        "allow_admin_tools": True,
+        "privileged_allowlist": {"set_special_title"},
+        "include_names": {"set_special_title"},
+    }
+    assert not build_tool_schemas(title_caps, **filters)
+    schemas = build_tool_schemas(title_caps, native_group=title_reader, **filters)
+    assert [schema["function"]["name"] for schema in schemas] == ["set_special_title"]
+    title_ctx = replace(
+        ctx,
+        capabilities=title_caps,
+        native_group_reader=title_reader,
+        privileged_allowlist=frozenset({"set_special_title"}),
+        current_intent_text=title_incoming.text,
+    )
+    writes_before_title = list(extra_writes)
+    args = {"user_id": target, "special_title": "周末主持"}
+    with pytest.raises(ValueError, match="本次在同一群"):
+        await _run_handler_with_policy(
+            "set_special_title", {**args, "user_id": target + 1}, title_ctx,
+        )
+    title_result = await _run_handler_with_policy("set_special_title", args, title_ctx)
+    assert title_result.result["proposed"] and extra_writes == writes_before_title
+    title_receipt = deepcopy(bound)
+    title_receipt["message_id"] = seq
+    assert "已完成" in await say("/确认群管", reply_to_message=title_receipt)
+    assert extra_writes == [
+        *writes_before_title,
+        ("setChatAdministratorCustomTitle", {
+            "chat_id": str(GROUP_ID),
+            "user_id": str(target),
+            "custom_title": "周末主持",
+        }),
+    ]
+    raw = _group_update("查看本群禁言列表")
+    seq += 1
+    raw["message"]["message_id"] = seq
+    mute_list_event = Event.parse_event(raw)
+    assert isinstance(mute_list_event, GroupMessageEvent)
+    mute_incoming = incoming_from_telegram(mute_list_event)
+    assert mute_incoming is not None
+    mute_bindings = await admin_bindings(
+        bot=bot, event=mute_list_event, incoming=mute_incoming,
+        group_id=-8, user_id=-5, bot_id=-4, allowed=still_allowed,
+    )
+    mute_reader = replace(reader, bindings=mute_bindings)
+    mute_ctx = replace(
+        ctx,
+        native_group_reader=mute_reader,
+        capabilities=BotGroupCapabilities(
+            role="admin", can_manage=True, actions=mute_reader.actions,
+        ),
+    )
+    target_role = "restricted"
+    result = await _run_handler_with_policy("list_muted_members", {}, mute_ctx)
+    assert result.result["partial"] and result.result["count"] == 1
+    assert set(result.result["items"][0]) == {"name", "muted_until"}
+    mute_shift = 60
+    result = await _run_handler_with_policy("list_muted_members", {}, mute_ctx)
+    assert result.result == {"partial": True, "count": 0, "items": []}
+    restrict_right = False
+    with pytest.raises(PermissionError):
+        await _run_handler_with_policy("list_muted_members", {}, mute_ctx)
     group_config.enabled = False
     await db.commit()
     assert "未修改" in await say(proposal)

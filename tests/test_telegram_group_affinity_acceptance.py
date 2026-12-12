@@ -29,6 +29,12 @@ async def test_group_affinity_covers_public_catalog_and_responds_on_real_route(
         spec.name: frozenset(spec.aliases) for spec in group_affinity.commands
     }
     assert group_aliases == qq_aliases
+    original = {spec.name: spec for spec in COMMAND_GROUP.commands}
+    for variant in (*group_affinity.commands, *private_affinity.commands):
+        spec = original[variant.name]
+        assert variant.aliases == spec.aliases
+        assert variant.permission == spec.permission
+        assert variant.feature == spec.feature
     assert group_aliases.keys() - private_aliases.keys() == {"好感周榜"}
     assert all(
         group_aliases[name] == aliases for name, aliases in private_aliases.items()

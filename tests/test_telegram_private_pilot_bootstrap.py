@@ -300,6 +300,8 @@ async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 -
 
     _, enable, sent, bot = pilot
     bot.adapter.driver = nonebot.get_driver()
+    # This private-only fixture never performs a real Bot startup self-check.
+    monkeypatch.setattr(bot.adapter, "_has_capture_grant", lambda _bot, _room: False)
     await enable()
     monkeypatch.setattr(boot, "get_session", chat.factory)
     monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)

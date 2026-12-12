@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -120,6 +122,8 @@ def _normalize(raw: Any) -> dict[str, Any]:
             record[key] = [item for item in value if isinstance(item, dict)]
         elif (isinstance(default, dict) and isinstance(value, dict)) or (isinstance(default, str) and isinstance(value, str)) or (isinstance(default, int) and isinstance(value, int)):
             record[key] = value
+    if isinstance(raw.get("confirmed_actions"), dict):
+        record["confirmed_actions"] = {str(k): v for k, v in raw["confirmed_actions"].items() if type(v) is int and v > 0}
     inventory = record["inventory"]
     record["inventory"] = {
         str(k): int(v) for k, v in inventory.items() if isinstance(v, int) and v > 0
@@ -127,9 +131,67 @@ def _normalize(raw: Any) -> dict[str, Any]:
     return record
 
 
-def load(user_id: int) -> dict[str, Any]:
+@dataclass(slots=True)
+class StagedRecord:
+    """Keep the existing store private to one action until its checks finish."""
+
+    path: Path
+    initial: bytes | None
+    record: dict[str, Any]
+
+
+_stage: ContextVar[StagedRecord | None] = ContextVar("affinity_stage", default=None)
+
+
+def read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+class ProjectionPendingError(OSError):
+    """A previously accepted SQL write has not been reconciled with this file."""
+
+
+def require_available(path: Path) -> None:
+    # Check outside load's fallback: a pending file must never look like an
+    # empty inventory to a command, decay pass, or concurrent gift handler.
+    if path.parent.name == "telegram" and read_bytes(path.with_suffix(".pending")) is not None:
+        raise ProjectionPendingError
+
+
+@contextmanager
+def locked_user_path(user_id: int) -> Iterator[Path]:
+    """Only for synchronous projection steps. Never hold this across an await."""
+    with _LOCK:
+        yield _path(user_id)
+
+
+@contextmanager
+def staged_record(user_id: int) -> Iterator[StagedRecord]:
+    """Callers own the DB transaction. Discard unconfirmed updates by default."""
     path = _path(user_id)
     with _LOCK:
+        require_available(path)
+        initial = read_bytes(path)
+        raw = json.loads(initial) if initial is not None else {}
+        if not isinstance(raw, dict):
+            raise OSError("好感资料无效。")
+        current = StagedRecord(path, initial, _normalize(raw))
+    token = _stage.set(current)
+    try:
+        yield current
+    finally:
+        _stage.reset(token)
+
+
+def load(user_id: int) -> dict[str, Any]:
+    path = _path(user_id)
+    if (stage := _stage.get()) is not None and stage.path == path:
+        return deepcopy(stage.record)
+    with _LOCK:
+        require_available(path)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -141,7 +203,15 @@ def load(user_id: int) -> dict[str, Any]:
 
 def save(user_id: int, record: dict[str, Any]) -> None:
     path = _path(user_id)
+    if (stage := _stage.get()) is not None and stage.path == path:
+        stage.record = deepcopy(record)
+        return
+    _write(path, record)
+
+
+def _write(path: Path, record: dict[str, Any]) -> None:
     with _LOCK:
+        require_available(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(record, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -157,7 +227,9 @@ def update(user_id: int, fn: Callable[[dict[str, Any]], T]) -> T:
 
 
 def exists(user_id: int) -> bool:
-    return _path(user_id).exists()
+    with locked_user_path(user_id) as path:
+        require_available(path)
+        return path.exists()
 
 
 def known_user_ids() -> list[int]:
@@ -171,6 +243,7 @@ def known_user_ids() -> list[int]:
 def delete(user_id: int) -> bool:
     path = _path(user_id)
     with _LOCK:
+        require_available(path)
         try:
             path.unlink()
         except FileNotFoundError:
@@ -217,14 +290,20 @@ def push_limited(record: dict[str, Any], key: str, entry: dict[str, Any], limit:
 __all__ = [
     "GIFT_LOG_LIMIT",
     "HISTORY_LIMIT",
+    "ProjectionPendingError",
+    "StagedRecord",
     "add_items",
     "delete",
     "empty_record",
     "exists",
     "known_user_ids",
     "load",
+    "locked_user_path",
     "push_limited",
+    "read_bytes",
+    "require_available",
     "save",
+    "staged_record",
     "take_item",
     "update",
     "user_files",

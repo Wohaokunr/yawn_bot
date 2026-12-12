@@ -89,6 +89,7 @@ def test_agenda_reads_only_the_exact_identity_and_namespace(
         [_row(due_at=None)],
         [_row(done=1)],
         [_row(id=i) for i in range(1, 34)],
+        [_row(id=i, kind="task") for i in range(1, 102)],
     ],
 )
 def test_agenda_rejects_invalid_records_as_a_unit(
@@ -239,7 +240,7 @@ def test_todo_add_keeps_record_and_returns_no_id_on_failure(
         rows.append(_row())
         code = ERROR_INVALID_ARGS
     elif failure == "full":
-        rows = [_row(id=i) for i in range(1, 33)]
+        rows = [_row(id=i, kind="task") for i in range(1, 101)]
         code = ERROR_QUOTA
     else:
 

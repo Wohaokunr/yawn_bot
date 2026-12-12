@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections import OrderedDict
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -44,16 +46,22 @@ from . import private_turn_taking as turn_taking
 from .context import now_beijing
 from .private_offer_policy import OfferSettings, load_settings
 from .private_offer_turn import OfferResult, agent_on, build_offer_notice, env_on
+from .private_organizer import in_quiet_hours
 from .private_prompt import PRIVATE_OFFER_TURN
 from .telegram_private_agent_identity import (
     TelegramPrivateAgentIdentity,
     resolve_telegram_private_command_actor,
 )
 from .telegram_private_history import TelegramTextHistoryKey
-from .telegram_private_pilot_bootstrap import _complete, _settings
+from .telegram_private_pilot_bootstrap import (
+    _complete,
+    _settings,
+    telegram_private_profile_root,
+)
 from .telegram_private_profile import (
     TelegramPrivateRecord,
     read_telegram_private_record,
+    telegram_private_delivery_preferences,
     update_telegram_reminder_record,
 )
 from .telegram_private_reminders import reminder_root
@@ -110,6 +118,7 @@ async def _allowed(
     entry: TelegramPrivatePilotEnrollment,
     scope: TelegramTextHistoryKey,
     root: Path,
+    profile_root: Path | None,
 ) -> bool:
     settings = _settings(os.environ)
     if not (
@@ -117,6 +126,7 @@ async def _allowed(
         and settings.active
         and entry in (settings.enrollment or ())
         and reminder_root(os.environ) == root
+        and telegram_private_profile_root(os.environ) == profile_root
         and get_bots().get(entry.bot_id) is bot
         and load_settings().enabled
     ):
@@ -194,12 +204,20 @@ async def offer_telegram_once(  # noqa: PLR0913 - scoped native adapter ports
     allowed: Callable[[], Awaitable[bool]],
     settings: OfferSettings,
     complete: TelegramCompletion = _complete,
+    profile_root: Path | None = None,
 ) -> OfferResult | None:
+    started = time.monotonic()
     arrival = load_arrival()
     if arrival is None or bot.self_id != str(scope.bot_id) or not await allowed():
         return None
     record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
     if record is None or not isinstance(record.get("reminders"), list):
+        return None
+    def delivery_allowed(at: datetime) -> bool:
+        prefs = telegram_private_delivery_preferences(profile_root, scope)
+        return prefs.get("proactive") is not False and not in_quiet_hours(prefs, at)
+
+    if not await asyncio.to_thread(delivery_allowed, now):
         return None
     facts = po.Facts(last_user_at=arrival[0], friend=True)
     if not po.evaluate_gate(
@@ -216,8 +234,12 @@ async def offer_telegram_once(  # noqa: PLR0913 - scoped native adapter ports
         return None
 
     async def current() -> bool:
+        at = now + timedelta(seconds=time.monotonic() - started)
         return (
-            load_arrival() == arrival and await allowed() and load_arrival() == arrival
+            load_arrival() == arrival
+            and await allowed()
+            and await asyncio.to_thread(delivery_allowed, at)
+            and load_arrival() == arrival
         )
 
     result = await _propose(
@@ -250,6 +272,7 @@ async def run_configured_telegram_offers(now: datetime) -> int:
     if not _enabled():
         return 0
     root = reminder_root(os.environ)
+    profile_root = telegram_private_profile_root(os.environ)
     settings = _settings(os.environ)
     policy = load_settings()
     if root is None or not settings.active or not policy.enabled:
@@ -279,9 +302,10 @@ async def run_configured_telegram_offers(now: datetime) -> int:
                 scope,
                 now,
                 load_arrival=partial(_ARRIVALS.get, pair),
-                allowed=partial(_allowed, bot, entry, scope, root),
+                allowed=partial(_allowed, bot, entry, scope, root, profile_root),
                 settings=policy,
                 complete=_complete,
+                profile_root=profile_root,
             )
         except (OSError, ValueError):
             continue

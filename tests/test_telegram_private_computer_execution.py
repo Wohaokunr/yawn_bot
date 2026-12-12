@@ -78,9 +78,24 @@ def execution(
         if request.url.path == "/v1/health":
             assert request.method == "GET"
             return httpx.Response(200, json={"data": state.health})
+        if request.method == "GET" and request.url.path.endswith("/files"):
+            rows = [
+                {"path": path, "size": len(body)}
+                for (uri, path), body in state.files.items()
+                if uri + "s" == request.url.path
+            ]
+            return httpx.Response(
+                200, json={"data": {"items": rows, "total": len(rows)}},
+            )
         if request.method == "GET" and request.url.path.endswith("/file"):
             payload = state.files[(request.url.path, request.url.params["path"])]
             return httpx.Response(200, content=payload, headers={"X-File-Kind": "text"})
+        if request.method == "DELETE" and request.url.path.endswith("/regular-file"):
+            assert "delete_file_only" in state.health["features"]
+            path = request.url.params["path"]
+            key = (request.url.path.removesuffix("regular-file") + "file", path)
+            state.files.pop(key)
+            return httpx.Response(200, json={"data": {"removed": 1}})
         assert request.method == "POST" and request.url.path == "/v1/run"
         body = json.loads(request.content)
         state.requests.append(body)
@@ -524,3 +539,124 @@ async def test_configured_matcher_sends_file_from_original_verified_runner(  # n
         assert "代码" in notice["text"] or "稍等" in notice["text"]
     else:
         assert not notices
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["sent", "wrong_receipt", "revoked", "delete", "old_runner"],
+)
+async def test_private_workspace_status_listing_preview_and_binary_retrieval(  # noqa: PLR0915
+    pilot: Any, chat: Any, execution: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    from test_telegram_private_reminder_create import _event
+    from test_telegram_private_sticker_command import _scope as owner_scope
+
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    _, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(boot, "get_session", chat.factory)
+    monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
+    flag = "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS"
+    config = {
+        "YAWN_TELEGRAM_PRIVATE_PILOT": "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": (
+            f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}"
+        ),
+        flag: "1",
+        "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
+    }
+    scoped = execution.private.telegram_inbox_scope(owner_scope(bot.self_id))
+    endpoint = f"/v1/workspaces/{scoped}/file"
+    payload = b"\x00\xff\x89YAWN"
+    execution.files[(endpoint, "inbox/任意文件.bin")] = payload
+    execution.files[(endpoint, "inbox/notes.txt")] = "本人记录".encode()
+    execution.files[("/v1/workspaces/p100/file", "inbox/qq-only.txt")] = b"QQ only"
+
+    original_request = type(bot.adapter).request
+    outbound = []
+
+    async def native(adapter: Any, request: Any) -> Response:
+        if not request.url.path.endswith("/sendDocument"):
+            return await original_request(adapter, request)
+        outbound.append(request)
+        target = TELEGRAM_ID + int(mode == "wrong_receipt")
+        return Response(200, content=json.dumps({"ok": True, "result": {
+            "message_id": 42, "date": 1,
+            "chat": {"id": target, "type": "private"},
+        }}))
+
+    monkeypatch.setattr(type(bot.adapter), "request", native)
+    model = AsyncMock(side_effect=AssertionError("workspace command must not call AI"))
+    matcher = boot.install_configured_telegram_private_pilot(
+        register_private_text_pilot, environ=config, complete=model,
+    )
+    assert matcher is not None
+
+    # Revocation happens in-flight after the real scoped read, before upload.
+    client_read = execution.private.SandboxClient.read_file
+
+    async def read_then_revoke(
+        client: Any, workspace: str, path: str, **options: Any,
+    ) -> Any:
+        data = await client_read(client, workspace, path, **options)
+        if mode == "revoked" and path.endswith(".bin"):
+            config[flag] = "0"
+        return data
+
+    monkeypatch.setattr(execution.private.SandboxClient, "read_file", read_then_revoke)
+    try:
+        await bot.handle_event(_event("/虚拟电脑 状态", 70))
+        assert "可用" in sent[-1]["text"]
+        await bot.handle_event(_event("/虚拟电脑 目录", 71))
+        assert "任意文件.bin" in sent[-1]["text"] and "qq-only" not in sent[-1]["text"]
+        await bot.handle_event(_event("/虚拟电脑 预览 sandbox:inbox/notes.txt", 72))
+        assert sent[-1]["text"] == "本人记录"
+        prior = list(execution.paths)
+        await bot.handle_event(_event("/虚拟电脑 取文件 sandbox:../p100/x.txt", 73))
+        assert execution.paths == prior
+        request = "/虚拟电脑 取文件 sandbox:inbox/任意文件.bin"
+        await bot.handle_event(_event(request, 74))
+        if mode in {"delete", "old_runner"}:
+            if mode == "delete":
+                execution.health["features"].append("delete_file_only")
+            await bot.handle_event(
+                _event("/虚拟电脑 删除 sandbox:inbox/任意文件.bin", 75)
+            )
+            assert (endpoint, "inbox/任意文件.bin") in execution.files
+            confirmation = sent[-1]["text"].rsplit("发送：", 1)[1]
+            invalid = confirmation[:-1] + ("z" if confirmation[-1] != "z" else "y")
+            await bot.handle_event(_event(invalid, 76))
+            assert "确认无效" in sent[-1]["text"]
+            assert not any(method == "DELETE" for method, _ in execution.paths)
+            await bot.handle_event(_event(confirmation, 77))
+            if mode == "delete":
+                assert "已删除" in sent[-1]["text"]
+                assert (endpoint, "inbox/任意文件.bin") not in execution.files
+            else:
+                assert "未删除" in sent[-1]["text"]
+                assert (endpoint, "inbox/任意文件.bin") in execution.files
+            await bot.handle_event(_event(confirmation, 78))
+            assert "确认无效" in sent[-1]["text"]
+            mutations = [path for method, path in execution.paths if method == "DELETE"]
+            assert mutations == ([endpoint.replace("/file", "/regular-file")]
+                                 if mode == "delete" else [])
+            assert execution.files[("/v1/workspaces/p100/file", "inbox/qq-only.txt")]
+    finally:
+        matcher.destroy()
+    assert not execution.requests
+    model.assert_not_awaited()
+    assert len(outbound) == int(mode != "revoked")
+    if outbound:
+        request, = outbound
+        assert request.data["chat_id"] == str(TELEGRAM_ID)
+        assert request.files[0][1][1] == payload
+    if mode == "wrong_receipt":
+        assert "未确认文件送达" in sent[-1]["text"]

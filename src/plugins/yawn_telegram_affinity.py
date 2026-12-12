@@ -1,7 +1,7 @@
 """Telegram 私聊面板与好感玩法，以及按本群积分结算的群聊玩法。"""
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from nonebot import on_message, require
@@ -426,122 +426,34 @@ _PRIVATE_AFFINITY_HINTS = {
     "来信": "来信是私人内容。请在与 Bot 的私聊发送 /来信。",
 }
 
-_GROUP_SPECS = (
-    CommandSpec(
-        "叫我",
-        "设置仅在本群公开互动使用的称呼；/叫我 清除 可取消",
+# QQ is authoritative for routing words, aliases, features and permissions.
+# Require an explicit group-safe description before exposing any new QQ action.
+_GROUP_DESCRIPTIONS = {
+    "叫我": "设置仅在本群公开互动使用的称呼；/叫我 清除 可取消",
+    "今日缘分": "按北京时间每天查看一支自己的本群签，不加分",
+    "击掌": "按本群好感解锁互动，不加分，也不计入个人任务",
+    "好感任务": "当天在本群签到可领积分：/好感任务 领取",
+    "周任务": "本周在本群签到三天可领积分：/周任务 领取",
+    "送礼": "用本群签到积分送礼，只增加本群好感；/送礼 资格 查本人折扣与限额",
+    "好感商店": "查看基础价格和兑换门槛；折扣按本群好感",
+    "兑换": "用本群签到积分兑换道具到自己的 Telegram 背包",
+    "好感": "查看自己的本群好感和等级",
+    "好感回忆": "查看自己在本群的首次、最近签到日期和签到天数",
+    "羁绊徽章": "按本群好感、称呼和送礼记录查看徽章进度，不领取个人奖励",
+    "好感周榜": "查看本群本周通过签到和群内送礼获得的好感排行",
+    "好感榜": "查看本群活跃成员的好感排行",
+    "好感权益": "查看公开的好感等级说明",
+    **_PRIVATE_AFFINITY_HINTS,
+}
+_GROUP_SPECS = tuple(
+    replace(
+        spec,
+        description=_GROUP_DESCRIPTIONS[spec.name],
         scope="group",
-        feature="checkin",
         platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "今日缘分",
-        "按北京时间每天查看一支自己的本群签，不加分",
-        aliases=("抽签",),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "击掌",
-        "按本群好感解锁互动，不加分，也不计入个人任务",
-        aliases=("摸头", "抱抱", "贴贴", "举高高"),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感任务",
-        "当天在本群签到可领积分：/好感任务 领取",
-        aliases=("每日任务",),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "周任务",
-        "本周在本群签到三天可领积分：/周任务 领取",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "送礼",
-        "用本群签到积分送礼，只增加本群好感",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感商店",
-        "查看基础价格和兑换门槛；折扣按本群好感",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "兑换",
-        "用本群签到积分兑换道具到自己的 Telegram 背包",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感",
-        "查看自己的本群好感",
-        aliases=("好感度", "我的好感"),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感回忆",
-        "查看自己在本群的首次、最近签到日期和签到天数",
-        aliases=("我们的回忆",),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "羁绊徽章",
-        "按自己的本群好感查看关系徽章进度，不领取个人奖励",
-        aliases=("徽章",),
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感周榜",
-        "查看本群本周通过签到和群内送礼获得的好感排行",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感榜",
-        "查看本群活跃成员的好感排行",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    CommandSpec(
-        "好感权益",
-        "查看公开的好感等级说明",
-        scope="group",
-        feature="checkin",
-        platforms=_PLATFORMS,
-    ),
-    *(
-        CommandSpec(
-            name,
-            hint,
-            scope="group",
-            feature="checkin",
-            platforms=_PLATFORMS,
-            display_level="advanced",
-        )
-        for name, hint in _PRIVATE_AFFINITY_HINTS.items()
-    ),
+    )
+    for spec in ui.COMMAND_GROUP.commands
+    if spec.name in _GROUP_DESCRIPTIONS
 )
 _GROUP_NAMES = {
     f"/{word}": spec.name
@@ -760,6 +672,11 @@ async def _handle_group_affinity(
     if req is None:
         return
     incoming, name, word, argument = req
+    if name in {"好感任务", "周任务"} and argument in {"准备领取", "确认领取"}:
+        from .yawn_core.yawn_agent.telegram_group_affinity_rewards import reward_command
+
+        await reward_command(bot, event, name=name, confirm=argument == "确认领取")
+        return
     user_id, group_id = await command_storage_ids(require_command_actor(event), session)
     if group_id is None:
         return

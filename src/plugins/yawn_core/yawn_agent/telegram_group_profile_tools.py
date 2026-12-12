@@ -13,6 +13,7 @@ from nonebot.adapters.telegram.model import User
 from sqlalchemy import select
 
 from src.plugins.yawn_core.data_models.bot_user import BotUser
+from src.plugins.yawn_core.data_models.user_group import UserGroup
 from src.plugins.yawn_core.platform.telegram import native_message_from_telegram
 
 from .group_memory_scope import (
@@ -21,6 +22,7 @@ from .group_memory_scope import (
     confirm_memory_members,
 )
 from .memory import RELATION_TYPE_CHOICES, normalize_relation_type
+from .memory_hygiene import sanitize_fact
 from .telegram_group_capture import _allowed_member, _mapped_user
 from .tool_execution import NativeToolBinding
 from .tool_handlers import memory
@@ -39,6 +41,7 @@ _PROFILE = "get_person_profile"
 _LIST = "list_user_relations"
 _RECORD = "record_user_relation"
 _BOND = "get_my_relationship"
+_NOTE_BOND = "note_our_bond"
 _REMEMBER = "remember_about_me"
 _FORGET = "forget_about_me"
 _FACT_FIELDS = {
@@ -69,6 +72,31 @@ def _own_fact(request: str) -> tuple[str, dict[str, str]] | None:
     )
 
 
+_BOND_FIELDS = {
+    "我对你的称呼": "member_calls_bot",
+    "你对我的称呼": "bot_calls_member",
+    "我们的梗": "inside_joke",
+    "我的边界": "boundary",
+    "我们的共同经历": "moment",
+}
+_BOND_REQUEST = re.compile(
+    r"本群记住(" + "|".join(_BOND_FIELDS) + r")\s*[：:]\s*(.{1,100})"
+)
+
+
+def _own_memory_request(request: str) -> tuple[str, dict[str, str]] | None:
+    if request == "本群删除我的全部画像":
+        return _FORGET, {}
+    for label, key in {**_FACT_FIELDS, "常聊话题": "recurring_topic"}.items():
+        if request == f"本群删除我的全部{label}":
+            return _FORGET, {"key": key}
+    if request == "本群删除我和你的关系":
+        return _FORGET, {"key": "bot_bond"}
+    if (match := _BOND_REQUEST.fullmatch(request)) and (content := match[2].strip()):
+        return _NOTE_BOND, {"kind": _BOND_FIELDS[match[1]], "content": content}
+    return _own_fact(request)
+
+
 def _addresses(event: GroupMessageEvent) -> dict[int, set[str]]:
     """A non-actor must be a native mention or the author being replied to."""
     addresses: dict[int, set[str]] = {event.from_.id: {"我"}}
@@ -90,7 +118,17 @@ def _addresses(event: GroupMessageEvent) -> dict[int, set[str]]:
     return addresses
 
 
-def _explicit_edge(request: str, labels: set[str], kind: str) -> bool:
+_EDGE_NOTE = re.compile(r"[，,]备注[：:]\s*(.{1,200})$")
+
+
+def _explicit_edge(request: str, labels: set[str], kind: str, note: str | None) -> bool:
+    suffix = _EDGE_NOTE.search(request)
+    if suffix:
+        if not note or suffix[1].strip() != note or sanitize_fact(note) != note:
+            return False
+        request = request[: suffix.start()].rstrip()
+    elif note is not None:
+        return False
     if kind not in RELATION_TYPE_CHOICES:
         return False
     for label in labels:
@@ -133,11 +171,16 @@ async def _edges(
         msg = "只能读取当前群内仍授权的成员关系"
         raise PermissionError(msg)
     native = {
-        key: int(identifier)
-        for key, identifier in (
+        key: (int(identifier), nickname)
+        for key, identifier, nickname in (
             await db.execute(
-                select(BotUser.user_id, BotUser.platform_id).where(
-                    BotUser.platform == "telegram", BotUser.user_id.in_(present)
+                select(BotUser.user_id, BotUser.platform_id, UserGroup.group_nickname)
+                .join(UserGroup, UserGroup.user_id == BotUser.user_id)
+                .where(
+                    BotUser.platform == "telegram",
+                    BotUser.user_id.in_(present),
+                    UserGroup.group_id == turn.receiver.group_id,
+                    UserGroup.is_active.is_(True),
                 )
             )
         ).all()
@@ -145,8 +188,10 @@ async def _edges(
     return [
         {
             **row,
-            "subject_user_id": native[row["subject_user_id"]],
-            "object_user_id": native[row["object_user_id"]],
+            "subject_user_id": native[row["subject_user_id"]][0],
+            "subject_name": native[row["subject_user_id"]][1],
+            "object_user_id": native[row["object_user_id"]][0],
+            "object_name": native[row["object_user_id"]][1],
         }
         for row in candidates
         if row["subject_user_id"] in native and row["object_user_id"] in native
@@ -166,8 +211,10 @@ async def _execute(
     ):
         msg = "只接受当前发言人或本条群消息明确提及的成员"
         raise PermissionError(msg)
-    if name in {_REMEMBER, _FORGET} and _own_fact(turn.request) != (name, args):
-        msg = "仅能按原文处理本人明确指定的本群画像"
+    if name in {_REMEMBER, _FORGET, _NOTE_BOND} and _own_memory_request(
+        turn.request
+    ) != (name, args):
+        msg = "仅能按原文处理本人明确指定的本群记忆"
         raise PermissionError(msg)
     if name == _RECORD and (
         args["subject_user_id"] != turn.actor
@@ -180,6 +227,7 @@ async def _execute(
                 if sum(v in labels for labels in turn.addresses.values()) == 1
             },
             args["type"],
+            args.get("note"),
         )
     ):
         msg = "请本人 @ 或回复关系另一方，并明确说「记住我和对方是同学」"
@@ -203,10 +251,10 @@ async def _execute(
         msg = "成员不在当前群内，或未开放这项功能"
         raise PermissionError(msg)
     values = (
-        {"subject_user_id": turn.user_id, "object_user_id": key, "type": args["type"]}
+        {**args, "subject_user_id": turn.user_id, "object_user_id": key}
         if name == _RECORD
         else args
-        if name in {_REMEMBER, _FORGET}
+        if name in {_REMEMBER, _FORGET, _NOTE_BOND}
         else {**args, "user_id": key}
     )
     result = await memory.handle(name, values, ctx, receiver=turn.receiver)
@@ -262,12 +310,17 @@ def profile_bindings(  # noqa: PLR0913 - identity and grant already verified by 
         for name in (_PROFILE, _LIST, _BOND)
     }
     if others := sorted(turn.addresses.keys() - {turn.actor}):
+        suffix = _EDGE_NOTE.search(request_text)
+        note = (
+            {"note": {"type": "string", "enum": [suffix[1].strip()]}} if suffix else {}
+        )
         ports[_RECORD] = NativeToolBinding(
             enabled,
             partial(_execute, turn, _RECORD),
-            fields=frozenset({"subject_user_id", "object_user_id", "type"}),
+            fields=frozenset({"subject_user_id", "object_user_id", "type", *note}),
             options={"type": tuple(sorted(RELATION_TYPE_CHOICES))},
             property_overrides={
+                **note,
                 "subject_user_id": subject,
                 "object_user_id": {"type": "integer", "enum": others},
             },
@@ -277,7 +330,7 @@ def profile_bindings(  # noqa: PLR0913 - identity and grant already verified by 
         not incoming.forwarded
         and incoming.message_id == str(event.message_id)
         and incoming.text.rstrip().endswith(request)
-        and (fact := _own_fact(request))
+        and (fact := _own_memory_request(request))
     ):
         name, values = fact
         ports[name] = NativeToolBinding(

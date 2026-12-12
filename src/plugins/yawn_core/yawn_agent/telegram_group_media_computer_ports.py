@@ -8,22 +8,42 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
+from nonebot.adapters.telegram.exception import TelegramAdapterException
+
 from src.plugins.yawn_core.platform.identity import Platform
+from src.plugins.yawn_core.platform.telegram_rate_limit import (
+    TelegramOutboundAuthorizationError,
+    TelegramRateLimitError,
+)
+from src.yawn_telegram_adapter import Adapter
 
 from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError
 from .sandbox_inbox import Attachment as InboxAttachment
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
-from .telegram_group_inbox import group_inbox_binding
+from .schedule_wake import in_scheduled_wake
+from .telegram_group_file_catalog import (
+    catalog_binding,
+    file_query,
+    group_document_name,
+    is_catalog_request,
+)
+from .telegram_group_inbox import group_inbox_binding, quoted_group_document
+from .telegram_group_member import current_group_member
+from .telegram_group_sticker_intake import group_sticker_intake_binding
 from .telegram_group_stickers import STICKERS, group_sticker_bindings
+from .telegram_private_attachment_export import _original
 from .tool_args import ERROR_PERMISSION, ToolError
 from .tool_execution import ToolHandlerResult
 from .tool_handlers.sandbox import (
+    ScopedGroupPython,
     delete_workspace_file,
     list_workspace_files,
     read_workspace_file,
+    run_scoped_group_python,
 )
 from .tool_support import _tool_result_limit
 
@@ -38,6 +58,17 @@ if TYPE_CHECKING:
     from .tool_execution import NativeToolBinding, ToolExecutionContext
 
 SANDBOX = "TELEGRAM_GROUP_AGENT_SANDBOX"
+SANDBOX_PYTHON = "TELEGRAM_GROUP_AGENT_SANDBOX_PYTHON"
+SANDBOX_FILE_PROPOSALS = "TELEGRAM_GROUP_AGENT_SANDBOX_FILE_PROPOSALS"
+GROUP_RETURNABLE_FILE = (
+    r"out/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.(?:png|jpg|jpeg|txt|csv|xlsx|pdf)"
+)
+_EXPLICIT_PYTHON = re.compile(
+    rf"运行 Python(?: 并回传 (?P<output>{GROUP_RETURNABLE_FILE}))?"
+    r"[ \t]*\n```python\n(?P<code>.+?)\n```",
+    re.DOTALL,
+)
+_MAX_GROUP_ARTIFACT_BYTES = 10 * 1024 * 1024
 
 
 def group_actor_workspace(  # noqa: PLR0913 - both native and canonical scope
@@ -80,7 +111,151 @@ def _deletion_path(
         return None
 
 
-async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped ports once per admitted turn
+async def deliver_group_sandbox_output(  # noqa: PLR0913
+    bot: Bot, *, room: int, client: SandboxClient, workspace: str,
+    path: str, output: dict[str, Any], current: Callable[[], Awaitable[bool]],
+    caption: str = "",
+) -> dict[str, Any]:
+    """Return only the named file newly created by this authorized run."""
+    ref = SANDBOX_REF_PREFIX + path
+    if (
+        not re.fullmatch(GROUP_RETURNABLE_FILE, path)
+        or output.get("ok") is not True
+        or not any(
+            row.get("ref") == ref and row.get("new") is True
+            for row in output.get("files", [])
+        )
+        or not isinstance(bot.adapter, Adapter)
+        or not await current()
+    ):
+        return {"ref": ref, "status": "not_sent"}
+    try:
+        data, _, _ = await client.read_file(
+            workspace, path, max_bytes=_MAX_GROUP_ARTIFACT_BYTES,
+        )
+    except SandboxError:
+        return {"ref": ref, "status": "not_sent"}
+    return await send_group_sandbox_document(
+        bot, room=room, path=path, data=data, current=current,
+        **({"caption": caption} if caption else {}),
+    )
+
+
+async def read_group_sandbox_document(
+    client: SandboxClient, workspace: str, path: str,
+) -> bytes | None:
+    if group_document_name(path) is None:
+        return None
+    try:
+        await sandbox_policy.require_offline_private_runner(client)
+        data, _, _ = await client.read_file(
+            workspace, path, max_bytes=_MAX_GROUP_ARTIFACT_BYTES,
+        )
+    except (sandbox_policy.SandboxPolicyError, SandboxError):
+        return None
+    return data if 0 < len(data) <= _MAX_GROUP_ARTIFACT_BYTES else None
+
+
+async def send_group_sandbox_document(  # noqa: PLR0913 - upload options
+    bot: Bot, *, room: int, path: str, data: bytes,
+    current: Callable[[], Awaitable[bool]], caption: str = "",
+) -> dict[str, Any]:
+    ref = SANDBOX_REF_PREFIX + path
+    name = group_document_name(path)
+    if (
+        not isinstance(bot.adapter, Adapter)
+        or name is None
+        or not 0 < len(data) <= _MAX_GROUP_ARTIFACT_BYTES or not await current()
+    ):
+        return {"ref": ref, "status": "not_sent"}
+    try:
+        receipt = await bot.adapter.send_guarded_group_agent_artifact(
+            bot, chat_id=room, name=name, data=data,
+            before_attempt=current, **({"caption": caption} if caption else {}),
+        )
+    except (TelegramOutboundAuthorizationError, ValueError):
+        return {"ref": ref, "status": "not_sent"}
+    except (TelegramAdapterException, TelegramRateLimitError):
+        receipt = None
+    if receipt is None:
+        return {"ref": ref, "status": "unconfirmed"}
+    return {"ref": ref, "status": "sent", "message_id": receipt}
+
+
+async def run_group_file_kit(  # noqa: C901, PLR0913 - exact room and actor
+    bot: Bot, *, room: int, actor: int, bot_key: int, context: ToolExecutionContext,
+    source: str, current: Callable[[], Awaitable[bool]],
+    scheduled: bool = True, caption: str = "",
+) -> str:
+    """Reuse the QQ kit and group quota; never run scheduled caller-supplied code."""
+    from secrets import token_hex
+
+    from .private_computer import _cap_code, _parse_cap_output
+    from .telegram_group_schedule_wake import TELEGRAM_GROUP_SCHEDULE_FILES
+    from .telegram_private_background_tasks import (
+        approved_telegram_file_kit,
+        telegram_file_kit_output_suffix,
+    )
+
+    kit = approved_telegram_file_kit(source, allow_excel=True, allow_pdf=True)
+    if kit is None or context.actor_user_id is None:
+        return "not_sent"
+    capability = kit["capability"]
+    suffix = telegram_file_kit_output_suffix(capability)
+    label = "scheduled" if scheduled else "confirmed"
+    output = f"out/{label}-{token_hex(8)}.{suffix}"
+    workspace = group_actor_workspace(
+        int(bot.self_id), room, actor, bot_key=bot_key,
+        room_key=context.group_id, actor_key=context.actor_user_id,
+    )
+    client = SandboxClient()
+
+    switch = TELEGRAM_GROUP_SCHEDULE_FILES if scheduled else SANDBOX_FILE_PROPOSALS
+
+    async def authorized() -> bool:
+        if os.getenv(switch) != "1" or os.getenv(SANDBOX) != "1":
+            return False
+        settings = sandbox_policy.load_settings()
+        return (
+            settings.enabled and settings.group_open(context.group_id)
+            and await current()
+        )
+
+    async def execution_current() -> bool:
+        if not await authorized():
+            return False
+        try:
+            await sandbox_policy.require_offline_private_runner(client)
+        except (sandbox_policy.SandboxPolicyError, SandboxError):
+            return False
+        return await authorized()
+
+    code = _cap_code(capability, {
+        **kit["args"], "path": kit["args"]["path"].removeprefix(SANDBOX_REF_PREFIX),
+        "output": output,
+    })
+    try:
+        result = await run_scoped_group_python(
+            code, context, ScopedGroupPython(client, workspace, execution_current),
+        )
+    except ToolError as error:
+        if error.code == ERROR_PERMISSION:
+            return "disabled"
+        return "not_sent"
+    detail = _parse_cap_output(str(result.result.get("stdout") or ""))
+    if not detail or detail.get("ok") is not True:
+        return "not_sent"
+    if not await execution_current():
+        return "disabled"
+    receipt = await deliver_group_sandbox_output(
+        bot, room=room, client=client, workspace=workspace, path=output,
+        output=result.result, current=execution_current,
+        **({"caption": caption} if caption else {}),
+    )
+    return str(receipt["status"])
+
+
+async def media_computer_bindings(  # noqa: C901, PLR0912, PLR0913, PLR0915 - bind scoped ports once per admitted turn
     *,
     bot: Bot,
     event: GroupMessageEvent,
@@ -115,7 +290,9 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
         if (context.group_id, context.actor_user_id) != (group_id, user_id):
             raise _closed()
 
-    if os.getenv(STICKERS) == "1":
+    native_text = (request_text or incoming.text).strip()
+    catalog_turn = is_catalog_request(native_text)
+    if os.getenv(STICKERS) == "1" and not catalog_turn:
         native_request = request_text if request_text is not None else incoming.text
         original = (
             not incoming.forwarded
@@ -135,6 +312,26 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
             )
         )
 
+        if original:
+            from .telegram_group_sticker_owner import owner_bindings
+
+            bindings.update(await owner_bindings(
+                bot, event, group=group_id, owner=user_id, request=native_request,
+                allowed=allowed, require_context=require_context,
+            ))
+        if original and (
+            collect := await group_sticker_intake_binding(
+                bot, event, incoming, group_id=group_id, owner_id=user_id,
+                request=native_request,
+                allowed=allowed, require_context=require_context,
+            )
+        ) is not None:
+            name = (
+                "steal_sticker" if native_request.startswith("同意收藏表情")
+                else "save_sticker"
+            )
+            bindings[name] = collect
+
     if os.getenv(SANDBOX) != "1":
         return bindings
 
@@ -142,41 +339,87 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
         native_bot, room, actor, bot_key=bot_id, room_key=group_id, actor_key=user_id
     )
 
-    async def computer_grant() -> bool:
-        if os.getenv(SANDBOX) != "1" or not await allowed():
-            return False
+    def configured() -> sandbox_policy.SandboxSettings | None:
+        if os.getenv(SANDBOX) != "1":
+            return None
         settings = sandbox_policy.load_settings()
-        # No exact-room admin attestation in this port. Never fall back to QQ
-        # or assume a Telegram actor is an administrator.
+        return settings if settings.enabled and settings.group_open(group_id) else None
+
+    async def current_admin() -> bool:
+        if event.sender_chat is not None or event.from_.is_bot:
+            return False
+        try:
+            member = await current_group_member(bot, room, actor)
+        except (TelegramAdapterException, TimeoutError):
+            return False
         return (
-            settings.enabled
-            and settings.group_open(group_id)
-            and not settings.admin_only
+            member is not None
+            and member.status in {"creator", "administrator"}
+            and not member.user.is_bot
         )
 
-    async def scoped_client() -> SandboxClient | None:
+    async def computer_grant() -> bool:
+        if configured() is None or not await allowed():
+            return False
+        settings = configured()
+        if settings is None:
+            return False
+        if not settings.admin_only:
+            return True
+        if incoming.forwarded or incoming.message_id != str(event.message_id):
+            return False
+        return await current_admin() and await allowed() and configured() is not None
+
+    async def runner_offline(client: SandboxClient) -> bool:
+        try:
+            await sandbox_policy.require_offline_private_runner(client)
+        except (sandbox_policy.SandboxPolicyError, SandboxError):
+            return False
+        return True
+
+    async def ready_client() -> SandboxClient | None:
         if not await computer_grant():
             return None
         client = SandboxClient()
+        if await runner_offline(client) and await computer_grant():
+            return client
+        return None
+
+    async def populated(client: SandboxClient) -> bool:
         try:
-            await sandbox_policy.require_offline_private_runner(client)
-            # A missing workspace lists as empty. Only an operator-populated
-            # workspace is useful here; never create one or enumerate others.
+            # Check only this member's workspace; never create one.
             contents = await client.list_files(workspace, limit=1)
-        except (sandbox_policy.SandboxPolicyError, SandboxError):
-            return None
-        if (
-            not isinstance(contents, dict)
-            or not contents.get("items")
-            or not await computer_grant()
-        ):
-            return None
-        return client
+        except SandboxError:
+            return False
+        return (
+            isinstance(contents, dict)
+            and bool(contents.get("items"))
+            and await computer_grant()
+        )
+
+    async def scoped_client() -> SandboxClient | None:
+        client = await ready_client()
+        return client if client is not None and await populated(client) else None
 
     async def computer_open() -> bool:
         return await scoped_client() is not None
 
-    native_text = (request_text or incoming.text).strip()
+    if catalog_turn:
+        # A narrow file query is never consent to wider workspace or attachment reads.
+        query = file_query(native_text)
+        if (
+            query and _original(event) and not incoming.forwarded
+            and not event.from_.is_bot
+            and getattr(event, "edit_date", None) is None and not in_scheduled_wake()
+            and incoming.message_id == str(event.message_id)
+            and incoming.text.rstrip().endswith(native_text)
+        ):
+            bindings[query.tool] = catalog_binding(
+                query, workspace=workspace, group=group_id, actor=user_id,
+                ready=ready_client, allowed=computer_grant,
+            )
+        return bindings
+
     if (
         incoming.attachments
         and not incoming.forwarded
@@ -220,7 +463,13 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
             fields=frozenset({"limit"}),
         )
 
-        if native_text == "文件入箱" and len(incoming.attachments) == 1:
+        if (
+            native_text == "文件入箱"
+            and len(incoming.attachments) == 1
+            and _original(event)
+            and getattr(event, "edit_date", None) is None
+            and getattr(event, "media_group_id", None) is None
+        ):
             inbox = group_inbox_binding(
                 bot=bot,
                 document=incoming.attachments[0],
@@ -231,6 +480,76 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
             )
             if inbox is not None and await inbox.available():
                 bindings["import_attachments"] = inbox
+
+    quoted = quoted_group_document(event, incoming, native_text)
+    if quoted is not None:
+        quote_inbox = group_inbox_binding(
+            bot=bot, document=quoted, group_id=group_id, workspace=workspace,
+            allowed=computer_grant, require_context=require_context, quoted=True,
+        )
+        if quote_inbox is not None and await quote_inbox.available():
+            bindings["import_group_file"] = quote_inbox
+
+    python_request = _EXPLICIT_PYTHON.fullmatch(native_text)
+    code = ""
+    return_path = None
+    if (
+        python_request is not None
+        and not incoming.forwarded
+        and not event.has_protected_content
+        and incoming.message_id == str(event.message_id)
+        and incoming.text.rstrip().endswith(native_text)
+        and "```" not in python_request["code"]
+        and 0 < len(python_request["code"]) <= 20000  # noqa: PLR2004 - original schema cap
+        and python_request["code"].strip()
+    ):
+        code = python_request["code"]
+        return_path = python_request["output"]
+
+    used_python = False
+
+    async def python_granted() -> bool:
+        return bool(
+            code and os.getenv(SANDBOX_PYTHON) == "1" and configured() is not None
+            and await allowed() and await current_admin()
+            and await allowed() and os.getenv(SANDBOX_PYTHON) == "1"
+            and configured() is not None
+        )
+
+    async def python_client() -> SandboxClient | None:
+        if not await python_granted():
+            return None
+        client = SandboxClient()
+        if await runner_offline(client) and await python_granted():
+            return client
+        return None
+
+    async def python_available() -> bool:
+        return not used_python and await python_client() is not None
+
+    async def execute_python(
+        args: dict[str, Any], context: ToolExecutionContext,
+    ) -> ToolHandlerResult:
+        nonlocal used_python
+        require_context(context)
+        if used_python or args != {"code": code}:
+            raise _closed()
+        if (client := await python_client()) is None or used_python:
+            raise _closed()
+        used_python = True
+
+        async def execution_current() -> bool:
+            return await runner_offline(client) and await python_granted()
+
+        result = await run_scoped_group_python(
+            code, context, ScopedGroupPython(client, workspace, execution_current),
+        )
+        if return_path is not None:
+            result.result["document"] = await deliver_group_sandbox_output(
+                bot, room=room, client=client, workspace=workspace, path=return_path,
+                output=result.result, current=execution_current,
+            )
+        return result
 
     path = _deletion_path(incoming, event, request_text)
 
@@ -261,25 +580,57 @@ async def media_computer_bindings(  # noqa: C901, PLR0913, PLR0915 - bind scoped
                     refund_quota=removed == 0,
                 )
             else:
-                result = {
-                    "available": True,
-                    "read_only": path is None,
-                    "execution": False,
-                    "network": False,
-                    "workspace": "本机器人、本群、当前成员的独立产物",
-                    "tools": ["list_sandbox_files", "read_sandbox_file"],
-                }
+                raise _closed()
             if not await computer_grant():
                 raise _closed()
             return ToolHandlerResult(result)
 
         return NativeToolBinding(available=computer_open, execute=execute)
 
-    if await computer_open():
-        names = ("list_sandbox_files", "read_sandbox_file", "sandbox_info")
-        bindings.update({name: computer(name) for name in names})
-        if path is not None:
-            bindings["delete_sandbox_file"] = computer("delete_sandbox_file")
+    async def computer_info(
+        args: dict[str, Any], context: ToolExecutionContext
+    ) -> ToolHandlerResult:
+        require_context(context)
+        if args:
+            raise _closed()
+        client = await ready_client()
+        if client is None:
+            raise _closed()
+        has_files = await populated(client)
+        if not await computer_grant():
+            raise _closed()
+        tools = ["list_sandbox_files", "read_sandbox_file"] if has_files else []
+        execution = await python_available()
+        if execution:
+            tools.append("run_python")
+        return ToolHandlerResult(
+            {
+                "available": True,
+                "read_only": not execution and (path is None or not has_files),
+                "execution": execution,
+                "network": False,
+                "workspace": "本机器人、本群、当前成员的独立产物",
+                "tools": tools,
+            }
+        )
+
+    async def computer_ready() -> bool:
+        return await ready_client() is not None
+
+    if (client := await ready_client()) is not None:
+        bindings["sandbox_info"] = NativeToolBinding(
+            available=computer_ready, execute=computer_info, fields=frozenset()
+        )
+        if await python_available():
+            bindings["run_python"] = NativeToolBinding(
+                available=python_available, execute=execute_python,
+                fields=frozenset({"code"}), options={"code": (code,)},
+            )
+        if await populated(client):
+            names = ("list_sandbox_files", "read_sandbox_file")
+            bindings.update({name: computer(name) for name in names})
+            if path is not None:
+                bindings["delete_sandbox_file"] = computer("delete_sandbox_file")
     return bindings
 
 

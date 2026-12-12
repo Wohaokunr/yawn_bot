@@ -28,7 +28,7 @@ __all__ = ["core", "group_harness"]
 
 
 @pytest.mark.asyncio
-async def test_group_gift_dispatch_is_private_data_independent(
+async def test_group_gift_dispatch_is_private_data_independent(  # noqa: PLR0915
     group_harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models, factory, ask, role, _ = group_harness
@@ -88,6 +88,10 @@ async def test_group_gift_dispatch_is_private_data_independent(
             (GROUP_ID, TELEGRAM_ID, 750),
         ):
             db.add(wallet(group_id=g, user_id=u, points=value))
+    offer = await ask("/送礼 资格", message_id=23)
+    assert "未送礼或扣分" in offer and "10 积分，可送" in offer
+    assert "本群积分不足" in offer and "900" not in offer
+    assert "本群等级：" in await ask("/我的好感")
     role["status"] = "administrator"
     assert "已关闭" in await ask("/群管理 关闭 签到")
     assert "未开启" in await ask("/送礼 糖果", message_id=27)
@@ -99,6 +103,8 @@ async def test_group_gift_dispatch_is_private_data_independent(
     success = await ask("/送礼@YawnBot 🍬 2", message_id=27)
     assert "花了 20 本群签到积分" in success
     assert "未重复扣分" in await ask("/送礼 糖果 2", message_id=27)
+    assert "2/30" in await ask("/徽章")
+    assert "10 积分，本群积分不足" in await ask("/送礼 资格", message_id=28)
     async with factory() as db:
         settled = await db.get(receipt, (gid, 27))
         assert settled.gain > 0 and settled.quantity == 2
@@ -170,7 +176,7 @@ async def test_group_gift_concurrent_quota_rollback_and_replay(
         assert "成员不可用" in await send(1)
         async with sessions.begin() as db:
             assert await db.get(receipt, (gid, 1)) is None
-            (await db.get(member, (gid, uid))).is_active = True
+            (await db.get_one(member, (gid, uid))).is_active = True
         assert "尚未签到" in await send(1)
         async with sessions.begin() as db:
             db.add(wallet(group_id=gid, user_id=uid, points=1000))
@@ -188,7 +194,7 @@ async def test_group_gift_concurrent_quota_rollback_and_replay(
             await send(2)
         async with sessions.begin() as db:
             assert await db.get(receipt, (gid, 2)) is None
-            assert (await db.get(wallet, (gid, uid))).points == 1000
+            assert (await db.get_one(wallet, (gid, uid))).points == 1000
             await db.execute(text("DROP TRIGGER fail_gift"))
         assert (
             sum("花了" in r for r in await asyncio.gather(*(send(2) for _ in range(8))))
@@ -202,9 +208,9 @@ async def test_group_gift_concurrent_quota_rollback_and_replay(
         assert "本群好感 +3" in await send(21, "candy 3", days=1)
         assert "次数" in await send(22, "candy", days=1)
         async with sessions.begin() as db:
-            assert (await db.get(wallet, (gid, uid))).points == 910
-            assert (await db.get(member, (gid, uid))).group_affinity == 6
-            (await db.get(member, (gid, uid))).group_affinity = 600
+            assert (await db.get_one(wallet, (gid, uid))).points == 910
+            assert (await db.get_one(member, (gid, uid))).group_affinity == 6
+            (await db.get_one(member, (gid, uid))).group_affinity = 600
         expected = importlib.import_module(
             PKG + "affinity_economy"
         ).price_after_discount(80, policy.perks("挚友").shop_discount_pct)

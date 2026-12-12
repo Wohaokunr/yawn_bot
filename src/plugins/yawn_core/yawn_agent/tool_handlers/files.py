@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -54,11 +56,33 @@ _MAX_SEARCH_FOLDERS = 8
 _MAX_AGENT_FILE_SCAN = 500
 
 
+# Only the directory reader depends on the transport. QQ keeps its OneBot API and
+# payload; other admitted transports can supply their own genuine directory rows.
+DirectoryReader = Callable[[str], Awaitable[dict[str, Any]]]
+
+
+async def _qq_directory(bot: Any, group_id: int, folder_id: str) -> dict[str, Any]:
+    if folder_id:
+        return await bot.call_api("get_group_files_by_folder", group_id=group_id, folder_id=folder_id)
+    return await bot.call_api("get_group_root_files", group_id=group_id)
+
+
 async def _root_listing(bot: Any, group_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    raw = await bot.call_api("get_group_root_files", group_id=group_id)
+    raw = await _qq_directory(bot, group_id, "")
     files = [item for item in _payload_list(raw, "files", "items", "file_list") if isinstance(item, dict)]
     folders = [item for item in _payload_list(raw, "folders", "folder_list") if isinstance(item, dict)]
     return files, folders
+
+
+async def list_catalog(args: dict[str, Any], directory: DirectoryReader) -> dict[str, Any]:
+    limit = _tool_result_limit(args, default=20, maximum=30)
+    raw = await directory(str(args.get("folder_id") or "").strip())
+    files = _payload_list(raw, "files", "items", "file_list")
+    folders = _payload_list(raw, "folders", "folder_list")
+    return {
+        "files": sort_by_time_desc([_compact_group_file(item) for item in files if isinstance(item, dict)])[:limit],
+        "folders": [_compact_group_folder(item) for item in folders[:limit] if isinstance(item, dict)],
+    }
 
 
 def _list_agent_files(keyword: str, limit: int) -> dict[str, Any]:
@@ -174,14 +198,14 @@ async def _send_file(args: dict[str, Any], context: ToolExecutionContext) -> dic
     return result
 
 
-async def _search_files(args: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
-    bot = context.bot
-    group_id = context.group_id
+async def search_catalog(args: dict[str, Any], directory: DirectoryReader) -> dict[str, Any]:
     keyword = str(args.get("keyword") or "").strip().casefold()
     if not keyword:
         raise ToolArgumentError("keyword 不能为空")
     limit = _tool_result_limit(args, default=10, maximum=20)
-    files, folders = await _root_listing(bot, group_id)
+    root = await directory("")
+    files = [item for item in _payload_list(root, "files", "items", "file_list") if isinstance(item, dict)]
+    folders = [item for item in _payload_list(root, "folders", "folder_list") if isinstance(item, dict)]
     matches: list[dict[str, Any]] = []
     for item in files:
         compact = _compact_group_file(item)
@@ -198,9 +222,7 @@ async def _search_files(args: dict[str, Any], context: ToolExecutionContext) -> 
         if not folder_id or searched >= _MAX_SEARCH_FOLDERS:
             continue
         searched += 1
-        raw = await bot.call_api(
-            "get_group_files_by_folder", group_id=group_id, folder_id=str(folder_id)
-        )
+        raw = await directory(str(folder_id))
         for item in _payload_list(raw, "files", "items", "file_list"):
             if not isinstance(item, dict):
                 continue
@@ -218,6 +240,27 @@ async def _search_files(args: dict[str, Any], context: ToolExecutionContext) -> 
     }
 
 
+def file_space_summary(raw: dict[str, Any]) -> dict[str, Any]:
+    """Project the storage port's counters, never invent absent limits."""
+    used = raw.get("used_space")
+    total = raw.get("total_space")
+    return {
+        key: value
+        for key, value in {
+            "file_count": raw.get("file_count"),
+            "file_limit": raw.get("limit_count"),
+            "used": readable_size(used),
+            "total": readable_size(total),
+            "free": (
+                readable_size(int(total) - int(used))
+                if isinstance(total, int) and isinstance(used, int)
+                else None
+            ),
+        }.items()
+        if value is not None
+    }
+
+
 async def handle(  # noqa: C901, PLR0912, PLR0915
     name: str, args: dict[str, Any], context: ToolExecutionContext
 ) -> ToolHandlerResult:
@@ -225,51 +268,14 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
     group_id = context.group_id
     refund = False
     if name == "list_group_files":
-        limit = _tool_result_limit(args, default=20, maximum=30)
-        folder_id = str(args.get("folder_id") or "").strip()
-        if folder_id:
-            raw_files = await bot.call_api(
-                "get_group_files_by_folder",
-                group_id=group_id,
-                folder_id=folder_id,
-            )
-        else:
-            raw_files = await bot.call_api("get_group_root_files", group_id=group_id)
-        files = _payload_list(raw_files, "files", "items", "file_list")
-        folders = _payload_list(raw_files, "folders", "folder_list")
-        result: Any = {
-            "files": sort_by_time_desc(
-                [_compact_group_file(item) for item in files if isinstance(item, dict)]
-            )[:limit],
-            "folders": [
-                _compact_group_folder(item)
-                for item in folders[:limit]
-                if isinstance(item, dict)
-            ],
-        }
+        result: Any = await list_catalog(args, partial(_qq_directory, bot, group_id))
     elif name == "search_group_files":
-        result = await _search_files(args, context)
+        result = await search_catalog(args, partial(_qq_directory, bot, group_id))
     elif name == "get_group_file_space":
         raw = await bot.call_api("get_group_file_system_info", group_id=group_id)
         if not isinstance(raw, dict):
             raise ValueError("群文件空间响应格式错误")
-        used = raw.get("used_space")
-        total = raw.get("total_space")
-        result = {
-            key: value
-            for key, value in {
-                "file_count": raw.get("file_count"),
-                "file_limit": raw.get("limit_count"),
-                "used": readable_size(used),
-                "total": readable_size(total),
-                "free": (
-                    readable_size(int(total) - int(used))
-                    if isinstance(total, int) and isinstance(used, int)
-                    else None
-                ),
-            }.items()
-            if value is not None
-        }
+        result = file_space_summary(raw)
     elif name == "list_agent_files":
         keyword = str(args.get("keyword") or "").strip().casefold()
         result = _list_agent_files(keyword, _tool_result_limit(args, default=20, maximum=50))

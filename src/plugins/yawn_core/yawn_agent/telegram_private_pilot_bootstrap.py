@@ -124,8 +124,36 @@ async def _complete(
     raise OSError(msg)
 
 
+def telegram_private_agenda_root(environ: Mapping[str, str]) -> Path | None:
+    return _configured_private_root(environ, _AGENDA_ROOT)
+
+
+def telegram_private_profile_root(environ: Mapping[str, str]) -> Path | None:
+    return _configured_private_root(environ, _PROFILE_ROOT)
+
+
+def telegram_private_task_root(environ: Mapping[str, str]) -> Path | None:
+    from .private_tasks import tasks_enabled
+
+    if environ.get(_TASKS) != "1" or not tasks_enabled():
+        return None
+    return _configured_private_root(environ, _TASKS_ROOT)
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def telegram_private_web_daily(environ: Mapping[str, str]) -> int:
+    raw = environ.get(_WEB_DAILY, "")
+    return min(int(raw), 100) if re.fullmatch(r"[0-9]{1,3}", raw) else 0
+
+
+_installed_pilot: TelegramPrivateTextPilot | None = None
+
+
+def installed_private_pilot() -> TelegramPrivateTextPilot | None:
+    return _installed_pilot
 
 
 def install_configured_telegram_private_pilot(
@@ -149,16 +177,12 @@ def install_configured_telegram_private_pilot(
         return _settings(environ)
 
     def web_daily() -> int:
-        raw = environ.get(_WEB_DAILY, "")
-        return min(int(raw), 100) if re.fullmatch(r"[0-9]{1,3}", raw) else 0
+        return telegram_private_web_daily(environ)
 
-    from .private_tasks import tasks_enabled
     from .telegram_private_reminders import reminder_root
 
     def tasks_root() -> Path | None:
-        if environ.get(_TASKS) != "1" or not tasks_enabled():
-            return None
-        return _configured_private_root(environ, _TASKS_ROOT)
+        return telegram_private_task_root(environ)
 
     pilot: TelegramPrivateTextPilot = build_telegram_private_text_pilot(
         settings=settings,
@@ -173,10 +197,14 @@ def install_configured_telegram_private_pilot(
             ),
         ],
         tasks_root=tasks_root,
-        agenda_root=_configured_private_root(environ, _AGENDA_ROOT),
-        profile_root=_configured_private_root(environ, _PROFILE_ROOT),
+        agenda_root=telegram_private_agenda_root(environ),
+        profile_root=telegram_private_profile_root(environ),
         memory_root=_configured_private_root(environ, _MEMORY_ROOT),
         reminders_root=lambda: reminder_root(environ),
         web_daily=web_daily,
     )
-    return register(pilot, clock=_utc_now)
+    matcher = register(pilot, clock=_utc_now)
+    if environ is os.environ:
+        global _installed_pilot  # noqa: PLW0603 - the registered production pilot
+        _installed_pilot = pilot
+    return matcher

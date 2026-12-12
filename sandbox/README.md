@@ -30,7 +30,7 @@ bot 容器 ──HTTP over Unix socket──▶ sandbox 容器（sandbox-egress�
 
 ## 文件 API（runner 1.2.0）
 
-`GET /v1/health` 的 `features` 列出可选能力：`shell`、`upload_guard`、`rename`、`mkdir`、`dir_summary`、`stream_upload`、`network_policy`、`capabilities`；`network` 字段是出网策略状态（`GET /v1/network` 同）。Bot 和 WebUI 按它决定显示哪些操作，旧 runner 自动降级。
+`GET /v1/health` 的 `features` 列出可选能力：`shell`、`upload_guard`、`delete_file_only`（不可递归的单文件删除接口）、`rename`、`mkdir`、`dir_summary`、`stream_upload`、`network_policy`、`capabilities`；`network` 字段是出网策略状态（`GET /v1/network` 同）。Bot 和 WebUI 按它决定显示哪些操作，旧 runner 自动降级。
 
 | 接口 | 说明 |
 |---|---|

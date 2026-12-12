@@ -1,4 +1,4 @@
-# ruff: noqa: TID252, C901, DTZ007, PLR2004, PLR0912, PLR0913, PLR0915, TRY003, E501
+# ruff: noqa: TID252, C901, DTZ007, PLR2004, PLR0912, PLR0913, TRY003, E501
 """私聊主从多智能体的任务管理器：主智能体派活，子智能体在后台做，做完汇报。
 
 借鉴 dsh-superagent 的做法：主会话只负责路由和对话，每件事一个独立的执行会话
@@ -22,13 +22,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
 from ..private_chat_bridge import private_agent_config
 from . import private_store as store
-from .context import now_beijing
+from .context import as_beijing, now_beijing
 from .log import dbg, dbg_exc
 from .tool_args import (
     ERROR_INVALID_ARGS,
@@ -66,7 +66,7 @@ _notifier: Notifier | None = None
 _running: dict[str, asyncio.Task[Any]] = {}
 _contexts: dict[str, tuple[list[dict[str, Any]], float]] = {}
 _bots: dict[int, Any] = {}
-_user_sems: dict[int, asyncio.Semaphore] = {}
+_user_sems: dict[int | str, asyncio.Semaphore] = {}
 _global_sem: asyncio.Semaphore | None = None
 _global_size = 0
 _report_locks: dict[int, asyncio.Lock] = {}
@@ -123,7 +123,7 @@ def _global() -> asyncio.Semaphore:
     return _global_sem
 
 
-def _user_sem(user_id: int) -> asyncio.Semaphore:
+def _user_sem(user_id: int | str) -> asyncio.Semaphore:
     size = int(private_agent_config.private_agent_task_per_user)
     sem = _user_sems.get(user_id)
     if sem is None or getattr(sem, "_yawn_size", None) != size:
@@ -131,6 +131,13 @@ def _user_sem(user_id: int) -> asyncio.Semaphore:
         sem._yawn_size = size  # type: ignore[attr-defined]
         _user_sems[user_id] = sem
     return sem
+
+
+@contextlib.asynccontextmanager
+async def worker_slots(actor: int | str) -> AsyncIterator[None]:
+    """Share configured global and per-actor capacity across delivery platforms."""
+    async with _user_sem(actor), _global():
+        yield
 
 
 # ── 记录读写 ──────────────────────────────────────────────────────────────
@@ -274,7 +281,10 @@ def result_detail(user_id: int, task_id: str) -> dict[str, Any]:
     return row
 
 
-def _follow_up_brief(record: dict[str, Any], task_id: str) -> str:
+def follow_up_brief(
+    record: dict[str, Any], task_id: str, *, include_files: bool = True
+) -> str:
+    """Build original task continuation context from an already scoped record."""
     previous = find_record_task(record, task_id)
     if previous is None or previous.get("status") != "done":
         raise ToolError(
@@ -282,7 +292,7 @@ def _follow_up_brief(record: dict[str, Any], task_id: str) -> str:
             code=ERROR_NOT_FOUND,
             hint="follow_up_of 写做完的那件事的编号（tasks list 里 state=done 的）",
         )
-    files = " ".join(previous.get("files") or [])
+    files = " ".join(previous.get("files") or []) if include_files else ""
     parts = [
         f"【接着上次的「{previous.get('title')}」做】上次的结论：{previous.get('summary') or ''}",
     ]
@@ -294,6 +304,54 @@ def _follow_up_brief(record: dict[str, Any], task_id: str) -> str:
 
 
 # ── 派活 ──────────────────────────────────────────────────────────────────
+
+
+def reserve_daily_task_quota(
+    flags: dict[str, Any], *, now: datetime, daily: int, cost: int = 1
+) -> None:
+    """Use the original task quota on flags for an already authorized actor."""
+    today = as_beijing(now).date().isoformat()
+    used = int(flags.get("task_used") or 0) if flags.get("task_day") == today else 0
+    if daily and used + cost > daily:
+        if cost == 1:
+            raise ToolError(
+                f"今天的小助手任务已经用完了（{daily} 个）",
+                code=ERROR_QUOTA,
+                hint="如实说明，可以自己尽力回答",
+            )
+        raise ToolError(
+            f"今天的小助手任务额度不够了（每天 {daily} 个）",
+            code=ERROR_QUOTA,
+            hint="如实说明",
+        )
+    flags["task_day"] = today
+    flags["task_used"] = used + cost
+
+
+
+def new_task_fields(
+    *,
+    title: str,
+    goal: str,
+    brief: str,
+    toolsets: list[str],
+    save_to_notes: bool,
+    now: datetime,
+    origin: str,
+    awaiting_confirmation: bool = False,
+) -> dict[str, Any]:
+    """Build the original task fields before adding transport or user context."""
+    return {
+        "title": title,
+        "goal": goal,
+        "brief": brief,
+        "toolsets": toolsets,
+        "save_to_notes": bool(save_to_notes),
+        "status": "blocked" if awaiting_confirmation else "queued",
+        "created_at": _fmt(as_beijing(now)),
+        "progress": [],
+        "origin": origin,
+    }
 
 
 def start_task(
@@ -328,7 +386,6 @@ def start_task(
         )
     per_user = int(private_agent_config.private_agent_task_per_user)
     daily = _daily_limit(user_id)
-    today = now.date().isoformat()
 
     def create(record: dict[str, Any]) -> dict[str, Any]:
         tasks = record["tasks"]
@@ -340,33 +397,18 @@ def start_task(
                 hint="先告诉他等前面的做完，或问他要不要取消某个",
             )
         flags = record["flags"]
-        used = int(flags.get("task_used") or 0) if flags.get("task_day") == today else 0
-        if daily and used >= daily:
-            raise ToolError(
-                f"今天的小助手任务已经用完了（{daily} 个）",
-                code=ERROR_QUOTA,
-                hint="如实说明，可以自己尽力回答",
-            )
+        reserve_daily_task_quota(flags, now=now, daily=daily)
         full_brief = brief
         if follow_up_of:
-            full_brief = f"{brief}\n{_follow_up_brief(record, follow_up_of)}".strip()[
+            full_brief = f"{brief}\n{follow_up_brief(record, follow_up_of)}".strip()[
                 :4000
             ]
-        flags["task_day"] = today
-        flags["task_used"] = used + 1
         # 派活那句回复也算一次“刚跟他说过话”，紧跟着的进度不用再发。
         flags["progress_last_at"] = time.time()
-        task = {
-            "title": title,
-            "goal": goal,
-            "brief": full_brief,
-            "toolsets": toolsets,
-            "save_to_notes": bool(save_to_notes),
-            "status": "queued",
-            "created_at": _fmt(now),
-            "progress": [],
-            "origin": origin,
-        }
+        task = new_task_fields(
+            title=title, goal=goal, brief=full_brief, toolsets=toolsets,
+            save_to_notes=save_to_notes, now=now, origin=origin,
+        )
         if dialogue:
             task["dialogue"] = dialogue[:DIALOGUE_LIMIT]
         if asked:
@@ -435,7 +477,7 @@ async def _drive(user_id: int, task_id: str, *, answer: str | None = None) -> No
     timeout = float(private_agent_config.private_agent_task_timeout_seconds)
     max_rounds = int(private_agent_config.private_agent_task_max_rounds)
     try:
-        async with _user_sem(user_id), _global():
+        async with worker_slots(user_id):
             task = get_task(user_id, task_id)
             if task is None or task.get("status") != "queued":
                 return
@@ -450,12 +492,7 @@ async def _drive(user_id: int, task_id: str, *, answer: str | None = None) -> No
                 or task
             )
             key = _key(user_id, task_id)
-            saved = _contexts.pop(key, None)
-            messages = (
-                saved[0]
-                if saved and time.time() - saved[1] < CONTEXT_TTL.total_seconds()
-                else None
-            )
+            messages = take_worker_context(key)
             if answer and messages is None:
                 # 上下文没了（重启或过期）：把回答并进任务单，从头做。
                 task["brief"] = (
@@ -499,8 +536,7 @@ async def _drive(user_id: int, task_id: str, *, answer: str | None = None) -> No
                 }
                 if outcome.status == "blocked":
                     fields["question"] = outcome.question
-                    _contexts[key] = (outcome.messages, time.time())
-                    _prune_contexts()
+                    save_worker_context(key, outcome.messages)
                     _update_task(user_id, task_id, **fields)
                 else:
                     fields.update(
@@ -535,6 +571,23 @@ async def _drive(user_id: int, task_id: str, *, answer: str | None = None) -> No
 def _finish(user_id: int, task_id: str, **fields: Any) -> None:
     fields.setdefault("finished_at", _fmt(now_beijing()))
     _update_task(user_id, task_id, **fields)
+
+
+def save_worker_context(key: str, messages: list[dict[str, Any]]) -> None:
+    _prune_contexts()
+    _contexts[key] = (messages, time.time())
+
+
+def has_worker_context(key: str) -> bool:
+    saved = _contexts.get(key)
+    if saved is not None and time.time() - saved[1] < CONTEXT_TTL.total_seconds():
+        return True
+    _contexts.pop(key, None)
+    return False
+
+
+def take_worker_context(key: str) -> list[dict[str, Any]] | None:
+    return _contexts.pop(key)[0] if has_worker_context(key) else None
 
 
 def _prune_contexts() -> None:
@@ -576,7 +629,10 @@ def _find_project(record: dict[str, Any], project_id: str) -> dict[str, Any] | N
     return None
 
 
-def _clean_members(raw: Any) -> list[dict[str, Any]]:
+def _clean_members(
+    raw: Any, *, scoped_toolsets: frozenset[str] | None = None
+) -> list[dict[str, Any]]:
+    """Validate the original graph; a scoped adapter can limit worker tools."""
     from .private_organizer import clean_text
 
     if not isinstance(raw, list) or not 2 <= len(raw) <= MAX_MEMBERS:
@@ -594,14 +650,16 @@ def _clean_members(raw: Any) -> list[dict[str, Any]]:
         if name in names or name.lower() in {"main", "all"}:
             raise ToolError(f"成员名 {name} 重复或不能用", code=ERROR_INVALID_ARGS)
         names.add(name)
-        tools = sorted(
-            {
-                str(t)
-                for t in item.get("tools") or []
-                if str(t) in {"web", "computer", "toolbox"}
-            }
+        requested_tools = item.get("tools") or []
+        if scoped_toolsets is not None and any(
+            str(tool) not in scoped_toolsets for tool in requested_tools
+        ):
+            raise ToolError(f"成员 {name} 不能使用工具", code=ERROR_PERMISSION)
+        permitted = (
+            {"web", "computer", "toolbox"} if scoped_toolsets is None else scoped_toolsets
         )
-        if not tools:
+        tools = sorted({str(t) for t in requested_tools if str(t) in permitted})
+        if not tools and scoped_toolsets is None:
             raise ToolError(
                 f"成员 {name} 的 tools 只能选 web/computer",
                 code=ERROR_INVALID_ARGS,
@@ -647,6 +705,79 @@ def _clean_members(raw: Any) -> list[dict[str, Any]]:
     return members
 
 
+def create_project_record(
+    record: dict[str, Any],
+    *,
+    title: str,
+    goal: str,
+    brief: str,
+    members: list[dict[str, Any]],
+    save_to_notes: bool,
+    now: datetime,
+    dialogue: str = "",
+    asked: str = "",
+    voice: dict[str, Any] | None = None,
+    call_them: str = "",
+    member_brief: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """Create the existing QQ project graph inside a preauthorized record.
+
+    The caller supplies validated members and quota. An isolated transport may
+    restrict the per-member input without changing QQ's default task briefs.
+    """
+    project_id = f"P{store.next_id(record)}"
+    ids: dict[str, str] = {}
+    for member in members:
+        ids[member["name"]] = f"t{store.next_id(record)}"
+    roster = "、".join(
+        f"{m['name']}（{ids[m['name']]}）：{m['goal'][:40]}" for m in members
+    )
+    for member in members:
+        record["tasks"].append(
+            {
+                "id": ids[member["name"]],
+                "title": f"{title}·{member['name']}"[:24],
+                "goal": member["goal"],
+                "brief": (
+                    member_brief(member["name"]) if member_brief is not None
+                    else (
+                        f"{brief}\n这是项目「{title}」（总目标：{goal}）里你负责的部分。"
+                        f"团队成员：{roster}。"
+                    ).strip()[:2000]
+                ),
+                "toolsets": member["tools"],
+                "save_to_notes": False,
+                "status": "queued",
+                "created_at": _fmt(now),
+                "progress": [],
+                "project": project_id,
+                "project_title": title,
+                "member": member["name"],
+                "depends_on": [ids[dep] for dep in member["depends_on"]],
+                **({"dialogue": dialogue[:DIALOGUE_LIMIT]} if dialogue else {}),
+                **({"asked": asked[:ASKED_LIMIT]} if asked else {}),
+                **({"voice": dict(voice)} if voice else {}),
+                **({"call_them": call_them[:20]} if call_them else {}),
+            }
+        )
+    projects = record.setdefault("projects", [])
+    projects.append(
+        {
+            "id": project_id,
+            "title": title,
+            "goal": goal,
+            "members": [ids[m["name"]] for m in members],
+            "status": "running",
+            "created_at": _fmt(now),
+            "save_to_notes": bool(save_to_notes),
+            **({"asked": asked[:ASKED_LIMIT]} if asked else {}),
+        }
+    )
+    del projects[:-MAX_PROJECTS]
+    _trim(record)
+    return {"project_id": project_id, "ids": ids}
+
+
 def start_project(
     bot: Any,
     user_id: int,
@@ -673,7 +804,6 @@ def start_project(
     cleaned = _clean_members(members)
     per_user = int(private_agent_config.private_agent_task_per_user)
     daily = _daily_limit(user_id)
-    today = now.date().isoformat()
 
     def create(record: dict[str, Any]) -> dict[str, Any]:
         tasks = record["tasks"]
@@ -685,64 +815,13 @@ def start_project(
                 hint="先等前面的做完，或把项目拆小",
             )
         flags = record["flags"]
-        used = int(flags.get("task_used") or 0) if flags.get("task_day") == today else 0
-        if daily and used + len(cleaned) > daily:
-            raise ToolError(
-                f"今天的小助手任务额度不够了（每天 {daily} 个）",
-                code=ERROR_QUOTA,
-                hint="如实说明",
-            )
-        flags["task_day"] = today
-        flags["task_used"] = used + len(cleaned)
+        reserve_daily_task_quota(flags, now=now, daily=daily, cost=len(cleaned))
         flags["progress_last_at"] = time.time()
-        project_id = f"P{store.next_id(record)}"
-        ids: dict[str, str] = {}
-        for member in cleaned:
-            ids[member["name"]] = f"t{store.next_id(record)}"
-        roster = "、".join(
-            f"{m['name']}（{ids[m['name']]}）：{m['goal'][:40]}" for m in cleaned
+        return create_project_record(
+            record, title=title, goal=goal, brief=brief, members=cleaned,
+            save_to_notes=save_to_notes, now=now, dialogue=dialogue, asked=asked,
+            voice=voice, call_them=call_them,
         )
-        for member in cleaned:
-            tasks.append(
-                {
-                    "id": ids[member["name"]],
-                    "title": f"{title}·{member['name']}"[:24],
-                    "goal": member["goal"],
-                    "brief": (
-                        f"{brief}\n这是项目「{title}」（总目标：{goal}）里你负责的部分。"
-                        f"团队成员：{roster}。"
-                    ).strip()[:2000],
-                    "toolsets": member["tools"],
-                    "save_to_notes": False,
-                    "status": "queued",
-                    "created_at": _fmt(now),
-                    "progress": [],
-                    "project": project_id,
-                    "project_title": title,
-                    "member": member["name"],
-                    "depends_on": [ids[dep] for dep in member["depends_on"]],
-                    **({"dialogue": dialogue[:DIALOGUE_LIMIT]} if dialogue else {}),
-                    **({"asked": asked[:ASKED_LIMIT]} if asked else {}),
-                    **({"voice": dict(voice)} if voice else {}),
-                    **({"call_them": call_them[:20]} if call_them else {}),
-                }
-            )
-        projects = record.setdefault("projects", [])
-        projects.append(
-            {
-                "id": project_id,
-                "title": title,
-                "goal": goal,
-                "members": [ids[m["name"]] for m in cleaned],
-                "status": "running",
-                "created_at": _fmt(now),
-                "save_to_notes": bool(save_to_notes),
-                **({"asked": asked[:ASKED_LIMIT]} if asked else {}),
-            }
-        )
-        del projects[:-MAX_PROJECTS]
-        _trim(record)
-        return {"project_id": project_id, "ids": ids}
 
     created = store.update(user_id, create)
     _bots[user_id] = bot
@@ -791,6 +870,17 @@ def _dependency_brief(record: dict[str, Any], task: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _project_members(
+    record: dict[str, Any], project: dict[str, Any]
+) -> list[dict[str, Any]]:
+    members = [
+        item for item in record.get("tasks", []) if item.get("project") == project["id"]
+    ]
+    by_id = {item["id"]: item for item in members}
+    ordered = [by_id.pop(ident) for ident in project.get("members", []) if ident in by_id]
+    return [*ordered, *by_id.values()]
+
+
 def advance_record_project(
     record: dict[str, Any], project_id: str, *, now: datetime
 ) -> tuple[list[str], bool]:
@@ -799,9 +889,7 @@ def advance_record_project(
     project = _find_project(record, project_id)
     if project is None:
         return [], False
-    members = [
-        item for item in record.get("tasks", []) if item.get("project") == project_id
-    ]
+    members = _project_members(record, project)
     ready: list[str] = []
     for item in members:
         if item.get("status") != "queued" or item.get("spawned"):
@@ -843,9 +931,7 @@ def record_project_summary(
     project = _find_project(record, project_id)
     if project is None:
         return None
-    members = [
-        item for item in record.get("tasks", []) if item.get("project") == project_id
-    ]
+    members = _project_members(record, project)
     done = [item for item in members if item.get("status") == "done"]
     files: list[str] = []
     for item in done:
@@ -993,6 +1079,16 @@ def _open_threads(record: dict[str, Any]) -> int:
     return len(keys)
 
 
+def append_record_progress(
+    item: dict[str, Any], note: str, step: int | None, total: int | None,
+    now: datetime,
+) -> None:
+    item.setdefault("progress", []).append(
+        {"at": _fmt(now), "note": note, "step": step, "total": total}
+    )
+    item["progress"] = item["progress"][-MAX_PROGRESS_MESSAGES:]
+
+
 async def _on_progress(
     user_id: int, task_id: str, note: str, step: int | None, total: int | None
 ) -> None:
@@ -1005,10 +1101,7 @@ async def _on_progress(
             return None
         previous = item.get("progress") or []
         repeated = bool(previous) and previous[-1].get("note") == note
-        item.setdefault("progress", []).append(
-            {"at": _fmt(now), "note": note, "step": step, "total": total}
-        )
-        item["progress"] = item["progress"][-MAX_PROGRESS_MESSAGES:]
+        append_record_progress(item, note, step, total, now)
         sent = int(item.get("progress_sent") or 0)
         if sent >= MAX_PROGRESS_MESSAGES:
             return dict(item), "cap"
@@ -1209,6 +1302,11 @@ def cancel_all(user_id: int) -> int:
     return count
 
 
+def answered_task_fields() -> dict[str, Any]:
+    """Shared blocked-to-queued fields; the transport owns the answer itself."""
+    return {"status": "queued", "question": "", "reported_state": None}
+
+
 def answer_task(bot: Any, user_id: int, task_id: str, answer: str) -> dict[str, Any]:
     task = get_task(user_id, task_id)
     if task is None:
@@ -1220,33 +1318,37 @@ def answer_task(bot: Any, user_id: int, task_id: str, answer: str) -> dict[str, 
     _update_task(
         user_id,
         task_id,
-        status="queued",
-        question="",
         answer=answer[:500],
-        reported_state=None,
+        **answered_task_fields(),
     )
     _bots[user_id] = bot
     _spawn(user_id, task_id, answer=answer)
     return {"task_id": task_id, "status": "已转交，小助手接着做"}
 
 
+def interrupt_active_task(
+    task: dict[str, Any], *, now: datetime, reason: str = "Bot 重启，任务中断了"
+) -> bool:
+    """Settle a task whose runner is gone, without replaying or re-reporting it."""
+    if task.get("status") not in ACTIVE:
+        return False
+    task.update(
+        status="failed", error=reason, finished_at=_fmt(as_beijing(now)), reported_state="failed"
+    )
+    return True
+
+
 def recover_on_startup() -> int:
     """进程刚起来时：上次没跑完的任务一律记失败（重启中断）。"""
 
     count = 0
-    now = _fmt(now_beijing())
+    now = now_beijing()
     for user_id in store.known_user_ids():
 
         def fix(record: dict[str, Any]) -> int:
             changed = 0
             for item in record.get("tasks", []):
-                if item.get("status") in ACTIVE:
-                    item.update(
-                        status="failed",
-                        error="Bot 重启，任务中断了",
-                        finished_at=now,
-                        reported_state="failed",
-                    )
+                if interrupt_active_task(item, now=now):
                     changed += 1
                 elif item.get("status") == "blocked":
                     # 上下文在内存里已经没了，回答时会从头做。
