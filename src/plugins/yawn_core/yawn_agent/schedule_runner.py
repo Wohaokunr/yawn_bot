@@ -20,10 +20,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -83,15 +85,20 @@ from .schedule_wake import (
 )
 from .telegram_group_schedule_wake import (
     GROUP_ADMINS_TOOL,
-    GROUP_FILE_KIT,
-    GROUP_FILE_PREFIX,
     GROUP_INFO_TOOL,
+    GROUP_MEMBERS_TOOL,
+    GROUP_NOTICES_TOOL,
+    NATIVE_READ_FINGERPRINT,
     NATIVE_READ_GRANT,
-    SCHEDULED_WEB_TOOLS,
+    TELEGRAM_GROUP_SCHEDULE_FILES,
+    WEB_STATUS_TOOL,
+    ScheduledFilePlan,
     TelegramWakeRoute,
+    read_fingerprint,
     resolve_group_wake_route,
-    scheduled_read_request,
-    scheduled_web_argument,
+    scheduled_file_caption,
+    scheduled_file_plan,
+    scheduled_read_plan,
 )
 
 if TYPE_CHECKING:
@@ -227,6 +234,7 @@ class _RunSnapshot:
     mention_all: bool = False
     mention_user_ids: tuple[int, ...] = ()
     confirmed_read: str | None = None
+    confirmed_read_fingerprint: str | None = None
 
 
 @dataclass(slots=True)
@@ -525,7 +533,10 @@ async def _telegram_wake_config(
             or task.revision != snapshot.revision
             or task.lease_until is None or task.lease_until != snapshot.lease_until
             or task.lease_until <= now_beijing()
+            or task.instruction != snapshot.instruction
             or snapshot.confirmed_read != (task.schedule or {}).get(NATIVE_READ_GRANT)
+            or snapshot.confirmed_read_fingerprint
+            != (task.schedule or {}).get(NATIVE_READ_FINGERPRINT)
             or task.mode != "agent"
             or task.creator_user_id != actor or task.bot_id != snapshot.bot_id
         ):
@@ -548,14 +559,21 @@ async def _telegram_wake_config(
 
 async def _run_telegram_scheduled_file(
     route: TelegramWakeRoute, snapshot: _RunSnapshot, settings: ScheduleSettings,
+    plan: ScheduledFilePlan,
 ) -> RunOutcome:
     from .capabilities import BotGroupCapabilities
     from .dialogue import group_lock
     from .telegram_group_media_computer_ports import run_group_file_kit
     from .telegram_group_member import current_group_member
+    from .tool_args import ToolError
     from .tool_execution import ToolExecutionContext
 
-    if snapshot.confirmed_read != GROUP_FILE_KIT or snapshot.bot_id is None:
+    fingerprint = getattr(snapshot, "confirmed_read_fingerprint", None)
+    if (
+        snapshot.confirmed_read != plan.grant or snapshot.bot_id is None
+        or (plan.readers and fingerprint is None)
+        or (fingerprint is not None and fingerprint != read_fingerprint(snapshot.instruction))
+    ):
         return RunOutcome(RESULT_SKIPPED_DISABLED)
 
     async def current() -> bool:
@@ -564,7 +582,9 @@ async def _run_telegram_scheduled_file(
         member = await current_group_member(route.bot, route.chat_id, route.creator_id)
         return (
             member is not None and member.status in {"creator", "administrator"}
-            and not member.user.is_bot
+            and not member.user.is_bot and not getattr(member, "is_anonymous", False)
+            and (not plan.readers or os.getenv(TELEGRAM_GROUP_SCHEDULE_FILES) == "1")
+            and all(route.allows_read_tool(name, snapshot.group_id) for name in plan.readers)
         )
 
     async def run_bound() -> str:
@@ -572,16 +592,23 @@ async def _run_telegram_scheduled_file(
         async with group_lock(snapshot.group_id, snapshot.bot_id):
             if not await current():
                 return "disabled"
+            context = ToolExecutionContext(
+                route.bot, snapshot.group_id, snapshot.creator_user_id, None,
+                BotGroupCapabilities(role="admin", can_manage=False, actions=frozenset()),
+            )
+            if plan.readers:
+                try:
+                    caption = await scheduled_file_caption(route, plan, context, current)
+                except (PermissionError, ValueError, ToolError, KeyError, TypeError):
+                    return "not_sent" if await current() else "disabled"
+                if not caption or not await current():
+                    return "disabled"
+            else:
+                caption = ""
             return await run_group_file_kit(
                 route.bot, room=route.chat_id, actor=route.creator_id,
-                bot_key=snapshot.bot_id, source=snapshot.instruction.removeprefix(
-                    GROUP_FILE_PREFIX,
-                ).strip(),
-                context=ToolExecutionContext(
-                    route.bot, snapshot.group_id, snapshot.creator_user_id, None,
-                    BotGroupCapabilities(role="admin", can_manage=False, actions=frozenset()),
-                ),
-                current=current,
+                bot_key=snapshot.bot_id, source=plan.source, context=context,
+                current=current, caption=caption,
             )
 
     try:
@@ -604,13 +631,24 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
     from .progress_notice import strip_rhythm_markup
     from .telegram_group_context import telegram_group_text_context
     from .telegram_group_member import current_group_member
+    from .telegram_group_member_list import scoped_member_list_binding
+    from .telegram_group_notices import TelegramNotices
     from .telegram_group_reader import telegram_group_reader
     from .tool_execution import NativeToolBinding, ToolExecutionContext
     from .tool_handlers import web
 
+    role_lost = False
+
     async def creator_is_admin() -> bool:
+        nonlocal role_lost
+        if role_lost:
+            return False
         member = await current_group_member(route.bot, route.chat_id, route.creator_id)
-        return member is not None and member.status in {"creator", "administrator"}
+        role_lost = not (
+            member is not None and member.status in {"creator", "administrator"}
+            and not member.user.is_bot and not getattr(member, "is_anonymous", False)
+        )
+        return not role_lost
 
     config = await _telegram_wake_config(route, snapshot)
     if config is None:
@@ -618,87 +656,142 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
     member = await current_group_member(route.bot, route.chat_id, route.creator_id)
     if member is None:
         return RunOutcome(RESULT_CREATOR_LEFT)
-    if member.status not in {"creator", "administrator"}:
+    verified_admin = (
+        member.status in {"creator", "administrator"} and not member.user.is_bot
+        and not getattr(member, "is_anonymous", False)
+    )
+    if not verified_admin:
         return RunOutcome(RESULT_SKIPPED_DISABLED)
 
-    if snapshot.instruction.startswith(GROUP_FILE_PREFIX):
-        return await _run_telegram_scheduled_file(route, snapshot, settings)
+    if file_plan := scheduled_file_plan(snapshot.instruction):
+        return await _run_telegram_scheduled_file(route, snapshot, settings, file_plan)
 
-    requested = scheduled_read_request(snapshot.instruction)
-    read_name, read_value = requested if requested is not None else ("", "")
-    if read_name and (read_name != snapshot.confirmed_read or not read_value):
+    plan = scheduled_read_plan(snapshot.instruction)
+    if (
+        (plan is None and snapshot.instruction.startswith("用["))
+        or (plan.grant if plan else None) != snapshot.confirmed_read
+        or (snapshot.confirmed_read_fingerprint is not None
+            and snapshot.confirmed_read_fingerprint != read_fingerprint(snapshot.instruction))
+        or (plan is not None and snapshot.confirmed_read_fingerprint is None
+            and (WEB_STATUS_TOOL in plan.names or (plan.web_grants and len(plan.names) > 1)))
+    ):
         return RunOutcome(RESULT_SKIPPED_DISABLED)
-    web_field = scheduled_web_argument(read_name, read_value)
-    if read_name in SCHEDULED_WEB_TOOLS and web_field is None:
-        return RunOutcome(RESULT_SKIPPED_DISABLED)
-    read_done = False
-    web_used = False
+    read_names = plan.names if plan else frozenset()
+    read_done: set[str] = set()
+    read_issued: set[str] = set()
     sent: list[str] = []
     attempted = False
     used_history = False
 
-    async def allowed() -> bool:
-        return await _telegram_wake_config(route, snapshot) is not None and (
-            not used_history or route.allows_history()
-        ) and (not read_name or route.allows_read_tool(read_name, snapshot.group_id))
-
-    async def allow_read() -> bool:
-        return await allowed() and await creator_is_admin() and route.allows_read_tool(
-            read_name, snapshot.group_id,
+    def tools_enabled() -> bool:
+        return all(
+            route.allows_read_tool(name, snapshot.group_id, actor_is_admin=verified_admin)
+            for name in read_names
         )
 
+    async def allowed() -> bool:
+        return not role_lost and await _telegram_wake_config(route, snapshot) is not None and (
+            not used_history or route.allows_history()
+        ) and tools_enabled()
+
+    async def allow_read() -> bool:
+        return await allowed() and await creator_is_admin() and tools_enabled()
+
+    async def claim_read(name: str) -> None:
+        if not await allow_read() or name in read_issued:
+            raise PermissionError("未获准在本次定时任务重复调用该工具")
+        read_issued.add(name)
+
     reader = None
-    if read_name:
+    if plan:
         native = telegram_group_reader(
             route.bot, route.chat_id, snapshot.group_id, allow_read,
             session_factory=get_session,
-            admin_list_requested=read_name == GROUP_ADMINS_TOOL,
+            admin_list_requested=GROUP_ADMINS_TOOL in read_names,
         )
 
         async def read_group_info() -> dict[str, Any]:
-            nonlocal read_done
+            await claim_read(GROUP_INFO_TOOL)
             result = await native.group_info()
-            read_done = True
+            read_done.add(GROUP_INFO_TOOL)
             return result
 
         async def read_group_admins() -> list[dict[str, Any]]:
-            nonlocal read_done
             if native.group_admins is None:
                 raise PermissionError("本群没有授权查询管理员")
+            await claim_read(GROUP_ADMINS_TOOL)
             result = await native.group_admins()
-            read_done = True
+            read_done.add(GROUP_ADMINS_TOOL)
             return result
 
-        async def read_public(args: dict[str, Any], ctx: ToolExecutionContext) -> Any:
-            nonlocal read_done, web_used
-            if (
-                web_used or web_field is None or args != {web_field: read_value}
-                or not await allow_read()
-            ):
+        async def read_public(
+            name: str, field: str, value: str, args: dict[str, Any], ctx: ToolExecutionContext,
+        ) -> Any:
+            if args != {field: value}:
                 raise PermissionError("只会读取任务中由管理员确认的固定目标一次")
-            web_used = True
-            result = await web.handle(read_name, args, ctx, before_call=allow_read)
-            read_done = True
+            await claim_read(name)
+            # claim_read verified the live non-anonymous Telegram creator.
+            # Only this handler sees the role, never the model or other tools.
+            result = await web.handle(
+                name, args, replace(ctx, actor_can_manage=verified_admin), before_call=allow_read
+            )
+            read_done.add(name)
             return result
 
-        if read_name == GROUP_INFO_TOOL:
-            reader = replace(
-                native, group_info=read_group_info,
-                basic_read_tools=frozenset({GROUP_INFO_TOOL}),
+        bindings: dict[str, NativeToolBinding] = {}
+
+        def record_read(name: str, binding: NativeToolBinding) -> NativeToolBinding:
+            async def read_bound(args: dict[str, Any], ctx: ToolExecutionContext) -> Any:
+                if args:
+                    raise PermissionError("定时同群只读工具不接受额外目标")
+                await claim_read(name)
+                result = await binding.execute(args, ctx)
+                read_done.add(name)
+                return result
+
+            return replace(binding, execute=read_bound, fields=frozenset())
+
+        if GROUP_MEMBERS_TOOL in read_names:
+            roster = await scoped_member_list_binding(
+                bot=route.bot, room=route.chat_id, actor=route.creator_id,
+                group_id=snapshot.group_id, user_id=snapshot.creator_user_id,
+                allowed=allow_read, session_factory=get_session,
             )
-        elif read_name == GROUP_ADMINS_TOOL:
-            reader = replace(
-                native, group_admins=read_group_admins, basic_read_tools=frozenset(),
+            if roster is None:
+                return RunOutcome(RESULT_SKIPPED_DISABLED)
+            bindings[GROUP_MEMBERS_TOOL] = record_read(GROUP_MEMBERS_TOOL, roster)
+        if GROUP_NOTICES_TOOL in read_names:
+            notices = TelegramNotices(
+                route.bot, route.adapter, route.chat_id, snapshot.group_id,
+                after=0, allowed=allow_read,
             )
-        elif web_field is not None:
-            reader = replace(
-                native, basic_reads=False, discover_bindings=False, bindings={
-                    read_name: NativeToolBinding(
-                        allow_read, read_public, fields=frozenset({web_field}),
-                        options={web_field: (read_value,)},
-                    ),
-                },
+            bindings[GROUP_NOTICES_TOOL] = record_read(
+                GROUP_NOTICES_TOOL, NativeToolBinding(allow_read, notices.read_tool)
             )
+        if WEB_STATUS_TOOL in read_names:
+            from .telegram_group_business_tools import telegram_web_status
+
+            async def read_status(args: dict[str, Any], ctx: ToolExecutionContext) -> Any:
+                result = await web.handle(WEB_STATUS_TOOL, args, ctx)
+                if not await allow_read():
+                    raise PermissionError("本群搜索状态查询已撤权")
+                return telegram_web_status(result)
+
+            bindings[WEB_STATUS_TOOL] = record_read(
+                WEB_STATUS_TOOL, NativeToolBinding(allow_read, read_status),
+            )
+        for name, field, value in plan.web_grants:
+            bindings[name] = NativeToolBinding(
+                allow_read, partial(read_public, name, field, value),
+                fields=frozenset({field}), options={field: (value,)},
+            )
+        reader = replace(
+            native, group_info=read_group_info,
+            group_admins=read_group_admins if GROUP_ADMINS_TOOL in read_names else None,
+            basic_read_tools=read_names & {GROUP_INFO_TOOL},
+            basic_reads=bool(read_names & {GROUP_INFO_TOOL, GROUP_ADMINS_TOOL}),
+            discover_bindings=False, bindings=bindings,
+        )
 
     async def load_context(model: str, current: CurrentTurn) -> dict[str, Any]:
         nonlocal used_history
@@ -725,7 +818,7 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
 
     async def send(text: str) -> None:
         body = strip_rhythm_markup(text).strip()[:4000]
-        if not body or (read_name and not read_done):
+        if not body or not read_names <= read_done:
             return
         receipt = await route.adapter.send_guarded_group_agent_text(
             route.bot, chat_id=route.chat_id, text=body,
@@ -752,14 +845,14 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
         return RunOutcome(RESULT_SKIPPED_DISABLED)
     if sent:
         # History and scoped lookup output belong in the Telegram room only.
-        no_receipt_text = used_history or read_name in SCHEDULED_WEB_TOOLS | {GROUP_ADMINS_TOOL}
+        no_receipt_text = used_history or bool(read_names - {GROUP_INFO_TOOL})
         preview = "" if no_receipt_text else clip(" / ".join(sent), 300)
         return RunOutcome(RESULT_SPOKE, preview=preview)
     if attempted:
         return RunOutcome(RESULT_UNKNOWN)
     if not await allowed():
         return RunOutcome(RESULT_SKIPPED_DISABLED)
-    if read_name and not read_done:
+    if not read_names <= read_done:
         return RunOutcome(RESULT_FAILED, error="未成功执行已授权的定时查询")
     return RunOutcome(RESULT_SILENT)
 
@@ -842,6 +935,10 @@ async def _prepare(task_id: int, settings: ScheduleSettings, now: datetime) -> t
             source_kind=str(task.source_kind or "agent"),
             confirmed_read=(
                 (task.schedule or {}).get(NATIVE_READ_GRANT)
+                if task.source_kind == TELEGRAM_AGENT_SOURCE else None
+            ),
+            confirmed_read_fingerprint=(
+                (task.schedule or {}).get(NATIVE_READ_FINGERPRINT)
                 if task.source_kind == TELEGRAM_AGENT_SOURCE else None
             ),
         )

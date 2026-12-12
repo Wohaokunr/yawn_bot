@@ -1153,6 +1153,7 @@ async def note_member_bond(
     kind: str,
     content: str,
     now: datetime,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, Any]:
     """成员亲口要求 Bot 记住“我们之间”的一件事；只能写调用者自己的关系。"""
 
@@ -1161,7 +1162,12 @@ async def note_member_bond(
         raise ValueError(
             "kind 只能是 member_calls_bot/bot_calls_member/inside_joke/boundary/moment"
         )
-    bonds = await prefetch_bonds(session, group_id, user_ids={user_id})
+    bonds = await prefetch_bonds(
+        session,
+        group_id,
+        user_ids={user_id},
+        bot_id=receiver.bot_id if receiver else None,
+    )
     if bonds is None:
         raise PermissionError("Bot 关系表尚未迁移，暂时不能记录")
     limit_field = "note" if target_field == "moment" else target_field
@@ -1179,6 +1185,7 @@ async def note_member_bond(
             now=now,
             source_kind="agent",
             salience=0.75,
+            receiver=receiver,
         )
         if row is None:
             raise ValueError("这件事不适合记成共同经历")
@@ -1208,10 +1215,17 @@ async def note_member_bond(
 
 
 async def forget_member_bond(
-    session: Any, *, group_id: int, user_id: int
+    session: Any, *, group_id: int, user_id: int,
+    receiver: TelegramMemoryReceiver | None = None,
 ) -> dict[str, int]:
     """成员要求 Bot 忘掉“我们之间”的一切；管理员手工维护的关系保留并说明。"""
 
+    bond_scope = (AgentBotBond.bot_id == receiver.bot_id,) if receiver else ()
+    moment_scope = (
+        AgentMemory.scope == receiver.memory_scope,
+        AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+        AgentMemory.related_user_ids == [user_id],
+    ) if receiver else ()
     try:
         protected = len(
             (
@@ -1219,6 +1233,7 @@ async def forget_member_bond(
                     select(AgentBotBond.id).where(
                         AgentBotBond.group_id == group_id,
                         AgentBotBond.user_id == user_id,
+                        *bond_scope,
                         AgentBotBond.source_kind == "manual",
                     )
                 )
@@ -1228,6 +1243,7 @@ async def forget_member_bond(
             delete(AgentBotBond).where(
                 AgentBotBond.group_id == group_id,
                 AgentBotBond.user_id == user_id,
+                *bond_scope,
                 AgentBotBond.source_kind != "manual",
             )
         )
@@ -1240,6 +1256,7 @@ async def forget_member_bond(
             AgentMemory.group_id == group_id,
             AgentMemory.subject_user_id == user_id,
             AgentMemory.memory_type == BOND_MEMORY_TYPE,
+            *moment_scope,
             AgentMemory.source_kind != "manual",
         )
     )

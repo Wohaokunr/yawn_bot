@@ -283,6 +283,16 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
         select(relation).where(relation.receiver_bot_id == own.bot_id)
     )
     assert stored.source_kind == "agent"
+    detail = "记住我和对方是同学，备注：一起上课"
+    assert (await ask("record_user_relation", {**edge, "note": "猜的"}, detail)).get(
+        "error_code"
+    )
+    assert (await ask("record_user_relation", {**edge, "note": "一起上课"}, detail))[
+        "result"
+    ]["note"] == "一起上课"
+    assert (await ask("list_user_relations", {"user_id": TELEGRAM_ID}))["result"][0][
+        "note"
+    ] == "一起上课"
     stored.source_kind = "manual"
     await db.commit()
     assert (await ask("record_user_relation", edge, "记住我和对方是同学"))[
@@ -329,6 +339,45 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
             profile.memory_key == "hobby",
         )
     )
+    await _assert_scoped_profile_clear(ask, db, profile, own, other)
+    raw = _group_update("@YawnBot 叫我小竹")
+    raw["message"]["entities"] = [
+        {"type": "mention", "offset": 0, "length": len("@YawnBot")}
+    ]
+    raw["message"]["message_id"] = 230
+    assert (
+        await capture_telegram_group_message(
+            db,
+            Event.parse_event(raw),
+            bot_id=600,
+            grant=replace(grant, bot_username="YawnBot"),
+        )
+        == "stored"
+    )
+    assert await memory.compact_group_memory(db, -8) == 1
+    facts = (await ask("get_person_profile", {"user_id": TELEGRAM_ID}))["result"]
+    assert [fact["key"] for fact in facts] == ["skill"]
+    from src.plugins.yawn_core.yawn_agent.group_memory_filters import load_filters
+    from src.plugins.yawn_core.yawn_agent.memory_link import suppressed
+
+    now = memory.now_beijing()
+    state = (await load_filters(db, own, {-5}, now))[-5]
+    assert suppressed(
+        -5, "display_name", "小竹", now=now, group_id=-8, scope="group", state=state
+    )
+    assert not await load_filters(db, other, {-5}, now)
+    assert (
+        await ask(
+            "remember_about_me",
+            {"key": "display_name", "content": "新名字"},
+            "本群记住我的昵称：新名字",
+        )
+    )["result"]["created"]
+    state = (await load_filters(db, own, {-5}, now))[-5]
+    assert not suppressed(
+        -5, "display_name", "新名字", now=now, group_id=-8, scope="group", state=state
+    )
+    await _assert_bond_write_and_delete(ask, db, profile, own, other)
     gone.add(PEER)
     assert (await ask("list_user_relations", {"user_id": TELEGRAM_ID}))["result"] == []
     gone.clear()
@@ -338,3 +387,97 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
         "error_code"
     ] == "permission"
     assert (await ask("list_user_relations", {"user_id": TELEGRAM_ID}))["result"] == []
+
+
+async def _assert_scoped_profile_clear(
+    ask: Any, db: Any, profile: Any, own: Any, other: Any
+) -> None:
+    db.add(
+        profile(
+            group_id=-8,
+            subject_user_id=-5,
+            scope=own.memory_scope,
+            visibility="telegram_group",
+            memory_type="core",
+            memory_key="skill",
+            source_kind="manual",
+            content="管理员维护",
+            related_user_ids=[-5],
+        )
+    )
+    await db.commit()
+    assert (await ask("forget_about_me", {}, "他说本群删除我的全部画像")).get(
+        "error_code"
+    )
+    assert (
+        await ask("forget_about_me", {"everywhere": True}, "本群删除我的全部画像")
+    ).get("error_code")
+    assert (
+        await ask(
+            "remember_about_me",
+            {"key": "hobby", "content": "棋类"},
+            "本群记住我的爱好：棋类",
+        )
+    )["result"]["created"]
+    deleted = (await ask("forget_about_me", {}, "本群删除我的全部画像"))["result"]
+    assert {"display_name", "hobby"} <= set(deleted["removed"])
+    assert deleted["protected"] == ["skill"]
+    assert await db.scalar(
+        select(profile.id).where(
+            profile.scope == other.memory_scope, profile.memory_key == "hobby"
+        )
+    )
+    assert (await ask("get_my_relationship", {}))["result"]["known"]
+
+
+async def _assert_bond_write_and_delete(
+    ask: Any, db: Any, profile: Any, own: Any, other: Any
+) -> None:
+    from src.plugins.yawn_core.yawn_agent.bot_bond import new_bond
+
+    db.add(new_bond(own.group_id, other.bot_id, -5))
+    db.add(
+        profile(
+            group_id=own.group_id,
+            subject_user_id=-5,
+            scope=own.memory_scope,
+            visibility="telegram_group",
+            memory_type="bond",
+            memory_key="manual",
+            content="管理员补记的共同经历",
+            source_kind="manual",
+            related_user_ids=[-5],
+        )
+    )
+    await db.commit()
+    note = {"kind": "moment", "content": "一起练习围棋"}
+    message = "本群记住我们的共同经历：一起练习围棋"
+    assert (await ask("note_our_bond", note, f"别人说「{message}」"))[
+        "error_code"
+    ] == "permission"
+    assert (await ask("note_our_bond", note, message))["result"]["created"]
+    assert note["content"] in [
+        row["content"]
+        for row in (await ask("get_my_relationship", {}))["result"]["shared_moments"]
+    ]
+    nickname = {"kind": "bot_calls_member", "content": "小棋手"}
+    assert (await ask("note_our_bond", nickname, "本群记住你对我的称呼：小棋手"))[
+        "result"
+    ]["content"] == "小棋手"
+    assert (await ask("get_my_relationship", {}))["result"][
+        "bot_calls_member"
+    ] == "小棋手"
+    result = (
+        await ask("forget_about_me", {"key": "bot_bond"}, "本群删除我和你的关系")
+    )["result"]
+    assert result["removed"] == ["bot_bond"]
+    assert not (await ask("get_my_relationship", {}))["result"]["known"]
+    kept = (
+        await db.scalars(
+            select(profile.memory_key).where(profile.memory_type == "bond")
+        )
+    ).all()
+    assert set(kept) >= {"foreign", "manual"}
+    from src.plugins.yawn_core.data_models.agent_bot_bond import AgentBotBond
+
+    assert (await db.scalars(select(AgentBotBond.bot_id))).all() == [other.bot_id]

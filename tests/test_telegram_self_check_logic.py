@@ -60,6 +60,24 @@ def test_parse_rejects_entire_invalid_config(value: object) -> None:
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("600:-1", (("600", -1),)),
+        ("600:-1, 600:-2,601:-3", (("600", -1), ("600", -2), ("601", -3))),
+        ("600:-1,601:-1", ()),
+        ("600:-1,600:-1", ()),
+        ("600:-1,", ()),
+        ("600:-1,0:-3", ()),
+        ("600:-1,600:-2,600:-3,600:-4,600:-5,600:-6", ()),
+    ],
+)
+def test_capture_roster_is_explicit_and_unambiguous(
+    raw: str, expected: tuple[tuple[str, int], ...]
+) -> None:
+    assert checks.parse_capture_targets(raw) == expected
+
+
+@pytest.mark.parametrize(
     ("value", "expected"),
     [
         (True, "disabled"),

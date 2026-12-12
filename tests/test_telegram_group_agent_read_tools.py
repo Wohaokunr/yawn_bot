@@ -340,3 +340,71 @@ async def test_member_reader_returns_no_identity_after_consent_or_privacy_change
         with pytest.raises(PermissionError):
             await reader.group_member(target)
         assert api_calls == ["getChatMember"]
+
+
+@pytest.mark.asyncio
+async def test_qq_and_telegram_group_info_share_the_real_tool_projection(
+    capture_db: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+        telegram_group_reader,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tool_handlers import history
+
+    _, db, _, _ = capture_db
+    adapter_type, tg = _bot()
+    qq_id = 24680
+    title, member_count, capacity = "同一场景", 19, 200
+    capabilities = BotGroupCapabilities(
+        role="admin", can_manage=True, actions=frozenset({"get_group_info"}),
+    )
+    qq_call = AsyncMock(return_value={
+        "group_id": qq_id, "group_name": title, "member_count": member_count,
+        "max_member_count": capacity, "invite_link": "not-for-agent",
+    })
+    qq = SimpleNamespace(call_api=qq_call)
+    monkeypatch.setattr(history, "probe_group_capabilities", AsyncMock(
+        return_value=capabilities,
+    ))
+
+    async def api(request: Request) -> Response:
+        assert str(request.json["chat_id"]) == str(GROUP_ID)
+        if request.url.path.endswith("/getChat"):
+            value: Any = {
+                "id": GROUP_ID, "type": "supergroup", "title": title,
+                "accent_color_id": 0, "max_reaction_count": 1,
+                "invite_link": "not-for-agent",
+            }
+        else:
+            assert request.url.path.endswith("/getChatMemberCount")
+            value = member_count
+        return Response(200, content=json.dumps({"ok": True, "result": value}))
+
+    @asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield db
+
+    monkeypatch.setattr(adapter_type, "request", request_adapter(api))
+    allowed = AsyncMock(return_value=True)
+    native = telegram_group_reader(tg, GROUP_ID, -8, allowed, session_factory=session)
+    qq_result = await history.handle(
+        "get_group_info", {}, ToolExecutionContext(qq, qq_id, 12, db, capabilities),
+    )
+    tg_context = ToolExecutionContext(
+        tg, -8, -5, db, capabilities, native_group_reader=native,
+    )
+    tg_result = await history.handle("get_group_info", {}, tg_context)
+    common = {"group_name": title, "member_count": member_count, "bot_role": "admin"}
+    assert qq_result.result == {
+        **common, "group_id": qq_id, "max_member_count": capacity,
+    }
+    assert tg_result.result == {**common, "group_id": GROUP_ID}
+    qq_call.assert_awaited_once_with("get_group_info", group_id=qq_id)
+    allowed.return_value = False
+    with pytest.raises(PermissionError, match="资料查询已关闭"):
+        await history.handle("get_group_info", {}, tg_context)

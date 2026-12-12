@@ -1,4 +1,4 @@
-# ruff: noqa: E501, TRY003, PLR2004, PLR0911
+# ruff: noqa: E501, TRY003, PLR2004
 """私聊工具 ``stickers``：私聊里也能“偷”他发来的表情包、查表情包库、看他贡献过哪些。
 
 - ``steal``：把他本轮（或 10 分钟内）发来的一张图存进表情包库。可以是他让你收藏，
@@ -23,7 +23,7 @@ import asyncio
 import re
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from .memory_hygiene import contains_pii, looks_like_instruction
 from .sticker_intake import check_image_shape, intake_image
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .private_tools import PrivateToolContext
-    from .sticker_library import Sticker
+    from .sticker_library import ScopedStickerOwner, Sticker
     from .telegram_private_history import TelegramTextHistoryKey
 
 ACTIONS = ("steal", "search", "mine", "rename", "remove", "protect", "unprotect", "stats")
@@ -96,32 +96,50 @@ _EXPLICIT_PRIVATE_SEARCH = re.compile(
     r"(?:已批准的)?表情(?:包库|包|库)?|在(?:我的|本私聊的)表情(?:包库|包|库)?里(?:搜索|查找|找))"
     r"(?:\s*[:：]\s*| +)(?P<query>.+)"
 )
-_recent: dict[int, list[tuple[float, dict[str, Any]]]] = {}
+_Scope = TypeVar("_Scope")
+
+
+class RecentStickerImages(Generic[_Scope]):
+    """One bounded window per transport. References only, never downloaded bytes."""
+
+    def __init__(self) -> None:
+        self.rows: dict[_Scope, list[tuple[float, dict[str, Any]]]] = {}
+
+    def remember(self, key: _Scope, media: list[dict[str, Any]] | None, *, now: float | None = None) -> None:
+        images = [dict(item) for item in media or [] if str(item.get("type") or "") == "image"]
+        if not images:
+            return
+        now = time.monotonic() if now is None else now
+        rows = [row for row in self.rows.get(key, []) if now - row[0] < RECENT_SECONDS]
+        rows.extend((now, item) for item in images)
+        self.rows[key] = rows[-RECENT_PER_USER:]
+        if len(self.rows) > 4096:
+            self.rows.pop(next(iter(self.rows)))
+
+    def recent(self, key: _Scope, *, now: float | None = None) -> list[dict[str, Any]]:
+        now = time.monotonic() if now is None else now
+        rows = [row for row in self.rows.get(key, []) if now - row[0] < RECENT_SECONDS]
+        if rows:
+            self.rows[key] = rows
+        else:
+            self.rows.pop(key, None)
+        return [item for _ts, item in rows]
+
+
+_recent = RecentStickerImages[int]()
 
 
 def remember_media(user_id: int, media: list[dict[str, Any]] | None, *, now: float | None = None) -> None:
     """记住他最近发来的图片引用（进程内、有界、10 分钟），供之后几轮 steal 用。"""
-
-    images = [dict(item) for item in media or [] if str(item.get("type") or "") == "image"]
-    if not images:
-        return
-    now = time.monotonic() if now is None else now
-    rows = [row for row in _recent.get(user_id, []) if now - row[0] < RECENT_SECONDS]
-    rows.extend((now, item) for item in images)
-    _recent[user_id] = rows[-RECENT_PER_USER:]
-    if len(_recent) > 4096:
-        _recent.pop(next(iter(_recent)))
+    _recent.remember(user_id, media, now=now)
 
 
 def recent_media(user_id: int, *, now: float | None = None) -> list[dict[str, Any]]:
-    now = time.monotonic() if now is None else now
-    rows = [row for row in _recent.get(user_id, []) if now - row[0] < RECENT_SECONDS]
-    _recent[user_id] = rows
-    return [item for _ts, item in rows]
+    return _recent.recent(user_id, now=now)
 
 
 def reset_for_tests() -> None:
-    _recent.clear()
+    _recent.rows.clear()
 
 
 def _is_qq_sticker(ref: dict[str, Any]) -> bool:
@@ -131,14 +149,18 @@ def _is_qq_sticker(ref: dict[str, Any]) -> bool:
 
 def _pick(ctx: PrivateToolContext, index: int) -> dict[str, Any]:
     current = [item for item in getattr(ctx, "media", []) or [] if str(item.get("type") or "") == "image"]
-    pool = current or list(reversed(recent_media(ctx.user_id)))
+    return pick_sticker_image(current or list(reversed(recent_media(ctx.user_id))), index)
+
+
+def pick_sticker_image(pool: list[dict[str, Any]], index: int) -> dict[str, Any]:
+    """The same 1-based choice for an authorized pool in either transport."""
     if not pool:
         raise ToolError(
             "他这条消息和最近 10 分钟都没有发图片",
             code=ERROR_NOT_FOUND,
             hint="让他先把那张表情包发过来",
         )
-    if index > len(pool):
+    if not 1 <= index <= len(pool):
         raise ToolError(f"只有 {len(pool)} 张图", code=ERROR_INVALID_ARGS)
     return pool[index - 1]
 
@@ -328,12 +350,12 @@ async def scoped_sticker_search(
     return result
 
 
-def _mine(ctx: PrivateToolContext) -> dict[str, Any]:
-    stats = stats_snapshot()
+def _mine(ctx: PrivateToolContext, *, scope: ScopedStickerOwner | None = None, scoped_stats: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    stats = (scoped_stats or {}) if scope is not None else stats_snapshot()
     rows = []
-    for item in all_stickers():
+    for item in (scope.collected if scope is not None else all_stickers()):
         origin = item.origin
-        if item.added_by == ctx.user_id or str(origin.get("sender_id") or "") == str(ctx.user_id):
+        if scope is not None or item.added_by == ctx.user_id or str(origin.get("sender_id") or "") == str(ctx.user_id):
             row = stats.get(item.sticker_id)
             rows.append(
                 {
@@ -347,22 +369,22 @@ def _mine(ctx: PrivateToolContext) -> dict[str, Any]:
         "action": "mine",
         "count": len(rows),
         "stickers": rows[-20:],
-        "protected": ctx.user_id in load_settings().steal_protected_users,
+        "protected": bool(scope and scope.protected) or ctx.user_id in load_settings().steal_protected_users,
     }
 
 
-def _stats(ctx: PrivateToolContext) -> dict[str, Any]:
+def _stats(ctx: PrivateToolContext, *, scope: ScopedStickerOwner | None = None, scoped_stats: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """库概况：只给数量和名字，不给来源、不给别人的信息。"""
 
-    usable = available_stickers(None)
-    stats = stats_snapshot()
+    usable = list(scope.available) if scope is not None else available_stickers(None)
+    stats = (scoped_stats or {}) if scope is not None else stats_snapshot()
 
     def uses(sticker_id: str) -> int:
         row = stats.get(sticker_id)
         return int(row.get("uses", 0)) if isinstance(row, dict) else 0
 
     top = sorted(usable, key=lambda item: -uses(item.sticker_id))[:5]
-    mine = [item for item in all_stickers() if item.added_by == ctx.user_id or str(item.origin.get("sender_id") or "") == str(ctx.user_id)]
+    mine = list(scope.collected) if scope is not None else [item for item in all_stickers() if item.added_by == ctx.user_id or str(item.origin.get("sender_id") or "") == str(ctx.user_id)]
     return {
         "action": "stats",
         "usable_here": len(usable),
@@ -383,18 +405,26 @@ async def stickers_tool(args: dict[str, Any], ctx: PrivateToolContext) -> dict[s
         return await _steal(args, ctx)
     if action == "search":
         return _search(args)
+    return manage_stickers(args, ctx)
+
+
+def manage_stickers(
+    args: dict[str, Any], ctx: PrivateToolContext, *,
+    scope: ScopedStickerOwner | None = None, scoped_stats: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    action = str(args.get("action") or "")
     if action == "mine":
-        return _mine(ctx)
+        return _mine(ctx, scope=scope, scoped_stats=scoped_stats)
     if action == "stats":
-        return _stats(ctx)
+        return _stats(ctx, scope=scope, scoped_stats=scoped_stats)
     from . import sticker_self_service as service
 
     if action == "rename":
-        return {"action": action, "done": True, **service.rename_own(ctx.user_id, None, str(args.get("name") or ""), str(args.get("new_name") or ""))}
+        return {"action": action, "done": True, **service.rename_own(ctx.user_id, None, str(args.get("name") or ""), str(args.get("new_name") or ""), scope=scope)}
     if action == "remove":
-        return {"action": action, "done": True, **service.remove_own(ctx.user_id, None, str(args.get("name") or ""))}
+        return {"action": action, "done": True, **service.remove_own(ctx.user_id, None, str(args.get("name") or ""), scope=scope)}
     if action in {"protect", "unprotect"}:
-        return {"action": action, "done": True, **service.protect(ctx.user_id, on=action == "protect")}
+        return {"action": action, "done": True, **service.protect(ctx.user_id, on=action == "protect", scope=scope)}
     raise ToolError(f"不认识的动作 {action}", code=ERROR_INVALID_ARGS)
 
 
@@ -403,7 +433,10 @@ __all__ = [
     "DESCRIPTION",
     "PRIVATE_SEARCH_PROPERTIES",
     "PROPERTIES",
+    "RecentStickerImages",
     "explicit_private_sticker_query",
+    "manage_stickers",
+    "pick_sticker_image",
     "recent_media",
     "remember_media",
     "reset_for_tests",

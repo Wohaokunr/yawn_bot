@@ -422,8 +422,9 @@ def _quoted_document_event(
 @pytest.mark.parametrize(
     "case",
     [
-        "stored", "stored_pdf", "quoted", "foreign_quote", "missing_guard",
-        "oversize", "revoked", "bad_receipt",
+        "stored", "stored_pdf", "stored_script", "stored_unnamed",
+        "quoted_archive", "foreign_quote", "missing_guard",
+        "oversize", "revoked", "bad_receipt", "bad_size",
     ],
 )
 async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR0915 - full boundary contract
@@ -439,10 +440,19 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
     monkeypatch.setattr(
         type(settings), "group_open", lambda _, group: group == args["group_id"]
     )
-    data = b"%PDF-1.7" if case == "stored_pdf" else b"list,of,items"
-    file_name = "notes.pdf" if case == "stored_pdf" else "notes.csv"
+    file_name, data = {
+        "stored_pdf": ("notes.pdf", b"%PDF-1.7"),
+        "stored_script": ("notes.bat", b"plain bytes, not for execution"),
+        "stored_unnamed": (None, b"\x00\xff"),
+        "quoted_archive": ("notes.zip", b"PK\x03\x04\x00\xff"),
+    }.get(case, ("notes.csv", b"list,of,items"))
+    success = case in {
+        "stored", "stored_pdf", "stored_script", "stored_unnamed", "quoted_archive",
+    }
     file_id = "original-native-id"
     size = (21 * 1024 * 1024) if case == "oversize" else len(data)
+    if case == "bad_size":
+        size += 1
     original = replace(
         args["incoming"],
         text="文件入箱",
@@ -451,16 +461,19 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
         ),
     )
     args["incoming"] = original
-    quoted = case in {"quoted", "foreign_quote"}
+    quoted = case in {"quoted_archive", "foreign_quote"}
     if quoted:
         args["event"], original = _quoted_document_event(
-            file_id, size, file_name, foreign=case == "foreign_quote",
+            file_id, size, file_name or "document.bin", foreign=case == "foreign_quote",
         )
         args["incoming"] = original
         args["request_text"] = "导入这份群文件"
     client = AsyncMock()
     client.list_files.return_value = {"items": []}
-    path = f"inbox/{file_name}"
+    saved_name = {
+        "stored_script": "notes.bat.txt", "stored_unnamed": "document.bin",
+    }.get(case, file_name)
+    path = f"inbox/{saved_name}"
     client.write_file.return_value = {
         "file": {
             "path": "inbox/not-mine" if case == "bad_receipt" else path,
@@ -502,6 +515,9 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
     args["event"].has_protected_content = True
     assert tool not in await media.media_computer_bindings(**args)
     args["event"].has_protected_content = False
+    args["event"].edit_date = 1
+    assert tool not in await media.media_computer_bindings(**args)
+    args["event"].edit_date = None
     bindings = await media.media_computer_bindings(**args)
     if case == "foreign_quote":
         assert tool not in bindings
@@ -523,7 +539,7 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
             tool_args, SimpleNamespace(group_id=-11, actor_user_id=-99),
         )
     fetch.assert_not_awaited()
-    if case in {"stored", "stored_pdf", "quoted"}:
+    if success:
         result = (await binding.execute(tool_args, context)).result
         assert result == {"imported": [{"path": f"sandbox:{path}", "size": size}]}
         usage.assert_called_once_with(-11, files=1, size=size)
@@ -532,11 +548,13 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
             await binding.execute(tool_args, context)
         usage.assert_not_called()
 
-    if case in {"stored", "stored_pdf", "quoted", "bad_receipt", "revoked"}:
-        fetch.assert_awaited_once_with(file_id, file_name=file_name, size_bytes=size)
+    if success or case in {"bad_receipt", "revoked", "bad_size"}:
+        fetch.assert_awaited_once_with(
+            file_id, file_name=file_name or "document.bin", size_bytes=size,
+        )
     else:
         fetch.assert_not_awaited()
-    if case in {"stored", "stored_pdf", "quoted", "bad_receipt"}:
+    if success or case == "bad_receipt":
         event = args["event"]
         workspace = media.group_actor_workspace(
             42, event.chat.id, event.from_.id, bot_key=-13, room_key=-11, actor_key=-12
@@ -768,7 +786,11 @@ async def test_group_python_shares_qq_run_but_not_its_workspace_or_network(  # n
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["sent", "old_file", "revoked", "wrong_room"])
+@pytest.mark.parametrize(
+    "mode",
+    ["sent", "old_file", "revoked", "wrong_room", "non_document",
+     "caption", "caption_mismatch"],
+)
 async def test_group_sandbox_returns_only_current_run_named_output(
     ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
@@ -792,9 +814,16 @@ async def test_group_sandbox_returns_only_current_run_named_output(
 
     reader = AsyncMock(side_effect=read)
     message_id = 83
-    if mode in {"sent", "wrong_room"}:
-        reply_room = room if mode == "sent" else room - 1
-        replies.append(_success(_message(message_id, reply_room)))
+    caption = "本群当前成员：12 人" if mode.startswith("caption") else ""
+    if mode in {"sent", "wrong_room", "non_document"} or caption:
+        reply_room = room - 1 if mode == "wrong_room" else room
+        envelope = _message(message_id, reply_room)
+        envelope["from"] = {"is_bot": True, "id": int(bot.self_id)}
+        if mode != "non_document":
+            envelope["document"] = {"file_id": "file-verified"}
+        if caption:
+            envelope["caption"] = "不一致" if mode == "caption_mismatch" else caption
+        replies.append(_success(envelope))
     result = await media.deliver_group_sandbox_output(
         bot, room=room, client=SimpleNamespace(read_file=reader),
         workspace="scoped-test", path=path,
@@ -802,9 +831,13 @@ async def test_group_sandbox_returns_only_current_run_named_output(
             {"ref": "sandbox:out/other.csv", "new": True},
             {"ref": f"sandbox:{path}", "new": mode != "old_file"},
         ]},
-        current=current,
+        current=current, caption=caption,
     )
-    expected = {"sent": "sent", "wrong_room": "unconfirmed"}
+    expected = {
+        "sent": "sent", "caption": "sent",
+        "wrong_room": "unconfirmed", "caption_mismatch": "unconfirmed",
+        "non_document": "unconfirmed",
+    }
     assert result["status"] == expected.get(mode, "not_sent")
     if mode == "old_file":
         reader.assert_not_awaited()
@@ -817,12 +850,17 @@ async def test_group_sandbox_returns_only_current_run_named_output(
         assert request.files == [
             ("upload0_report.csv", ("upload0_report.csv", body, None)),
         ]
-    assert (result.get("message_id") == message_id) is (mode == "sent")
+        if caption:
+            assert request.data["caption"] == caption
+    assert (result.get("message_id") == message_id) is (mode in {"sent", "caption"})
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["sent", "revoked", "disabled", "wrong_result"])
-async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(
+@pytest.mark.parametrize(
+    "mode",
+    ["sent", "excel", "pdf", "pdf_immediate", "revoked", "disabled", "wrong_result"],
+)
+async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(  # noqa: PLR0915
     ports: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     from src.plugins.yawn_core.yawn_agent.computer_kits import MARK
@@ -834,6 +872,7 @@ async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(
     media, args, context, settings = ports
     bot = args["bot"]
     monkeypatch.setenv(media.SANDBOX, "1")
+    monkeypatch.setenv(media.SANDBOX_FILE_PROPOSALS, "1")
     monkeypatch.setenv(
         TELEGRAM_GROUP_SCHEDULE_FILES, "0" if mode == "disabled" else "1",
     )
@@ -844,7 +883,15 @@ async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(
     monkeypatch.setattr(sandbox, "reserve_run", reserve)
     monkeypatch.setattr(sandbox, "quota_status", lambda *_: {"member_left": 1})
     current = AsyncMock(return_value=True)
-    target = "out/scheduled-0123456789abcdef.xlsx"
+    capability = "doc.xlsx_to_csv" if mode == "excel" else "doc.csv_to_xlsx"
+    source_file = "inbox/a.xlsx" if mode == "excel" else "inbox/a.csv"
+    suffix = "csv" if mode == "excel" else "xlsx"
+    pages = ""
+    if mode.startswith("pdf"):
+        capability, source_file, suffix = "pdf.extract_pages", "inbox/a.pdf", "pdf"
+        pages = ',"pages":"1-3,5"'
+    label = "confirmed" if mode == "pdf_immediate" else "scheduled"
+    target = f"out/{label}-0123456789abcdef.{suffix}"
     result = {
         "status": "ok", "stdout": f'{MARK}{{"ok":true}}{MARK}', "duration_ms": 1,
         "files": [{
@@ -879,21 +926,28 @@ async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(
         monkeypatch.setattr(media, "deliver_group_sandbox_output", delivery)
     received = await media.run_group_file_kit(
         bot, room=room, actor=17, bot_key=-13, context=context,
-        source='{"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:inbox/a.csv"}}',
-        current=current,
+        source=(
+            f'{{"capability":"{capability}",'
+            f'"args":{{"path":"sandbox:{source_file}"{pages}}}}}'
+        ),
+        current=current, scheduled=mode != "pdf_immediate",
     )
     assert received == {
-        "sent": "sent", "revoked": "disabled", "disabled": "disabled",
-        "wrong_result": "not_sent",
+        "sent": "sent", "excel": "sent", "revoked": "disabled", "disabled": "disabled",
+        "wrong_result": "not_sent", "pdf": "sent", "pdf_immediate": "sent",
     }[mode]
     assert client.run.await_count == int(mode != "disabled")
-    assert delivery.await_count == int(mode == "sent")
+    assert delivery.await_count == int(
+        mode in {"sent", "excel", "pdf", "pdf_immediate"}
+    )
     if client.run.await_count:
         scope, code = client.run.await_args.args
         assert scope == media.group_actor_workspace(
             42, -901, 17, bot_key=-13, room_key=-11, actor_key=-12,
         )
-        assert "doc.csv_to_xlsx" in code and "inbox/a.csv" in code and target in code
+        assert capability in code and source_file in code and target in code
+        if pages:
+            assert "1-3,5" in code
         assert client.run.await_args.kwargs["network"] is False
         reserve.assert_awaited_once_with(
             -11, -12, actor_is_admin=True, skip_cooldown=False,

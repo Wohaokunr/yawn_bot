@@ -58,12 +58,16 @@ from .telegram_group_schedule_wake import (
     GROUP_FILE_KIT,
     GROUP_FILE_PREFIX,
     GROUP_INFO_TOOL,
+    GROUP_MEMBERS_TOOL,
+    GROUP_NOTICES_TOOL,
+    NATIVE_READ_FINGERPRINT,
     NATIVE_READ_GRANT,
-    SCHEDULED_WEB_TOOLS,
     TELEGRAM_GROUP_SCHEDULE_SWITCH,
     WEB_FETCH_TOOL,
-    scheduled_read_request,
-    scheduled_web_argument,
+    WEB_STATUS_TOOL,
+    read_fingerprint,
+    scheduled_file_plan,
+    scheduled_read_plan,
 )
 from .tool_execution import ToolHandlerResult
 from .tool_handlers.schedule import schedule_from_args
@@ -82,32 +86,47 @@ _CREATE = "schedule_task"
 _LIST = "list_scheduled_tasks"
 _UPDATE = "update_scheduled_task"
 _CANCEL = "cancel_scheduled_task"
-_KINDS = ("once", "daily", "weekly", "monthly", "cron")
+_NOTIFY_KINDS = ("once", "daily", "weekly", "monthly", "cron")
+_KINDS = (*_NOTIFY_KINDS, "interval")
+_AGENT_RULE_FIELDS = frozenset({
+    "every_minutes", "window_start", "window_end", "start_at", "end_at",
+    "skip_dates", "max_runs",
+})
 _RULE = frozenset(
     {"kind", "at", "delay_minutes", "times", "weekdays", "month_days", "months", "cron"}
-)
+) | _AGENT_RULE_FIELDS
 _CONTENT = frozenset({"title", "instruction", "mode"})
 _FIELDS = {
     _CREATE: _CONTENT | _RULE | {"deliver_to", "dry_run"},
     _LIST: frozenset({"scope", "task_id", "limit", "include_finished"}),
-    _UPDATE: _CONTENT | _RULE | {"task_id", "action"},
-    _CANCEL: frozenset({"task_id"}),
+    _UPDATE: _CONTENT | _RULE | {"task_id", "ref", "action"},
+    _CANCEL: frozenset({"task_id", "ref"}),
 }
 _OPTIONS = {
     _CREATE: {"kind": _KINDS, "mode": ("notify", "agent"), "deliver_to": ("group",)},
     _LIST: {"scope": ("mine",)},
     _UPDATE: {
         "action": ("pause", "resume", "edit"),
-        "mode": ("notify",),
+        "mode": ("notify", "agent"),
         "kind": _KINDS,
     },
 }
+_GROUP_READ_PREVIEWS = {
+    WEB_STATUS_TOOL: "只查看本群搜索配置和本人配额，不访问互联网、不读取全站账单。",
+    GROUP_NOTICES_TOOL: "到点仅读本 Bot 已确认发布的本群公告，不读置顶或群历史。",
+    GROUP_INFO_TOOL: "启用群定时只读工具时，仅查询本群名称和人数。",
+    GROUP_ADMINS_TOOL: "到点仅查询本群已授权的非匿名人类管理员，结果只回本群。",
+    GROUP_MEMBERS_TOOL: (
+        "到点仅列本群部分已登记且授权的当前成员，不显示账号 ID，只回本群。"
+    ),
+}
 _SCOPE = tuple[int, int, int]  # canonical member, room, Bot
 _KEY = tuple[str, int, int]  # native Bot, room, member
+_AGENT_REF = re.compile(r"A[1-9][0-9]{0,17}")
 _AGENT_COMMAND = re.compile(r"(改任务|暂停|恢复|取消) (A[1-9][0-9]{0,17})(?: (.+))?")
 _AGENT_HELP = (
     "用法：/定时提醒 Agent 列表、新建 JSON、改任务 A编号 JSON、"
-    "暂停 A编号、恢复 A编号、取消 A编号。"
+    "暂停 A编号、恢复 A编号、取消 A编号。只改标题或说明可省略时间规则。"
 )
 
 
@@ -233,13 +252,23 @@ def _draft(args: dict[str, Any]) -> ValidatedDraft:
     if mode not in {"notify", "agent"}:
         raise ValueError("请选择原文提醒（notify）或到点唤醒 Agent（agent）。")
     kind = args.get("kind")
+    if mode == "notify" and (
+        kind not in _NOTIFY_KINDS or _AGENT_RULE_FIELDS & args.keys()
+    ):
+        raise ValueError("高级时间规则只用于 Agent 任务；原文提醒保持原有规则。")
     required_fields = {
         "once": {"at", "delay_minutes"},
         "daily": {"times"},
         "weekly": {"times", "weekdays"},
         "monthly": {"times", "month_days", "months"},
         "cron": {"cron"},
+        "interval": {"every_minutes", "window_start", "window_end"},
     }
+    if mode == "agent" and kind != "once":
+        required_fields = {
+            name: fields | {"start_at", "end_at", "skip_dates", "max_runs"}
+            for name, fields in required_fields.items()
+        }
     if (
         kind not in required_fields
         or (args.keys() & _RULE) - {"kind"} - required_fields[kind]
@@ -253,6 +282,7 @@ def _draft(args: dict[str, Any]) -> ValidatedDraft:
             title=args.get("title", ""),
             schedule=schedule_from_args(args),
             mode=mode,
+            max_runs=args.get("max_runs"),
             mention_creator=False,
         ),
         settings=load_settings(),
@@ -302,48 +332,119 @@ async def _agent_row(
     return row
 
 
-def _agent_operation(  # noqa: C901 - approved native operations
-    args: dict[str, Any], row: AgentScheduledTask | None = None,
-) -> tuple[str, dict[str, Any], tuple[Any, ...] | None]:
+def _canonical_worker_instruction(instruction: str) -> str:
+    """Map QQ family syntax to the existing exact group grant before preview."""
+    family, _, source = instruction.partition(" ")
+    if family == "用[web]":
+        from .telegram_private_worker_tools import parse_scoped_web_grant
+
+        if grant := parse_scoped_web_grant(source):
+            return f"用[{grant[0]}] {grant[1]}"
+        raise ValueError("请只填写一个有效的固定搜索词或公开网址。")
+    if family == "用[computer]":
+        from .telegram_private_background_tasks import parse_scoped_computer_grant
+
+        grant = parse_scoped_computer_grant(source, allow_pdf=True)
+        if grant is not None and grant[0] == GROUP_FILE_KIT:
+            return f"{GROUP_FILE_PREFIX} {grant[1]}"
+        raise ValueError(
+            "请指定本群本人入箱的文件，以及支持的原 QQ 文件能力。",
+        )
+    return instruction
+
+
+def _agent_edit_draft(
+    payload: dict[str, Any], row: AgentScheduledTask,
+) -> ValidatedDraft:
+    # Original QQ edits without a new kind retain the normalized rule, not
+    # delay_minutes relative to confirmation. Never copy native read grants.
+    if payload.keys() - (_CONTENT | {"max_runs"}) or not (
+        payload.keys() & {"title", "instruction", "max_runs"}
+    ):
+        raise ValueError("改时间请提供 kind 和完整时间规则；也可只改标题、说明或次数。")
+    if row.schedule_kind == "once" and "max_runs" in payload:
+        raise ValueError("单次任务不能修改次数。")
+    return validate_draft(
+        TaskDraft(
+            instruction=payload.get("instruction", row.instruction),
+            title=payload.get("title", row.title),
+            mode="agent", mention_creator=False,
+            schedule=dict(row.schedule),
+            max_runs=payload.get("max_runs", row.max_runs),
+        ),
+        settings=load_settings(), now=now_beijing(),
+        anchor=row.created_at, run_count=row.run_count,
+    )
+
+
+def _agent_preview_draft(
+    args: dict[str, Any], row: AgentScheduledTask | None,
+) -> ValidatedDraft:
     normalized = {**args, "mode": "agent"}
-    if row is not None:
+    if row is not None and "kind" in normalized:
         normalized.setdefault("title", row.title)
         normalized.setdefault("instruction", row.instruction)
+        if (row.schedule_kind != "once" and row.max_runs
+                and normalized.get("kind") != "once"):
+            normalized.setdefault("max_runs", row.max_runs)
     if normalized.keys() - (_CONTENT | _RULE | {"dry_run", "deliver_to"}):
         raise ValueError("Agent 任务只接受标题、说明和完整时间规则。")
-    draft = _draft(normalized)
+    if "max_runs" in normalized and (
+        type(normalized["max_runs"]) is not int or normalized["max_runs"] < 1
+    ):
+        raise ValueError("运行次数上限必须为正整数。")
+    instruction = normalized.get("instruction")
+    if isinstance(instruction, str):
+        normalized["instruction"] = _canonical_worker_instruction(instruction.strip())
+    return (
+        _agent_edit_draft(normalized, row)
+        if row is not None and "kind" not in normalized
+        else _draft(normalized)
+    )
+
+
+def _agent_operation(
+    args: dict[str, Any], row: AgentScheduledTask | None = None,
+) -> tuple[str, dict[str, Any], tuple[Any, ...] | None]:
+    draft = _agent_preview_draft(args, row)
     label = f"修改本群 Agent 任务 A{row.id}" if row else "新建本群 Agent 任务"
     payload = {
         "title": draft.title, "instruction": draft.instruction,
-        "mode": "agent", **draft.spec.as_dict(),
+        "mode": "agent", "schedule": draft.spec.as_dict(),
+        "max_runs": draft.max_runs,
     }
     if row is not None:
-        payload.update(action="edit", task_id=row.id)
-    request = scheduled_read_request(draft.instruction)
+        payload.update(action="edit", task_id=row.id, replace_rule="kind" in args)
+    plan = scheduled_read_plan(draft.instruction)
     reads = "不调用工具。"
-    if draft.instruction.startswith(GROUP_FILE_PREFIX):
-        from .telegram_private_background_tasks import approved_telegram_file_kit
-
-        source = draft.instruction.removeprefix(GROUP_FILE_PREFIX).strip()
-        if approved_telegram_file_kit(source) is None:
-            raise ValueError("请指定一个本群本人入箱 CSV 和原转换或作图能力。")
-        reads = "只在离线虚拟电脑读取指定 CSV，不改原件，新附件只回本群。"
-    elif request is not None:
-        name, value = request
-        if not value or not value.isprintable():
-            raise ValueError("请完整填写定时工具目标。")
-        if name == GROUP_INFO_TOOL:
-            reads = "启用群定时只读工具时，仅查询本群名称和人数。"
-        elif name == GROUP_ADMINS_TOOL:
-            reads = "到点仅查询本群已授权的非匿名人类管理员，结果只回本群。"
-        elif name in SCHEDULED_WEB_TOOLS:
-            if scheduled_web_argument(name, value) is None:
-                raise ValueError("请填写有效的固定搜索词或公开网址。")
-            reads = (
-                f"到点只读一次「{value}」首段，不打开其他链接，结果只回本群。"
-                if name == WEB_FETCH_TOOL
-                else f"到点只搜索一次「{value}」，不打开网页，结果只回本群。"
-            )
+    if file_plan := scheduled_file_plan(draft.instruction):
+        reads = "只在离线虚拟电脑读取指定文件，不改原件，新附件只回本群。"
+        reads += "".join(
+            _GROUP_READ_PREVIEWS[tool] for tool in sorted(file_plan.readers)
+        )
+        if file_plan.readers:
+            reads += "同群查询通过才处理文件，查询摘要附在同一条文档消息里。"
+    elif draft.instruction.startswith(GROUP_FILE_PREFIX):
+        raise ValueError("请指定本群本人入箱的文件，以及支持的原 QQ 文件能力。")
+    elif plan is not None:
+        reads = "".join(
+            _GROUP_READ_PREVIEWS[tool] for tool in sorted(plan.names)
+            if tool in _GROUP_READ_PREVIEWS
+        )
+        for name, _, target in plan.web_grants:
+            if name == WEB_FETCH_TOOL:
+                reads += f"到点只读一次「{target}」首段，不打开其他链接，结果只回本群。"
+            else:
+                note = "不打开网页" if len(plan.web_grants) == 1 else "不跟随结果链接"
+                reads += f"到点只搜索一次「{target}」，{note}，结果只回本群。"
+    elif draft.instruction.startswith("用["):
+        raise ValueError(
+            "请选择已支持的同群只读工具，每项须指定有效的固定搜索词或公开网址。"
+            "同群工具和网页组合时，说明用 JSON 写 goal 和 "
+            "query（搜索）或 target（网页）。"
+        )
+    if payload.get("replace_rule"):
+        reads += "替换时间规则，运行次数重新计算。"
     summary = (
         f"{label}：{draft.title}\n时间（北京）：{draft.description}"
         f"\n到点由 Agent 处理并回复本群：{draft.instruction}"
@@ -355,11 +456,61 @@ def _agent_operation(  # noqa: C901 - approved native operations
 def _confirmed_read_metadata(instruction: str) -> dict[str, Any]:
     # Only the native confirmation writer can add this private metadata.
     # Ordinary QQ/WebUI editing rebuilds the schedule and drops this grant.
-    if instruction.startswith(GROUP_FILE_PREFIX):
-        return {NATIVE_READ_GRANT: GROUP_FILE_KIT}
-    if request := scheduled_read_request(instruction):
-        return {NATIVE_READ_GRANT: request[0]}
+    if file_plan := scheduled_file_plan(instruction):
+        return {
+            NATIVE_READ_GRANT: file_plan.grant,
+            NATIVE_READ_FINGERPRINT: read_fingerprint(instruction),
+        }
+    if plan := scheduled_read_plan(instruction):
+        return {
+            NATIVE_READ_GRANT: plan.grant,
+            NATIVE_READ_FINGERPRINT: read_fingerprint(instruction),
+        }
     return {}
+
+
+def _agent_draft_from_preview(args: dict[str, Any]) -> TaskDraft:
+    return TaskDraft(
+        instruction=args["instruction"], title=args["title"],
+        schedule=args["schedule"], max_runs=args.get("max_runs"),
+        mode="agent", mention_creator=False,
+    )
+
+
+async def _prepare_agent_change(
+    name: str, args: dict[str, Any], db: Any, scope: _SCOPE,
+) -> tuple[str, dict[str, Any], tuple[Any, ...] | None]:
+    ref = args.get("ref")
+    if not isinstance(ref, str) or not _AGENT_REF.fullmatch(ref) or "task_id" in args:
+        raise ValueError("请单独使用已有的 Agent 编号，例如 ref=A12。")
+    if args.get("mode", "agent") != "agent":
+        raise ValueError("不能把 Agent 任务改成原文提醒。")
+    row = await _agent_row(db, scope, int(ref[1:]))
+    if row.status not in OPEN_STATUSES:
+        raise ValueError("Agent 任务已结束。")
+    action = "cancel" if name == _CANCEL else args.get("action", "edit")
+    if action in {"pause", "resume", "cancel"}:
+        if args.keys() - {"ref", "action", "mode"}:
+            raise ValueError("暂停、恢复或取消时不能附带修改。")
+        verb = {"pause": "暂停", "resume": "恢复", "cancel": "取消"}[action]
+        return (
+            f"{verb}本群 Agent 任务 {ref}：{row.title}",
+            {"action": action, "task_id": row.id, "mode": "agent"},
+            (row.revision,),
+        )
+    if action != "edit":
+        raise ValueError("不支持这个 Agent 任务操作。")
+    payload = {k: v for k, v in args.items() if k not in {"ref", "action"}}
+    return _agent_operation(payload, row)
+
+
+def _agent_view(row: AgentScheduledTask) -> dict[str, Any]:
+    return {
+        "ref": f"A{row.id}", "title": row.title, "schedule": row.description,
+        "status": STATUS_LABELS.get(row.status, row.status),
+        "next_run_at": format_datetime(row.next_run_at) if row.next_run_at else None,
+        "run_count": row.run_count, "last_result": row.last_result,
+    }
 
 
 async def _write_agent(
@@ -372,10 +523,7 @@ async def _write_agent(
         row, reused, _ = await create_task(
             db, group_id=room, bot_id=bot, creator_user_id=user,
             creator_name=event.from_.first_name,
-            draft=TaskDraft(
-                instruction=args["instruction"], title=args["title"],
-                schedule=schedule_from_args(args), mode="agent", mention_creator=False,
-            ),
+            draft=_agent_draft_from_preview(args),
             settings=load_settings(), now=now, source_kind=TELEGRAM_AGENT_SOURCE,
             match_bot_for_reuse=True,
             scoped_metadata=_confirmed_read_metadata(args["instruction"]),
@@ -389,7 +537,16 @@ async def _write_agent(
         return "Agent 任务已变化或已结束，请重新查看。"
     action = args["action"]
     if action == "edit":
-        apply_draft(row, _draft(args), now=now)
+        restart = args.get("replace_rule") is True
+        validated = validate_draft(
+            _agent_draft_from_preview(args), settings=load_settings(), now=now,
+            anchor=now if restart else row.created_at,
+            run_count=0 if restart else row.run_count,
+        )
+        if restart:
+            row.created_at = now
+            row.run_count = 0
+        apply_draft(row, validated, now=now, restart=restart)
         row.schedule = {**row.schedule, **_confirmed_read_metadata(row.instruction)}
         label = "已修改"
     elif action == "pause" and row.status == STATUS_ACTIVE:
@@ -439,7 +596,7 @@ async def _send_preview(  # noqa: PLR0913, PLR0917 - exact origin and proposal
     return True
 
 
-async def native_group_agent_schedule(  # noqa: C901, PLR0911 - native command dispatch
+async def native_group_agent_schedule(
     bot: Bot, event: GroupMessageEvent, db: Any, argument: str,
 ) -> str:
     incoming = incoming_from_telegram(event)
@@ -476,17 +633,15 @@ async def native_group_agent_schedule(  # noqa: C901, PLR0911 - native command d
     elif match := _AGENT_COMMAND.fullmatch(argument):
         name = _UPDATE
         verb, tag, raw = match.groups()
-        row = await _agent_row(db, scope, int(tag[1:]))
-        if row.status not in OPEN_STATUSES:
-            return "Agent 任务已结束。"
         if verb == "改任务" and raw:
-            preview = _agent_operation(_agent_json(raw), row)
+            preview = await _prepare_agent_change(
+                name, {"ref": tag, **_agent_json(raw)}, db, scope
+            )
         elif verb != "改任务" and not raw:
             action = {"暂停": "pause", "恢复": "resume", "取消": "cancel"}[verb]
-            preview = (
-                f"{verb}本群 Agent 任务 {tag}：{row.title}",
-                {"action": action, "task_id": row.id, "mode": "agent"},
-                (row.revision,),
+            name = _CANCEL if action == "cancel" else _UPDATE
+            preview = await _prepare_agent_change(
+                name, {"ref": tag, "action": action}, db, scope
             )
         else:
             return _AGENT_HELP
@@ -513,6 +668,10 @@ async def _prepare(
     args = args.copy()
     if name == _CREATE and args.get("mode") == "agent":
         return _agent_operation(args)
+    if name in {_UPDATE, _CANCEL} and "ref" in args:
+        return await _prepare_agent_change(name, args, db, scope)
+    if name == _UPDATE and args.get("mode") == "agent":
+        raise ValueError("修改 Agent 任务须使用 A 开头的 ref，不能使用原文提醒编号。")
     row = None if name == _CREATE else await _owned(db, scope, bot, args)
     if name == _CANCEL or (
         name == _UPDATE and args.get("action") in {"pause", "resume"}
@@ -702,9 +861,20 @@ def schedule_bindings(  # noqa: C901, PLR0913 - event-bound transport port
                         )
                     )
                 ).all()
-                return ToolHandlerResult(
-                    {"scope": "mine", "tasks": [_view(row) for row in rows]}
-                )
+                agent_query = _agent_rows(scope)
+                if not args.get("include_finished"):
+                    agent_query = agent_query.where(
+                        AgentScheduledTask.status.in_(OPEN_STATUSES)
+                    )
+                agent_rows = (await db.scalars(
+                    agent_query.order_by(AgentScheduledTask.id).limit(
+                        int(args.get("limit", 10))
+                    )
+                )).all()
+                return ToolHandlerResult({
+                    "scope": "mine", "tasks": [_view(row) for row in rows],
+                    "agent_tasks": [_agent_view(row) for row in agent_rows],
+                })
             summary, normalized, previous = await _prepare(name, args, db, bot, scope)
             if args.get("dry_run"):
                 return ToolHandlerResult(
@@ -728,6 +898,18 @@ def schedule_bindings(  # noqa: C901, PLR0913 - event-bound transport port
             fields=frozenset(_FIELDS[name]),
             options=_OPTIONS.get(name, {}),
             propose_only=name != _LIST,
+            property_overrides={
+                "ref": {"type": "string", "maxLength": 19,
+                        "pattern": r"^A[1-9][0-9]{0,17}$",
+                        "description": "计划任务 A 编号，从 Agent 任务列表获取。"}
+            } if name in {_UPDATE, _CANCEL} else {},
+            platform_description={
+                _LIST: "查看本群本人在此 Bot 的普通提醒与 Agent 任务。"
+                       "普通提醒用 task_id；Agent 任务用 A 开头的 ref。",
+                _UPDATE: "建议改期、暂停或恢复；只改本人。普通提醒用 task_id；"
+                         "Agent 任务用 A 开头的 ref；修改 Agent 任务给出完整时间规则。",
+                _CANCEL: "建议取消本群本人任务；普通提醒用 task_id，Agent 任务用 ref。",
+            }.get(name),
         )
 
     return {name: binding(name) for name in _FIELDS}

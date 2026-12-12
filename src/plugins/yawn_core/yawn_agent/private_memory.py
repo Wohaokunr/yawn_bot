@@ -32,6 +32,7 @@ from ..private_chat_bridge import (
     delete_private_memories,
     private_memory_query,
 )
+from .group_memory_filters import load_filters, private_receiver, update_filter
 from .log import dbg, dbg_exc
 from .memory_hygiene import (
     is_near_duplicate,
@@ -76,7 +77,13 @@ def _ttl(key: str, source: str, now: datetime) -> datetime:
 
 
 def _base_query(user_id: int, memory_scope: str = PRIVATE_SCOPE) -> Any:
-    return private_memory_query(user_id, memory_scope=memory_scope)
+    query = private_memory_query(user_id, memory_scope=memory_scope)
+    if memory_scope.startswith(("ta", "tg", "tm")):
+        query = query.where(
+            AgentMemory.visibility == "private",
+            AgentMemory.related_user_ids == [user_id],
+        )
+    return query
 
 
 async def list_facts(
@@ -101,6 +108,8 @@ def fact_view(row: AgentMemory) -> dict[str, Any]:
 
 
 def _valid_key(key: str, memory_scope: str) -> bool:
+    if memory_scope.startswith("tm"):
+        return key.startswith("quote:") and key[6:].isascii() and key[6:].isdecimal()
     return key in SELF_FACT_KEYS or (
         key == EXPLICIT_NOTE_KEY and memory_scope != PRIVATE_SCOPE
     )
@@ -112,7 +121,11 @@ def _clean(key: str, raw: str, memory_scope: str = PRIVATE_SCOPE) -> str:
     rejected = reject_reason(raw)
     if rejected is not None:
         raise ValueError(_REJECT_MESSAGES.get(rejected, "这条内容不能作为记忆保存"))
-    limit = EXPLICIT_NOTE_LIMIT if key == EXPLICIT_NOTE_KEY else _CONTENT_LIMIT
+    limit = (
+        EXPLICIT_NOTE_LIMIT
+        if key == EXPLICIT_NOTE_KEY or memory_scope.startswith("tm")
+        else _CONTENT_LIMIT
+    )
     content = sanitize_fact(raw, max_chars=limit) or ""
     if key in LIST_KEYS:
         content = normalize_list_fact(content)
@@ -148,7 +161,7 @@ def _merge_list(old: str, new: str, keep: int = LIST_ITEMS) -> str:
         part = raw.strip()
         if part and not any(is_near_duplicate(part, item) for item in items):
             items.append(part)
-    return "、".join(items[-max(keep, 1):])
+    return "、".join(items[-max(keep, 1) :])
 
 
 async def remember(  # noqa: PLR0913
@@ -178,7 +191,18 @@ async def remember(  # noqa: PLR0913
         memory_link.clear_tombstones_for(
             user_id, key, content, now=now, everywhere=False
         )
+    receiver = private_receiver(memory_scope)
+    if receiver and source == "auto":
+        filters = await load_filters(session, receiver, {user_id}, now)
+        if user_id in filters and memory_link.suppressed(
+            user_id, key, content, now=now, state=filters[user_id]
+        ):
+            return {"created": False, "key": key, "content": "", "suppressed": True}
     row = await _row_for(session, user_id, key, memory_scope)
+    if receiver and source == "agent" and (row is None or row.source_kind != "manual"):
+        await update_filter(
+            session, receiver, user_id, now=now, key=key, remember=content
+        )
     expires_at = None if key == EXPLICIT_NOTE_KEY else _ttl(key, source, now)
     if row is None:
         session.add(
@@ -218,12 +242,14 @@ async def remember(  # noqa: PLR0913
     return {"created": False, "key": key, "content": merged, "changed": merged != old}
 
 
-async def forget(
+async def forget(  # noqa: PLR0913
     session: Any,
     user_id: int,
     *,
     key: str | None = None,
     keyword: str | None = None,
+    now: datetime | None = None,
+    expected_ids: set[int] | None = None,
     memory_scope: str = PRIVATE_SCOPE,
 ) -> dict[str, Any]:
     """删私聊事实；可按类别、关键词收窄，列表类按关键词只删那一项。不提交。"""
@@ -236,6 +262,8 @@ async def forget(
     trimmed: list[str] = []
     protected: list[str] = []
     for row in rows:
+        if expected_ids is not None and row.id not in expected_ids:
+            continue
         row_key = str(row.memory_key)
         content = str(row.content or "")
         if key and row_key != key:
@@ -256,6 +284,19 @@ async def forget(
                 continue
         await session.delete(row)
         removed.append(row_key)
+    if (receiver := private_receiver(memory_scope)) is not None and (
+        removed or trimmed
+    ):
+        from .context import now_beijing
+
+        await update_filter(
+            session,
+            receiver,
+            user_id,
+            now=now or now_beijing(),
+            key=key,
+            keyword=needle or None,
+        )
     await session.flush()
     return {
         "removed": sorted(removed),

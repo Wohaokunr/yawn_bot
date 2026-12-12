@@ -21,7 +21,11 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
 
-from .private_computer import _read_workspace_for_send, telegram_inbox_scope
+from .private_computer import (
+    _read_workspace_for_send,
+    computer_status,
+    telegram_inbox_scope,
+)
 from .private_delivery import NativeArtifactReceipt
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
 from .sticker_meta import image_info
@@ -201,7 +205,9 @@ def telegram_private_artifact_sender(
     return send
 
 
-_BACKGROUND_ARTIFACT = re.compile(r"sandbox:out/background-[0-9a-f]{16}\.(?:png|xlsx)")
+_BACKGROUND_ARTIFACT = re.compile(
+    r"sandbox:out/background-[0-9a-f]{16}\.(?:png|xlsx|csv|pdf)"
+)
 
 
 class BackgroundArtifact(TypedDict):
@@ -321,4 +327,39 @@ async def send_scoped_background_artifact(
         )
     except (ToolError, MediaSizeLimitError):
         return NativeArtifactReceipt("not_sent")
+    return await _send_native_artifact(bot, plan, data, before_attempt)
+
+
+async def send_requested_workspace_file(  # noqa: PLR0911 - guarded exact retrieval
+    bot: Bot, incoming: IncomingMessage, owner: TelegramTextHistoryKey, ref: str,
+    *, before_attempt: Callable[[], Awaitable[bool]],
+) -> NativeArtifactReceipt:
+    """Return one explicitly named existing file to its owner, type-independent."""
+    if not _same_private_target(bot, incoming, owner) or not await before_attempt():
+        return NativeArtifactReceipt("authorization_lost")
+    ready, _reason = await computer_status()
+    if not ready:
+        return NativeArtifactReceipt("not_sent", notice="你的虚拟电脑暂不可用。")
+    if not await before_attempt():
+        return NativeArtifactReceipt("authorization_lost")
+    limits = platform_capabilities(Platform.TELEGRAM)
+    limit = limits.max_upload_bytes(MediaKind.DOCUMENT)
+    if limit is None:
+        return NativeArtifactReceipt("not_sent")
+    try:
+        data, _kind, filename = await _read_workspace_for_send(
+            telegram_inbox_scope(owner), ref, max_bytes=limit,
+        )
+        plan = OutboundMediaPlan(
+            owner.actor.user,
+            (OutboundMediaItem(MediaKind.DOCUMENT, filename, len(data)),),
+        )
+    except MediaSizeLimitError as exc:
+        return NativeArtifactReceipt(
+            "not_sent", notice=_oversize_notice(exc, MediaKind.DOCUMENT),
+        )
+    except ToolError as exc:
+        return NativeArtifactReceipt("not_sent", notice=str(exc))
+    if not data:
+        return NativeArtifactReceipt("not_sent", notice="文件为空，未发送。")
     return await _send_native_artifact(bot, plan, data, before_attempt)

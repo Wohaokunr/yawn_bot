@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 __all__ = ["capture_db", "core"]
 _FLAG = "YAWN_TELEGRAM_PRIVATE_PILOT_GROUP_RELAY"
+_SECOND_GROUP = GROUP_ID - 1
 
 
 @pytest.mark.asyncio
@@ -104,6 +105,7 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     group_posts: list[dict[str, Any]] = []
     documents: list[tuple[int, str]] = []
     names: list[tuple[int, str]] = []
+    deleted: list[tuple[int, int]] = []
     roles = {
         TELEGRAM_ID: "creator",
         member: "administrator",
@@ -119,19 +121,22 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
         transport_bot = int(setup.url.path.split("/bot", 1)[1].split(":", 1)[0])
         method = setup.url.path.rsplit("/", 1)[-1]
         if method == "getChatMember":
-            assert chat == GROUP_ID
+            assert chat in {GROUP_ID, _SECOND_GROUP}
             uid = int(data["user_id"])
             result: Any = _get_member_payload(roles[uid], uid)
             result["user"]["is_bot"] = uid in {600, 601}
         elif method == "getChat":
-            assert chat == GROUP_ID
+            assert chat in {GROUP_ID, _SECOND_GROUP}
             result = {
                 "id": chat,
                 "type": "supergroup",
-                "title": "合成群",
+                "title": "第二个合成群" if chat == _SECOND_GROUP else "合成群",
                 "accent_color_id": 0,
                 "max_reaction_count": 1,
             }
+        elif method == "deleteMessage":
+            deleted.append((chat, int(data["message_id"])))
+            result = True
         elif method == "setChatTitle":
             names.append((chat, data["title"]))
             result = True
@@ -144,10 +149,10 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
             result["chat"]["id"] = chat
         else:
             assert method == "sendMessage" and "parse_mode" not in data
-            assert chat in {GROUP_ID, TELEGRAM_ID, member}
+            assert chat in {GROUP_ID, _SECOND_GROUP, TELEGRAM_ID, member}
             seq += 1
             result = _update(
-                data["text"], chat_type="supergroup" if chat == GROUP_ID else "private"
+                data["text"], chat_type="supergroup" if chat < 0 else "private"
             )["message"]
             result["message_id"] = seq
             result["chat"]["id"] = chat
@@ -157,7 +162,7 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
                 "first_name": "TestBot",
             }
             updates.append((chat, result))
-            if chat == GROUP_ID:
+            if chat < 0:
                 group_posts.append(result)
         return Response(200, content=json.dumps({"ok": True, "result": result}))
 
@@ -264,10 +269,26 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     assert group_posts == [message]
     await say(confirm, quote=private_preview)
     assert "明天还书" in group_posts[-1]["text"]
+    await _check_group_organizer(db, bot, tmp_path, monkeypatch, kind="todo")
+    await _check_group_organizer(db, bot, tmp_path, monkeypatch, kind="note")
+    await _check_group_organizer(db, bot, tmp_path, monkeypatch, kind="reminder")
     await _check_recent_digest(db, models, bot, roles, monkeypatch)
+    await _check_bound_profile_erase(db, models, say, monkeypatch, bot)
     bridge.reset_for_tests()
 
     monkeypatch.setenv("TELEGRAM_GROUP_MANAGE", "1")
+    for uid, receiver_id in ((-5, "601"), (-3, "600"), (-5, None)):
+        manage.audit(
+            -8, actor_id=uid, actor_role="admin", source=relay._SOURCE,
+            action="bridge_rename", result="success", receiver_bot_id=receiver_id,
+            detail="不可见的旧回执",
+        )
+    audit = await say(f"/查看我的群代办记录 群={GROUP_ID}")
+    assert audit and "转告：已办理" in audit["text"], audit
+    assert all(
+        value not in audit["text"]
+        for value in ("修改群名", "明天还书", "message_id", "旧回执")
+    )
     seq += 1
     rename = _update("请把群名改为合成读书会")
     rename["message"]["message_id"] = seq
@@ -287,6 +308,80 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     assert not names
     ack = await say(confirm, quote=rename_receipt)
     assert ack and "已修改" in ack["text"] and names == [(GROUP_ID, "合成读书会")]
+    bridge.reset_for_tests()
+
+    # Same private bridge, but publish only the original exact announcement;
+    # a revoked per-group tool grant voids an already reviewed proposal.
+    group_cfg = await db.get(models["GroupAgentConfig"], -8)
+    initial_grants = group_cfg.tool_allowlist
+    group_cfg.tool_allowlist = ["create_group_announcement"]
+    await db.commit()
+    original_posts = len(group_posts)
+    notice = "周五的讨论会改到下午四点，请带笔记本。"
+    announce = await say(f"/代发群公告 群={GROUP_ID} {notice}")
+    assert announce and notice in announce["text"]
+    group_cfg.tool_allowlist = []
+    await db.commit()
+    await say(confirm, quote=announce)
+    assert len(group_posts) == original_posts
+    group_cfg.tool_allowlist = ["create_group_announcement", "delete_group_notice"]
+    await db.commit()
+    seq += 1
+    raw_notice = _update(f"请在绑定群发布公告：{notice}")
+    raw_notice["message"]["message_id"] = seq
+    event_notice = Event.parse_event(raw_notice)
+    assert isinstance(event_notice, PrivateMessageEvent)
+    (tool,) = await relay.private_bridge_leaves(bot, event_notice)
+    assert tool.tool.name == "group_manage"
+    ctx.tool_view = {"group_manage": tool.tool}
+    ctx.scoped_leaf_runners = {"group_manage": tool.run}
+    changed = await execute_private_tool(
+        "group_manage", {"action": "announce", "content": "周五"}, ctx
+    )
+    assert not changed["result"]["proposed"]
+    result_notice = await execute_private_tool(
+        "group_manage", {"action": "announce", "content": notice}, ctx
+    )
+    assert result_notice["result"]["needs_confirm"]
+    receipt_notice = updates[-1][1]
+    await say(confirm, quote=receipt_notice, actor=member)
+    assert len(group_posts) == original_posts
+    confirmed = await say(confirm, quote=receipt_notice)
+    assert confirmed and "公告已发" in confirmed["text"]
+    await say(confirm, quote=receipt_notice)
+    assert len(group_posts) == original_posts + 1
+    assert group_posts[-1]["text"] == notice
+    assert manage.load(-8)["telegram_notices"][-1]["content"] == notice
+    notice_id = manage.load(-8)["telegram_notices"][-1]["notice_id"]
+    assert notice_id in confirmed["text"]
+    mine = await say("/查看我的群公告")
+    assert mine and notice_id in mine["text"] and notice in mine["text"]
+    theirs = await say("/查看我的群公告", actor=member)
+    assert theirs and notice_id not in theirs["text"] and notice not in theirs["text"]
+    other_delete = await say(f"/撤销我的群公告 {notice_id}", actor=member)
+    assert other_delete and "没有这条公告" in other_delete["text"]
+    seq += 1
+    retract = _update(f"撤回我的绑定群公告 {notice_id}")
+    retract["message"]["message_id"] = seq
+    deletion_request = Event.parse_event(retract)
+    assert isinstance(deletion_request, PrivateMessageEvent)
+    (tool,) = await relay.private_bridge_leaves(bot, deletion_request)
+    ctx.tool_view = {"group_manage": tool.tool}
+    ctx.scoped_leaf_runners = {"group_manage": tool.run}
+    proposal_delete = await execute_private_tool(
+        "group_manage", {"action": "delete_notice", "notice_id": notice_id}, ctx
+    )
+    assert proposal_delete["result"]["needs_confirm"] and not deleted
+    withdrawal = updates[-1][1]
+    assert notice_id in withdrawal["text"] and "不可恢复" in withdrawal["text"]
+    await say(confirm, quote=withdrawal, actor=member)
+    assert not deleted
+    await say(confirm, quote=withdrawal)
+    await say(confirm, quote=withdrawal)
+    assert deleted == [(GROUP_ID, group_posts[-1]["message_id"])]
+    assert not manage.load(-8)["telegram_notices"]
+    group_cfg.tool_allowlist = initial_grants
+    await db.commit()
     bridge.reset_for_tests()
 
     # Same scoped relay engine for documents; paths, forwarded files, unknown size,
@@ -331,13 +426,42 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     before = len(updates)
     await say(confirm, quote=fake_read)
     assert not any("从「合成群」" in result["text"] for _, result in updates[before:])
-    own_ack = await say(confirm, quote=preview_to_self, group=True)
-    assert own_ack and "你本人的私聊" in own_ack["text"]
-    assert any(
-        room == TELEGRAM_ID and "从「合成群」" in result["text"]
-        for room, result in updates[before:]
+    delivery = await _confirm_handoff_with_original_agent(
+        say, confirm, preview_to_self, updates, before, monkeypatch=monkeypatch
     )
     bridge.reset_for_tests()
+    await _check_group_followups(db, bot)
+    prior_posts = len(group_posts)
+    done = "/完成私聊代办"
+    unknown = await say(done, quote={**delivery, "message_id": 999999})
+    assert unknown and "未找到" in unknown["text"]
+    second_group = await say(f"{done} 群={_SECOND_GROUP}", quote=delivery)
+    assert second_group and "已标记办结" not in second_group["text"]
+    ack = await say(done, quote=delivery)
+    assert ack and "已标记办结" in ack["text"]
+    await say(done, quote=delivery)
+    assert len(group_posts) == prior_posts
+    await _check_group_followups(db, bot, status="办完了")
+    await _check_handoff_tool(say, bot, updates, tmp_path, monkeypatch)
+    await _check_ask_flow(
+        say, bot, group_posts, factory, monkeypatch, member=member, updates=updates
+    )
+    result = await _memory_control(
+        bot, "向绑定群共享我的爱好：围棋", {"action": "share", "keys": ["hobby"]}
+    )
+    assert result["needs_confirm"] and not result["shared"]
+    link_preview = updates[-1][1]
+    assert "围棋" in link_preview["text"]
+    assert not (await _memory_control(bot, "查看我的记忆互通设置", {"action": "view"}))[
+        "has_shared_note"
+    ]
+    await say(confirm, quote=link_preview)
+    assert (await _memory_control(bot, "查看我的记忆互通设置", {"action": "view"}))[
+        "has_shared_note"
+    ]
+    assert (await _memory_control(bot, "撤销绑定群共享记忆", {"action": "unshare"}))[
+        "revoked"
+    ]
     link = await say("/共享群记忆 我喜欢蓝色")
     assert link and "我喜欢蓝色" in link["text"]
     await say(confirm, quote=link)
@@ -393,7 +517,504 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
         await db.scalar(select(func.count()).select_from(models["GroupAgentMessage"]))
         == 0
     )
+    await _verify_explicit_target(bot, say, group_posts, monkeypatch=monkeypatch)
     bridge.reset_for_tests()
+
+
+async def _check_group_organizer(  # noqa: PLR0915 - write, replay and revocation
+    db: Any, bot: Bot, root: Path, monkeypatch: pytest.MonkeyPatch, *, kind: str
+) -> None:
+    from nonebot.adapters.telegram.event import Event, GroupMessageEvent
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        load_telegram_private_agenda,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
+    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+
+    command = {
+        "todo": "记到我的待办",
+        "note": "记到我的笔记",
+        "reminder": "20 分钟后私聊提醒我",
+    }[kind]
+    raw = _update(f"@YawnBot {command}：复习数学", chat_type="supergroup")
+    raw["message"]["chat"]["id"] = GROUP_ID
+    event = Event.parse_event(raw)
+    assert isinstance(event, GroupMessageEvent)
+    incoming = incoming_from_telegram(event)
+    assert incoming is not None
+    identity = await relay._identity(bot, event)
+    assert identity is not None
+    scope = TelegramTextHistoryKey(600, identity)
+    store = root / kind
+    store.mkdir()
+    if kind == "todo":
+        assert provision_telegram_private_agenda(store, scope, ())
+    enabled = True
+
+    async def allowed() -> bool:
+        return enabled
+
+    with monkeypatch.context() as mp:
+        setting = {"todo": "AGENDA", "note": "PROFILE", "reminder": "REMINDERS"}[kind]
+        mp.setenv(f"YAWN_TELEGRAM_PRIVATE_PILOT_{setting}_ROOT", str(store))
+        if kind == "note":
+            mp.setattr(private_agent_config, "private_agent_enabled", True)
+            mp.setattr(private_agent_config, "private_agent_auto_reply", True)
+        if kind == "reminder":
+            assert "add_to_my_assistant" not in await relay.group_bridge_bindings(
+                bot, event, incoming, allowed
+            )
+            mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_REMINDERS", "1")
+            mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+            mp.setattr(private_agent_config, "private_agent_proactive", True)
+        binding = (await relay.group_bridge_bindings(bot, event, incoming, allowed))[
+            "add_to_my_assistant"
+        ]
+        ctx = ToolExecutionContext(
+            bot=None,
+            group_id=-8,
+            actor_user_id=-5,
+            session=db,
+            actor_can_manage=False,
+            capabilities=BotGroupCapabilities(
+                role="admin", can_manage=False, actions=frozenset()
+            ),
+        )
+        assert await binding.available()
+        assert binding.execute is not None
+        with pytest.raises(PermissionError):
+            await binding.execute({"kind": kind, "content": "不是本人的原话"}, ctx)
+        request: dict[str, Any] = {"kind": kind, "content": "复习数学"}
+        if kind == "reminder":
+            request["in_minutes"] = 20
+            with pytest.raises(PermissionError):
+                await binding.execute({**request, "in_minutes": 21}, ctx)
+        result = await binding.execute(request, ctx)
+        assert result.result["saved"] == kind
+        assert "复习数学" not in str(result.result)
+        if kind == "todo":
+            items = load_telegram_private_agenda(store, scope)
+            assert items is not None
+            assert [item.title for item in items] == ["复习数学"]
+        elif kind == "note":
+            now = now_beijing()
+            run_scoped_notes(
+                store,
+                scope,
+                {"action": "add", "content": "私聊写的笔记"},
+                now,
+                event.message_id,
+            )
+            result = run_scoped_notes(store, scope, {"action": "list"}, now, 1)
+            assert [note["content"] for note in result["notes"]] == [
+                "私聊写的笔记",
+                "复习数学",
+            ]
+        else:
+            await _assert_private_reminder_delivery(store, scope, bot, mp)
+        from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+
+        with pytest.raises(ToolError, match=r"已经添加|已处理|已经设置过"):
+            await binding.execute(request, ctx)
+        if kind == "note":
+            mp.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT")
+        elif kind == "reminder":
+            mp.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND")
+        else:
+            enabled = False
+        assert not await binding.available()
+        with pytest.raises(PermissionError):
+            await binding.execute(request, ctx)
+
+
+async def _confirm_handoff_with_original_agent(  # noqa: PLR0913 - relay fixture
+    say: Any,
+    confirm: str,
+    preview: Any,
+    updates: Any,
+    before: int,
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Any]:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from openai.types.chat import ChatCompletionMessage
+
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.private_prompt import (
+        PRIVATE_HANDOFF_NOTICE,
+        PRIVATE_HANDOFF_TURN,
+    )
+
+    reply = "我们把这周一起读书的时间定在周五，怎么样？"
+    recorded = Mock()
+
+    async def completion(messages: Any, tools: Any, *, tool_choice: str) -> Any:
+        content = "\n".join(str(row.get("content")) for row in messages)
+        assert PRIVATE_HANDOFF_NOTICE in content and PRIVATE_HANDOFF_TURN in content
+        assert "这周一起读书" in content
+        assert not tools and tool_choice == "none"
+        return ChatCompletionMessage(role="assistant", content=reply)
+
+    run = AsyncMock(side_effect=completion)
+    with monkeypatch.context() as mp:
+        mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+        mp.setattr(boot, "_complete", run)
+        mp.setattr(
+            boot,
+            "installed_private_pilot",
+            lambda: SimpleNamespace(record_handoff_delivery=recorded),
+        )
+        ack = await say(confirm, quote=preview, group=True)
+        assert ack and "你本人的私聊" in ack["text"] and reply not in ack["text"]
+        await say(confirm, quote=preview, group=True)
+    run.assert_awaited_once()
+    recorded.assert_called_once()
+    key, notice, delivered = recorded.call_args.args
+    assert key.actor.user.platform_id == str(TELEGRAM_ID)
+    assert PRIVATE_HANDOFF_NOTICE in notice and delivered == reply
+    (result,) = [
+        message
+        for room, message in updates[before:]
+        if room == TELEGRAM_ID and message["text"] == reply
+    ]
+    return result
+
+
+async def _check_handoff_tool(
+    say: Any, bot: Bot, updates: Any, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.telegram.event import Event, GroupMessageEvent
+    from openai.types.chat import ChatCompletionMessage
+
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+        TelegramTextHistoryKey,
+    )
+
+    raw = _update("查看我的待办", chat_type="supergroup")
+    raw["message"]["chat"]["id"] = GROUP_ID
+    event = Event.parse_event(raw)
+    assert isinstance(event, GroupMessageEvent)
+    actor = await relay._identity(bot, event)
+    assert actor is not None
+    key = TelegramTextHistoryKey(int(bot.self_id), actor)
+    scoped = root / "handoff-agenda"
+    scoped.mkdir()
+    label = "只在本人待办中的测试记录"
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+    )
+
+    assert provision_telegram_private_agenda(
+        scoped, key, (TelegramAgendaItem(1, "task", label, due_at=None, done=False),)
+    )
+
+    async def completion(messages: Any, tools: Any, *, tool_choice: str) -> Any:
+        assert [tool["function"]["name"] for tool in tools] == ["todos"]
+        assert tool_choice == "auto"
+        last_tool = [row for row in messages if row["role"] == "tool"]
+        if not last_tool:
+            assert label not in str(messages)
+            return ChatCompletionMessage.model_validate(
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "id": "handoff-todo",
+                            "function": {
+                                "name": "todos",
+                                "arguments": '{"action":"list"}',
+                            },
+                        },
+                        {
+                            "type": "function",
+                            "id": "handoff-forged",
+                            "function": {
+                                "name": "todos",
+                                "arguments": '{"action":"delete"}',
+                            },
+                        },
+                    ],
+                }
+            )
+        results = [json.loads(row["content"]) for row in last_tool]
+        assert results[0]["result"]["todos"][0]["content"] == label
+        assert not results[1]["ok"]
+        return ChatCompletionMessage(role="assistant", content=label)
+
+    with monkeypatch.context() as mp:
+        mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+        mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT", str(scoped))
+        run = AsyncMock(side_effect=completion)
+        mp.setattr(boot, "_complete", run)
+        sent_at = len(updates)
+        preview = await say("/转到我的私聊 查看我的待办", group=True)
+        assert preview and label not in preview["text"]
+        await say("/确认转告", quote=preview, group=True)
+        assert len(run.await_args_list) == len(("工具调用", "最终回复"))
+        assert [room for room, row in updates[sent_at:] if label in row["text"]] == [
+            TELEGRAM_ID
+        ]
+
+
+async def _check_ask_flow(  # noqa: PLR0913, PLR0915 - fresh reply batching fixture
+    say: Any,
+    bot: Bot,
+    group_posts: Any,
+    factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    member: int,
+    updates: Any,
+) -> None:
+    from nonebot.adapters.telegram.event import Event, GroupMessageEvent
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent import telegram_group_dialogue as dialogue
+    from src.plugins.yawn_core.yawn_agent import telegram_private_asks as asks
+
+    monkeypatch.setattr(asks, "get_session", factory)
+    monkeypatch.setattr(dialogue, "get_session", factory)
+    count = len(group_posts)
+    preview = await say("/代问到群 谁周五有空？")
+    assert preview and "谁周五有空" in preview["text"]
+    assert len(group_posts) == count
+    await say("/确认转告", quote=preview)
+    (posted,) = group_posts[count:]
+    assert "谁周五有空" in posted["text"] and "引用回复" in posted["text"]
+
+    raw = _update("周五我有空", chat_type="supergroup")
+    raw["message"]["chat"]["id"] = GROUP_ID
+    raw["message"]["message_id"] = posted["message_id"] + 1
+    raw["message"]["from"]["id"] = member
+    raw["message"]["reply_to_message"] = deepcopy(posted)
+    event = Event.parse_event(deepcopy(raw))
+    assert isinstance(event, GroupMessageEvent)
+    incoming = incoming_from_telegram(event)
+    assert incoming
+    with monkeypatch.context() as mp:
+        mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+        mp.setattr(asks.bridge, "reply_batch_seconds", lambda: 0)
+        # Hold the original batch window until both replies are collected.
+        from unittest.mock import AsyncMock
+
+        real_delivery = asks.deliver_answers
+        pending = AsyncMock(return_value=False)
+        mp.setattr(asks, "deliver_answers", pending)
+        await dialogue.respond_to_native_group_text(bot, event)
+        (work,) = asks._delivery_tasks.values()
+        await work
+        assert pending.await_args is not None
+        scope = pending.await_args.args[1]
+        assert scope.actor.platform_id == str(TELEGRAM_ID)
+        assert not await asks.capture_reply(
+            bot, event, incoming, group_id=-8, user_id=-3
+        )
+        raw["message"]["message_id"] += 1
+        another = Event.parse_event(raw)
+        assert isinstance(another, GroupMessageEvent)
+        await dialogue.respond_to_native_group_text(bot, another)
+        (work,) = asks._delivery_tasks.values()
+        await work
+
+        before = len(updates)
+        mp.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND")
+        assert not await real_delivery(bot, scope)
+        assert len(updates) == before
+        mp.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND", "1")
+        assert await real_delivery(bot, scope)
+        assert not await real_delivery(bot, scope)
+        ((chat, delivery),) = updates[before:]
+        expected_replies = 2
+        assert chat == TELEGRAM_ID
+        assert delivery["text"].count("周五我有空") == expected_replies
+    (group_ask,) = asks.ask_progress(-8, bot.self_id, -5)
+    assert group_ask["replies"] == expected_replies
+    assert "周五我有空" not in str(group_ask)
+    assert not asks.ask_progress(-8, bot.self_id, -3)
+    assert not asks.ask_progress(-8, "601", -5)
+    reply = await say("/查看群代问回复")
+    assert reply and "周五我有空" in reply["text"]
+    not_yours = await say("/查看群代问回复", actor=member)
+    assert not_yours and "周五我有空" not in not_yours["text"]
+
+
+async def _check_group_followups(
+    db: Any, bot: Bot, *, status: str = "已经私聊他了"
+) -> None:
+    from dataclasses import replace
+
+    from nonebot.adapters.telegram.event import Event, GroupMessageEvent
+
+    from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
+    from src.plugins.yawn_core.yawn_agent import group_manage as manage
+    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
+    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+
+    for group_id, actor_id, other_bot in ((-8, -3, 600), (-8, -5, 601), (-81, -5, 600)):
+        manage.audit(
+            group_id,
+            actor_id=actor_id,
+            actor_role="owner",
+            source=relay._SOURCE,
+            action="bridge_handoff",
+            result="success",
+            target_id=other_bot,
+            detail="不公开的回执",
+        )
+    raw = _update("@YawnBot 查一下我的私聊代办进度", chat_type="supergroup")
+    raw["message"]["chat"]["id"] = GROUP_ID
+    event = Event.parse_event(raw)
+    assert isinstance(event, GroupMessageEvent)
+    incoming = incoming_from_telegram(event)
+    assert incoming is not None
+    enabled = True
+
+    async def allowed() -> bool:
+        return enabled
+
+    bindings = await relay.group_bridge_bindings(bot, event, incoming, allowed)
+    assert set(bindings) == {"my_private_followups"}
+    binding = bindings["my_private_followups"]
+    context = ToolExecutionContext(
+        bot=None,
+        group_id=-8,
+        actor_user_id=-5,
+        session=db,
+        actor_can_manage=False,
+        capabilities=BotGroupCapabilities(
+            role="admin", can_manage=False, actions=frozenset()
+        ),
+    )
+    assert await binding.available()
+    assert binding.execute is not None
+    result = (await binding.execute({}, context)).result
+    (row,) = result["moved_to_private"]
+    assert set(row) == {"when", "status"}
+    assert row["status"] == status
+    assert "这周一起读书" not in str(result)
+    for peer in (replace(context, actor_user_id=-3), replace(context, group_id=-81)):
+        with pytest.raises(PermissionError):
+            await binding.execute({}, peer)
+    enabled = False
+    assert not await binding.available()
+    with pytest.raises(PermissionError):
+        await binding.execute({}, context)
+
+
+async def _assert_private_reminder_delivery(
+    root: Path, scope: Any, bot: Bot, mp: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime
+    from unittest.mock import AsyncMock
+
+    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminder
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateRecord,
+        read_telegram_private_record,
+    )
+
+    record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
+    assert record is not None
+    (task,) = record["reminders"]
+    assert task.get("mode", "notify") == "notify"
+    due = datetime.fromisoformat(task["due"])
+    wires = []
+
+    async def send(_self: Any, msg: Any, *, before_attempt: Any) -> str:
+        assert await before_attempt()
+        wires.append((msg.target, msg.text))
+        return "79"
+
+    mp.setattr(reminder.TelegramTextOutbound, "send_guarded_private_text", send)
+    assert (
+        await reminder.dispatch_telegram_private_reminders(
+            root, scope, bot, due, AsyncMock(return_value=True)
+        )
+        == 1
+    )
+    assert wires == [(scope.actor.user, "⏰ 提醒：复习数学")]
+
+
+async def _seed_other_group(db: Any, models: Any) -> None:
+    group_key = -18
+    db.add(
+        models["BotGroup"](
+            group_id=group_key, platform="telegram", platform_id=str(_SECOND_GROUP)
+        )
+    )
+    await db.flush()
+    db.add_all(
+        [
+            models["UserGroup"](group_id=group_key, user_id=-5),
+            models["GroupAgentConfig"](group_id=group_key),
+            models["GroupFeature"](
+                group_id=group_key, feature="group_agent", enabled=True
+            ),
+        ]
+    )
+    await db.commit()
+
+
+def _select_both(bot: Bot, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bot.adapter, "_capture_target", None)
+    monkeypatch.setattr(
+        bot.adapter,
+        "_capture_targets",
+        ((bot.self_id, GROUP_ID), (bot.self_id, _SECOND_GROUP)),
+    )
+    monkeypatch.setattr(bot.adapter, "_startup_check_groups", (GROUP_ID, _SECOND_GROUP))
+
+
+async def _verify_explicit_target(
+    bot: Bot,
+    say: Any,
+    group_posts: Any,
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _select_both(bot, monkeypatch)
+    count = len(group_posts)
+    ambiguous = await say("/转告到群 明天带笔")
+    assert ambiguous and "群=" in ambiguous["text"]
+    unknown = await say("/转告到群 群=-444 明天带笔")
+    assert unknown and "无法验证" in unknown["text"]
+    selected = await say(f"/转告到群 群={_SECOND_GROUP} 明天带笔")
+    assert selected and "第二个合成群" in selected["text"]
+    assert len(group_posts) == count
+    quoted = deepcopy(selected)
+    quoted["text"] = f"伪造引用内容里的群：{GROUP_ID}"
+    sent = await say("/确认转告", quote=quoted)
+    assert sent and "已发" in sent["text"]
+    assert len(group_posts) == count + 1
+    assert group_posts[-1]["chat"]["id"] == _SECOND_GROUP
+    assert group_posts[-1]["text"] == "〔Alice 让我转告〕明天带笔"
+    await say("/确认转告", quote=selected)
+    assert len(group_posts) == count + 1
 
 
 async def _check_recent_digest(
@@ -491,5 +1112,200 @@ async def _check_recent_digest(
             {"period": "2026-12-01", "summary": "聊了读书计划 [号码]。"},
         ]
         assert await before_delivery()
+        assert (
+            await _memory_control(
+                bot, "私聊不再提绑定群", {"action": "mute_group", "group": "绑定群"}
+            )
+        )["muted"]
+        assert not await before_delivery()
+        assert await relay.private_group_recent_scope(bot, ask) is None
+        assert (
+            await _memory_control(
+                bot, "私聊恢复提绑定群", {"action": "unmute_group", "group": "绑定群"}
+            )
+        )["visible"]
+        assert not (
+            await _memory_control(
+                bot, "关闭私聊群摘要", {"action": "group_talk", "on": False}
+            )
+        )["visible"]
+        assert await relay.private_group_recent_scope(bot, ask) is None
+        assert (
+            await _memory_control(
+                bot, "开启私聊群摘要", {"action": "group_talk", "on": True}
+            )
+        )["visible"]
+        assert await before_delivery()
         mp.setitem(roles, 301, "left")
         assert not await before_delivery()
+
+
+async def _memory_control(bot: Bot, text: str, args: dict[str, Any]) -> dict[str, Any]:
+    from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
+
+    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private_tools import (
+        PrivateToolContext,
+        execute_private_tool,
+    )
+
+    event = Event.parse_event(_update(text))
+    assert isinstance(event, PrivateMessageEvent)
+    (leaf,) = await relay.private_bridge_leaves(bot, event)
+    name = "memory_link"
+    assert leaf.tool.name == name
+    ctx = PrivateToolContext(
+        None,
+        -5,
+        600,
+        [],
+        now_beijing(),
+        tool_view={name: leaf.tool},
+        available=frozenset({name}),
+        scoped_leaf_runners={name: leaf.run},
+    )
+    denied = await execute_private_tool(name, {**args, "group": "别的群"}, ctx)
+    assert not denied["ok"]
+    outcome = await execute_private_tool(name, args, ctx)
+    assert outcome["ok"], outcome
+    return outcome["result"]
+
+
+async def _check_bound_profile_erase(  # noqa: PLR0915
+    db: Any,
+    models: dict[str, Any],
+    say: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    bot: Bot,
+) -> None:
+    """One authenticated private preview; never send the result to the group."""
+    from unittest.mock import AsyncMock
+
+    from src.plugins.yawn_core.yawn_agent import (
+        group_memory_filters,
+        memory_link,
+        memory_self,
+        private_memory,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+        TelegramMemoryReceiver,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_group_profile_tools import SWITCH
+    from src.plugins.yawn_core.yawn_agent.telegram_private_group_recent import (
+        GROUP_RECENT_FLAG,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+        personal_fact_scope,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    receiver = TelegramMemoryReceiver(-8, -4, 600, GROUP_ID)
+    other = TelegramMemoryReceiver(-8, -9, 601, GROUP_ID)
+    await _seed_other_group(db, models)
+    second = TelegramMemoryReceiver(-18, -4, 600, _SECOND_GROUP)
+    other_cfg = await db.get(models["GroupAgentConfig"], -18)
+    other_cfg.tool_allowlist = ["get_person_profile", "forget_about_me"]
+    cfg = await db.get(models["GroupAgentConfig"], -8)
+    original = cfg.tool_allowlist
+    cfg.tool_allowlist = ["get_person_profile", "forget_about_me"]
+    now = now_beijing()
+    for destination, who, content in (
+        (receiver, -5, "钢琴、绘画"),
+        (other, -5, "钢琴另一机器人"),
+        (receiver, -3, "钢琴另一成员"),
+    ):
+        await memory_self.remember_member_fact(
+            db, -8, who, "skill", content, now=now, receiver=destination
+        )
+    await memory_self.remember_member_fact(
+        db, -18, -5, "skill", "钢琴伴奏、写作", now=now, receiver=second
+    )
+    await private_memory.remember(
+        db, -5, "skill", "钢琴曲", now=now, memory_scope=personal_fact_scope(600)
+    )
+    await db.commit()
+    provider = AsyncMock(
+        side_effect=AssertionError("memory command text must not leave the bot")
+    )
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    with monkeypatch.context() as mp:
+        mp.setattr(boot, "get_session", factory)
+        for flag in (GROUP_RECENT_FLAG, SWITCH, "TELEGRAM_GROUP_AGENT_CONTEXT"):
+            mp.setenv(flag, "1")
+        matcher = boot.install_configured_telegram_private_pilot(
+            register_private_text_pilot, complete=provider
+        )
+        assert matcher is not None
+        try:
+            query = f"私聊和绑定群 群={GROUP_ID} 钢琴"
+            listing = await say("/查我的记忆 " + query)
+            assert (
+                listing and "钢琴曲" in listing["text"] and "绘画" in listing["text"]
+            ), listing
+            assert "另一" not in listing["text"]
+            preview = await say("/预览忘记 " + query)
+            assert preview and "涉及 2 条" in preview["text"]
+            mp.setenv(SWITCH, "0")
+            refused = await say("/确认忘记", quote=preview)
+            assert refused and "重新" in refused["text"]
+            mp.setenv(SWITCH, "1")
+            _select_both(bot, mp)
+            duplicate = await say(f"/查我的记忆 绑定群 群={GROUP_ID},{GROUP_ID} 钢琴")
+            assert duplicate and "钢琴" not in duplicate["text"]
+            combined = f"私聊和绑定群 群={GROUP_ID},{_SECOND_GROUP} 钢琴"
+            both = await say("/查我的记忆 " + combined)
+            assert both and all(
+                item in both["text"]
+                for item in ("钢琴曲", "写作", str(GROUP_ID), str(_SECOND_GROUP))
+            ), both
+            assert "另一" not in both["text"]
+            preview = await say("/预览忘记 " + combined)
+            assert preview and "涉及 3 条" in preview["text"]
+            # Revocation on just one selected group invalidates the entire batch.
+            other_cfg.tool_allowlist = ["get_person_profile"]
+            await db.commit()
+            refused = await say("/确认忘记", quote=preview)
+            assert refused and "重新" in refused["text"]
+            other_cfg.tool_allowlist = ["get_person_profile", "forget_about_me"]
+            await db.commit()
+            preview = await say("/预览忘记 " + combined)
+            assert preview and "涉及 3 条" in preview["text"]
+            result = await say("/确认忘记", quote=preview)
+            assert result and "已处理 3 条" in result["text"], result
+            async with factory() as fresh:
+                facts = await memory_self._subject_rows(
+                    fresh, -8, -5, receiver=receiver
+                )
+                assert facts["skill"].content == "绘画"
+                more = await memory_self._subject_rows(
+                    fresh, -18, -5, receiver=second
+                )
+                assert more["skill"].content == "写作"
+                others = await memory_self._subject_rows(fresh, -8, -5, receiver=other)
+                assert others["skill"].content == "钢琴另一机器人"
+                member = await memory_self._subject_rows(
+                    fresh, -8, -3, receiver=receiver
+                )
+                assert member["skill"].content == "钢琴另一成员"
+                rules = await group_memory_filters.load_filters(
+                    fresh, receiver, {-5}, now
+                )
+                assert memory_link.suppressed(
+                    -5,
+                    "skill",
+                    "钢琴",
+                    now=now,
+                    scope="group",
+                    group_id=-8,
+                    state=rules[-5],
+                )
+            provider.assert_not_awaited()
+        finally:
+            matcher.destroy()
+            cfg.tool_allowlist = original
+            await db.commit()

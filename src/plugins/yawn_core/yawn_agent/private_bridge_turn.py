@@ -28,6 +28,15 @@ def handoff_payload(handoff: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def handoff_notice(handoff: dict[str, Any], *, scoped_only: bool = False) -> str:
+    from .private_prompt import PRIVATE_HANDOFF_NOTICE
+    from .prompt_sections import apply_section
+
+    return apply_section(
+        "private.handoff_notice", PRIVATE_HANDOFF_NOTICE, scoped_only=scoped_only
+    ) + "\n" + json.dumps(handoff_payload(handoff), ensure_ascii=False)
+
+
 def fallback_opening(handoff: dict[str, Any]) -> str:
     topic = str(handoff.get("topic") or "")
     topic = topic if len(topic) <= 30 else topic[:30] + "…"
@@ -44,9 +53,7 @@ async def open_handoff(bot: Any, user_id: int, handoff: dict[str, Any]) -> bool:
         _recent_history,
         handle_private_turn,
     )
-    from .private_prompt import PRIVATE_HANDOFF_NOTICE
     from .private_scheduler import record_outgoing
-    from .prompt_sections import apply_section
 
     handoff_id = str(handoff.get("id"))
     async with user_turn_lock(user_id):
@@ -54,9 +61,7 @@ async def open_handoff(bot: Any, user_id: int, handoff: dict[str, Any]) -> bool:
         if current.get("status") not in {"opening", None}:
             dbg(f"私聊用户 {user_id} 转来的事 {handoff_id} 已经在处理，不重复开口")
             return True
-        notice = apply_section("private.handoff_notice", PRIVATE_HANDOFF_NOTICE) + "\n" + json.dumps(
-            handoff_payload(current), ensure_ascii=False
-        )
+        notice = handoff_notice(current)
         text: str | None = None
         try:
             async with get_session() as session:
@@ -93,4 +98,4 @@ async def open_handoff(bot: Any, user_id: int, handoff: dict[str, Any]) -> bool:
         return True
 
 
-__all__ = ["fallback_opening", "handoff_payload", "open_handoff"]
+__all__ = ["fallback_opening", "handoff_notice", "handoff_payload", "open_handoff"]

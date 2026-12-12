@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
 
 _COMMAND = "/倒数日"
-_ADD = re.compile(r"添加 +([0-9]{4}-[0-9]{2}-[0-9]{2})\s*\|\s*(.+)")
+_ADD = re.compile(r"添加(并提醒)? +([0-9]{4}-[0-9]{2}-[0-9]{2})\s*\|\s*(.+)")
 _REMOVE = re.compile(r"删除 +([1-9][0-9]{0,10})")
 _EXPLICIT_ADD = re.compile(
     r"添加(?:我的)?倒数日[：:] *([0-9]{4}-[0-9]{2}-[0-9]{2}) *\| *(.{1,40})"
@@ -29,9 +29,11 @@ _EXPLICIT_ADD = re.compile(
 _EXPLICIT_DELETE = re.compile(r"删除(?:我的)?倒数日 *#? *([1-9][0-9]{0,5}|1000000)")
 _BEIJING = ZoneInfo("Asia/Shanghai")
 _MAX_DISPLAY = 8
+_MAX_TITLE = 40
 _HELP = (
     "用法：/倒数日 列表；/倒数日 添加 2099-01-02 | 名称；"
-    "/倒数日 删除 编号。按北京时间算天数，不发送提醒。"
+    "/倒数日 添加并提醒 2099-01-02 | 名称；/倒数日 删除 编号。"
+    "只有明确写「添加并提醒」才发到日通知，按北京时间。"
 )
 
 
@@ -44,8 +46,8 @@ def _countdown_args(text: str) -> dict[str, Any] | None:
     if not tail or tail == ["列表"]:
         return {"action": "list"}
     if text.isprintable() and (match := _ADD.fullmatch(tail[0])):
-        day, title = match.groups()
-        return {"action": "add", "date": day, "title": title, "notify": False}
+        notify, day, title = match.groups()
+        return {"action": "add", "date": day, "title": title, "notify": bool(notify)}
     if match := _REMOVE.fullmatch(tail[0]):
         return {"action": "delete", "id": int(match[1])}
     return None
@@ -68,6 +70,8 @@ def _format_line(item: dict[str, Any]) -> str:
     state = "今天" if not left else (
         f"还有 {left} 天" if left > 0 else f"已过去 {-left} 天"
     )
+    if item["notify"]:
+        state += "，到日提醒"
     return f"#{item['id']} {item['title']}（{item['date']}，{state}）"
 
 
@@ -81,12 +85,13 @@ def _format_listing(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def run_scoped_countdown(
+def run_scoped_countdown(  # noqa: PLR0913 - native opt-in is a separate trust boundary
     root: Path, scope: TelegramTextHistoryKey, args: dict[str, Any],
-    now: datetime, message_id: int,
+    now: datetime, message_id: int, *,
+    allow_native_notice: bool = False,
 ) -> dict[str, Any]:
     if args.get("action") == "add":
-        args = {**args, "notify": False}
+        args = {**args, "notify": allow_native_notice and args.get("notify") is True}
     local_now = now.astimezone(_BEIJING) if now.tzinfo is not None else now
 
     def mutate(record: dict[str, Any]) -> dict[str, Any]:
@@ -101,6 +106,8 @@ def run_scoped_countdown(
         if message_id <= last:
             raise ToolError("这条倒数日操作已处理或已过时。", code=ERROR_DUPLICATE)
         result = countdowns_for_record(record, args, local_now)
+        if args.get("notify") is True:
+            record["countdowns"][-1]["telegram_notice_approved"] = True
         record["last_request_id"] = message_id
         return result
 
@@ -128,11 +135,40 @@ def handle_telegram_countdown(
     if args is None or message_id < 1:
         return _HELP
     try:
-        result = run_scoped_countdown(root, scope, args, now, message_id)
+        result = run_scoped_countdown(
+            root, scope, args, now, message_id, allow_native_notice=True,
+        )
     except ToolError as exc:
         return str(exc)
     if args["action"] == "list":
         return _format_listing(result)
     if args["action"] == "delete":
         return f"已删除倒数日 #{result['deleted']}。"
-    return f"已添加倒数日：{_format_line(result['added'])}，不会发送提醒。"
+    added = result["added"]
+    detail = (
+        "按北京时间在到日 09:00 后通知；免打扰或关闭主动消息时不发。"
+        if added["notify"] else "不会发送提醒。"
+    )
+    return f"已添加倒数日：{_format_line(added)}，{detail}"
+
+
+def approved_telegram_countdown_notices(
+    root: Path, scope: TelegramTextHistoryKey, now: datetime,
+) -> list[dict[str, Any]]:
+    """Supply only explicitly approved, current-day rows to the QQ planner."""
+    record = read_telegram_private_record(root, scope, TelegramPrivateRecord.COUNTDOWNS)
+    items = (record or {}).get("countdowns")
+    if not isinstance(items, list):
+        return []
+    today = now.date().isoformat()
+    return [
+        {"id": row["id"], "title": row["title"], "date": today, "notify": True}
+        for row in items
+        if (
+            isinstance(row, dict) and row.get("telegram_notice_approved") is True
+            and row.get("notify") is True and row.get("date") == today
+            and type(row.get("id")) is int and row["id"] > 0
+            and isinstance(row.get("title"), str)
+            and 0 < len(row["title"]) <= _MAX_TITLE and row["title"].isprintable()
+        )
+    ]

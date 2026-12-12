@@ -435,7 +435,7 @@ def _log(record: dict[str, Any], item: dict[str, Any], now: datetime, result: st
 
 
 def recent_run_receipts(
-    record: dict[str, Any], item_id: int, *, limit: int = 3,
+    record: dict[str, Any], item_id: int, *, limit: int = 3, mode: str | None = None,
 ) -> list[dict[str, str]]:
     """Project times and status codes from one record's bounded run ledger."""
     flags = record.get("flags")
@@ -445,6 +445,8 @@ def recent_run_receipts(
     receipts: list[dict[str, str]] = []
     for row in log:
         if not isinstance(row, dict) or row.get("id") != item_id:
+            continue
+        if mode is not None and row.get("mode") != mode:
             continue
         at, result = parse(row.get("at")), row.get("result")
         if at is None or not isinstance(result, str):

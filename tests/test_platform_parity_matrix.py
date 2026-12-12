@@ -90,7 +90,8 @@ def test_matrix_lists_every_registered_qq_tool_once() -> None:
 
 def test_matrix_accepted_differences_apply_only_to_telegram_and_have_evidence() -> None:
     source = _MATRIX.read_text(encoding="utf-8")
-    assert "**QQ 功能不缩减。**" in source
+    first_paragraph = source.split("\n\n", maxsplit=2)[1]
+    assert first_paragraph.startswith("**QQ 功能不缩减。**")
     public_rows = _rows(_section(source, "用户能做什么").split("### 已接受差异")[0], 4)
     difference_rows = _rows(
         _section(source, "用户能做什么").split("### 已接受差异")[1], 4
@@ -114,6 +115,26 @@ def test_matrix_accepted_differences_apply_only_to_telegram_and_have_evidence() 
         assert (_MATRIX.parent / relative).is_file(), relative
 
 
+
+def test_required_telegram_policy_is_explicit_in_the_matrix() -> None:
+    source = _MATRIX.read_text(encoding="utf-8")
+    public = _rows(_section(source, "用户能做什么").split("### 已接受差异")[0], 4)
+    policy = {label: tg for label, _, tg, _ in public}
+    required = {
+        "群画像、群 Agent 入场": ("关闭 Bot 隐私模式", "群管理员"),
+        "附件大小": ("⛔", "20 MiB", "10 MiB", "50 MiB"),
+        "表情包": ("图片/动图", "真实 Telegram 贴纸包", "本期不做"),
+        "好友闸门": ("/start",),
+        "管理网页与我的空间": ("一次性码",),
+        "连接和凭据": ("Token 不回显", "重启"),
+        "大语音（官方上限内）": ("✅", "原生语音消息", "不改发文件"),
+        "游戏、回放、身份链接": ("⏸", "狼人杀", "RPG", "不纳入"),
+    }
+    for label, terms in required.items():
+        assert label in policy, label
+        assert all(term in policy[label] for term in terms), label
+
+
 def test_verified_matrix_rows_point_to_executable_tests() -> None:
     source = _MATRIX.read_text(encoding="utf-8")
     public = _rows(_section(source, "用户能做什么").split("### 已接受差异")[0], 4)
@@ -132,11 +153,25 @@ def test_verified_matrix_rows_point_to_executable_tests() -> None:
             assert has_test, label
         elif state.startswith("❌"):
             assert tracked, label
+        elif state.startswith("⏸"):
+            assert "[roadmap]" in evidence, label
+
+
+def test_completion_checklist_has_no_wholly_unimplemented_row() -> None:
+    source = _MATRIX.read_text(encoding="utf-8")
+    public = _rows(_section(source, "用户能做什么").split("### 已接受差异")[0], 4)
+    private = _rows(_section(source, "私聊 Agent："), 3)
+    group = _rows(_section(source, "群 Agent："), 3)
+    missing = [
+        label for label, _, state, *_ in [*public, *private, *group]
+        if state.startswith("❌")
+    ]
+    assert not missing, f"#197 仍有整行未接入：{', '.join(missing)}"
 
 
 def test_milestone_records_have_test_links_and_keep_final_parity_open() -> None:
     record = _MILESTONES.read_text(encoding="utf-8")
-    rows = _rows(record, 3)
+    rows = _rows(record.split("\n## ", maxsplit=1)[0], 3)
     assert {row[0].split()[0] for row in rows} == {
         "M4",
         "M5",

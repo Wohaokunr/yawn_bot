@@ -136,6 +136,10 @@ def plan_user(record: dict[str, Any], now: datetime, *, proactive_ok: bool) -> t
     return messages, pending
 
 
+def checkin_nudge_text(missing: int) -> str:
+    return f"今天还有 {missing} 个群没签到哦，回我一句“帮我签到”就好～"
+
+
 async def _unchecked_groups(user_id: int, now: datetime) -> int:
     from nonebot_plugin_orm import get_session
 
@@ -209,7 +213,7 @@ async def run_tick(
                 missing = 0
             if missing:
                 messages.append(
-                    _voice(store.load(user_id), f"今天还有 {missing} 个群没签到哦，回我一句“帮我签到”就好～")
+                    _voice(store.load(user_id), checkin_nudge_text(missing))
                 )
         if proactive_ok:
             messages.extend(await _affinity_nudges(user_id, now))

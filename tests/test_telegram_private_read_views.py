@@ -26,11 +26,16 @@ async def test_model_reads_only_own_scoped_counts_and_validated_persona(
     clock: datetime,
 ) -> None:
     from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
-    from src.plugins.yawn_core.yawn_agent import private_memory
+    from src.plugins.yawn_core.yawn_agent import private_memory, private_persona
     from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+        run_scoped_countdown,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_mood import run_scoped_mood
+    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
     from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
         personal_fact_scope,
     )
@@ -61,10 +66,31 @@ async def test_model_reads_only_own_scoped_counts_and_validated_persona(
                 {
                     "mode": "custom",
                     "card": {"schema_version": 3, "name": label, "self_name": "小树"},
+                    "history": [{
+                        "action": "preset" if key == own else "reset",
+                        "at": "2026-12-08T09:00:00+08:00",
+                        "actor": "not-for-model",
+                        "card": {"schema_version": 3, "name": "旧人设不要回显"},
+                    }],
                 },
                 {"unapproved_field": "not-for-model"},
             )
             assert provision_telegram_private_profile(tmp_path, key, profile)
+            run_scoped_notes(
+                tmp_path, key, {"action": "add", "content": f"私密{label}"}, clock, 1
+            )
+            if key != own:
+                run_scoped_notes(
+                    tmp_path, key, {"action": "add", "content": "私密其他"}, clock, 2
+                )
+        run_scoped_mood(
+            tmp_path, own,
+            {"action": "log", "score": 4, "note": "私密心情"}, clock, 1,
+        )
+        run_scoped_countdown(
+            tmp_path, own,
+            {"action": "add", "date": "2027-01-01", "title": "私密日期"}, clock, 1,
+        )
         assert provision_telegram_private_agenda(
             tmp_path,
             own,
@@ -85,6 +111,9 @@ async def test_model_reads_only_own_scoped_counts_and_validated_persona(
         assert result["ok"]
         assert result["result"]["stored"] == {
             "profiles": 1,
+            "notes": 1,
+            "moods": 1,
+            "countdowns": 1,
             "todos": 1,
             "agenda_reminders": 0,
             "explicit_agent_memories": 1,
@@ -98,6 +127,23 @@ async def test_model_reads_only_own_scoped_counts_and_validated_persona(
             "speaking_style": "",
             "can_edit": False,
         }
+        options = private_persona.tool_options()["presets"]
+        assert options
+        monkeypatch.setattr(
+            private_persona, "library_choices",
+            lambda: pytest.fail("QQ library accessed"),
+        )
+        result = await ask("有什么内置人设模板", "my_persona", {"action": "options"})
+        assert result["result"] == {"presets": options}
+        result = await ask("查看我的私聊人设历史", "my_persona", {"action": "history"})
+        assert result["result"] == {
+            "history": [{"action": "preset", "at": "2026-12-08T09:00:00+08:00"}],
+        }
+        policy = private_persona.load_policy()
+        monkeypatch.setattr(private_persona, "load_policy", lambda: policy)
+        policy.allow_presets = False
+        result = await ask("再查内置人设模板", "my_persona", {"action": "options"})
+        assert result["result"] == {"presets": []}
         for name, args in [
             ("my_data", {"action": "wipe", "confirm": True}),
             ("my_data", {"action": "summary", "user_id": 2}),
@@ -384,8 +430,8 @@ async def test_notes_are_explicit_and_stay_in_the_bound_notebook(
     from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
 
     matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
-    first = {"action": "add", "content": "周末去图书馆"}
-    second = {"action": "add", "content": "手稿需要复查"}
+    first = {"action": "add", "content": "周末去图书馆", "tag": "读书"}
+    second = {"action": "add", "content": "手稿需要复查", "tag": "写作"}
     lookup = {"action": "search", "keyword": "图书馆"}
     try:
         other = dict(first, content="图书馆的其他机器人笔记")
@@ -393,12 +439,30 @@ async def test_notes_are_explicit_and_stay_in_the_bound_notebook(
         assert not (await ask("聊聊我的计划", "notes", {"action": "list"}))["ok"]
         assert not (await ask("保存我的笔记：周末去图书馆", "notes", second))["ok"]
         for row, expected_id in ((first, 1), (second, 2)):
-            saved = await ask(f"保存我的笔记：{row['content']}", "notes", row)
+            command = f"保存我的笔记【{row['tag']}】：{row['content']}"
+            saved = await ask(command, "notes", row)
             assert saved["result"]["saved"]["id"] == expected_id
+            assert saved["result"]["saved"]["tag"] == row["tag"]
         pinned = await ask("置顶笔记 #1", "notes", {"action": "pin", "id": 1})
         assert pinned["result"]["note"]["pinned"]
         listing = await ask("查看我的笔记", "notes", {"action": "list"})
         assert [row["id"] for row in listing["result"]["notes"]] == [1, 2]
+        request = "查看我的笔记【写作】 最近1条"
+        slim = {"action": "list", "tag": "写作", "limit": 1}
+        assert not (await ask(request, "notes", {**slim, "tag": "读书"}))["ok"]
+        assert not (await ask(request, "notes", {**slim, "limit": 2}))["ok"]
+        selected = await ask(request, "notes", slim)
+        assert [row["id"] for row in selected["result"]["notes"]] == [2]
+        wrong_tag = await ask(
+            "搜索笔记【写作】：图书馆", "notes", {**lookup, "tag": "写作"},
+        )
+        assert wrong_tag["result"]["notes"] == []
+        right_tag = await ask(
+            "搜索笔记【读书】：图书馆", "notes", {**lookup, "tag": "读书"},
+        )
+        assert right_tag["result"]["notes"][0]["id"] == 1
+        unpinned = await ask("取消置顶笔记 #1", "notes", {"action": "unpin", "id": 1})
+        assert not unpinned["result"]["note"].get("pinned")
         assert not (await ask("搜索笔记：手稿", "notes", lookup))["ok"]
         result = await ask("搜索笔记：图书馆", "notes", lookup)
         assert result["ok"]
@@ -479,9 +543,121 @@ async def test_explicit_web_login_guide_has_no_credential_capabilities(
             assert not result["ok"]
         denied = await ask("查查我的最近登录", "webui_account", {"action": "guide"})
         assert not denied["ok"]
+        sessions = await ask(
+            "查看我的网页登录会话", "webui_account", {"action": "sessions"}
+        )
+        assert sessions["result"]["active_sessions"] == 0
+        assert set(sessions["result"]) == {
+            "active_sessions", "scope", "if_suspicious", "login_alert",
+        }
+        account = await ask(
+            "查询我的网页账号状态", "webui_account", {"action": "view"}
+        )
+        assert account["result"]["opened"]
+        forged = await ask(
+            "查看我的网页登录设备", "webui_account", {"action": "logout_all"}
+        )
+        assert not forged["ok"]
         configured.return_value = None
         disabled = await ask(request, "webui_account", {"action": "guide"})
         assert not disabled["ok"]
         issue.assert_not_called()
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_scoped_my_data_reads_real_ledgers_without_spending_or_exposing_text(
+    pilot: Any,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clock: datetime,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from src.plugins.yawn_core import affinity_perks
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent import (
+        private_store,
+        sandbox_policy,
+        web_search_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.private_computer import telegram_inbox_scope
+    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+        telegram_private_web_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        update_telegram_background_tasks,
+    )
+
+    monkeypatch.setattr(boot, "_utc_now", lambda: clock)
+    monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", True)
+    monkeypatch.setattr(private_agent_config, "private_agent_task_daily", 8)
+    monkeypatch.setattr(web_search_policy, "STATE_DIR", tmp_path)
+    settings = web_search_policy.load_settings().model_copy(update={"enabled": True})
+    monkeypatch.setattr(web_search_policy, "load_settings", lambda: settings)
+
+    def bonus(base: int, user_id: int, name: str) -> int:
+        assert user_id == _STORAGE_ID
+        assert name in {"private_task_bonus", "private_web_bonus"}
+        return base + 1
+
+    monkeypatch.setattr(affinity_perks, "bonus_limit", bonus)
+    key = _scope("12")
+    web = telegram_private_web_scope(key, 6, AsyncMock(return_value=True))
+    assert web
+
+    def computer_usage(scope: str) -> dict[str, int]:
+        assert scope == telegram_inbox_scope(key)
+        return {"left": 7}
+
+    monkeypatch.setattr(sandbox_policy, "private_usage_for_scope", computer_usage)
+    sandbox = sandbox_policy.SandboxSettings(enabled=True, private_enabled=True)
+    monkeypatch.setattr(sandbox_policy, "load_settings", lambda: sandbox)
+    day = clock.date().isoformat()
+    private_store.update_scoped(
+        web.ledger, lambda row: row["flags"].update(web_day=day, web_used=2),
+    )
+    before = web.ledger.read_bytes()
+    update_telegram_background_tasks(
+        tmp_path, key, lambda row: row.update(
+            flags={"task_day": day, "task_used": 3},
+            tasks=[{"private": "不可泄露"}], quota_calendar="beijing",
+        )
+    )
+    update_telegram_background_tasks(
+        tmp_path, _scope("14"), lambda row: row.update(
+            flags={"task_day": day, "task_used": 1}, quota_calendar="beijing",
+        )
+    )
+    matcher, ask, _ = await _client(
+        pilot, chat, monkeypatch, tmp_path,
+        settings={
+            "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_TASKS_ROOT": str(tmp_path),
+            "YAWN_TELEGRAM_PRIVATE_PILOT_WEB_DAILY": "6",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_TOOLS": "1",
+            "YAWN_TELEGRAM_PRIVATE_PILOT_SANDBOX_EXECUTION": "1",
+        },
+    )
+    try:
+        assert not (await ask("你好", "my_data", {"action": "quota"}))["ok"]
+        stats = await ask("查看我的聊天统计", "my_data", {"action": "chat"})
+        assert stats["ok"] and "retained_turns" in stats["result"]
+        amount = await ask("查询我的今日私聊额度", "my_data", {"action": "quota"})
+        assert amount["ok"]
+        fields = dict(amount["result"])
+        assert "当前 Bot" in fields.pop("scope")
+        assert fields == {
+            "web_searches_left": 5, "helper_tasks_left": 6, "computer_runs_left": 7,
+        }
+        sandbox.private_enabled = False
+        closed = await ask("查询我的今日私聊额度", "my_data", {"action": "quota"})
+        assert closed["ok"] and "computer_runs_left" not in closed["result"]
+        assert web.ledger.read_bytes() == before and "不可泄露" not in str(amount)
     finally:
         matcher.destroy()

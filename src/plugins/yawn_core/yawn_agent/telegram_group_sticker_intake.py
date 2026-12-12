@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from nonebot.adapters.telegram.event import GroupMessageEvent
@@ -20,11 +22,14 @@ from src.plugins.yawn_core.platform.telegram_file import (
 from src.yawn_telegram_media_update import GROUP_STICKER_COLLECTION_REQUEST
 
 from . import sticker_library, sticker_policy
-from .sticker_intake import intake_image
+from .private_sticker_tool import PROPERTIES
+from .sticker_intake import check_image_shape, intake_image
+from .sticker_labeler import vision_ready
 from .telegram_group_member import current_group_member
 from .telegram_group_stickers import STICKERS, _root
 from .telegram_private_attachment_export import _original
-from .telegram_private_sticker_intake import _expected_media
+from .telegram_private_sticker_choices import sticker_fields
+from .telegram_private_sticker_intake import _expected_media, _identify, _Labels
 from .telegram_private_sticker_send import sticker_media_for_telegram
 from .tool_args import ERROR_PERMISSION, ERROR_UPSTREAM, ToolError
 from .tool_execution import NativeToolBinding, ToolHandlerResult
@@ -38,11 +43,23 @@ if TYPE_CHECKING:
 
     from .tool_execution import ToolExecutionContext
 
+
+VISION = "TELEGRAM_GROUP_AGENT_STICKER_VISION"
+_REVIEW = re.compile(r"审核通过我的表情[：: ]+([a-f0-9]{16})")
+
+
+def _review_code(item: sticker_library.Sticker) -> str:
+    # A rename or a metadata correction invalidates the old approval.
+    stamp = (item.sticker_id, item.sha256, item.name, item.tags, item.description)
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()[:16]
+
+
 def _source(event: GroupMessageEvent, incoming: IncomingMessage) -> Attachment | None:
     source_event = event.reply_to_message or event
     if (
         not isinstance(source_event, GroupMessageEvent)
         or not _original(source_event)
+        or getattr(source_event, "edit_date", None) is not None
         or source_event.media_group_id is not None
         or not 0 < source_event.message_id <= event.message_id
         or (source := incoming_with_attachments_from_telegram(source_event)) is None
@@ -60,31 +77,51 @@ def _source(event: GroupMessageEvent, incoming: IncomingMessage) -> Attachment |
     )
 
 
-async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
+async def group_sticker_intake_binding(  # noqa: C901, PLR0913, PLR0915 - scoped port
     bot: Bot,
     event: GroupMessageEvent,
     incoming: IncomingMessage,
     *,
     group_id: int,
+    owner_id: int,
     request: str,
     allowed: Callable[[], Awaitable[bool]],
     require_context: Callable[[ToolExecutionContext], None],
 ) -> NativeToolBinding | None:
-    match = GROUP_STICKER_COLLECTION_REQUEST.fullmatch(request.strip())
+    from .telegram_group_stickers import _state_path
+    from .telegram_private_auto_sticker import _scope_state
+
+    steal = request.startswith("同意收藏表情")
+    vision = request.startswith("识图并收藏表情")
+    review = _REVIEW.fullmatch(request)
     if (
-        match is None
-        or not isinstance(event, GroupMessageEvent)
+        not isinstance(event, GroupMessageEvent)
         or not _original(event)
         or getattr(event, "edit_date", None) is not None
         or event.from_.is_bot
-        or (attachment := _source(event, incoming)) is None
     ):
         return None
-    label = match[1].strip()
-    if not label.isprintable() or sticker_library.clean_name(label) != label:
-        return None
+    attachment = None
+    if review:
+        fields: dict[str, Any] = {"id": review[1]}
+    else:
+        literal = request.removeprefix("同意") if steal else request
+        match = GROUP_STICKER_COLLECTION_REQUEST.fullmatch(
+            literal.removeprefix("识图并").strip() if vision else literal.strip()
+        )
+        if not match or (attachment := _source(event, incoming)) is None:
+            return None
+        if not (labels := sticker_fields(match[1])):
+            return None
+        fields = labels
     room, actor = event.chat.id, event.from_.id
     root = _root(int(bot.self_id), room)
+    collector = sticker_library.group_collection_owner(root, group_id, owner_id)
+    path = _state_path(root)
+    if path is None:
+        return None
+    state, lock = _scope_state(path)
+    quota = sticker_policy.steal_key(group_id)
     used = False
 
     async def authorized() -> bool:
@@ -95,8 +132,36 @@ async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
             not settings.enabled
             or not settings.group_open(group_id)
             or settings.collect_mode == "off"
-            or attachment.size_bytes is None
-            or not 0 < attachment.size_bytes <= settings.max_bytes
+            or _state_path(root) != path
+            or (
+                steal
+                and (
+                    settings.steal_mode != "auto"
+                    or not settings.steal_open(group_id)
+                    or not settings.steal_photos
+                    or state.steals_today(quota) >= settings.group_daily_steals
+                    or state.sender_steals_today(owner_id)
+                    >= settings.steal_sender_daily
+                    or state.steal_cooldown(quota, settings.steal_cooldown_seconds)
+                )
+            )
+            or owner_id in settings.steal_protected_users
+            or sticker_library.scoped_collection_protected(root, collector=collector)
+            or (
+                vision
+                and (
+                    os.getenv(VISION) != "1"
+                    or not settings.ai_label_enabled
+                    or not vision_ready()
+                )
+            )
+            or (
+                attachment is not None
+                and (
+                    attachment.size_bytes is None
+                    or not 0 < attachment.size_bytes <= settings.max_bytes
+                )
+            )
         ):
             return False
         try:
@@ -109,6 +174,7 @@ async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
             and not member.user.is_bot
             and await allowed()
             and os.getenv(STICKERS) == "1"
+            and (not vision or os.getenv(VISION) == "1")
         )
 
     async def available() -> bool:
@@ -125,9 +191,45 @@ async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
     ) -> ToolHandlerResult:
         nonlocal used
         require_context(context)
-        if args != {"name": label} or not await available() or used:
+        if args != fields or not await available() or used:
             raise ToolError("本轮未授权收藏此表情。", code=ERROR_PERMISSION)
         used = True
+        async with lock:
+            return await store()
+
+    async def approve(code: str) -> ToolHandlerResult:
+        try:
+            scope = (group_id, owner_id)
+            member = sticker_library.ScopedStickerOwner.read(
+                root, group_owner=scope
+            )
+            selected = [
+                item
+                for item in member.collected
+                if item.status == sticker_library.STATUS_PENDING
+                and _review_code(item) == code
+            ]
+            if (
+                len(selected) == 1
+                and await authorized()
+                and sticker_library.approve_scoped_pending_sticker(
+                    root, selected[0], group_owner=scope
+                )
+            ):
+                return ToolHandlerResult(
+                    {"approved": True, "name": selected[0].name}
+                )
+        except (sticker_library.StickerError, OSError):
+            pass
+        raise ToolError("这项待审表情不属于本人或已变化。", code=ERROR_PERMISSION)
+
+    async def store() -> ToolHandlerResult:  # noqa: C901 - recheck on each await
+        if not await authorized():
+            raise ToolError("本群收藏权限已失效。", code=ERROR_PERMISSION)
+        if review:
+            return await approve(review[1])
+        if attachment is None:
+            raise ToolError("需回复本人原图。", code=ERROR_PERMISSION)
         try:
             data = await TelegramFileDownload(bot).download(
                 attachment.file_id,
@@ -150,20 +252,59 @@ async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
         if not await authorized():
             raise ToolError("本群收藏权限已失效。", code=ERROR_PERMISSION)
         try:
+            chosen = _Labels(
+                name="" if vision and fields["name"] == "自动命名" else fields["name"],
+                tags=tuple(fields.get("tags", ())),
+                description=fields.get("description", ""),
+            )
+            if vision:
+                check_image_shape(data, current)
+                identified = await _identify(
+                    data, root, chosen, current, authorized, collector=collector
+                )
+                if not isinstance(identified, _Labels) or not await authorized():
+                    raise ToolError(
+                        "识图未通过或授权有变，未入库。", code=ERROR_PERMISSION
+                    )
+                chosen = identified
             result = await intake_image(
                 data,
-                name=label,
+                name=chosen.name,
+                tags=chosen.tags,
+                description=chosen.description,
                 source="member",
-                status=sticker_library.STATUS_ACTIVE,
+                status=(
+                    sticker_library.STATUS_PENDING
+                    if vision
+                    else sticker_library.STATUS_ACTIVE
+                ),
                 settings=current,
                 use_ai=False,
                 private_root=root,
-                origin={"via": "telegram_group_collect"},
+                origin={"via": "telegram_group_collect", "collector": collector},
             )
         except (sticker_library.StickerError, OSError):
             raise ToolError(
                 "这张表情不能写入本群表情库。", code=ERROR_UPSTREAM
             ) from None
+        if result.created and steal:
+            state.note_steal(quota, owner_id)
+        if vision:
+            if (
+                not result.created
+                or result.sticker.status != sticker_library.STATUS_PENDING
+            ):
+                raise ToolError("未创建待审表情。", code=ERROR_UPSTREAM)
+            return ToolHandlerResult(
+                {
+                    "created": True,
+                    "pending": True,
+                    "name": result.sticker.name,
+                    "tags": list(result.sticker.tags),
+                    "description": result.sticker.description,
+                    "review": f"审核通过我的表情 {_review_code(result.sticker)}",
+                }
+            )
         return ToolHandlerResult(
             {
                 "created": result.created,
@@ -177,6 +318,18 @@ async def group_sticker_intake_binding(  # noqa: C901, PLR0913 - scoped port
     return NativeToolBinding(
         available=available,
         execute=execute,
-        fields=frozenset({"name"}),
-        options={"name": (label,)},
+        platform_description=(
+            "仅审核本人原话指定的待审表情。"
+            if review
+            else "只收藏本人指定的照片或动图，所有字段原样使用，待审时返回审核指令。"
+        ),
+        fields=frozenset(fields),
+        property_overrides={
+            key: {
+                **({"type": "string"} if key == "id" else PROPERTIES[key]),
+                "enum": [value],
+            }
+            for key, value in fields.items()
+        },
+        options={} if review else {"name": (fields["name"],)},
     )

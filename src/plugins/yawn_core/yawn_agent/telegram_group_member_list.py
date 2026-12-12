@@ -43,7 +43,7 @@ _REQUESTS = frozenset(
 )
 
 
-async def member_list_bindings(  # noqa: PLR0913, C901 - exact scoped group tool
+async def member_list_bindings(  # noqa: PLR0913 - exact scoped group tool
     *,
     bot: Bot,
     event: GroupMessageEvent,
@@ -69,7 +69,24 @@ async def member_list_bindings(  # noqa: PLR0913, C901 - exact scoped group tool
         or not all(key < 0 for key in (group_id, user_id, bot_id))
     ):
         return {}
-    room, actor = event.chat.id, event.from_.id
+    binding = await scoped_member_list_binding(
+        bot=bot, room=event.chat.id, actor=event.from_.id, group_id=group_id,
+        user_id=user_id, allowed=allowed, session_factory=session_factory,
+    )
+    return {"list_group_members": binding} if binding is not None else {}
+
+
+async def scoped_member_list_binding(  # noqa: PLR0913, C901 - explicit actor and native room
+    *,
+    bot: Bot,
+    room: int,
+    actor: int,
+    group_id: int,
+    user_id: int,
+    allowed: Callable[[], Awaitable[bool]],
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+) -> NativeToolBinding | None:
+    """Share the identical consent-scoped roster for foreground and timed calls."""
 
     async def granted() -> bool:
         return os.getenv("TELEGRAM_GROUP_AGENT_READ_TOOLS") == "1" and await allowed()
@@ -90,7 +107,7 @@ async def member_list_bindings(  # noqa: PLR0913, C901 - exact scoped group tool
         )
 
     if not await admin():
-        return {}
+        return None
     reader = telegram_group_reader(
         bot, room, group_id, granted, session_factory=session_factory
     )
@@ -137,13 +154,11 @@ async def member_list_bindings(  # noqa: PLR0913, C901 - exact scoped group tool
             raise ToolError("本群查询权限已失效。", code=ERROR_PERMISSION)
         return ToolHandlerResult(project_member_list(rows, args, partial=True))
 
-    return {
-        "list_group_members": NativeToolBinding(
-            available=granted,
-            execute=execute,
-            fields=frozenset({"limit", "role"}),
-            property_overrides={
-                "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_ROSTER},
-            },
-        )
-    }
+    return NativeToolBinding(
+        available=granted,
+        execute=execute,
+        fields=frozenset({"limit", "role"}),
+        property_overrides={
+            "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_ROSTER},
+        },
+    )

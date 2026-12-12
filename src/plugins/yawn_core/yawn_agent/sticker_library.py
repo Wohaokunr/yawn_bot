@@ -820,6 +820,25 @@ def _pending_entries(payload: Any, root: Path) -> list[Sticker]:
     ]
 
 
+def scoped_label_candidate(
+    root: Path, data: bytes, *, collector: str | None = None
+) -> bool:
+    """Reject known, trashed, blocked or protected material before vision."""
+    if collector is not None and (
+        not _telegram_group_sticker_root(root) or not _SHA_RE.fullmatch(collector)
+    ):
+        return False
+    current = _scoped_intake_payload(root, include_group=collector is not None)
+    if current is None or scoped_collection_protected(root, collector=collector):
+        return False
+    try:
+        state = _parse_state(current[0], root=root)
+        digest = digest_of(data)
+        return digest not in state.blocked and all(item.sha256 != digest for item in state.stickers)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def read_scoped_pending_stickers(root: Path) -> list[Sticker]:
     current = _scoped_intake_payload(root)
     if current is None:
@@ -830,10 +849,16 @@ def read_scoped_pending_stickers(root: Path) -> list[Sticker]:
         return []
 
 
-def approve_scoped_pending_sticker(root: Path, expected: Sticker) -> bool:
+def approve_scoped_pending_sticker(
+    root: Path, expected: Sticker, *, group_owner: tuple[int, int] | None = None
+) -> bool:
     """Approve one unchanged entry in the isolated index via its existing writer."""
     with _scoped_sticker_write_lock:
-        current = _scoped_intake_payload(root)
+        if group_owner is not None:
+            owner = ScopedStickerOwner.read(root, group_owner=group_owner)
+            if owner.protected or expected not in owner.collected:
+                return False
+        current = _scoped_intake_payload(root, include_group=group_owner is not None)
         if current is None:
             return False
         payload, rows, stamp = current
@@ -847,6 +872,140 @@ def approve_scoped_pending_sticker(root: Path, expected: Sticker) -> bool:
         except (OSError, ValueError, RuntimeError):
             return False
     return False
+
+
+def group_collection_owner(root: Path, group_id: int, user_id: int) -> str:
+    """Opaque provenance in the Bot/room index, never a public Telegram ID."""
+    if not _telegram_group_sticker_root(root) or group_id >= 0 or user_id >= 0:
+        raise StickerError("invalid_scope", "找不到本群表情库")
+    identity = f"{root.parent.name}:{root.name}:{group_id}:{user_id}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+def group_collection_origin(origin: dict[str,Any]) -> bool:
+    if origin == {"via": "telegram_group_collect"}:
+        return True  # Legacy entries may be sent, never claimed by a member.
+    return (
+        set(origin) == {"via", "collector"}
+        and origin["via"] == "telegram_group_collect"
+        and bool(_SHA_RE.fullmatch(str(origin["collector"])))
+    )
+
+
+def scoped_collection_protected(root: Path, *, collector:str|None=None) -> bool:
+    current = _scoped_intake_payload(root,include_group=collector is not None)
+    if current is None:
+        return True
+    payload = current[0]
+    if not isinstance(payload,dict):
+        return False
+    if collector is not None:
+        members = payload.get("protected_collectors",[])
+        return not isinstance(members,list) or collector in members
+    return bool(payload.get("collection_protected"))
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedStickerOwner:
+    """One immutable, owner-bound view, never a copy of or fallback to the QQ index."""
+
+    root: Path
+    stamp: tuple[int, int, int, int, int]
+    collected: tuple[Sticker, ...]
+    available: tuple[Sticker, ...]
+    protected: bool
+    owner_id: int
+    group_id: int | None = None
+
+    @classmethod
+    def read(cls, root: Path, *, group_owner:tuple[int,int]|None=None) -> ScopedStickerOwner:
+        collector = group_collection_owner(root,*group_owner) if group_owner else None
+        current = _scoped_intake_payload(root,include_group=collector is not None)
+        if current is None:
+            raise StickerError("catalog_unavailable", "本人表情库不可用")
+        payload, rows, stamp = current
+        visible = _scoped_private_entries(payload, root, include_disabled=True)
+        # Private intake writes source=member to this pre-enrolled Bot/native/
+        # storage scope. Never infer ownership of pre-seeded or group imports.
+        candidates = [*visible, *_pending_entries(payload, root)]
+        expected_origin = {"via":"telegram_group_collect","collector":collector} if collector else {}
+        owned = [
+            item for item in candidates if item.source == "member"
+            and item.origin == expected_origin and not item.added_by and not item.added_group
+            and not item.packs and not item.deleted_at
+        ]
+        raw_by_id = {
+            row.get("id"): row for row in rows
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+        mine = tuple(
+            item for item in owned
+            if (row := raw_by_id.get(item.sticker_id)) is not None
+            and not row.get("added_by") and (row.get("origin") or {}) == expected_origin
+            and not row.get("added_group") and not row.get("groups")
+            and _parse_entry(row, root) == item
+        )
+        return cls(
+            root, stamp, mine,
+            tuple(item for item in visible if item.usable and (not item.origin or (collector and group_collection_origin(item.origin)))),
+            scoped_collection_protected(root,collector=collector),
+            group_owner[1] if group_owner else int(root.name),group_owner[0] if group_owner else None,
+        )
+
+    def change(
+        self,
+        *,
+        expected: Sticker | None = None,
+        name: str | None = None,
+        protect: bool | None = None,
+    ) -> Sticker | None:
+        """CAS against the exact index that authorized the requested operation."""
+        unavailable = "表情库有变动，请重新确认。"
+        with _scoped_sticker_write_lock:
+            current = _scoped_intake_payload(self.root,include_group=self.group_id is not None)
+            if current is None or current[2] != self.stamp:
+                raise StickerError("catalog_unavailable", unavailable)
+            payload, rows, stamp = current
+            result = None
+            if protect is not None:
+                if self.group_id is not None:
+                    if not isinstance(payload, dict):
+                        payload = {"stickers": rows, "protected_collectors":[]}
+                    collector = group_collection_owner(self.root, self.group_id,self.owner_id)
+                    members = payload.get("protected_collectors",[])
+                    if not isinstance(members,list):
+                        raise StickerError("catalog_unavailable",unavailable)
+                    updated = [k for k in members if k!=collector]
+                    if protect:
+                        updated.append(collector)
+                    payload["protected_collectors"] = updated
+                elif not isinstance(payload, dict):
+                    payload = {"stickers": rows, "collection_protected": protect}
+                else:
+                    payload["collection_protected"] = protect
+            else:
+                if expected is None or expected not in self.collected:
+                    raise StickerError("not_found", unavailable)
+                matches = [
+                    raw for raw in rows if isinstance(raw, dict)
+                    and (raw.get("id") or raw.get("reaction_id")) == expected.sticker_id
+                ]
+                if len(matches) != 1 or _parse_entry(matches[0], self.root) != expected:
+                    raise StickerError("not_found", unavailable)
+                if name is not None:
+                    result = replace(
+                        expected, **_field_updates(expected, {"name": name}, set()),
+                        updated_at=_now_text(),
+                    )
+                else:
+                    # Scoped deletion is always reversible and never evicts
+                    # another user's material or unlinks arbitrary paths.
+                    result = replace(expected, deleted_at=_now_text(), pinned=False)
+                matches[0].clear()
+                matches[0].update(result.to_index())
+            if not _write_scoped_sticker_index(self.root, stamp, payload):
+                raise StickerError("catalog_unavailable", unavailable)
+            return result
 
 
 def scoped_sticker_intake_ready(root: Path) -> bool:
@@ -865,11 +1024,17 @@ def _add_scoped_sticker(
         if current is None:
             raise StickerError("catalog_unavailable", msg)
         payload, rows, stamp = current
+        if isinstance(payload, dict) and payload.get("collection_protected"):
+            raise StickerError("protected", msg)
         try:
             state = _parse_state(payload, root=root)
         except (OSError, ValueError, RuntimeError):
             raise StickerError("catalog_unavailable", msg) from None
         item, created = change(state)
+        if isinstance(payload,dict) and (owner:=item.origin.get("collector")):
+            protected = payload.get("protected_collectors",[])
+            if not isinstance(protected,list) or owner in protected:
+                raise StickerError("protected", msg)
         if not created:
             return item, created
         if len(rows) >= MAX_STICKERS + MAX_TRASH:
@@ -991,7 +1156,10 @@ def add_sticker(  # noqa: PLR0915 - shared storage and scoped admission
     if private_root is not None:
         group = _telegram_group_sticker_root(private_root)
         valid = (
-            status == STATUS_ACTIVE and origin == {"via": "telegram_group_collect"}
+            (
+                status == STATUS_ACTIVE
+                or (status == STATUS_PENDING and bool((origin or {}).get("collector")))
+            ) and group_collection_origin(origin or {})
             if group else status == STATUS_PENDING
         )
         if source != "member" or not valid or allow_blocked or restore_trashed:
@@ -1657,6 +1825,7 @@ __all__ = [
     "STATUS_ACTIVE",
     "STATUS_PENDING",
     "WEIGHT_LABELS",
+    "ScopedStickerOwner",
     "Sticker",
     "StickerError",
     "StickerPack",
@@ -1682,6 +1851,8 @@ __all__ = [
     "find_by_sha256",
     "forget_member",
     "get_sticker",
+    "group_collection_origin",
+    "group_collection_owner",
     "index_path",
     "is_available",
     "is_blocked",
@@ -1696,6 +1867,7 @@ __all__ = [
     "rename_tag",
     "replace_image",
     "restore_sticker",
+    "scoped_collection_protected",
     "scoped_sticker_intake_ready",
     "search_text",
     "sniff_image",

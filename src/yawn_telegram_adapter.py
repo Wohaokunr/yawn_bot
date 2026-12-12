@@ -22,7 +22,13 @@ from nonebot.adapters.telegram.exception import (
     ApiNotAvailable,
     NetworkError,
 )
-from nonebot.adapters.telegram.model import LinkPreviewOptions
+from nonebot.adapters.telegram.model import (
+    LinkPreviewOptions,
+    MessageEntity,
+    ReactionTypeEmoji,
+    ReplyParameters,
+    User,
+)
 from nonebot.drivers import (
     DEFAULT_TIMEOUT,
     ASGIMixin,
@@ -40,8 +46,10 @@ from .yawn_telegram_media_update import (
     parse_private_attachment_export_update,
 )
 from .yawn_telegram_self_check import (
-    check_group_admin,
-    parse_capture_target,
+    AdminState,
+    aggregate_group_roles,
+    check_group_roles,
+    parse_capture_targets,
     parse_self_check_groups,
     privacy_state,
 )
@@ -62,6 +70,13 @@ _PRIVATE_RELAY_COMMANDS = frozenset(
         "/转告到群",
         "/文件到群",
         "/代改群名",
+        "/代发群公告",
+        "/查看我的群公告",
+        "/查看我的群代办记录",
+        "/撤销我的群公告",
+        "/代问到群",
+        "/查看群代问回复",
+        "/完成私聊代办",
         "/共享群记忆",
         "/我的互通记忆",
         "/撤销共享记忆",
@@ -70,7 +85,12 @@ _PRIVATE_RELAY_COMMANDS = frozenset(
     }
 )
 _PRIVATE_COMMAND_DESCRIPTIONS = {
+    **dict.fromkeys(
+        ("/授权记忆原文", "/查我的记忆", "/预览忘记", "/确认忘记", "/取消忘记"),
+        "Telegram private owner memory (content omitted)",
+    ),
     "/记住": "Telegram private note command (content omitted)",
+    "/私聊心动": "Telegram private preference (content omitted)",
     "/语音": "Telegram private voice command (content omitted)",
     "/发回附件": _PRIVATE_ATTACHMENT_DESCRIPTION,
     "/文件入箱": _PRIVATE_INBOX_DESCRIPTION,
@@ -108,6 +128,8 @@ def _private_command_description(update: dict[str, Any]) -> str | None:
         or not isinstance(text, str)
     ):
         return None
+    if re.match(r"^(?:识图并)?收藏我(?:最近的|的(?:第[1-4]张)?)表情", text.strip()):
+        return _PRIVATE_STICKER_DESCRIPTION
     words = text.split(maxsplit=1)
     if words and words[0].partition("@")[0] == "/文件到群":
         return _PRIVATE_GROUP_DOCUMENT
@@ -123,6 +145,35 @@ class TelegramConfig(BaseModel):
 
 _TOKEN_FORMAT = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
 _NUMERIC_CHAT_ID = re.compile(r"-?[1-9][0-9]{0,18}")
+
+
+def _matches_actor_mention(result: object, actor: User) -> bool:
+    entities = result.get("entities") if isinstance(result, dict) else None
+    first = entities[0] if isinstance(entities, list) and entities else None
+    return (
+        isinstance(first, dict)
+        and first.get("type") == "text_mention"
+        and first.get("offset") == 0 and first.get("length") == 1
+        and isinstance(first.get("user"), dict)
+        and first["user"].get("id") == actor.id
+        and first["user"].get("is_bot") is False
+    )
+
+
+def _matches_native_reply(result: object, expected: tuple[str, str]) -> bool:
+    kind, unique = expected
+    part = result.get(kind) if isinstance(result, dict) else None
+    if kind == "photo":
+        part = part[-1] if isinstance(part, list) and part else None
+    if not isinstance(part, dict):
+        return False
+    if kind == "dice":
+        value = part.get("value")
+        return (
+            part.get("emoji") == unique and type(value) is int
+            and 1 <= value <= 6  # noqa: PLR2004 - native 🎲 range
+        )
+    return part.get("file_unique_id") == unique
 
 
 def _numeric_chat_id(value: object) -> str | None:
@@ -145,6 +196,7 @@ _MEDIA_FIELDS = {
 }
 _ALBUM_API = "sendMediaGroup"
 _TEXT_API = "sendMessage"
+_MAX_ARTIFACT_CAPTION_CHARS = 500
 _NAMED_UPLOAD_SIZE = 2
 _PACED_APIS = frozenset({_TEXT_API, _ALBUM_API, *_MEDIA_FIELDS})
 _CONNECTION_APIS = frozenset({"getMe", "deleteWebhook", "setWebhook", "getUpdates"})
@@ -192,6 +244,7 @@ def _raise_confirmed_rate_limit(response: Response) -> None:
 class Adapter(TelegramAdapter):
     _last_connection_error: ConnectionErrorCode | None = None
     _capture_target: tuple[str, int] | None = None
+    _capture_targets: tuple[tuple[str, int], ...] = ()
     _capture_membership_changed = False
     _group_memory_compaction = False
 
@@ -199,7 +252,9 @@ class Adapter(TelegramAdapter):
         self._outbound_pacers: dict[str, TelegramOutboundPacer] = {}
         self._startup_check_groups: tuple[int, ...] | None = ()
         self._startup_reports: dict[str, tuple[str, str]] = {}
+        self._startup_group_roles: dict[str, dict[int, AdminState]] = {}
         self._startup_check_tasks: dict[str, asyncio.Task[None]] = {}
+        self._revoked_capture_targets: set[tuple[str, int]] = set()
         try:
             super().__init__(driver, **kwargs)
         except ValidationError:
@@ -249,8 +304,10 @@ class Adapter(TelegramAdapter):
             member = await bot.get_chat_member(chat_id=group_id, user_id=bot_id)
             return member.status if member.user.id == bot_id else None
 
-        admin = await check_group_admin(groups, get_role)
-        self._startup_reports[bot.self_id] = (privacy, admin)
+        roles = await check_group_roles(groups, get_role)
+        if roles is not None:
+            self._startup_group_roles[bot.self_id] = roles
+        self._startup_reports[bot.self_id] = (privacy, aggregate_group_roles(roles))
 
     async def _cancel_startup_checks(self) -> None:
         for task in self._startup_check_tasks.values():
@@ -310,12 +367,14 @@ class Adapter(TelegramAdapter):
                 os.getenv("TELEGRAM_SELF_CHECK_GROUP_IDS"),
             )
         )
-        self._capture_target = parse_capture_target(
+        targets = parse_capture_targets(
             configured.get(
                 "telegram_group_capture_target",
                 os.getenv("TELEGRAM_GROUP_CAPTURE_TARGET"),
             )
         )
+        self._capture_target = targets[0] if len(targets) == 1 else None
+        self._capture_targets = targets if len(targets) > 1 else ()
         self._group_memory_compaction = (
             str(
                 configured.get(
@@ -350,35 +409,41 @@ class Adapter(TelegramAdapter):
             BotConfig(token=token, is_webhook=mode == "webhook")
         ]
 
+    def _configured_capture_targets(self) -> tuple[tuple[str, int], ...]:
+        if self._capture_target is not None:
+            return (self._capture_target,)
+        return self._capture_targets
+
     def _allow_capture(self, bot: Bot, update: dict[str, Any]) -> bool:
-        target = self._capture_target
-        if target is None or target[0] != bot.self_id:
-            return False
-        # Never carry a startup grant past any observed change to the bot's
-        # membership in this exact room. A restart can establish a new grant.
+        # Revoke only the exact receiver whose native membership actually changed.
         changed = update.get("my_chat_member")
         if (
             isinstance(changed, dict)
             and isinstance(chat := changed.get("chat"), dict)
-            and chat.get("id") == target[1]
+            and type(room := chat.get("id")) is int
+            and (bot.self_id, room) in self._configured_capture_targets()
         ):
-            self._capture_membership_changed = True
-        if not self._has_capture_grant(bot, target[1]):
-            return False
+            self._revoked_capture_targets.add((bot.self_id, room))
         msg = update.get("message")
         return (
             isinstance(msg, dict)
             and isinstance(chat := msg.get("chat"), dict)
-            and chat.get("id") == target[1]
+            and type(room := chat.get("id")) is int
             and chat.get("type") in {"group", "supergroup"}
+            and self._has_capture_grant(bot, room)
         )
 
     def _has_capture_grant(self, bot: Bot, group_id: int) -> bool:
+        report = self.startup_self_check(bot.self_id)
+        roles = self._startup_group_roles.get(bot.self_id)
         return (
-            self._capture_target == (bot.self_id, group_id)
+            (bot.self_id, group_id) in self._configured_capture_targets()
             and not self._capture_membership_changed
+            and (bot.self_id, group_id) not in self._revoked_capture_targets
             and group_id in (self._startup_check_groups or ())
-            and self.startup_self_check(bot.self_id) == ("disabled", "admin")
+            and report is not None
+            and report[0] == "disabled"
+            and (roles.get(group_id) if roles is not None else report[1]) == "admin"
         )
 
     def allows_group_memory_compaction(self, bot: Bot, group_id: int) -> bool:
@@ -390,16 +455,28 @@ class Adapter(TelegramAdapter):
             "TELEGRAM_GROUP_AGENT_DIALOGUE"
         ) == "1" and self._has_capture_grant(bot, group_id)
 
+    def current_group_agent_targets(self, bot: Bot) -> tuple[int, ...]:
+        """Candidate rooms for explicit selection; still require member admission."""
+        if bot.adapter is not self:
+            return ()
+        return tuple(
+            room
+            for owner, room in self._configured_capture_targets()
+            if owner == bot.self_id and self.allows_group_dialogue(bot, room)
+        )
+
     def current_group_agent_target(self, bot: Bot) -> int | None:
-        """Return only this bot's single live, operator-bound startup grant."""
-        target = self._capture_target
-        if (
-            target is not None
-            and bot.adapter is self
-            and self.allows_group_dialogue(bot, target[1])
-        ):
-            return target[1]
-        return None
+        """Resolve implicit private-to-group actions only for one configured room."""
+        if bot.adapter is not self:
+            return None
+        rooms = [
+            room
+            for owner, room in self._configured_capture_targets()
+            if owner == bot.self_id
+        ]
+        if len(rooms) != 1 or not self.allows_group_dialogue(bot, rooms[0]):
+            return None
+        return rooms[0]
 
     def allows_group_context(self, bot: Bot, group_id: int) -> bool:
         return os.getenv(
@@ -409,7 +486,7 @@ class Adapter(TelegramAdapter):
     async def _capture_group(self, bot: Bot, event: Event) -> None:
         if (
             not isinstance(event, GroupMessageEvent)
-            or self._capture_membership_changed
+            or not self._has_capture_grant(bot, event.chat.id)
             or get_plugin_by_module_name("src.plugins.yawn_core.yawn_agent") is None
         ):
             return
@@ -450,7 +527,9 @@ class Adapter(TelegramAdapter):
                     parse_private_attachment_export_update(
                         update,
                         include_stickers=description == _PRIVATE_STICKER_DESCRIPTION,
-                        original_only=description == _PRIVATE_GROUP_DOCUMENT,
+                        original_only=description in {
+                            _PRIVATE_GROUP_DOCUMENT, _PRIVATE_STICKER_DESCRIPTION,
+                        },
                     )
                     if description
                     in {
@@ -549,7 +628,7 @@ class Adapter(TelegramAdapter):
         # (including for reporters that also inspect suppressed exceptions).
         raise safe_failure from None
 
-    async def send_guarded_group_agent_text(
+    async def send_guarded_group_agent_text(  # noqa: PLR0913 - explicit bound reply
         self,
         bot: Bot,
         *,
@@ -557,7 +636,29 @@ class Adapter(TelegramAdapter):
         text: str,
         before_attempt: Callable[[], Awaitable[bool]],
         verify_sent_text: bool = False,
+        reply_message_id: int | None = None,
+        mention_actor: User | None = None,
     ) -> int | None:
+        reply: dict[str, Any] = {}
+        if mention_actor is not None:
+            if (
+                mention_actor.is_bot or mention_actor.id <= 0
+                or not text.startswith("你 ")
+            ):
+                msg = "Invalid Telegram mention"
+                raise ValueError(msg)
+            reply["entities"] = [
+                MessageEntity(
+                    type="text_mention", offset=0, length=1, user=mention_actor
+                )
+            ]
+        if reply_message_id is not None:
+            if type(reply_message_id) is not int or reply_message_id <= 0:
+                msg = "Invalid Telegram reply"
+                raise ValueError(msg)
+            reply["reply_parameters"] = ReplyParameters(
+                message_id=reply_message_id, allow_sending_without_reply=False,
+            )
         return await self._send_guarded_group(
             bot,
             chat_id,
@@ -566,10 +667,62 @@ class Adapter(TelegramAdapter):
             {
                 "text": text,
                 "link_preview_options": LinkPreviewOptions(is_disabled=True),
+                **reply,
             },
             before_attempt,
             verify_sent_text=verify_sent_text,
         )
+
+    async def send_group_reply_tail(  # noqa: PLR0913 - verified media binding
+        self, bot: Bot, *, chat_id: int, kind: str, value: str, unique: str,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> int | None:
+        """Use verified media from the same room, never a model-supplied URL."""
+        methods = {
+            "photo": ("send_photo", "sendPhoto"),
+            "voice": ("send_voice", "sendVoice"),
+            "video": ("send_video", "sendVideo"),
+            "animation": ("send_animation", "sendAnimation"),
+            "dice": ("send_dice", "sendDice"),
+        }
+        if kind not in methods:
+            return None
+        if kind == "dice":
+            if value != "🎲" or value != unique:
+                return None
+        elif not all(re.fullmatch(r"[A-Za-z0-9_-]{1,512}", s) for s in (value, unique)):
+            return None
+        api, method = methods[kind]
+        return await self._send_guarded_group(
+            bot, chat_id, api, method,
+            {"emoji" if kind == "dice" else kind: value}, before_attempt,
+            verify_native=(kind, unique),
+        )
+
+    async def set_guarded_group_reaction(
+        self, bot: Bot, *, chat_id: int, message_id: int, emoji: str | None,
+        before_attempt: Callable[[], Awaitable[bool]],
+    ) -> bool:
+        key = _numeric_chat_id(chat_id)
+        if (
+            key is None or not key.startswith("-") or bot.adapter is not self
+            or type(message_id) is not int or message_id <= 0
+            or (emoji is not None and emoji not in set("👍👎❤🔥👏🎉😁"))
+        ):
+            return False
+
+        async def allowed() -> bool:
+            return self.allows_group_dialogue(bot, chat_id) and await before_attempt()
+
+        result = await self._send_paced(
+            bot, "set_message_reaction", "setMessageReaction", key,
+            payload={
+                "chat_id": chat_id, "message_id": message_id,
+                "reaction": [ReactionTypeEmoji(emoji=emoji)] if emoji else [],
+            },
+            before_attempt=allowed,
+        )
+        return result is True
 
     async def send_guarded_group_agent_document(
         self,
@@ -594,7 +747,7 @@ class Adapter(TelegramAdapter):
             before_attempt,
         )
 
-    async def send_guarded_group_agent_artifact(
+    async def send_guarded_group_agent_artifact(  # noqa: PLR0913 - artifact transport
         self,
         bot: Bot,
         *,
@@ -602,6 +755,7 @@ class Adapter(TelegramAdapter):
         name: str,
         data: bytes,
         before_attempt: Callable[[], Awaitable[bool]],
+        caption: str = "",
     ) -> int | None:
         """Upload immutable bytes through the same paced group document route."""
         from src.plugins.yawn_core.platform.capabilities import (
@@ -609,27 +763,36 @@ class Adapter(TelegramAdapter):
             platform_capabilities,
         )
         from src.plugins.yawn_core.platform.identity import Platform
+        from src.plugins.yawn_core.platform.telegram import _safe_file_name
 
         limit = platform_capabilities(Platform.TELEGRAM).max_upload_bytes(
             MediaKind.DOCUMENT
         )
         if (
-            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", name)
+            _safe_file_name(name) != name
             or type(data) is not bytes or not data
             or limit is None or len(data) > limit
         ):
             msg = "Invalid Telegram generated document upload"
+            raise ValueError(msg)
+        if caption and (
+            len(caption) > _MAX_ARTIFACT_CAPTION_CHARS or not caption.strip()
+        ):
+            msg = "Invalid Telegram document caption"
             raise ValueError(msg)
         return await self._send_guarded_group(
             bot,
             chat_id,
             "send_document",
             "sendDocument",
-            {"document": (f"upload0_{name}", data)},
-            before_attempt,
+            {
+                "document": (f"upload0_{name}", data),
+                **({"caption": caption} if caption else {}),
+            },
+            before_attempt, verify_sent_text=bool(caption), verify_document=True,
         )
 
-    async def _send_guarded_group(  # noqa: PLR0913, PLR0917
+    async def _send_guarded_group(  # noqa: C901, PLR0913, PLR0917, PLR0911
         self,
         bot: Bot,
         chat_id: int,
@@ -639,6 +802,8 @@ class Adapter(TelegramAdapter):
         before_attempt: Callable[[], Awaitable[bool]],
         *,
         verify_sent_text: bool = False,
+        verify_document: bool = False,
+        verify_native: tuple[str, str] | None = None,
     ) -> int | None:
         key = _numeric_chat_id(chat_id)
         if key is None or not key.startswith("-") or bot.adapter is not self:
@@ -658,13 +823,41 @@ class Adapter(TelegramAdapter):
         )
         chat = result.get("chat") if isinstance(result, dict) else None
         receipt = result.get("message_id") if isinstance(result, dict) else None
-        if verify_sent_text:
+        if (target := fields.get("reply_parameters")) is not None:
+            quoted = (
+                result.get("reply_to_message") if isinstance(result, dict) else None
+            )
+            if (
+                not isinstance(quoted, dict)
+                or quoted.get("message_id") != target.message_id
+                or not isinstance(quoted.get("chat"), dict)
+                or quoted["chat"].get("id") != chat_id
+            ):
+                return None
+        if fields.get("entities") and not _matches_actor_mention(
+            result, fields["entities"][0].user
+        ):
+            return None
+        if verify_native and not _matches_native_reply(result, verify_native):
+            return None
+        if (
+            verify_sent_text or verify_document or verify_native
+            or fields.get("entities")
+        ):
             sender = result.get("from") if isinstance(result, dict) else None
+            verify_field = "caption" if "caption" in fields else "text"
+            if verify_document:
+                document = result.get("document") if isinstance(result, dict) else None
+                if not isinstance(document, dict) or not document.get("file_id"):
+                    return None
             if (
                 not isinstance(sender, dict)
                 or sender.get("is_bot") is not True
                 or sender.get("id") != int(bot.self_id)
-                or result.get("text") != fields.get("text")
+                or (
+                    verify_sent_text
+                    and result.get(verify_field) != fields.get(verify_field)
+                )
                 or result.get("sender_chat")
                 or result.get("via_bot")
                 or any(

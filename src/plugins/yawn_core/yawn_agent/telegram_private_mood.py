@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from .private_organizer import mood_for_record
+from .telegram_organizer_args import literal_organizer_args, valid_organizer_text
 from .telegram_private_profile import (
     TelegramPrivateRecord,
     read_telegram_private_record,
@@ -20,15 +21,17 @@ if TYPE_CHECKING:
 
     from .telegram_private_history import TelegramTextHistoryKey
 
-_LOG = re.compile(r"记录(?:我的)?心情 *([1-5]) *分(?: *[：:] *(.{1,60}))?")
+_LOG = re.compile(r"记录(?:我的)?心情 *([1-5]) *分(?: *[：:] *(.{1,60}))?", re.DOTALL)
 _HISTORY = re.compile(r"查看我的(?:最近 *([1-9][0-9]?) *天)?心情记录")
 _MAX_DAYS = 90
 _BEIJING = ZoneInfo("Asia/Shanghai")
 
 
 def explicit_mood_args(text: str) -> dict[str, Any] | None:
-    if not text.isprintable():
+    if not valid_organizer_text(text):
         return None
+    if literal := literal_organizer_args("mood", text):
+        return literal
     if log := _LOG.fullmatch(text):
         args = {"action": "log", "score": int(log[1])}
         return {**args, "note": log[2]} if log[2] else args

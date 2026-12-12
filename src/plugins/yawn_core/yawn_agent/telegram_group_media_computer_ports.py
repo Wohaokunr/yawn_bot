@@ -24,10 +24,18 @@ from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError
 from .sandbox_inbox import Attachment as InboxAttachment
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
+from .schedule_wake import in_scheduled_wake
+from .telegram_group_file_catalog import (
+    catalog_binding,
+    file_query,
+    group_document_name,
+    is_catalog_request,
+)
 from .telegram_group_inbox import group_inbox_binding, quoted_group_document
 from .telegram_group_member import current_group_member
 from .telegram_group_sticker_intake import group_sticker_intake_binding
 from .telegram_group_stickers import STICKERS, group_sticker_bindings
+from .telegram_private_attachment_export import _original
 from .tool_args import ERROR_PERMISSION, ToolError
 from .tool_execution import ToolHandlerResult
 from .tool_handlers.sandbox import (
@@ -106,6 +114,7 @@ def _deletion_path(
 async def deliver_group_sandbox_output(  # noqa: PLR0913
     bot: Bot, *, room: int, client: SandboxClient, workspace: str,
     path: str, output: dict[str, Any], current: Callable[[], Awaitable[bool]],
+    caption: str = "",
 ) -> dict[str, Any]:
     """Return only the named file newly created by this authorized run."""
     ref = SANDBOX_REF_PREFIX + path
@@ -128,13 +137,14 @@ async def deliver_group_sandbox_output(  # noqa: PLR0913
         return {"ref": ref, "status": "not_sent"}
     return await send_group_sandbox_document(
         bot, room=room, path=path, data=data, current=current,
+        **({"caption": caption} if caption else {}),
     )
 
 
 async def read_group_sandbox_document(
     client: SandboxClient, workspace: str, path: str,
 ) -> bytes | None:
-    if not re.fullmatch(GROUP_RETURNABLE_FILE, path):
+    if group_document_name(path) is None:
         return None
     try:
         await sandbox_policy.require_offline_private_runner(client)
@@ -146,21 +156,22 @@ async def read_group_sandbox_document(
     return data if 0 < len(data) <= _MAX_GROUP_ARTIFACT_BYTES else None
 
 
-async def send_group_sandbox_document(
+async def send_group_sandbox_document(  # noqa: PLR0913 - upload options
     bot: Bot, *, room: int, path: str, data: bytes,
-    current: Callable[[], Awaitable[bool]],
+    current: Callable[[], Awaitable[bool]], caption: str = "",
 ) -> dict[str, Any]:
     ref = SANDBOX_REF_PREFIX + path
+    name = group_document_name(path)
     if (
         not isinstance(bot.adapter, Adapter)
-        or not re.fullmatch(GROUP_RETURNABLE_FILE, path)
+        or name is None
         or not 0 < len(data) <= _MAX_GROUP_ARTIFACT_BYTES or not await current()
     ):
         return {"ref": ref, "status": "not_sent"}
     try:
         receipt = await bot.adapter.send_guarded_group_agent_artifact(
-            bot, chat_id=room, name=path.removeprefix("out/"), data=data,
-            before_attempt=current,
+            bot, chat_id=room, name=name, data=data,
+            before_attempt=current, **({"caption": caption} if caption else {}),
         )
     except (TelegramOutboundAuthorizationError, ValueError):
         return {"ref": ref, "status": "not_sent"}
@@ -174,20 +185,23 @@ async def send_group_sandbox_document(
 async def run_group_file_kit(  # noqa: C901, PLR0913 - exact room and actor
     bot: Bot, *, room: int, actor: int, bot_key: int, context: ToolExecutionContext,
     source: str, current: Callable[[], Awaitable[bool]],
-    scheduled: bool = True,
+    scheduled: bool = True, caption: str = "",
 ) -> str:
     """Reuse the QQ kit and group quota; never run scheduled caller-supplied code."""
     from secrets import token_hex
 
     from .private_computer import _cap_code, _parse_cap_output
     from .telegram_group_schedule_wake import TELEGRAM_GROUP_SCHEDULE_FILES
-    from .telegram_private_background_tasks import approved_telegram_file_kit
+    from .telegram_private_background_tasks import (
+        approved_telegram_file_kit,
+        telegram_file_kit_output_suffix,
+    )
 
-    kit = approved_telegram_file_kit(source)
+    kit = approved_telegram_file_kit(source, allow_excel=True, allow_pdf=True)
     if kit is None or context.actor_user_id is None:
         return "not_sent"
     capability = kit["capability"]
-    suffix = "xlsx" if capability == "doc.csv_to_xlsx" else "png"
+    suffix = telegram_file_kit_output_suffix(capability)
     label = "scheduled" if scheduled else "confirmed"
     output = f"out/{label}-{token_hex(8)}.{suffix}"
     workspace = group_actor_workspace(
@@ -236,6 +250,7 @@ async def run_group_file_kit(  # noqa: C901, PLR0913 - exact room and actor
     receipt = await deliver_group_sandbox_output(
         bot, room=room, client=client, workspace=workspace, path=output,
         output=result.result, current=execution_current,
+        **({"caption": caption} if caption else {}),
     )
     return str(receipt["status"])
 
@@ -275,7 +290,9 @@ async def media_computer_bindings(  # noqa: C901, PLR0912, PLR0913, PLR0915 - bi
         if (context.group_id, context.actor_user_id) != (group_id, user_id):
             raise _closed()
 
-    if os.getenv(STICKERS) == "1":
+    native_text = (request_text or incoming.text).strip()
+    catalog_turn = is_catalog_request(native_text)
+    if os.getenv(STICKERS) == "1" and not catalog_turn:
         native_request = request_text if request_text is not None else incoming.text
         original = (
             not incoming.forwarded
@@ -295,13 +312,25 @@ async def media_computer_bindings(  # noqa: C901, PLR0912, PLR0913, PLR0915 - bi
             )
         )
 
+        if original:
+            from .telegram_group_sticker_owner import owner_bindings
+
+            bindings.update(await owner_bindings(
+                bot, event, group=group_id, owner=user_id, request=native_request,
+                allowed=allowed, require_context=require_context,
+            ))
         if original and (
             collect := await group_sticker_intake_binding(
-                bot, event, incoming, group_id=group_id, request=native_request,
+                bot, event, incoming, group_id=group_id, owner_id=user_id,
+                request=native_request,
                 allowed=allowed, require_context=require_context,
             )
         ) is not None:
-            bindings["save_sticker"] = collect
+            name = (
+                "steal_sticker" if native_request.startswith("同意收藏表情")
+                else "save_sticker"
+            )
+            bindings[name] = collect
 
     if os.getenv(SANDBOX) != "1":
         return bindings
@@ -375,7 +404,22 @@ async def media_computer_bindings(  # noqa: C901, PLR0912, PLR0913, PLR0915 - bi
     async def computer_open() -> bool:
         return await scoped_client() is not None
 
-    native_text = (request_text or incoming.text).strip()
+    if catalog_turn:
+        # A narrow file query is never consent to wider workspace or attachment reads.
+        query = file_query(native_text)
+        if (
+            query and _original(event) and not incoming.forwarded
+            and not event.from_.is_bot
+            and getattr(event, "edit_date", None) is None and not in_scheduled_wake()
+            and incoming.message_id == str(event.message_id)
+            and incoming.text.rstrip().endswith(native_text)
+        ):
+            bindings[query.tool] = catalog_binding(
+                query, workspace=workspace, group=group_id, actor=user_id,
+                ready=ready_client, allowed=computer_grant,
+            )
+        return bindings
+
     if (
         incoming.attachments
         and not incoming.forwarded
@@ -419,7 +463,13 @@ async def media_computer_bindings(  # noqa: C901, PLR0912, PLR0913, PLR0915 - bi
             fields=frozenset({"limit"}),
         )
 
-        if native_text == "文件入箱" and len(incoming.attachments) == 1:
+        if (
+            native_text == "文件入箱"
+            and len(incoming.attachments) == 1
+            and _original(event)
+            and getattr(event, "edit_date", None) is None
+            and getattr(event, "media_group_id", None) is None
+        ):
             inbox = group_inbox_binding(
                 bot=bot,
                 document=incoming.attachments[0],

@@ -1494,6 +1494,11 @@ async def _recall_chat(ctx: PrivateToolContext, query: str) -> list[dict[str, An
             .limit(_RECALL_CHAT * 4)
         )
     ).all()
+    return chat_recall_projection(rows, terms, recent_ids)
+
+
+def chat_recall_projection(rows: Any, terms: list[str], recent_ids: set[int]) -> list[dict[str, Any]]:
+    """Format only the already-authorized hits supplied by the transport."""
     found: list[dict[str, Any]] = []
     for message_id, role, content, created_at in rows:
         if message_id in recent_ids:

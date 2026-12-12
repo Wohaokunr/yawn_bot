@@ -1200,11 +1200,19 @@ TOOL_DEFINITIONS = (
 
 NATIVE_FILE_PROPOSAL_TOOL = ToolDefinition(
     "computer_do",
-    "为本轮明确指定的 CSV 起草一项原虚拟电脑转换或作图提案。只生成预览，不执行。"
-    "参数 args 必须带本轮规定的 path；转表格用 doc.csv_to_xlsx，作图用 data.chart。"
+    "为本轮明确指定的收件箱文件起草一项原虚拟电脑处理提案。只生成预览，不执行。"
+    "参数 args 必须带本轮规定的 path；CSV 转表格用 doc.csv_to_xlsx，"
+    "XLSX 第一张表转 CSV 用 doc.xlsx_to_csv，作图用 data.chart，"
+    "PDF 选页另存用 pdf.extract_pages，图片去元数据用 image.strip_exif。"
     "作图可另外指定 kind、x、y（列名数组）、title。需请成员回复预览确认。",
     {
-        "capability": {"type": "string", "enum": ["doc.csv_to_xlsx", "data.chart"]},
+        "capability": {
+            "type": "string",
+            "enum": [
+                "doc.csv_to_xlsx", "data.chart", "doc.xlsx_to_csv", "pdf.extract_pages",
+                "image.strip_exif",
+            ],
+        },
         "args": {"type": "object", "description": "原 QQ 能力参数，必须使用给定工作区路径"},
     },
     required=("capability", "args"),

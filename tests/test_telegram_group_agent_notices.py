@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,7 @@ __all__ = ["capture_db", "core"]
 CREATE = "create_group_announcement"
 DELETE = "delete_group_notice"
 READ = "list_group_notices"
+_TARGET = 301
 
 
 @pytest_asyncio.fixture
@@ -92,6 +94,12 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
         delete=True,
         actor="creator",
         bot_pin=True,
+        bot_restrict=True,
+        member_role="member",
+        text="小助手，管理本群公告",
+        quote=None,
+        permissions={"can_send_messages": True, "can_send_documents": True,
+                     "can_invite_users": True, "can_manage_topics": True},
     )
     sent: list[dict[str, Any]] = []
     actions: list[tuple[str, int]] = []
@@ -103,7 +111,7 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
         clock=lambda: state.now, sleep=advance
     )
 
-    async def http(req: Request) -> Response:
+    async def http(req: Request) -> Response:  # noqa: C901 - mock native API
         api = req.url.path.rsplit("/", 1)[-1]
         args = req.json or {}
         assert int(args["chat_id"]) == GROUP_ID
@@ -115,6 +123,21 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
             if uid == int(bot.self_id):
                 result["user"]["is_bot"] = True
                 result["can_pin_messages"] = state.bot_pin
+                result["can_restrict_members"] = state.bot_restrict
+            elif uid == _TARGET:
+                result = _get_member_payload(state.member_role, uid)
+        elif api == "getChat":
+            result = {
+                "id": GROUP_ID, "type": "supergroup", "title": "当前群",
+                "accent_color_id": 0, "max_reaction_count": 1,
+                "permissions": state.permissions,
+            }
+        elif api == "setChatPermissions":
+            assert args["use_independent_chat_permissions"] in ("true", True)
+            perms = args["permissions"]
+            state.permissions = json.loads(perms) if isinstance(perms, str) else perms
+            actions.append((api, GROUP_ID))
+            result = True
         elif api == "sendMessage":
             state.seq += 1
             result = _group_update(args["text"])["message"]
@@ -138,7 +161,10 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
     monkeypatch.setattr(adapter, "request", request_adapter(http))
 
     async def tool(name: str, args: dict[str, Any] | None = None) -> Any:
-        event = Event.parse_event(_group_update("小助手，管理本群公告"))
+        raw = _group_update(state.text)
+        if state.quote:
+            raw["message"]["reply_to_message"] = deepcopy(state.quote)
+        event = Event.parse_event(raw)
         assert isinstance(event, GroupMessageEvent)
         incoming = incoming_from_telegram(event)
         assert incoming
@@ -173,6 +199,7 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
             BotGroupCapabilities(role="admin", can_manage=True, actions=reader.actions),
             native_group_reader=reader,
             actor_can_manage=True,
+            current_intent_text=incoming.text,
         )
         return (await execute_tool_with_meta(name, args or {}, context=ctx)).payload
 
@@ -281,3 +308,86 @@ async def test_receipts_revocation_and_partial_success_are_not_marked_pinned(
     assert (await h.tool(DELETE, {"notice_id": row["notice_id"]}))[
         "error_code"
     ] == "permission"
+
+
+@pytest.mark.asyncio
+async def test_whole_mute_preserves_defaults_and_refuses_overwriting_admin_changes(
+    harness: Any,
+) -> None:
+    h = harness
+    tool = "set_whole_group_mute"
+    h.config.tool_allowlist = [tool]
+    await h.db.commit()
+    h.state.text = "关闭全员禁言"
+    assert not (await h.tool(tool, {"enable": False}))["result"]["proposed"]
+    h.state.text = "小助手，开启全员禁言"
+    assert not (await h.tool(tool, {"enable": False}))["ok"]
+    assert (await h.tool(tool, {"enable": True}))["result"]["proposed"]
+    preview = h.sent[-1]
+    await h.confirm(preview, human=301)
+    assert not h.actions
+    h.state.bot_restrict = False
+    await h.confirm(preview)
+    assert not h.actions
+    h.state.bot_restrict = True
+    assert (await h.tool(tool, {"enable": True}))["result"]["proposed"]
+    h.state.permissions["can_send_photos"] = True
+    assert "已变化" in await h.confirm(h.sent[-1])
+    assert not h.actions
+
+
+@pytest.mark.asyncio
+async def test_whole_mute_restores_only_unchanged_bot_mute(harness: Any) -> None:
+    h = harness
+    tool = "set_whole_group_mute"
+    h.config.tool_allowlist = [tool]
+    await h.db.commit()
+    original = dict(h.state.permissions)
+    h.state.text = "开启全员禁言"
+    assert (await h.tool(tool, {"enable": True}))["result"]["proposed"]
+    assert "已完成" in await h.confirm(h.sent[-1])
+    assert {k for k, v in h.state.permissions.items() if v} == {
+        "can_invite_users", "can_manage_topics",
+    }
+    h.state.text = "解除全员禁言"
+    assert (await h.tool(tool, {"enable": False}))["result"]["proposed"]
+    h.state.permissions["can_change_info"] = True
+    assert "已变化" in await h.confirm(h.sent[-1])
+    assert len(h.actions) == 1
+    h.state.permissions["can_change_info"] = False
+    assert (await h.tool(tool, {"enable": False}))["result"]["proposed"]
+    assert "已完成" in await h.confirm(h.sent[-1])
+    assert {k for k, v in h.state.permissions.items() if v} == set(original)
+    assert h.actions == [("setChatPermissions", GROUP_ID)] * 2
+    assert "telegram_whole_mute" not in h.group_manage.load(-8)
+    assert len(h.group_manage.audit_rows(-8, result="success")) == len(h.actions)
+
+
+@pytest.mark.asyncio
+async def test_recall_only_real_quoted_author_after_confirmation(harness: Any) -> None:
+    h = harness
+    tool = "recall_message"
+    h.config.tool_allowlist = [tool]
+    await h.db.commit()
+    h.state.text = "@YawnBot 撤回这条消息"
+    assert not (await h.tool(tool, {"message_id": 8}))["ok"]
+    quote = _group_update("原消息")["message"]
+    quote.update(date=int(time.time()), message_id=8)
+    quote["from"]["id"] = 301
+    h.state.quote = {**quote, "forward_date": 1}
+    assert not (await h.tool(tool, {"message_id": 8}))["ok"]
+    h.state.quote = quote
+    assert not (await h.tool(tool, {"message_id": 9}))["ok"]
+    assert (await h.tool(tool, {"message_id": 8}))["result"]["proposed"]
+    assert not h.actions and "301" in h.sent[-1]["text"]
+    h.state.member_role = "administrator"
+    await h.confirm(h.sent[-1])
+    assert not h.actions
+    h.state.member_role = "member"
+    assert (await h.tool(tool, {"message_id": 8}))["result"]["proposed"]
+    exact = h.sent[-1]
+    await h.confirm({**exact, "message_id": 1})
+    assert not h.actions
+    assert "已完成" in await h.confirm(exact)
+    await h.confirm(exact)
+    assert h.actions == [("deleteMessage", 8)]

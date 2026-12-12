@@ -290,7 +290,7 @@ class Executor:
     def waiting(self) -> int:
         return self._waiting
 
-    def _workspace_lock(self, workspace: str) -> threading.Lock:
+    def workspace_lock(self, workspace: str) -> threading.Lock:
         with self._state_lock:
             return self._workspace_locks.setdefault(workspace, threading.Lock())
 
@@ -362,7 +362,7 @@ class Executor:
                 result.message = "沙箱繁忙（排队超时），请稍后再试"
                 return result
             try:
-                lock = self._workspace_lock(request.workspace)
+                lock = self.workspace_lock(request.workspace)
                 remaining = max(deadline - time.monotonic(), 0.1)
                 if not lock.acquire(timeout=remaining):
                     result.message = "这个工作区还有代码在运行，请稍后再试"

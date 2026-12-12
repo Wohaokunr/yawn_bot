@@ -215,7 +215,10 @@ def default_policy() -> dict[str, Any]:
 
 
 def _empty() -> dict[str, Any]:
-    return {"policy": default_policy(), "audit": [], "sent": [], "telegram_notices": [], "next_id": 1}
+    return {
+        "policy": default_policy(), "audit": [], "sent": [],
+        "telegram_notices": [], "telegram_asks": [], "next_id": 1,
+    }
 
 
 def _path(group_id: int) -> Path:
@@ -274,8 +277,13 @@ def load(group_id: int, *, strict: bool = False) -> dict[str, Any]:
         record["sent"] = [
             item for item in raw.get("sent") or [] if isinstance(item, dict)
         ][-SENT_LIMIT:]
+        if "telegram_whole_mute" in raw:
+            record["telegram_whole_mute"] = raw["telegram_whole_mute"]
         record["telegram_notices"] = [
             item for item in raw.get("telegram_notices") or [] if isinstance(item, dict)
+        ][-SENT_LIMIT:]
+        record["telegram_asks"] = [
+            item for item in raw.get("telegram_asks") or [] if isinstance(item, dict)
         ][-SENT_LIMIT:]
         try:
             record["next_id"] = max(1, int(raw.get("next_id") or 1))
@@ -333,6 +341,7 @@ def audit(
     detail: str | None = None,
     error: str | None = None,
     reason: str | None = None,
+    receiver_bot_id: str | None = None,
 ) -> dict[str, Any]:
     """记一条操作（成功、失败、被拒都记）。只存摘要，不存公告全文以外的聊天内容。"""
 
@@ -350,6 +359,7 @@ def audit(
             "result": result,
         }
         optional = {
+            "receiver_bot_id": receiver_bot_id,
             "target_id": str(target_id) if target_id else None,
             "target_name": target_name,
             "detail": (detail or "")[:200] or None,
@@ -1166,10 +1176,17 @@ async def describe(
         return f"{where}以 Bot 身份发消息：「{preview}」", normalized
     if action in {"todo_done", "todo_cancel", "essence", "unessence", "recall"}:
         message_id = _message_id(args)
-        # The native port takes the verified Bot message from this group's reply,
+        # The native port takes only the verified message from this group's reply,
         # never a user/model-supplied message ID or another group's send index.
         if access.native is not None and action == "recall":
             normalized["message_id"] = message_id
+            if args.get("member_reply") is True:
+                member = await access.native.member()
+                normalized.update(target_id=member["user_id"], target_name=member["name"])
+                return (
+                    f"{where}撤回成员 {member['display_id']} 的原消息（{message_id}，不可撤回）",
+                    normalized,
+                )
             return f"{where}撤回该 Bot 消息（{message_id}）", normalized
         item = _require_sent(access.group_id, message_id)
         normalized["message_id"] = message_id
@@ -1269,7 +1286,10 @@ async def execute(
             result["member"] = target_name
         elif action == "whole_mute":
             enable = bool(normalized["enable"])
-            await bot.call_api("set_group_whole_ban", group_id=group_id, enable=enable)
+            if access.native is not None:
+                await access.native.apply(action, normalized)
+            else:
+                await bot.call_api("set_group_whole_ban", group_id=group_id, enable=enable)
             result["whole_mute"] = enable
             detail = "开启" if enable else "关闭"
         elif action == "announce" and access.notices is not None:

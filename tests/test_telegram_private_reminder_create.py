@@ -350,3 +350,65 @@ def test_edit_keeps_agent_consent_and_rejects_cross_scope_and_invalid_content(
         **original, "content": "只列最紧急事项", "telegram_last_change_request": 22,
     }
     assert updated["telegram_worker_tools"] == ["todos"] and updated["paused"]
+
+
+@pytest.mark.asyncio
+async def test_native_private_agent_crud_lifecycle(
+    pilot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import private_organizer
+    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
+    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    build, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
+    monkeypatch.setattr(reminders, "_scheduled_agent_enabled", lambda: True)
+    model = AsyncMock(side_effect=AssertionError("CRUD must not reach the model"))
+    enabled = build(model, reminders_root=lambda: tmp_path)
+    matcher = register_private_text_pilot(enabled, clock=lambda: _NOW)
+
+    async def agent(mid: int, action: str, **fields: Any) -> str:
+        payload = json.dumps({"action": action, **fields}, ensure_ascii=False)
+        await bot.handle_event(_event("/提醒 Agent " + payload, mid))
+        return sent[-1]["text"]
+
+    try:
+        await bot.handle_event(_event(_REQUEST, 19))
+        added = await agent(
+            20, "add", title="审核", content="摘要此原文", in_minutes=30,
+        )
+        assert "已安排到点摘要" in added and "编号 p2" in added
+        assert "没有重复添加" in await agent(
+            20, "add", title="审核", content="摘要此原文", in_minutes=30,
+        )
+        listing = await agent(21, "list")
+        assert "p2" in listing and "审核" in listing and "报告" not in listing
+        assert "找不到" in await agent(22, "cancel", ref="p1")
+        assert "暂停" in await agent(23, "pause", ref="p2")
+        assert "已过时" in await agent(22, "cancel", ref="p2")
+        assert "不支持参数 mode" in await agent(24, "edit", ref="p2", mode="notify")
+        max_runs = 3
+        edited = await agent(
+            25, "edit", ref="p2", title="新审核", content="新原文",
+            kind="daily", times=["10:00"], max_runs=max_runs,
+        )
+        assert "2026-12-06 10:00" in edited and "仍暂停" in edited
+        assert "暂无运行记录" in await agent(26, "history", ref="p2")
+        (path,) = tmp_path.rglob("*.json")  # noqa: ASYNC240 - inspect saved fixture
+        ordinary, saved = json.loads(path.read_text())["reminders"]
+        assert ordinary["id"] == 1 and ordinary.get("mode", "notify") == "notify"
+        assert (saved["title"], saved["content"], saved["mode"]) == (
+            "新审核", "新原文", "agent",
+        )
+        assert saved["paused"] is True and saved["max_runs"] == max_runs
+        assert not any(name.startswith("telegram_worker") for name in saved)
+        assert "已恢复" in await agent(27, "resume", ref="p2")
+        assert "已取消" in await agent(28, "cancel", ref="p2")
+        assert "找不到" in await agent(29, "history", ref="p2")
+        assert "报告" in path.read_text()
+    finally:
+        matcher.destroy()
+    model.assert_not_called()

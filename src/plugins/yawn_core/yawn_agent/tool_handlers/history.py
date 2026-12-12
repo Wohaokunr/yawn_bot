@@ -33,6 +33,25 @@ NAMES = frozenset(
 )
 
 
+def project_muted_members(
+    rows: list[Any], limit: int, *, partial: bool = False,
+) -> dict[str, Any]:
+    items = []
+    for item in rows[:limit]:
+        if not isinstance(item, dict):
+            continue
+        member = _compact_group_member(item)
+        stamp = item.get("shut_up_timestamp")
+        if stamp is not None:
+            member["muted_until"] = readable_time(stamp) or stamp
+        if partial:
+            member.pop("user_id", None)
+        items.append(member)
+    return {
+        "items": items, "count": len(items), **({"partial": True} if partial else {}),
+    }
+
+
 def _sender_id(compact: dict[str, Any]) -> int | None:
     try:
         return int(compact.get("user_id") or 0) or None
@@ -150,18 +169,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
         limit = _tool_result_limit(args, default=30, maximum=50)
         raw_muted = await bot.call_api("get_group_shut_list", group_id=group_id)
         muted_items = _payload_list(raw_muted, "items", "members", "list")
-        compact_muted: list[dict[str, Any]] = []
-        for item in muted_items[:limit]:
-            if not isinstance(item, dict):
-                continue
-            member = _compact_group_member(item)
-            if item.get("shut_up_timestamp") is not None:
-                member["muted_until"] = (
-                    readable_time(item.get("shut_up_timestamp"))
-                    or item.get("shut_up_timestamp")
-                )
-            compact_muted.append(member)
-        result = {"items": compact_muted, "count": len(compact_muted)}
+        result = project_muted_members(muted_items, limit)
     elif name == "get_group_honor":
         honor_type = str(args.get("type") or "all")
         raw_honor = await bot.call_api(

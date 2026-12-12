@@ -84,6 +84,8 @@ class PrivateContextScope:
     """
 
     memory_scope: str | None = None
+    reply_emoji: str = "some"
+    reply_address: str | None = None
 
     def __post_init__(self) -> None:
         if self.memory_scope in ("", PRIVATE_SCOPE):
@@ -847,8 +849,19 @@ async def build_private_context(
                 fact_view(row) for row in rows if row.memory_key != EXPLICIT_NOTE_KEY
             ]
             _include_private_facts(payload, private_facts)
-            if call_them := resolve_call_them(private_facts, {}, []):
-                payload["user"]["call_them"] = call_them
+        else:
+            private_facts = []
+        assistant: dict[str, Any] = {}
+        if scope.reply_address or scope.reply_emoji != "some":
+            from .private_organizer import prompt_digest
+
+            assistant = prompt_digest(
+                {"prefs": {"call_me": scope.reply_address, "emoji": scope.reply_emoji}}, now,
+            )
+        if call_them := resolve_call_them(private_facts, assistant.get("chat_style", {}), []):
+            payload["user"]["call_them"] = call_them
+        if assistant:
+            payload["assistant"] = [assistant]
         payload["time_of_day"] = time_of_day(now)
         return PrivateContext(payload=_fit(payload), queries=int(memory_scope is not None))
 

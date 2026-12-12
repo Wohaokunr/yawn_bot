@@ -74,6 +74,10 @@ async def test_countdowns_use_the_original_organizer_in_the_exact_private_scope(
         assert "还没有" in sent[-1]["text"]
         other_listing = handle_telegram_countdown(tmp_path, other, "/倒数日", 25, now)
         assert "另一个" in other_listing
+        await send("/倒数日 添加并提醒 2026-12-06 | 到日通知", 26)
+        assert "到日 09:00 后通知" in sent[-1]["text"]
+        await send("/倒数日 列表", 27)
+        assert "到日提醒" in sent[-1]["text"]
         model.assert_not_awaited()
     finally:
         matcher.destroy()

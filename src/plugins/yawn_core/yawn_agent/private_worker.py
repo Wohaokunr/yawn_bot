@@ -648,6 +648,9 @@ async def _run_worker(
     bound = {tool.name: tool for tool in scoped_tools if tool.name not in by_name}
     if scoped:
         schemas[:0] = [tool.schema for tool in bound.values()]
+    # A larger explicit set gets one slot per distinct bound operation. Extra
+    # slots never pay for retries, speculative names or control calls.
+    attempted: set[str] = set()
     state: dict[str, Any] = {"runs": 0}
     seen_refs: set[str] = set(task.get("seen_refs") or [])
     # 任务单（含队友成果）里出现的文件引用也算“见过”，可以交付。
@@ -737,8 +740,13 @@ async def _run_worker(
             elif scoped and (name not in by_name or (final and name != "finish")):
                 if (
                     name in bound
-                    and not final and outcome.tool_calls <= _MAX_SCOPED_TOOL_CALLS
+                    and not final
+                    and (
+                        outcome.tool_calls <= _MAX_SCOPED_TOOL_CALLS
+                        or (name not in attempted and len(attempted) == outcome.tool_calls - 1)
+                    )
                 ):
+                    attempted.add(name)
                     payload = await bound[name].execute(args)
                 else:
                     payload = {"ok": False, "error": "此任务没有该工具或调用已达上限"}

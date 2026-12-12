@@ -28,16 +28,17 @@ from src.plugins.yawn_core.telegram_group import _GROUP_ROUTE_KEY
 from src.yawn_telegram_adapter import Adapter
 
 from . import sandbox_policy
+from . import telegram_private_file_organizer as organizer
 from .capabilities import BotGroupCapabilities
 from .private_computer import confirmed_telegram_text_ref
-from .sandbox_client import SandboxClient
+from .sandbox_client import SandboxClient, SandboxError
 from .sandbox_refs import SANDBOX_REF_PREFIX
 from .schedule_hub import confirm_seconds
 from .schedule_wake import in_scheduled_wake
 from .telegram_group_capture import group_agent_admission
+from .telegram_group_file_catalog import named_document
 from .telegram_group_manage import _original, matches_group_preview
 from .telegram_group_media_computer_ports import (
-    GROUP_RETURNABLE_FILE,
     SANDBOX,
     SANDBOX_FILE_PROPOSALS,
     group_actor_workspace,
@@ -67,7 +68,7 @@ class _Document:
 @dataclass(frozen=True, slots=True)
 class _Proposal:
     scope: _SCOPE
-    source: str | _Document
+    source: str | _Document | organizer._Proposal
     receipt: int
     expires: float
 
@@ -130,9 +131,9 @@ async def _preview(
     bot: Bot, event: GroupMessageEvent, scope: _SCOPE, source: str,
     guard: Callable[[], Awaitable[bool]],
 ) -> str:
-    kit = approved_telegram_file_kit(source)
+    kit = approved_telegram_file_kit(source, allow_excel=True, allow_pdf=True)
     if kit is None or not isinstance(bot.adapter, Adapter):
-        return "请指定本人本群收件箱里的 CSV 和原转换或作图能力。"
+        return "请指定本人本群收件箱里的文件，以及支持的原 QQ 文件能力。"
     text = (
         f"群电脑提案：原 QQ {kit['capability']}\n"
         f"参数：{json.dumps(kit['args'], ensure_ascii=False)}\n"
@@ -143,7 +144,8 @@ async def _preview(
 
 
 async def _record_preview(  # noqa: PLR0913 - preview scope, payload and live authorization
-    bot: Bot, event: GroupMessageEvent, scope: _SCOPE, source: str | _Document,
+    bot: Bot, event: GroupMessageEvent, scope: _SCOPE,
+    source: str | _Document | organizer._Proposal,
     *, text: str, guard: Callable[[], Awaitable[bool]],
 ) -> str:
     if not isinstance(bot.adapter, Adapter):
@@ -161,6 +163,34 @@ async def _record_preview(  # noqa: PLR0913 - preview scope, payload and live au
     if key not in _pending or _pending[key].receipt < receipt:
         _pending[key] = _Proposal(scope, source, receipt, now + confirm_seconds())
     return ""
+
+
+def _workspace(bot: Bot, event: GroupMessageEvent, scope: _SCOPE) -> str:
+    return group_actor_workspace(
+        int(bot.self_id), event.chat.id, event.from_.id, bot_key=scope[2],
+        room_key=scope[1], actor_key=scope[0],
+    )
+
+
+async def _organize(
+    bot: Bot, event: GroupMessageEvent, scope: _SCOPE, argument: str,
+    guard: Callable[[], Awaitable[bool]],
+) -> str:
+    action, _, source = argument.partition(" ")
+    ops = organizer._transfers(action, source.strip())
+    if len(ops) != 1 or not await guard():
+        return "请指定本人本群的单个文件，目标限 out/ 下，不能覆盖。"
+    proposed = await organizer._preview(
+        SandboxClient(), _workspace(bot, event, scope), ops, guard,
+        group=(scope[1], scope[0]),
+    )
+    if proposed is None or not await guard():
+        return ""
+    return await _record_preview(
+        bot, event, scope, proposed,
+        text=organizer._preview_text(proposed, in_group=True),
+        guard=guard,
+    )
 
 
 async def _can_send_file(group_id: int) -> bool:
@@ -217,6 +247,11 @@ async def _confirm(
     user_key, room_key, bot_key = scope
     async with group_lock(room_key, bot_key):
         try:
+            if isinstance(pending.source, organizer._Proposal):
+                return await organizer._apply(
+                    SandboxClient(), _workspace(bot, event, scope),
+                    pending.source, guard, group=(room_key, user_key),
+                )
             if isinstance(pending.source, _Document):
                 result = await asyncio.wait_for(
                     _deliver_document(bot, event, scope, pending.source, guard),
@@ -247,13 +282,54 @@ async def _confirm(
 
 _INTENT_BOUNDARY = r"""\s`'"<>，。？！、；："""
 _INTENT_FILE = re.compile(
-    rf"sandbox:inbox/[^{_INTENT_BOUNDARY}]+?\.csv(?=$|[{_INTENT_BOUNDARY}])",
+    rf"sandbox:inbox/[^{_INTENT_BOUNDARY}]+?\.(?:csv|xlsx|pdf|png|jpe?g)(?=$|[{_INTENT_BOUNDARY}])",
     re.IGNORECASE,
 )
 
 
-def _explicit_file_request(request_text: str) -> tuple[str, str] | None:
+def _explicit_file_request(request_text: str) -> tuple[str, str, str | None] | None:
     refs = _INTENT_FILE.findall(request_text)
+    if len(refs) == 1 and refs[0].casefold().endswith(".pdf"):
+        match = re.fullmatch(
+            r"(?:请)?(?:把|将)\s*`?" + re.escape(refs[0])
+            + r"`?\s*的第\s*([0-9,-]{1,127})\s*页\s*另存为\s*PDF[。！! ]*",
+            request_text.strip(), re.IGNORECASE,
+        )
+        if match:
+            source = json.dumps({
+                "capability": "pdf.extract_pages",
+                "args": {"path": refs[0], "pages": match[1]},
+            })
+            if approved_telegram_file_kit(source, allow_pdf=True):
+                return "pdf.extract_pages", refs[0], match[1]
+        return None
+    if len(refs) == 1 and refs[0].casefold().endswith((".png", ".jpg", ".jpeg")):
+        explicit = re.fullmatch(
+            r"(?:请)?(?:去掉|清除)\s*`?" + re.escape(refs[0])
+            + r"`?\s*的(?:EXIF|元数据)[。！! ]*",
+            request_text.strip(), re.IGNORECASE,
+        )
+        source = json.dumps({
+            "capability": "image.strip_exif", "args": {"path": refs[0]},
+        })
+        return (
+            ("image.strip_exif", refs[0], None)
+            if explicit and approved_telegram_file_kit(source) else None
+        )
+    if len(refs) == 1 and refs[0].casefold().endswith(".xlsx"):
+        explicit = re.fullmatch(
+            r"(?:请)?(?:把|将)\s*`?" + re.escape(refs[0])
+            + r"`?\s*(?:的第一张表)?(?:转成|转换成|转为|转换为|导出为)\s*CSV[。！! ]*",
+            request_text.strip(), re.IGNORECASE,
+        )
+        source = json.dumps({
+            "capability": "doc.xlsx_to_csv", "args": {"path": refs[0]},
+        })
+        return (
+            ("doc.xlsx_to_csv", refs[0], None)
+            if explicit and approved_telegram_file_kit(source, allow_excel=True)
+            else None
+        )
     lowered = request_text.casefold()
     chart = any(word in lowered for word in ("作图", "画图", "图表", "折线", "柱状"))
     convert = "xlsx" in lowered or "excel" in lowered or "转表格" in lowered
@@ -262,7 +338,7 @@ def _explicit_file_request(request_text: str) -> tuple[str, str] | None:
         or confirmed_telegram_text_ref(refs[0]) is None
     ):
         return None
-    return ("data.chart" if chart else "doc.csv_to_xlsx"), refs[0]
+    return ("data.chart" if chart else "doc.csv_to_xlsx"), refs[0], None
 
 
 def file_proposal_bindings(  # noqa: PLR0913 - bound original sender and room
@@ -287,17 +363,13 @@ def file_proposal_bindings(  # noqa: PLR0913 - bound original sender and room
             and await _admit(bot, event) == scope
         )
 
-    document = re.fullmatch(
-        r"(?:请)?(?:发送文件|发文件|发送群文件)[:： ]+"
-        rf"(`?)({SANDBOX_REF_PREFIX}{GROUP_RETURNABLE_FILE})\1",
-        request_text.strip(),
-    )
-    if document:
-        return _document_binding(bot, event, scope, document[2], current)
+    if document := named_document(request_text):
+        ref, name = document
+        return _document_binding(bot, event, scope, ref, name=name, guard=current)
     request = _explicit_file_request(request_text)
     if request is None:
         return {}
-    capability, ref = request
+    capability, ref, pages = request
 
     async def propose(
         args: dict[str, object], ctx: ToolExecutionContext,
@@ -309,12 +381,12 @@ def file_proposal_bindings(  # noqa: PLR0913 - bound original sender and room
         ):
             raise PermissionError("本轮没有可替代或重复使用的群电脑提案权限。")
         source = json.dumps(args, ensure_ascii=False)
-        kit = approved_telegram_file_kit(source)
+        kit = approved_telegram_file_kit(source, allow_excel=True, allow_pdf=True)
         if (
             kit is None or kit["capability"] != capability
-            or kit["args"]["path"] != ref
+            or kit["args"]["path"] != ref or kit["args"].get("pages") != pages
         ):
-            message = "只能提议本轮本人指定的一项原 QQ 能力和 CSV。"
+            message = "只能提议本轮本人指定的一项原 QQ 能力和文件。"
             raise PermissionError(message)
         used = True
         error = await _preview(bot, event, scope, source, current)
@@ -324,22 +396,25 @@ def file_proposal_bindings(  # noqa: PLR0913 - bound original sender and room
             **({"detail": error} if error else {}),
         })
 
+    fixed_args = f"path 必须是 {ref}"
+    if pages is not None:
+        fixed_args += f"，pages 必须是 {pages}"
+
     return {NATIVE_FILE_PROPOSAL_TOOL.name: NativeToolBinding(
         current, propose, propose_only=True, fields=frozenset({"capability", "args"}),
         options={"capability": (capability,)},
         property_overrides={"args": {
             "type": "object",
-            "description": f"path 必须是 {ref}，只能提议当前文件，不会直接执行。",
+            "description": f"{fixed_args}。只提议，不会直接执行。",
         }},
     )}
 
 
-def _document_binding(
-    bot: Bot, event: GroupMessageEvent, scope: _SCOPE, ref: str,
+def _document_binding(  # noqa: PLR0913 - fixed file, scope and authorization
+    bot: Bot, event: GroupMessageEvent, scope: _SCOPE, ref: str, *, name: str,
     guard: Callable[[], Awaitable[bool]],
 ) -> dict[str, NativeToolBinding]:
     path = ref.removeprefix(SANDBOX_REF_PREFIX)
-    name = path.removeprefix("out/")
     used = False
 
     async def available() -> bool:
@@ -353,14 +428,14 @@ def _document_binding(
             (ctx.actor_user_id, ctx.group_id) != scope[:2]
             or args != {"file": ref, "name": name} or not await available() or used
         ):
-            raise PermissionError("只能提议本人明确指定的群电脑产物。")
+            raise PermissionError("只能提议本人明确指定的群电脑文件。")
         used = True
 
         async def current() -> bool:
             return await guard() and await _can_send_file(scope[1])
 
         data = await _read_document(bot, event, scope, path)
-        error = "没有找到可交付的指定产物。"
+        error = "没有找到可交付的指定文件。"
         if data is not None and await current():
             source = _Document(path, hashlib.sha256(data).hexdigest())
             error = await _record_preview(
@@ -395,18 +470,24 @@ async def _handle(bot: Bot, event: GroupMessageEvent) -> None:
     try:
         if argument == "确认":
             reply = await _confirm(bot, event, scope, allowed)
+        elif argument.partition(" ")[0] in organizer.OPERATIONS - {organizer.CONFIRM}:
+            reply = await _organize(bot, event, scope, argument, allowed)
         elif argument.startswith("提案 "):
             reply = await _preview(
                 bot, event, scope, argument.removeprefix("提案 ").strip(), allowed,
             )
         else:
-            reply = "用法：/群电脑 提案 文件能力 JSON；回复预览用 /群电脑 确认。"
+            reply = (
+                "用法：/群电脑 提案 文件能力 JSON；或新建目录、复制、移动、改名。"
+                "例：/群电脑 复制 sandbox:inbox/原件 -> sandbox:out/资料/副本。"
+                "回复预览用 /群电脑 确认。"
+            )
         if reply:
             await adapter.send_guarded_group_agent_text(
                 bot, chat_id=event.chat.id, text=reply, before_attempt=allowed,
             )
     except (
         TelegramAdapterException, TelegramOutboundAuthorizationError,
-        TelegramRateLimitError,
+        TelegramRateLimitError, SandboxError, sandbox_policy.SandboxPolicyError,
     ):
         return

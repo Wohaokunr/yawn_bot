@@ -339,7 +339,8 @@ def set_share_groups(
 
 
 def set_muted(
-    user_id: int, group_id: int, *, muted: bool, now: datetime, group_name: str = ""
+    user_id: int, group_id: int, *, muted: bool, now: datetime, group_name: str = "",
+    record: dict[str, Any] | None = None,
 ) -> list[int]:
     def apply(data: dict[str, Any]) -> list[int]:
         prefs = data["prefs"]
@@ -355,16 +356,18 @@ def set_muted(
         )
         return list(prefs["muted_groups"])
 
-    return _update(user_id, apply)
+    return apply(_section(record)) if record is not None else _update(user_id, apply)
 
 
-def set_groups_in_private(user_id: int, *, on: bool, now: datetime) -> bool:
+def set_groups_in_private(
+    user_id: int, *, on: bool, now: datetime, record: dict[str, Any] | None = None
+) -> bool:
     def apply(data: dict[str, Any]) -> bool:
         data["prefs"]["groups_in_private"] = bool(on)
         _log(data, "groups_in_private", now, on=bool(on))
         return bool(on)
 
-    return _update(user_id, apply)
+    return apply(_section(record)) if record is not None else _update(user_id, apply)
 
 
 def admin_reset(user_id: int, *, now: datetime, keep_tombstones: bool = True) -> None:
@@ -436,6 +439,7 @@ def add_tombstone(
     kind: str = "forget",
     groups: list[str] | None = None,
     group_id: int | None = None,
+    record: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """记一条“他让我忘掉”；同类别同关键词同范围的合并（everywhere 覆盖更小的范围）。
 
@@ -498,7 +502,7 @@ def add_tombstone(
         _log(data, kind, now, key=key or None, keyword=keyword or None, groups=groups)
         return dict(entry)
 
-    return _update(user_id, apply)
+    return apply(_section(record)) if record is not None else _update(user_id, apply)
 
 
 def suppressed(
@@ -566,6 +570,7 @@ def clear_tombstones_for(
     now: datetime,
     everywhere: bool,
     group_id: int | None = None,
+    record: dict[str, Any] | None = None,
 ) -> int:
     """他又亲口让我记住同一件事：对应的墓碑作废。
 
@@ -575,7 +580,7 @@ def clear_tombstones_for(
 
     if not enabled():
         return 0
-    current = load(user_id, now=now)
+    current = state_from_record(record, now=now) if record is not None else load(user_id, now=now)
     if not any(_matches(item, key, content) for item in current.tombstones):
         return 0
 
@@ -601,7 +606,7 @@ def clear_tombstones_for(
             _log(data, "tombstone_cleared", now, key=key)
         return removed
 
-    return int(_update(user_id, apply) or 0)
+    return apply(_section(record)) if record is not None else int(_update(user_id, apply) or 0)
 
 
 def restore_tombstones(user_id: int, tombstones: list[dict[str, Any]]) -> None:

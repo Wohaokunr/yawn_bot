@@ -19,8 +19,8 @@ from .schedule_wake import (
     wake_prompt_payload,
 )
 from .telegram_group_schedule_wake import (
-    SCHEDULED_WEB_TOOLS,
-    scheduled_read_request,
+    SCHEDULED_EXPLICIT_BINDINGS,
+    scheduled_read_plan,
 )
 from .tool_registry import CRITICAL_TOOLS
 from .tool_router import has_explicit_critical_intent
@@ -50,17 +50,18 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
     group_id = int(config.group_id)
     if current.trigger == WAKE_TRIGGER_SOURCE:
         wake = current_wake()
-        explicit = scheduled_read_request(current.content)
+        explicit = scheduled_read_plan(current.content)
+        names = explicit.names if explicit else frozenset()
         if (
             wake is None or wake.group_id != group_id
             or wake.creator_user_id != current.user_id
             or current.message_id is not None
+            or bool(names) != (group_reader is not None)
             or (
                 group_reader is not None
                 and (
-                    explicit is None or group_reader.tools != {explicit[0]}
-                    or set(group_reader.bindings)
-                    != ({explicit[0]} if explicit[0] in SCHEDULED_WEB_TOOLS else set())
+                    not names or group_reader.tools != names
+                    or set(group_reader.bindings) != names & SCHEDULED_EXPLICIT_BINDINGS
                     or any(
                         port.propose_only for port in group_reader.bindings.values()
                     )
@@ -128,6 +129,14 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
             allow_admin_tools=proposals,
             privileged_allowlist=set(allowlist),
         )
+        round_limit = (
+            shared.dialogue_tool_round_limit(names)
+            if group_reader and group_reader.bindings else 2
+        ) if tools else 1
+        if current.trigger == WAKE_TRIGGER_SOURCE and tools:
+            # Native text permits two calls per round; include the final reply
+            # and one recovery round for an invalid call without widening access.
+            round_limit = max(round_limit, (len(names) + 1) // 2 + 2)
         turn = shared._DialogueTurn(
             bot=None,
             normalized=normalized,
@@ -146,13 +155,7 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
             capability_source="native_group_text",
             message_segment_types=frozenset(),
             tools=tools,
-            round_limit=(
-                shared.dialogue_tool_round_limit(names)
-                if group_reader and group_reader.bindings
-                else 2
-            )
-            if tools
-            else 1,
+            round_limit=round_limit,
             media_inputs=[],
             media_blocks=[],
             media_diagnostics=[],

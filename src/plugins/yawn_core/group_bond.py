@@ -5,10 +5,11 @@ from datetime import date
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import func, select
 
-from .affinity import LEVELS
-from .affinity_bond import BADGE_BY_KEY, group_fortune_text
+from .affinity import LEVELS, level_for
+from .affinity_bond import BADGE_BY_KEY, badge_progress, group_fortune_text
 from .affinity_policy import load_policy
 from .data_models.checkin_record import CheckinRecord
+from .data_models.group_gift_receipt import GroupGiftReceipt
 from .data_models.user_group import UserGroup
 
 
@@ -17,7 +18,11 @@ async def group_relationship_view(
 ) -> str:
     if command == "好感":
         points = member.group_affinity if member and member.is_active else 0
-        return f"你的本群好感：{points} 点。"
+        level = level_for(points)
+        next_level = (
+            f"下一级：{level.next_name}。" if level.next_name else "已是最高等级。"
+        )
+        return f"你的本群好感：{points} 点。本群等级：{level.name}。{next_level}"
     policy = load_policy()
     enabled = {
         "好感回忆": policy.moments.enabled,
@@ -31,7 +36,7 @@ async def group_relationship_view(
     if command == "今日缘分":
         return group_fortune_text(member.group_id, member.user_id, today)
     if command == "羁绊徽章":
-        # Only these badges can be evaluated purely from group affinity.
+        # Only group facts; do not open the personal badge store or grant items.
         points = max(0, member.group_affinity)
         lines = ["你的本群关系徽章（仅展示当前进度，不发奖）"]
         floors = {name: floor for floor, name in LEVELS}
@@ -39,6 +44,26 @@ async def group_relationship_view(
             badge = BADGE_BY_KEY[key]
             target = floors[level]
             status = "已达成" if points >= target else f"{points}/{target} 点"
+            lines.append(f"{badge.emoji} {badge.name}：{status}")
+        gifts = await session.scalar(
+            select(func.coalesce(func.sum(GroupGiftReceipt.quantity), 0)).where(
+                GroupGiftReceipt.group_id == member.group_id,
+                GroupGiftReceipt.user_id == member.user_id,
+                GroupGiftReceipt.day <= today,
+            )
+        )
+        progress = badge_progress(
+            {
+                "gift_totals": {"group": gifts},
+                "nickname": member.group_affinity_nickname,
+            },
+            points,
+            today,
+        )
+        for key in ("first_gift", "gift_lover", "nickname"):
+            badge = BADGE_BY_KEY[key]
+            current, target = progress[key]
+            status = "已达成" if current >= target else f"{current}/{target}"
             lines.append(f"{badge.emoji} {badge.name}：{status}")
         return "\n".join(lines)
 

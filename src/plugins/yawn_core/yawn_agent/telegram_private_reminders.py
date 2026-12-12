@@ -7,6 +7,7 @@ import os
 import re
 from datetime import datetime
 from functools import partial
+from itertools import combinations, permutations
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -43,7 +44,7 @@ from .private_organizer import (
     snooze_reminder_for_record,
 )
 from .private_schedule import RESULT_LABELS, recent_run_receipts
-from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES
+from .private_schedule_tool import PRIVATE_PREVIEW_PROPERTIES, TOOL_PROPERTIES
 from .private_scheduler import (
     ScopedWakeDelivery,
     ScopedWakeText,
@@ -59,6 +60,9 @@ from .telegram_private_artifacts import send_scoped_background_artifact
 from .telegram_private_background_tasks import (
     DateTaskInbox,
     approved_telegram_file_kit,
+    confirmed_telegram_docx_ref,
+    explicit_worker_directory,
+    parse_scoped_computer_grant,
     run_scheduled_file_worker,
     run_scheduled_text_worker,
 )
@@ -68,6 +72,7 @@ from .telegram_private_pilot_bootstrap import (
     _configured_private_root,
     _settings,
     telegram_private_agenda_root,
+    telegram_private_profile_root,
     telegram_private_task_root,
     telegram_private_web_daily,
 )
@@ -78,15 +83,25 @@ from .telegram_private_profile import (
 )
 from .telegram_private_text_turn import run_telegram_scheduled_turn
 from .telegram_private_worker_tools import (
+    NOTES_TOOL,
+    PERSONAL_READS,
+    PERSONAL_WORKER_GRANTS,
     TODO_TOOL,
     WEB_FETCH_TOOL,
     WEB_SEARCH_TOOL,
+    WEB_WORKER_GRANTS,
     WORKER_WEB_TOOLS,
-    valid_worker_web_input,
+    WORKSPACE_CATALOG_TOOL,
+    WORKSPACE_STATUS_TOOL,
+    directory_grant,
+    parse_scoped_web_grant,
+    valid_worker_notes_keyword,
+    worker_web_targets,
 )
 from .tool_args import (
     ERROR_DUPLICATE,
     ERROR_INVALID_ARGS,
+    ERROR_NOT_FOUND,
     ToolError,
     validate_tool_arguments,
 )
@@ -112,6 +127,7 @@ async def dispatch_telegram_private_reminders(  # noqa: PLR0913 - bound transpor
     complete: TelegramCompletion | None = None,
     tasks_root: Callable[[], Path | None] | None = None,
     agenda_root: Callable[[], Path | None] | None = None,
+    notes_root: Callable[[], Path | None] | None = None,
     web_daily: Callable[[], int] = lambda: 0,
     workspace_enabled: Callable[[], bool] = lambda: False,
     computer_enabled: Callable[[], bool] = lambda: False,
@@ -154,8 +170,10 @@ async def dispatch_telegram_private_reminders(  # noqa: PLR0913 - bound transpor
             return await _wake_telegram_worker(
                 scope, firing, now, complete=complete, current=enabled_and_current,
                 recorded_tools=snapshot.get("telegram_worker_tools", []),
+                directory=snapshot.get("telegram_worker_directory"),
                 tasks_root=tasks_root, agenda_root=agenda_root, web_daily=web_daily,
-                workspace_enabled=workspace_enabled,
+                notes_root=notes_root,
+                workspace_enabled=workspace_enabled, computer_enabled=computer_enabled,
             )
 
         text = await run_telegram_scheduled_turn(
@@ -218,7 +236,7 @@ async def _wake_file_kit(  # noqa: PLR0913 - bound reminder and workspace
     return ScopedWakeDelivery(deliver)
 
 
-async def _wake_telegram_worker(  # noqa: C901, PLR0913 - explicit scoped capability
+async def _wake_telegram_worker(  # noqa: C901, PLR0911, PLR0913 - scoped capabilities
     scope: TelegramTextHistoryKey,
     firing: Firing,
     now: datetime,
@@ -226,26 +244,49 @@ async def _wake_telegram_worker(  # noqa: C901, PLR0913 - explicit scoped capabi
     complete: TelegramCompletion,
     current: Callable[[], Awaitable[bool]],
     recorded_tools: Any,
+    directory: object,
     tasks_root: Callable[[], Path | None] | None,
     agenda_root: Callable[[], Path | None] | None,
+    notes_root: Callable[[], Path | None] | None,
     web_daily: Callable[[], int],
     workspace_enabled: Callable[[], bool],
+    computer_enabled: Callable[[], bool],
 ) -> str | ScopedWakeText | None:
     worker_root = tasks_root() if tasks_root is not None else None
     tools = _recorded_worker_tools(recorded_tools)
     if worker_root is None or tools is None:
         return None
-    wants_file = _WORKER_FILE_TOOL in tools
-    if wants_file and (
-        not workspace_enabled() or not confirmed_telegram_text_ref(firing.content)
-    ):
+    wants_directory = tools == (_WORKER_DIRECTORY_GRANT,)
+    if wants_directory:
+        if not isinstance(directory, str) or directory_grant(directory) != directory:
+            return None
+    elif directory is not None:
+        # A stored path on an old/different grant is never authorization to list it.
         return None
-    web_tool = next((name for name in tools if name in WORKER_WEB_TOOLS), "")
+    wants_docx = _WORKER_DOCX_TOOL in tools
+    wants_file = wants_docx or _WORKER_FILE_TOOL in tools
+    resolve_file = (
+        confirmed_telegram_docx_ref if wants_docx else confirmed_telegram_text_ref
+    )
+    needs_workspace = wants_file or wants_directory or bool(
+        {_WORKER_STATUS_GRANT, WORKSPACE_CATALOG_TOOL}.intersection(tools)
+    )
+    if (needs_workspace and not workspace_enabled()) or (
+        wants_file and not resolve_file(firing.content)
+    ) or (wants_docx and not computer_enabled()):
+        return None
+    web_tool = WEB_FETCH_TOOL if WEB_FETCH_TOOL in tools else next(
+        (name for name in tools if name in WORKER_WEB_TOOLS), ""
+    )
     web_limit = web_daily() if web_tool else 0
     if web_tool and (
         web_limit <= 0 or not _worker_web_enabled(web_tool)
-        or not valid_worker_web_input(web_tool, firing.content)
+        or not worker_web_targets(tools, firing.content)
     ):
+        return None
+    wants_notes = NOTES_TOOL in tools
+    approved_notes = notes_root() if wants_notes and notes_root is not None else None
+    if wants_notes and approved_notes is None:
         return None
     wants_todos = TODO_TOOL in tools
     todo_root = agenda_root() if wants_todos and agenda_root is not None else None
@@ -257,9 +298,13 @@ async def _wake_telegram_worker(  # noqa: C901, PLR0913 - explicit scoped capabi
             return False
         if tasks_root is None or tasks_root() != worker_root:
             return False
-        if wants_file and not workspace_enabled():
+        if (needs_workspace and not workspace_enabled()) or (
+            wants_docx and not computer_enabled()
+        ):
             return False
         if web_tool and (web_daily() != web_limit or not _worker_web_enabled(web_tool)):
+            return False
+        if wants_notes and (notes_root is None or notes_root() != approved_notes):
             return False
         return not wants_todos or (
             agenda_root is not None and agenda_root() == todo_root
@@ -268,13 +313,21 @@ async def _wake_telegram_worker(  # noqa: C901, PLR0913 - explicit scoped capabi
     inbox = DateTaskInbox(
         worker_root, scope, 0, "", now, worker_current, complete=complete,
         agenda_root=todo_root,
-        workspace_allowed=worker_current if wants_file else None,
+        notes_root=notes_root,
+        workspace_allowed=worker_current if needs_workspace else None,
+        computer_allowed=worker_current if wants_docx else None,
         web_scope=telegram_private_web_scope(scope, web_limit, worker_current),
+    )
+    worker_tools = tuple(
+        WORKSPACE_STATUS_TOOL if name in {_WORKER_STATUS_GRANT, _WORKER_DIRECTORY_GRANT}
+        else name
+        for name in tools if name not in {_WORKER_FILE_TOOL, _WORKER_DOCX_TOOL}
     )
     text = await run_scheduled_text_worker(
         inbox, title=firing.title or "文字任务", goal=firing.content,
-        toolsets=tuple(name for name in tools if name != _WORKER_FILE_TOOL),
-        file_ref=firing.content if wants_file else None,
+        toolsets=worker_tools,
+        file_ref=firing.content if wants_file else None, docx=wants_docx,
+        directory=directory if isinstance(directory, str) else None,
     )
     if not text or not await worker_current():
         return None
@@ -292,35 +345,86 @@ _REMINDER_TIME = re.compile(
 )
 # One approved mapping for creation, persisted scope validation, and display.
 _WORKER_FILE_TOOL = "computer_files"
+_WORKER_DOCX_TOOL = "computer_docx"
 _WORKER_KIT_TOOL = "computer_do"
+_WORKER_STATUS_GRANT = "computer_status"
+_WORKER_DIRECTORY_GRANT = "computer_directory"
+_CONFIRM_DIRECTORY = "确认目录委派"
+_LOCAL_SCHEDULE_GRANTS = (
+    "toolbox", "schedules", _WORKER_STATUS_GRANT, WORKSPACE_CATALOG_TOOL,
+)
 _WORKER_ACTION_TOOLS = {
+    # Every explicit subset of these local, read-only operations is permitted.
+    # Alternate ordering stores the same tuple; unrelated grants never combine.
+    **{
+        f"到点委派[{','.join(order)}]": grant
+        for count in range(1, len(_LOCAL_SCHEDULE_GRANTS) + 1)
+        for grant in combinations(_LOCAL_SCHEDULE_GRANTS, count)
+        for order in permutations(grant)
+    },
     "到点委派": (),
-    "到点委派[toolbox]": ("toolbox",),
+
+    _CONFIRM_DIRECTORY: (_WORKER_DIRECTORY_GRANT,),
     "到点委派[web_search]": (WEB_SEARCH_TOOL,),
     "到点委派[web_fetch]": (WEB_FETCH_TOOL,),
     "到点委派[computer_files]": (_WORKER_FILE_TOOL,),
+    "到点委派[computer_docx]": (_WORKER_DOCX_TOOL,),
     "到点委派[computer_do]": (_WORKER_KIT_TOOL,),
-    "到点委派[todos]": (TODO_TOOL,),
-    "到点委派[todos,toolbox]": (TODO_TOOL, "toolbox"),
+    **{
+        f"到点委派[{','.join(order)}]": (file_tool, "toolbox")
+        for file_tool in (_WORKER_FILE_TOOL, _WORKER_DOCX_TOOL)
+        for order in permutations((file_tool, "toolbox"))
+    },
+    **{
+        f"到点委派[{','.join(order)}]": grant
+        for grant in sorted(PERSONAL_WORKER_GRANTS | WEB_WORKER_GRANTS)
+        for order in permutations(grant)
+    },
 }
 _WORKER_GRANTS = frozenset(_WORKER_ACTION_TOOLS.values())
 _WORKER_LABELS = {
+    NOTES_TOOL: "只读本人笔记",
     TODO_TOOL: "只读待办", "toolbox": "小工具箱", WEB_SEARCH_TOOL: "搜索",
     WEB_FETCH_TOOL: "只读指定公开网页", _WORKER_FILE_TOOL: "只读指定附件",
-    _WORKER_KIT_TOOL: "原虚拟电脑处理 CSV",
+    _WORKER_KIT_TOOL: "原虚拟电脑处理附件",
+    _WORKER_DOCX_TOOL: "只读指定 Word",
+    "schedules": "定时时间预览",
+    _WORKER_STATUS_GRANT: "工作区可用状态",
+    _WORKER_DIRECTORY_GRANT: "只列已确认目录",
+    WORKSPACE_CATALOG_TOOL: "可委派的电脑能力目录",
 }
 _WORKER_FIXED_TARGETS = {
+    NOTES_TOOL: "笔记关键词",
     WEB_SEARCH_TOOL: "搜索词",
     WEB_FETCH_TOOL: "公开网址",
     _WORKER_FILE_TOOL: "附件",
+    _WORKER_DOCX_TOOL: "Word 附件",
     _WORKER_KIT_TOOL: "文件能力或参数",
+    _WORKER_DIRECTORY_GRANT: "目录",
 }
 _WORKER_FIXED_REPLIES = {
-    _WORKER_KIT_TOOL: "仅处理指定 CSV，不联网，生成的附件只发回本人私聊。",
-    WEB_SEARCH_TOOL: "每次只按所填关键词搜索一次，不开网页，只回复本人。",
-    WEB_FETCH_TOOL: "每次只读所填公开网址首段，不打开其它链接，只回复本人。",
+    (NOTES_TOOL,): "仅按已确认关键词搜索本人笔记，不联网、不改笔记。",
+    (_WORKER_DIRECTORY_GRANT,): (
+        "到点只让原 QQ 工具列本人确认目录下最多 20 项文件名和大小。"
+        "不读正文，只回复本人。"
+    ),
+    (_WORKER_KIT_TOOL,): "仅处理指定附件，不联网，生成的附件只发回本人私聊。",
+    ("schedules",): "只预览时间规则，不创建提醒、不联网，只回复本人。",
+    (_WORKER_STATUS_GRANT,): "仅检查工作区是否可用，不列出或读取文件，只回复本人。",
+    (WORKSPACE_CATALOG_TOOL,): "只列出可委派的离线电脑能力，不执行或读文件。",
+    (WEB_SEARCH_TOOL,): "每次只按所填关键词搜索一次，不开网页，只回复本人。",
+    (WEB_FETCH_TOOL,): "每次只读所填公开网址首段，不打开其它链接，只回复本人。",
+    ("toolbox", "schedules"): (
+        "只开放小工具箱和时间预览，不创建提醒、不联网、不读文件。"
+    ),
 }
-_WORKER_ACTIONS = "|".join(re.escape(name) for name in _WORKER_ACTION_TOOLS)
+_WEB_GRANT_ACTION = "到点委派[web]"
+_COMPUTER_GRANT_ACTION = "到点委派[computer]"
+_WORKER_ACTIONS = "|".join(
+    re.escape(name) for name in (
+        *_WORKER_ACTION_TOOLS, _WEB_GRANT_ACTION, _COMPUTER_GRANT_ACTION,
+    )
+)
 _REMINDER_FORMAT = re.compile(
     rf"(创建|到点摘要|到点用小工具箱|{_WORKER_ACTIONS})"
     r"\s+([^|]+)\|([^|]+)\|([^|]+)"
@@ -337,17 +441,33 @@ def _recorded_worker_tools(value: Any) -> tuple[str, ...] | None:
 _REMINDER_HELP = (
     "用法：/提醒 创建 名称 | 一次 2099-01-02 08:00 | 提醒内容（北京时间）；"
     "也可换成「每天」「工作日」「每周」或「每月」（短月没有对应日期则跳过）。"
+    "本人笔记和待办可合用："
+    "/提醒 到点委派[notes,todos] 复盘 | 每天 2099-01-02 08:00 | 棋谱。"
+    "含 notes 时最后一栏只填固定关键词。"
     "用 /提醒 列表查看，或用 /提醒 暂停、恢复、取消后跟编号。"
     "改时间：/提醒 改期 1 | 每天 2099-01-03 08:00。"
     "改内容：/提醒 改内容 1 | 新内容（不改时间或授权）。"
     "只延后本次：/提醒 延后 1 15；查看近期运行记录：/提醒 历史 1。"
+    "可用原 QQ 字段一次改定时 Agent 的标题、原文和时间："
+    '/提醒 Agent {"action":"edit","ref":"p1",'
+    '"title":"新标题","in_minutes":30}。'
     '创建或改期也可使用 QQ 规则，例如 {"kind":"interval","every_minutes":60}。'
     "只整理所附原文：/提醒 到点摘要 名称 | 一次 2099-01-02 08:00 | 原文。"
     "到点做一次换算等：/提醒 到点用小工具箱 名称 | 一次 2099-01-02 08:00 | 要做的事。"
     "到点委派文字任务：/提醒 到点委派 名称 | 一次 2099-01-02 08:00 | 文字任务。"
     "给这次委派开放小工具箱时，用「到点委派[toolbox]」。"
+    'QQ 的「到点委派[web]」须填一个 JSON 搜索词 {"query":"关键词"}'
+    '或网址 {"target":"公开网址"}。'
+    "只预览时间规则时，用「到点委派[schedules]」。"
+    "小工具箱、时间预览和工作区状态可按需同时授权，用逗号分隔。"
+    "只查工作区是否可用时，用「到点委派[computer_status]」。"
+    '「到点委派[computer]」可填写 {"action":"info"}、{"action":"list"}，'
+    '指定 {"action":"list","prefix":"out/报告/"} 则先预览，发确认命令才安排目录清单。'
+    "也可指定文件转换能力和参数。"
+    "只摘要一份 Word 附件时，用「到点委派[computer_docx]」并填写附件路径。"
+    "需要同时计算，可明确加 toolbox，例如「到点委派[computer_docx,toolbox]」。"
     "只读本人的未完成待办，用「到点委派[todos]」。"
-    "明确同时授权两项，用「到点委派[todos,toolbox]」。"
+    "待办可明确组合小工具箱和时间预览，例如「到点委派[todos,schedules]」。"
     "只按固定关键词搜索：/提醒 到点委派[web_search] 名称"
     " | 一次 2099-01-02 08:00 | 关键词。"
     "只读固定公开网页：/提醒 到点委派[web_fetch] 摘要"
@@ -370,6 +490,19 @@ _RULE_PROPERTIES = {
 }
 _MAX_RULE_CHARS = 1500
 _REMINDER_SNOOZE = re.compile(r"延后 +([1-9][0-9]{0,11}) +([1-9][0-9]{0,3})")
+_AGENT_DRAFT_REQUEST = re.compile(
+    r"^(?:请|帮我)?(?:拟(?:一条|一个)?|管理)(?:私聊)?定时 Agent\s*[:：]\s*\S",
+    re.IGNORECASE,
+)
+_AGENT_ACTIONS = ("list", "add", "edit", "pause", "resume", "cancel", "history")
+_AGENT_FIELDS = {
+    **{key: PRIVATE_PREVIEW_PROPERTIES[key] for key in _RULE_PROPERTIES},
+    "in_minutes": PRIVATE_PREVIEW_PROPERTIES["in_minutes"],
+    "action": {**TOOL_PROPERTIES["action"], "enum": list(_AGENT_ACTIONS)},
+    "ref": {"type": "string", "pattern": r"^p[1-9][0-9]{0,10}$"},
+    "title": {**TOOL_PROPERTIES["title"], "minLength": 1},
+    "content": {**TOOL_PROPERTIES["content"], "maxLength": 300},
+}
 _MAX_SNOOZE_MINUTES = 1440
 _MAX_TITLE = 40
 _MAX_CONTENT = 120
@@ -405,20 +538,31 @@ def _scheduled_agent_label(item: Mapping[str, Any]) -> str:
     return "〔到点摘要〕"
 
 
-def list_telegram_private_reminders(root: Path, scope: TelegramTextHistoryKey) -> str:
+def list_telegram_private_reminders(
+    root: Path, scope: TelegramTextHistoryKey, *, agents_only: bool = False,
+) -> str:
     record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
     if record is None or not isinstance(record.get("reminders"), list):
         return "没有可读取的私聊提醒。"
+    if agents_only:
+        record = {
+            **record,
+            "reminders": [
+                item for item in record["reminders"] if item.get("mode") == "agent"
+            ],
+        }
     listing = list_reminders_for_record(record)
     if not listing["total"]:
         return "没有待发的私聊提醒。"
-    lines = ["你的私聊提醒（北京时间）："]
+    title = "定时 Agent" if agents_only else "提醒"
+    lines = [f"你的私聊{title}（北京时间）："]
     for reminder in listing["reminders"][:_MAX_LIST_ITEMS]:
-        label = reminder.get("title") or reminder["content"]
-        state = "（已暂停）" if reminder.get("paused") else ""
         raw = private_store.find(record, "reminders", reminder["id"]) or {}
+        label = raw.get("title") or reminder["content"]
+        state = "（已暂停）" if reminder.get("paused") else ""
         kind = _scheduled_agent_label(raw)
-        lines.append(f"#{reminder['id']} {reminder['due']}　{label}{kind}{state}")
+        ref = f"{'p' if agents_only else '#'}{reminder['id']}"
+        lines.append(f"{ref} {reminder['due']}　{label}{kind}{state}")
     if listing["total"] > _MAX_LIST_ITEMS:
         lines.append(f"共 {listing['total']} 条，仅显示前 {_MAX_LIST_ITEMS} 条。")
     return "\n".join(lines)
@@ -465,6 +609,7 @@ def _scheduled_agent_enabled() -> bool:
 
 def _bind_native_reminder(
     record: dict[str, Any], result: dict[str, Any], action: str, message_id: int,
+    directory: str | None = None,
 ) -> None:
     if result.get("reused"):
         return
@@ -472,6 +617,8 @@ def _bind_native_reminder(
     if item is None:
         msg = "New reminder missing from the scoped record"
         raise OSError(msg)
+    if action == _CONFIRM_DIRECTORY:
+        item["telegram_worker_directory"] = directory
     item["telegram_last_change_request"] = message_id
     if action in _WORKER_ACTION_TOOLS:
         item["telegram_worker"] = True
@@ -486,7 +633,7 @@ def _worker_web_enabled(tool: str) -> bool:
     return settings.enabled and (tool != WEB_FETCH_TOOL or settings.fetch_enabled)
 
 
-def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913
+def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915
     root: Path,
     scope: TelegramTextHistoryKey,
     text: str,
@@ -495,6 +642,7 @@ def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913
     *,
     worker_enabled: bool,
     agenda_enabled: bool,
+    notes_enabled: bool,
     web_enabled: bool,
     workspace_enabled: bool,
     computer_enabled: bool,
@@ -506,8 +654,33 @@ def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913
         return _REMINDER_HELP
     action, title, timing, content = (value.strip() for value in match.groups())
     agent = action != "创建"
+    directory = None
+    preview_directory = False
+    if action in {_COMPUTER_GRANT_ACTION, _CONFIRM_DIRECTORY}:
+        if len(content) <= _MAX_RULE_CHARS:
+            directory = explicit_worker_directory(content)
+        if directory is not None:
+            preview_directory = action == _COMPUTER_GRANT_ACTION
+            action = _CONFIRM_DIRECTORY
+            # QQ's ordinary fallback names the task but not the path or file list.
+            content = f"定时目录清单：{title}"
+        elif action == _CONFIRM_DIRECTORY:
+            return "请明确确认一个 inbox 或 out 下的目录。"
     if not (0 < len(title) <= _MAX_TITLE and 0 < len(content) <= _MAX_CONTENT):
         return _REMINDER_HELP
+    if action == _WEB_GRANT_ACTION:
+        grant = parse_scoped_web_grant(content)
+        if grant is None:
+            return "请只指定一个有效的搜索词（query）或公开网址（target）。"
+        tool, content = grant
+        action = f"到点委派[{tool}]"
+    if action == _COMPUTER_GRANT_ACTION:
+        selected = parse_scoped_computer_grant(content, allow_pdf=True)
+        if selected is None:
+            return "请明确指定只读状态或目录，或一个原虚拟电脑文件能力和固定参数。"
+        tool, content = selected
+        native_tool = _WORKER_STATUS_GRANT if tool == WORKSPACE_STATUS_TOOL else tool
+        action = f"到点委派[{native_tool}]"
     if agent and not _scheduled_agent_enabled():
         return "当前未开启定时 Agent。可改用普通提醒。"
     if action in _WORKER_ACTION_TOOLS and not worker_enabled:
@@ -515,22 +688,40 @@ def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913
     tools = _WORKER_ACTION_TOOLS.get(action, ())
     if _WORKER_KIT_TOOL in tools and (
         not workspace_enabled or not computer_enabled
-        or approved_telegram_file_kit(content) is None
+        or approved_telegram_file_kit(content, allow_excel=True, allow_pdf=True) is None
     ):
-        return "需要获准使用原虚拟电脑，并指定一个 CSV 和转换或作图参数。"
+        return "需要获准使用原虚拟电脑，并指定本人收件箱文件与受支持的能力。"
+    if _WORKER_DOCX_TOOL in tools and (
+        not workspace_enabled or not computer_enabled
+        or not confirmed_telegram_docx_ref(content)
+    ):
+        return "需要获准使用原虚拟电脑，并指定本人收件箱的一份 .docx 文件。"
+    if (
+        {_WORKER_STATUS_GRANT, WORKSPACE_CATALOG_TOOL, _WORKER_DIRECTORY_GRANT}
+        .intersection(tools) and not workspace_enabled
+    ):
+        return "当前私聊未开启工作区读取，不能安排到点查询电脑。"
     if _WORKER_FILE_TOOL in tools:
         if not workspace_enabled:
             return "当前私聊未开启工作区读取，不能安排到点读附件。"
         if not confirmed_telegram_text_ref(content):
             return "请指定本人收件箱中的一个文本、Markdown 或 CSV/TSV 文件。"
-    web_tool = next((name for name in tools if name in WORKER_WEB_TOOLS), "")
+    web_tool = WEB_FETCH_TOOL if WEB_FETCH_TOOL in tools else next(
+        (name for name in tools if name in WORKER_WEB_TOOLS), ""
+    )
     if web_tool:
         label = "读取公开网页" if web_tool == WEB_FETCH_TOOL else "搜索"
         if not web_enabled or not _worker_web_enabled(web_tool):
             return f"当前私聊未获准联网{label}，未设置提醒。"
-        if not valid_worker_web_input(web_tool, content):
+        if not worker_web_targets(tools, content):
+            if tools in WEB_WORKER_GRANTS:
+                return "组合委派须用 JSON 给出每个所选工具对应的 query 或 target。"
             target = "公开网址" if web_tool == WEB_FETCH_TOOL else "搜索关键词"
             return f"{target}无效，未设置提醒。"
+    if NOTES_TOOL in tools and (
+        not notes_enabled or not valid_worker_notes_keyword(content)
+    ):
+        return "请开启本人私聊笔记并明确指定一个关键词。"
     if TODO_TOOL in tools and not agenda_enabled:
         return "当前私聊未开启待办，不能安排到点读取。"
 
@@ -543,30 +734,86 @@ def _create_telegram_private_reminder(  # noqa: C901, PLR0911, PLR0912, PLR0913
             **rule, "title": title, "content": content,
             "mode": "agent" if agent else "notify",
         }
-        result = update_telegram_reminder_record(
-            root, scope,
-            partial(
-                _create_scoped_reminder, args=args, now=now, message_id=message_id,
-                action=action,
-            ),
+        create = partial(
+            _create_scoped_reminder, args=args, now=now, message_id=message_id,
+            action=action, directory=directory,
         )
+        if preview_directory:
+            # Validate through the same QQ scheduling operation on a detached record.
+            result = create({"next_id": 1, "reminders": []})
+            grant = json.dumps(
+                {"action": "list", "prefix": directory}, ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            return (
+                f"尚未保存：{title}。下次 {result['scheduled']['due']}（北京时间）。"
+                f"只把「{directory}」下最多 20 项文件名和大小交给后台模型，不读正文。"
+                "如无误，请发送完整命令：\n"
+                f"/提醒 {_CONFIRM_DIRECTORY} {title} | {timing} | {grant}"
+            )
+        result = update_telegram_reminder_record(root, scope, create)
     except (ToolError, OSError, ValueError) as exc:
         return str(exc) if isinstance(exc, ToolError) else "提醒未保存，请稍后再试。"
-    return _created_reply(result, repeat, action=action)
+    reply = _created_reply(result, repeat, action=action)
+    if directory and result.get("reused"):
+        return reply + "未更新任何目录授权；不同目录请另起任务名。"
+    return reply + (f"目录：{directory}" if directory else "")
 
 
-def _create_scoped_reminder(
+def _create_scoped_reminder(  # noqa: PLR0913 - one approved record mutation
     record: dict[str, Any], *, args: dict[str, Any], now: datetime,
-    message_id: int, action: str,
+    message_id: int, action: str, directory: str | None = None,
 ) -> dict[str, Any]:
+    if action == _CONFIRM_DIRECTORY and (
+        not isinstance(directory, str) or directory_grant(directory) != directory
+    ):
+        raise ToolError("需要本人明确确认一个目录。", code=ERROR_INVALID_ARGS)
     recent = record.setdefault("telegram_request_ids", [])
     if message_id in recent:
         msg = "这条消息已经设置过提醒，没有重复添加。"
         raise ToolError(msg, code=ERROR_DUPLICATE)
     result = add_reminder(record, args, now)
-    _bind_native_reminder(record, result, action, message_id)
+    _bind_native_reminder(record, result, action, message_id, directory)
     record["telegram_request_ids"] = [*recent, message_id][-_MAX_RECENT_REQUESTS:]
     return result
+
+
+def add_telegram_group_reminder(
+    root: Path,
+    scope: TelegramTextHistoryKey,
+    args: dict[str, Any],
+    now: datetime,
+    source: tuple[int, int],
+) -> None:
+    """Store a one-shot notification in the caller's authorized private scope."""
+    chat_id, message_id = source
+    if now.tzinfo is not None:
+        now = now.astimezone(_BEIJING).replace(tzinfo=None)
+
+    def save(record: dict[str, Any]) -> None:
+        cursors = record.setdefault("telegram_group_request_ids", {})
+        if message_id <= cursors.get(str(chat_id), 0):
+            msg = "这条群消息已经设置过提醒，没有重复添加。"
+            raise ToolError(msg, code=ERROR_DUPLICATE)
+        add_reminder(record, {**args, "mode": "notify"}, now)
+        cursors[str(chat_id)] = message_id
+
+    update_telegram_reminder_record(root, scope, save)
+
+
+def _personal_worker_notice(tools: tuple[str, ...]) -> str:
+    scope = ""
+    if NOTES_TOOL in tools:
+        scope += "仅按已确认关键词搜索本人笔记一次，不联网、不改笔记。"
+    if TODO_TOOL in tools:
+        scope += "到点把本人最多十条未完成的待办交给 Agent，不会修改待办。"
+    scope += "只回复本人。"
+    extra = "、".join(
+        _WORKER_LABELS[tool] for tool in tools if tool not in PERSONAL_READS
+    )
+    if extra:
+        scope += f"另开放{extra}，不联网、不读文件。"
+    return scope
 
 
 def _created_reply(  # noqa: PLR0911 - one response per approved mode
@@ -582,20 +829,22 @@ def _created_reply(  # noqa: PLR0911 - one response per approved mode
         label = f"已安排到点委派：{due}（北京时间）。"
         if not tools:
             return label + "只处理文字任务，不调用外部工具。"
-        if _WORKER_FILE_TOOL in tools:
-            return label + (
-                "每次只读指定文件届时的前 4000 字并摘要，不联网，只回复本人。"
+        if _WORKER_FILE_TOOL in tools or _WORKER_DOCX_TOOL in tools:
+            kind = "Word 文件" if _WORKER_DOCX_TOOL in tools else "文件"
+            extra = "同时开放 QQ 小工具箱计算。" if "toolbox" in tools else ""
+            return (
+                label + f"每次只读指定{kind}届时的前 4000 字，不联网，只回复本人。"
+                + extra
             )
-        if web_reply := _WORKER_FIXED_REPLIES.get(tools[0]):
-            return label + web_reply
-        if TODO_TOOL in tools:
-            scope = (
-                "到点把本人最多十条未完成的待办交给 Agent，只回复本人，不会修改待办。"
-            )
-            if "toolbox" in tools:
-                scope += "另开放小工具箱，不联网、不读文件。"
-            return label + scope
-        return label + "只开放小工具箱，不联网、不读文件。"
+        if reply := _WORKER_FIXED_REPLIES.get(tools):
+            return label + reply
+        if tools in PERSONAL_WORKER_GRANTS:
+            return label + _personal_worker_notice(tools)
+        if tools in WEB_WORKER_GRANTS:
+            names = "、".join(_WORKER_LABELS[tool] for tool in tools)
+            return label + f"仅开放{names}，每个固定联网目标各查一次，只回复本人。"
+        capabilities = "、".join(_WORKER_LABELS[tool] for tool in tools)
+        return label + f"只开放{capabilities}，不联网、不读文件。"
     if action == "到点用小工具箱":
         return (
             f"已安排到点用小工具箱：{due}（北京时间）。"
@@ -639,7 +888,9 @@ def _guard_reminder_change(
 
 def _guard_worker_content_edit(entry: dict[str, Any]) -> None:
     grants = _recorded_worker_tools(entry.get("telegram_worker_tools", [])) or ()
-    if grants and (subject := _WORKER_FIXED_TARGETS.get(grants[0])):
+    for name in grants:
+        if not (subject := _WORKER_FIXED_TARGETS.get(name)):
+            continue
         raise ToolError(
             f"不能直接改已授权的{subject}；请取消后重新安排。",
             code=ERROR_INVALID_ARGS,
@@ -705,25 +956,34 @@ def _reminder_change_reply(
     return "提醒已过期，或没有下一次触发时间，已移除。"
 
 
-def _reminder_history(root: Path, scope: TelegramTextHistoryKey, item_id: int) -> str:
+def _reminder_history(
+    root: Path, scope: TelegramTextHistoryKey, item_id: int,
+    *, agent_only: bool = False,
+) -> str:
     record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
     data = record or {"reminders": []}
+    label = f"定时 Agent p{item_id}" if agent_only else f"提醒 #{item_id}"
+    if agent_only and (
+        item := private_store.find(data, "reminders", item_id)
+    ) is not None and item.get("mode") != "agent":
+        return "找不到这个私聊定时 Agent。"
     try:
         entry = reminder_history_for_record(data, item_id)
     except ToolError as exc:
-        # Finished one-time reminders leave the active list but keep the
-        # original QQ scheduler receipt in this exact Telegram record.
+        # Completed schedules leave the active list but retain original receipts.
         recent = [
             {"at": row["at"], "result": RESULT_LABELS.get(row["result"], "状态未知")}
-            for row in recent_run_receipts(data, item_id)
+            for row in recent_run_receipts(
+                data, item_id, mode="agent" if agent_only else None,
+            )
         ]
         if not recent:
-            return str(exc)
+            return "找不到这个私聊定时 Agent。" if agent_only else str(exc)
     else:
         recent = entry["reminder"]["recent_runs"]
     if not recent:
-        return f"提醒 #{item_id} 暂无发送记录。"
-    lines = [f"提醒 #{item_id} 最近记录（北京时间）："]
+        return f"{label} 暂无运行记录。" if agent_only else f"{label} 暂无发送记录。"
+    lines = [f"{label} 最近记录（北京时间）："]
     lines.extend(f"{row['at']}　{row['result']}" for row in recent)
     return "\n".join(lines)
 
@@ -740,13 +1000,179 @@ def _reminder_action_reply(
     return _change_reminder(root, scope, action, source, now)
 
 
+def _agent_ref_action(
+    record: dict[str, Any], args: dict[str, Any], now: datetime, message_id: int,
+) -> dict[str, Any]:
+    action = args["action"]
+    item_id = int(args["ref"][1:])
+    item = private_store.find(record, "reminders", item_id)
+    if item is None or item.get("mode") != "agent":
+        msg = "找不到这个私聊定时 Agent。"
+        raise ToolError(msg, code=ERROR_NOT_FOUND)
+    _guard_reminder_change(record, item_id, message_id)
+    if action == "cancel":
+        return cancel_reminder_for_record(record, item_id, unclaimed_only=True)
+    if action in ("pause", "resume"):
+        return reminder_pause_for_record(record, item_id, now, pause=action == "pause")
+    edits = {key: val for key, val in args.items() if key not in ("action", "ref")}
+    if "content" in edits:
+        _guard_worker_content_edit(item)
+        edits["content"] = checked_reminder_content(edits["content"], mode="agent")
+    return edit_reminder_for_record(record, item_id, edits, now, preserve_pause=True)
+
+
+def _agent_command_action(
+    record: dict[str, Any], args: dict[str, Any], now: datetime, message_id: int,
+) -> dict[str, Any]:
+    if message_id <= 0:
+        raise ToolError(_REMINDER_HELP, code=ERROR_INVALID_ARGS)
+    if args["action"] == "add":
+        return _create_scoped_reminder(
+            record, args={**args, "mode": "agent"}, now=now, message_id=message_id,
+            action="到点摘要",
+        )
+    return _agent_ref_action(record, args, now, message_id)
+
+
+def _checked_agent_command(raw: str) -> dict[str, Any]:
+    if len(raw) > _MAX_RULE_CHARS:
+        msg = "定时 Agent 参数太长。"
+        raise ToolError(msg, code=ERROR_INVALID_ARGS)
+    return _checked_agent_args(json.loads(raw))
+
+
+def _checked_agent_args(raw: dict[str, Any]) -> dict[str, Any]:
+    args = validate_tool_arguments("schedules", _AGENT_FIELDS, ("action",), raw)
+    action = args["action"]
+    if action in ("add", "list"):
+        if "ref" in args or (action == "list" and len(args) != 1):
+            raise ToolError("列表或新建不能指定编号。", code=ERROR_INVALID_ARGS)
+    elif "ref" not in args or (action != "edit" and set(args) != {"action", "ref"}):
+        msg = "请只指定本人私聊编号，例如 p1。"
+        raise ToolError(msg, code=ERROR_INVALID_ARGS)
+    timing_details = set(_RULE_PROPERTIES) - {"max_runs"}
+    if action == "edit" and timing_details.intersection(args) and not (
+        {"kind", "at", "in_minutes"}.intersection(args)
+    ):
+        msg = "改时间需提供完整规则：kind、at 或 in_minutes。"
+        raise ToolError(msg, code=ERROR_INVALID_ARGS)
+    return args
+
+
+def is_telegram_schedule_draft(text: str) -> bool:
+    return bool(_AGENT_DRAFT_REQUEST.match(text.strip()))
+
+
+def telegram_schedule_draft_properties() -> dict[str, Any]:
+    return dict(_AGENT_FIELDS)
+
+
+def _agent_preview_summary(args: dict[str, Any], result: dict[str, Any]) -> str:
+    action = args["action"]
+    if action == "cancel":
+        return f"取消 {args['ref']}，之后不再触发"
+    if action == "pause":
+        return f"暂停 {args['ref']}，恢复前不触发"
+    if action == "resume" and not result.get("resumed"):
+        return f"恢复 {args['ref']}：已过期，原调度器会移除该条任务"
+    verbs = {"add": "创建文字 Agent", "edit": "修改", "resume": "恢复"}
+    target = f" {args['ref']}" if "ref" in args else ""
+    item = result.get("scheduled") or result["reminder"]
+    if item.get("paused"):
+        timing = f"仍暂停；计划时间 {item['due']}（北京时间）"
+    else:
+        timing = f"现在确认时预计下次 {item['due']}（北京时间）"
+    return f"{verbs[action]}{target}；规则：{item['repeat']}；{timing}"
+
+
+def preview_telegram_schedule_draft(
+    root: Path, scope: TelegramTextHistoryKey,
+    raw: dict[str, Any], now: datetime, message_id: int,
+) -> str:
+    """Read authorized data, or validate a proposed change against a detached record."""
+    args = _checked_agent_args(raw)
+    action = args["action"]
+    if action == "list":
+        return list_telegram_private_reminders(root, scope, agents_only=True)
+    if action == "history":
+        return _reminder_history(root, scope, int(args["ref"][1:]), agent_only=True)
+    if action == "add" and not _scheduled_agent_enabled():
+        msg = "当前未开启定时 Agent。"
+        raise ToolError(msg, code=ERROR_INVALID_ARGS)
+    record = read_telegram_private_record(root, scope, TelegramPrivateRecord.REMINDERS)
+    local_now = now.astimezone(_BEIJING).replace(tzinfo=None) if now.tzinfo else now
+    result = _agent_command_action(
+        record if record is not None else {"next_id": 1, "reminders": []},
+        args, local_now, message_id,
+    )
+    if result.get("reused"):
+        return "已有相同原文和时间规则的提醒，未新增或变更。"
+    raw_command = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+    _checked_agent_command(raw_command)
+    return (
+        f"尚未保存：{_agent_preview_summary(args, result)}。"
+        "确认后才生效，不扩大工具权限。若无误，请发送下面这条：\n"
+        f"/提醒 Agent {raw_command}"
+    )
+
+
+def _agent_command_reply(args: dict[str, Any], result: dict[str, Any]) -> str:
+    action = args["action"]
+    if action == "add":
+        reply = _created_reply(result, "", action="到点摘要")
+        if result.get("reused"):
+            return reply
+        return f"{reply} 编号 p{result['scheduled']['id']}。"
+    ref = args["ref"]
+    if action == "edit":
+        reminder = result["reminder"]
+        suffix = "，仍暂停" if reminder.get("paused") else ""
+        return (
+            f"已修改定时 Agent {ref}：{reminder['due']}（北京时间{suffix}）；"
+            "工具权限不变。"
+        )
+    if action == "resume" and not result.get("resumed"):
+        return str(result["note"])
+    verb = {"pause": "暂停", "resume": "恢复", "cancel": "取消"}[action]
+    return f"已{verb}定时 Agent {ref}。"
+
+
+def _handle_agent_command(
+    root: Path, scope: TelegramTextHistoryKey, raw: str, message_id: int, now: datetime,
+) -> str:
+    try:
+        args = _checked_agent_command(raw)
+        action = args["action"]
+        if action == "list":
+            return list_telegram_private_reminders(root, scope, agents_only=True)
+        if action == "history":
+            return _reminder_history(root, scope, int(args["ref"][1:]), agent_only=True)
+        if action == "add" and not _scheduled_agent_enabled():
+            return "当前未开启定时 Agent。可改用普通提醒。"
+        if now.tzinfo is not None:
+            now = now.astimezone(_BEIJING).replace(tzinfo=None)
+        change = partial(
+            _agent_command_action, args=args, now=now, message_id=message_id,
+        )
+        result = update_telegram_reminder_record(root, scope, change)
+    except ToolError as exc:
+        return str(exc)
+    except (OSError, TypeError, ValueError, RecursionError):
+        return "定时 Agent 参数无效或记录暂不可用，没有执行更改。"
+    return _agent_command_reply(args, result)
+
+
 def handle_telegram_private_reminder(  # noqa: PLR0911, PLR0913 - explicit commands
     root: Path, scope: TelegramTextHistoryKey, text: str, message_id: int,
     now: datetime, *, worker_enabled: bool = False, agenda_enabled: bool = False,
+    notes_enabled: bool = False,
     web_enabled: bool = False, workspace_enabled: bool = False,
     computer_enabled: bool = False,
 ) -> str:
     tail = text.split(maxsplit=1)[1:]
+    if tail and tail[0].startswith("Agent "):
+        raw = tail[0].removeprefix("Agent ")
+        return _handle_agent_command(root, scope, raw, message_id, now)
     if tail == ["列表"]:
         return list_telegram_private_reminders(root, scope)
     if tail and (edit := _REMINDER_CONTENT_EDIT.fullmatch(tail[0])) is not None:
@@ -774,7 +1200,8 @@ def handle_telegram_private_reminder(  # noqa: PLR0911, PLR0913 - explicit comma
         )
     return _create_telegram_private_reminder(
         root, scope, text, message_id, now, worker_enabled=worker_enabled,
-        agenda_enabled=agenda_enabled, web_enabled=web_enabled,
+        agenda_enabled=agenda_enabled, notes_enabled=notes_enabled,
+        web_enabled=web_enabled,
         workspace_enabled=workspace_enabled, computer_enabled=computer_enabled,
     )
 
@@ -807,6 +1234,26 @@ async def _permitted(
         return False
 
 
+async def _configured_greetings(
+    scope: TelegramTextHistoryKey, bot: Bot, now: datetime,
+    guard: Callable[[], Awaitable[bool]],
+) -> int:
+    from .telegram_private_greetings import dispatch_telegram_private_greetings
+
+    root = telegram_private_profile_root(os.environ)
+    if root is None:
+        return 0
+
+    async def current() -> bool:
+        return telegram_private_profile_root(os.environ) == root and await guard()
+
+    try:
+        return await dispatch_telegram_private_greetings(root, scope, bot, now, current)
+    except (OSError, ValueError):
+        logger.warning("Telegram 私聊问候记录不可用")
+        return 0
+
+
 async def run_configured_telegram_private_reminders(now: datetime) -> int:
     """Consume only configured scopes from the original private scheduler tick."""
     if os.environ.get(_REMINDERS) != "1":
@@ -831,19 +1278,22 @@ async def run_configured_telegram_private_reminders(now: datetime) -> int:
         existing = read_telegram_private_record(
             root, scope, TelegramPrivateRecord.REMINDERS
         )
-        if existing is None or not existing.get("reminders"):
-            continue
-        try:
-            sent += await dispatch_telegram_private_reminders(
-                root, scope, bot, now, guard, complete=_complete,
-                tasks_root=partial(telegram_private_task_root, os.environ),
-                agenda_root=partial(telegram_private_agenda_root, os.environ),
-                web_daily=partial(telegram_private_web_daily, os.environ),
-                workspace_enabled=lambda: _settings(os.environ).sandbox_tools_enabled,
-                computer_enabled=lambda: (
-                    _settings(os.environ).sandbox_execution_enabled
-                ),
-            )
-        except (OSError, ValueError):
-            logger.warning("Telegram 私聊提醒记录不可用")
+        if existing is not None and existing.get("reminders"):
+            try:
+                sent += await dispatch_telegram_private_reminders(
+                    root, scope, bot, now, guard, complete=_complete,
+                    tasks_root=partial(telegram_private_task_root, os.environ),
+                    agenda_root=partial(telegram_private_agenda_root, os.environ),
+                    notes_root=partial(telegram_private_profile_root, os.environ),
+                    web_daily=partial(telegram_private_web_daily, os.environ),
+                    workspace_enabled=lambda: (
+                        _settings(os.environ).sandbox_tools_enabled
+                    ),
+                    computer_enabled=lambda: (
+                        _settings(os.environ).sandbox_execution_enabled
+                    ),
+                )
+            except (OSError, ValueError):
+                logger.warning("Telegram 私聊提醒记录不可用")
+        sent += await _configured_greetings(scope, bot, now, guard)
     return sent

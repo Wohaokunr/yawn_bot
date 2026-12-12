@@ -14,11 +14,12 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from nonebot_plugin_orm import get_session
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
 from src.plugins.yawn_core.platform.command import CommandActor
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
-from src.plugins.yawn_core.yawn_agent import telegram_web_login
+from src.plugins.yawn_core.yawn_agent import telegram_web_account, telegram_web_login
 from src.plugins.yawn_core.yawn_agent.sticker_library import (
     disable_scoped_private_sticker,
     read_scoped_private_stickers,
@@ -263,17 +264,20 @@ async def sign_in(request: Request) -> Response:
     code = await _form_value(request, "code")
     if not login_allowed(key):
         return _sign_in("尝试次数过多，请几分钟后再试。", HTTPStatus.TOO_MANY_REQUESTS)
-    scope = telegram_web_login.logins.redeem(code)
-    if scope is None or not await _scope_is_current(scope):
+    login = await telegram_web_login.logins.sign_in(code, _scope_is_current)
+    if login is None:
         record_login_failure(key)
         return _sign_in(
             "登录码无效、已过期或已使用。请在私聊重新获取。", HTTPStatus.UNAUTHORIZED
         )
     clear_login_failures(key)
     telegram_web_login.logins.end_session(request.cookies.get(_COOKIE, ""))
-    token = telegram_web_login.logins.start_session(scope)
+    scope, token = login
     response = RedirectResponse(
-        _SPACE_PATH, status_code=HTTPStatus.SEE_OTHER, headers=_HEADERS
+        _SPACE_PATH, status_code=HTTPStatus.SEE_OTHER, headers=_HEADERS,
+        background=BackgroundTask(
+            telegram_web_account.notify_login, scope, _scope_is_current,
+        ),
     )
     response.set_cookie(
         _COOKIE,

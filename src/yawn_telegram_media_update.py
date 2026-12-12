@@ -37,10 +37,12 @@ _PRIVATE_MEDIA = {
     "sticker": TypeAdapter(Sticker),
 }
 _GROUP_QUOTE_MEDIA = {
-    kind: _MEDIA[kind] for kind in ("photo", "voice", "document", "animation")
+    kind: _MEDIA[kind] for kind in ("photo", "voice", "document", "animation", "video")
 }
 GROUP_FILE_IMPORT_REQUEST = re.compile(r"导入(?:这份|这个)群文件[。！!]?$")
-GROUP_STICKER_COLLECTION_REQUEST = re.compile(r"/?收藏表情[ \t:：]+([^\r\n]{1,16})")
+GROUP_STICKER_COLLECTION_REQUEST = re.compile(
+    r"/?收藏表情[ \t:：]+([^|\r\n]{1,18}(?:\|[^|\r\n]{0,80}(?:\|[^|\r\n]{0,122})?)?)"
+)
 _EXPORT_MEDIA = {
     kind: _MEDIA[kind] for kind in ("photo", "document", "animation", "video")
 }
@@ -67,7 +69,10 @@ def _group_quote(message: dict[str, Any]) -> object:
         or not isinstance(text, str)
     ):
         return None
-    if GROUP_FILE_IMPORT_REQUEST.search(text.strip()):
+    if GROUP_FILE_IMPORT_REQUEST.search(text.strip()) or (
+        "本群" in text
+        and text.strip().endswith(("[原图]", "[原语音]", "[原视频]", "[原动图]"))
+    ):
         return message.get("reply_to_message")
     match = GROUP_STICKER_COLLECTION_REQUEST.search(text.strip())
     if match is not None and match.end() == len(text.strip()):

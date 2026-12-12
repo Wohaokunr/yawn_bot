@@ -23,7 +23,7 @@ _FOREIGN_GROUP_KEY = -88
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("group_run", [False, True])
-async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # noqa: PLR0915 - full worker and platform separation proof
+async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # noqa: C901, PLR0915 - full worker and platform separation proof
     pilot: Any,
     chat: Any,
     tmp_path: Path,
@@ -31,6 +31,9 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     *,
     group_run: bool,
 ) -> None:
+    import asyncio
+
+    import nonebot
     from nonebot.adapters.telegram.event import Event
     from sqlalchemy import select
 
@@ -55,6 +58,7 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     )
 
     _, enable, _, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
     await enable()
     async with chat.factory() as db:
         for model in (FanqieBook, FanqieJob, FanqieJobChapter, BotGroup):
@@ -92,9 +96,19 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     provider.fetch_chapter.return_value = ChapterContent("100001", "第一章", "合成正文")
     monkeypatch.setattr(state, "FanqieProvider", lambda _settings: provider)
     requests = []
+    replies = []
+    monkeypatch.setattr(catalog, "get_session", chat.factory)
+    monkeypatch.setattr(
+        catalog, "check_feature_permission", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(queue_command, "get_session", chat.factory)
+    monkeypatch.setattr(queue_command, "_deletions", {})
 
     async def request(_adapter: Any, setup: Any) -> Any:
-        requests.append(setup)
+        if setup.url.path.endswith("/sendMessage"):
+            replies.append(setup.json["text"])
+        else:
+            requests.append(setup)
         return _success(_message(91, TELEGRAM_ID))
 
     monkeypatch.setattr(type(bot.adapter), "request", request)
@@ -150,6 +164,23 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
             _STORAGE_ID, None, book, chapters, 1, 1, telegram_target=target
         )
         assert job_id is not None and not error
+
+    async def dispatch(text: str) -> str:
+        if group_run:
+            event = Event.parse_event(_update(text, chat_type="supergroup"))
+            await catalog._handle_group(event, bot)
+            return group_posts[-1][1]
+        await bot.handle_event(Event.parse_event(_update(text)))
+        return replies[-1]
+
+    assert f"#{job_id}" in await dispatch("/番茄任务")
+    assert "请先取消" in await dispatch(f"/番茄任务 {job_id} 删除")
+    assert "取消请求" in await dispatch(f"/番茄任务 {job_id} 取消")
+    assert "已取消" in await dispatch(f"/番茄小说 任务 {job_id}")
+    assert "没有找到" in await queue_command._status(
+        job_id, wrong, _STORAGE_ID, _GROUP_KEY if group_run else None
+    )
+    assert "重新排队" in await dispatch(f"/番茄任务 {job_id} 重试")
     await state._run_job(job_id)
     qq_id, _ = await state.submit_job(110001, None, book, chapters, 1, 1)
     monkeypatch.setattr(web, "get_session", chat.factory)
@@ -190,7 +221,36 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
             job is not None and job.status == "completed" and job.send_status == "sent"
         )
         assert job.output_path
-        assert Path(job.output_path).parent == tmp_path / "telegram" / str(job_id)
+        output = Path(job.output_path)
+        assert output.parent == tmp_path / "telegram" / str(job_id)
+
+    monkeypatch.setenv("FANQIE_TELEGRAM_GROUP_QUEUE_ENABLED", "true")
+    listed = await dispatch("/番茄任务")
+    assert f"#{job_id}" in listed and f"#{qq_id}" not in listed
+    assert "合成正文" not in listed and "猫的书" not in listed
+    assert "没有找到" in await dispatch(f"/番茄任务 {qq_id} 取消")
+    assert "已私发" in await dispatch(f"/番茄任务 {job_id} 发送")
+    _, resend = requests
+    assert resend.data["chat_id"] == str(TELEGRAM_ID)
+    preview = await dispatch(f"/番茄任务 {job_id} 删除")
+    confirm = preview.split("发送：", 1)[1]
+    assert await asyncio.to_thread(output.is_file) and "已失效" in await dispatch(
+        confirm[:-1] + ("a" if confirm[-1] != "a" else "b")
+    )
+    async with chat.factory() as db:
+        current = await db.get(FanqieJob, job_id)
+        assert current
+        current.send_error = "internal/private/path"
+        await db.commit()
+    assert "已失效" in await dispatch(confirm)
+    assert "internal/private/path" not in await dispatch(f"/番茄任务 {job_id}")
+    renewed = await dispatch(f"/番茄任务 {job_id} 删除")
+    assert "已删除" in await dispatch(renewed.split("发送：", 1)[1])
+    assert "没有找到" in await dispatch(renewed.split("发送：", 1)[1])
+    assert not await asyncio.to_thread(output.exists)
+    async with chat.factory() as db:
+        assert await db.get(FanqieJob, job_id) is None
+        assert await db.get(FanqieJob, qq_id) is not None
 
 
 def test_fanqie_telegram_migration_keeps_qq_and_guards_rollback() -> None:

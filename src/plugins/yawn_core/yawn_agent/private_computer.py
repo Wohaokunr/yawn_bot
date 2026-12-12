@@ -689,7 +689,9 @@ async def computer_files(user_id: int, args: dict[str, Any]) -> dict[str, Any]:
     return await _computer_files(_qq_computer_scope(user_id), args)
 
 
-async def _computer_files(scope: _ComputerScope, args: dict[str, Any]) -> dict[str, Any]:
+async def _computer_files(
+    scope: _ComputerScope, args: dict[str, Any], *, confirmed_file_only: bool = False,
+) -> dict[str, Any]:
     from .tool_handlers.sandbox import _file_row, _short_time
 
     action = str(args.get("action") or "list")
@@ -697,7 +699,7 @@ async def _computer_files(scope: _ComputerScope, args: dict[str, Any]) -> dict[s
         return await _computer_info(scope)
     _ensure_open()
     if scope.qq_user_id is None:
-        if action != "list":
+        if action != "list" and not (action == "delete" and confirmed_file_only):
             raise ToolError(_TELEGRAM_READ_ONLY, code=ERROR_PERMISSION)
         ready, reason = await computer_status()
         if not ready:
@@ -726,9 +728,24 @@ async def _computer_files(scope: _ComputerScope, args: dict[str, Any]) -> dict[s
     path = _path(args.get("path"))
     if action == "delete":
         try:
-            result = await client.delete_file(workspace, path)
+            if confirmed_file_only:
+                health = await require_offline_private_runner(client)
+                if not supports_feature(health, "delete_file_only"):
+                    raise ToolError(
+                        "当前虚拟电脑不支持仅删单个文件，未删除。",
+                        code=ERROR_PERMISSION,
+                    )
+                await _require_scoped_access(scope)
+                result = await client.delete_file(workspace, path, file_only=True)
+            else:
+                result = await client.delete_file(workspace, path)
+        except SandboxPolicyError as exc:
+            raise _policy_error(exc) from exc
         except SandboxError as exc:
             raise _sandbox_error(exc) from exc
+        if confirmed_file_only:
+            count = result.get("removed") if isinstance(result, dict) else None
+            return {"files_removed": int(type(count) is int and count == 1)}
         return {
             "deleted": f"{SANDBOX_REF_PREFIX}{path}",
             "files_removed": int(result.get("removed") or 0),
@@ -739,6 +756,18 @@ async def _computer_files(scope: _ComputerScope, args: dict[str, Any]) -> dict[s
     return await _read_workspace_text(
         client, workspace, path, max_chars, max_bytes=2 * _MB,
     )
+
+
+async def delete_confirmed_telegram_file(
+    scope: TelegramTextHistoryKey, ref: str, *,
+    current: Callable[[], Awaitable[bool]],
+) -> bool:
+    """Native confirmation only; the model-facing catalog remains read-only."""
+    result = await _computer_files(
+        _ComputerScope(telegram_inbox_scope(scope), before_attempt=current),
+        {"action": "delete", "path": ref}, confirmed_file_only=True,
+    )
+    return result["files_removed"] == 1
 
 
 async def _read_workspace_text(
@@ -778,8 +807,8 @@ async def _read_workspace_text(
     }
 
 
-def confirmed_telegram_text_ref(ref: str) -> str | None:
-    """Accept one canonical text-file reference in the member's own inbox."""
+def confirmed_telegram_inbox_ref(ref: str, suffixes: tuple[str, ...]) -> str | None:
+    """Accept one exact file in the authorized member's inbox, not subfolders."""
     if not ref.startswith(f"{SANDBOX_REF_PREFIX}inbox/") or not ref.isprintable():
         return None
     try:
@@ -788,9 +817,13 @@ def confirmed_telegram_text_ref(ref: str) -> str | None:
         return None
     if ref != f"{SANDBOX_REF_PREFIX}{path}" or path.count("/") != 1:
         return None
-    if not path.lower().endswith((".txt", ".md", ".csv", ".tsv")):
+    if not path.lower().endswith(suffixes):
         return None
     return path
+
+
+def confirmed_telegram_text_ref(ref: str) -> str | None:
+    return confirmed_telegram_inbox_ref(ref, (".txt", ".md", ".csv", ".tsv"))
 
 
 async def read_confirmed_telegram_text(

@@ -158,6 +158,15 @@ def _max_tool_permission_level(
     return normalized
 
 
+def _native_title_proposal(name: str, reader: NativeGroupReader | None) -> bool:
+    # Telegram can set a title for an editable administrator without being owner.
+    # Only the explicitly installed native preview port gets this exception.
+    if name != "set_special_title" or reader is None:
+        return False
+    binding = reader.bindings.get(name)
+    return bool(binding and binding.propose_only and binding.allows_owner_only_proposal)
+
+
 def _tool_exposure_reason(  # noqa: PLR0911
     definition: _ToolDefinition,
     capabilities: BotGroupCapabilities,
@@ -165,6 +174,7 @@ def _tool_exposure_reason(  # noqa: PLR0911
     allow_admin_tools: bool,
     max_permission_level: str,
     privileged_allowlist: set[str] | None,
+    native_title_proposal: bool = False,
 ) -> tuple[bool, str]:
     if _wake_blocks(definition):
         return False, "scheduled_wake"
@@ -178,7 +188,7 @@ def _tool_exposure_reason(  # noqa: PLR0911
         return False, "onebot_action"
     if definition.admin and not capabilities.can_manage:
         return False, "bot_not_admin"
-    if definition.owner_only and capabilities.role != "owner":
+    if definition.owner_only and capabilities.role != "owner" and not native_title_proposal:
         return False, "bot_not_owner"
     if definition.permission_level in {
         TOOL_PERMISSION_PRIVILEGED,
@@ -231,6 +241,7 @@ def build_tool_schemas(
             allow_admin_tools=allow_admin_tools,
             max_permission_level=resolved_level,
             privileged_allowlist=privileged_allowlist,
+            native_title_proposal=_native_title_proposal(definition.name, native_group),
         )
         if not exposed:
             dbg(f"工具 schema: {definition.name} 未暴露 reason={reason}")
@@ -260,7 +271,8 @@ def build_tool_schemas(
                 for key, value in item_properties.items()
                 if key in allowed_fields
             }
-        if native_group is not None and (binding := native_group.bindings.get(definition.name)):
+        binding = native_group.bindings.get(definition.name) if native_group else None
+        if binding is not None:
             properties = binding.properties(properties)
         tools.append(
             {
@@ -270,7 +282,8 @@ def build_tool_schemas(
                     # 描述是 tool.<name> 提示词分段，WebUI 可改写。
                     "description": apply_section(
                         f"tool.{definition.name}", definition.description
-                    ),
+                    ) if binding is None or binding.platform_description is None
+                    else binding.platform_description,
                     "parameters": {
                         "type": "object",
                         "properties": properties,
@@ -404,6 +417,7 @@ async def _discover_tools_for_actor(
             allow_admin_tools=allow_admin_tools,
             max_permission_level=resolved_level,
             privileged_allowlist=allowlist,
+            native_title_proposal=_native_title_proposal(definition.name, native_group),
         )
         if exposed and definition.family == "sandbox" and sandbox_reason is not None:
             exposed, reason = False, sandbox_reason
@@ -415,8 +429,15 @@ async def _discover_tools_for_actor(
             # 旧 runner 不支持终端：直接不暴露，模型会改用 run_python。
             continue
         if exposed:
-            binding = native_group.bindings.get(definition.name) if native_group is not None else None
-            candidates.append(replace(definition, properties=binding.properties(definition.properties)) if binding else definition)
+            binding = native_group.bindings.get(definition.name) if native_group else None
+            candidates.append(
+                replace(
+                    definition,
+                    properties=binding.properties(definition.properties),
+                    description=binding.platform_description or definition.description,
+                )
+                if binding else definition
+            )
             continue
         if (
             not allow_admin_tools
@@ -589,6 +610,7 @@ async def _check_tool_policy(
     actor_user_id: int | None,
     intent_text: str | None = None,
     native_proposal_verified: bool = False,
+    native_title_proposal: bool = False,
 ) -> None:
     definition = _TOOL_BY_NAME.get(name)
     if definition is None:
@@ -599,7 +621,7 @@ async def _check_tool_policy(
     if definition.admin and not capabilities.can_manage:
         dbg(f"群 {group_id} 工具策略拒绝 {name}: 机器人没有群管理权限")
         raise PermissionError("机器人没有群管理权限")
-    if definition.owner_only and capabilities.role != "owner":
+    if definition.owner_only and capabilities.role != "owner" and not native_title_proposal:
         dbg(f"群 {group_id} 工具策略拒绝 {name}: 机器人不是群主")
         raise PermissionError("该工具需要机器人是群主")
     if definition.actions and not any(
@@ -805,6 +827,7 @@ async def _authorize_tool(
         actor_user_id=runtime_context.actor_user_id,
         intent_text=runtime_context.current_intent_text,
         native_proposal_verified=native_proposal,
+        native_title_proposal=_native_title_proposal(name, reader),
     )
     return runtime_context
 
@@ -962,7 +985,12 @@ async def execute_tool_with_meta(
         )
         payload: dict[str, Any] = {"ok": not inner_failed, "result": handled.result}
         if name in _MESSAGE_SEND_TOOLS:
-            payload["sent"] = handled.ends_turn
+            payload["sent"] = (
+                handled.ends_turn if handled.delivery_confirmed is None
+                else handled.delivery_confirmed
+            )
+            if handled.ends_turn and handled.delivery_confirmed is False:
+                payload["stop_delivery"] = True
         if writes_state and not inner_failed:
             context.ledger.record_success(name, args, payload)
 

@@ -103,6 +103,9 @@ def file_mime(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
+FILE_SCAN_LIMIT = 20_000
+
+
 def validate_workspace_id(value: Any) -> str:
     text = str(value or "").strip().lower()
     if not WORKSPACE_ID_PATTERN.fullmatch(text):
@@ -437,6 +440,20 @@ class WorkspaceStore:
         name = "/".join(parts)
         return FileEntry(name, info.st_size, info.st_mtime, file_kind(name), file_mime(name))
 
+    def delete_regular_file(self, workspace: Workspace, path: str) -> int:
+        """Remove one file; never recurse, even if replaced with a directory."""
+        parts = split_relative_path(path)
+        with self._walk(workspace, parts) as parent:
+            try:
+                info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                self._check_owner(workspace, info)
+                os.unlink(parts[-1], dir_fd=parent)
+            except FileNotFoundError as exc:
+                raise WorkspaceError("not_found", "文件不存在") from exc
+            except IsADirectoryError as exc:
+                raise WorkspaceError("invalid_path", "只能删除一个普通文件") from exc
+        return 1
+
     def delete_path(self, workspace: Workspace, path: str) -> int:
         """删除文件或目录（目录递归，不跟随链接）；返回删掉的文件数。"""
 
@@ -563,14 +580,21 @@ class WorkspaceStore:
         *,
         prefix: str = "",
         limit: int = 200,
-        scan_limit: int = 20000,
+        scan_limit: int = FILE_SCAN_LIMIT,
+        direct: bool = False,
+        name_contains: str = "",
     ) -> tuple[list[FileEntry], int]:
         normalized = prefix.strip().strip("/")
+        needle = name_contains.casefold()
         items: list[FileEntry] = []
         total = 0
         for relative, info in self.iter_files(workspace, limit=scan_limit):
             if normalized and not relative.startswith(normalized):
                 continue
+            if direct or needle:
+                parent, _, name = relative.rpartition("/")
+                if (direct and parent != normalized) or (needle and needle not in name.casefold()):
+                    continue
             total += 1
             items.append(
                 FileEntry(

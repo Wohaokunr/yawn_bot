@@ -170,6 +170,7 @@ async def forget_member_facts(  # noqa: PLR0913
     raw_key: str | None = None,
     keyword: str | None = None,
     receiver: TelegramMemoryReceiver | None = None,
+    expected_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     """删除调用者自己的画像；可按类别和/或关键词收窄。
 
@@ -188,6 +189,8 @@ async def forget_member_facts(  # noqa: PLR0913
     for row_key, row in rows.items():
         if key and row_key != key:
             continue
+        if expected_ids is not None and row.id not in expected_ids:
+            raise PermissionError("记忆已变化，请重新预览。")
         content = str(row.content or "")
         if needle and needle not in content and not is_near_duplicate(needle, content):
             continue

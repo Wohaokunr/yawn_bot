@@ -275,6 +275,17 @@ def test_file_api_round_trip_and_symlinks_are_refused(service: sandbox_server.Ru
         service.read_file("g1001", {"path": "uploads/data.csv"})
 
 
+def test_single_file_delete_never_recurses(service: sandbox_server.RunnerService) -> None:
+    assert "delete_file_only" in service.health()["features"]
+    service.write_file("g1001", {"path": "inbox/a.bin"}, b"original bytes")
+    with pytest.raises(WorkspaceError):
+        service.delete_file("g1001", {"path": "inbox"}, file_only=True)
+    assert service.read_file("g1001", {"path": "inbox/a.bin"})[0] == b"original bytes"
+    assert service.delete_file(
+        "g1001", {"path": "inbox/a.bin"}, file_only=True,
+    ) == {"removed": 1}
+
+
 def test_upload_overwrite_guard_rename_and_mkdir(service: sandbox_server.RunnerService) -> None:
     service.write_file("g1001", {"path": "inbox/a.csv"}, b"a\n")
     with pytest.raises(WorkspaceError) as excinfo:

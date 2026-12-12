@@ -105,7 +105,7 @@ async def web(
         # An injected wire: no credentials or requests ever leave the test.
         sent.append(setup)
         reply = {
-            "message_id": len(sent),
+            "message_id": 100 + len(sent),
             "chat": {"id": TELEGRAM_ID, "type": "private"},
         }
         return Response(200, content=json.dumps({"ok": True, "result": reply}))
@@ -192,6 +192,55 @@ async def test_private_bot_code_unlocks_only_own_telegram_session(
         "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", f"12:{TELEGRAM_ID}:{_STORAGE_ID}"
     )
     assert "自己的待办" not in (await client.get(_PATH)).text
+
+
+@pytest.mark.asyncio
+async def test_qq_and_telegram_logins_keep_separate_sessions_in_one_browser(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from src.plugins.yawn_core import webui_accounts as accounts
+    from src.plugins.yawn_core import webui_devices as devices
+    from src.plugins.yawn_core.webui.config import config
+    from src.yawn_telegram_adapter import TELEGRAM_WEB_CODE
+
+    client, bot, sent, _ = web
+    monkeypatch.setattr(accounts, "ACCOUNTS_PATH", tmp_path / "qq-accounts.json")
+    monkeypatch.setattr(devices, "DEVICES_PATH", tmp_path / "qq-devices.json")
+    monkeypatch.setattr(accounts, "_SCRYPT_N", 2**10)
+    monkeypatch.setattr(config, "webui_user_login_enabled", True)
+    accounts.reset_for_tests()
+    try:
+        qq_id = 10001
+        password = "Example-pass-for-test-97"
+        accounts.set_password(qq_id, password, source="test")
+        qq_api = "/webui/api/v1/auth"
+        qq = await client.post(
+            f"{qq_api}/user", json={"qq": str(qq_id), "password": password}
+        )
+        assert qq.status_code == HTTPStatus.OK
+        qq_session = qq.json()["data"]
+        assert (qq_session["role"], qq_session["userId"]) == ("user", str(qq_id))
+        assert "自己的待办" not in (await client.get(_PATH)).text
+
+        await bot.adapter._Adapter__handle_update(bot, _update("/网页登录"))
+        (send,) = sent
+        assert send.json is not None and send.json["chat_id"] == TELEGRAM_ID
+        match = TELEGRAM_WEB_CODE.search(send.json["text"])
+        assert match is not None
+        telegram = await client.post(
+            _PATH, data={"code": match.group()}, headers=_HEADERS
+        )
+        assert telegram.status_code == HTTPStatus.SEE_OTHER
+        assert "自己的待办" in (await client.get(_PATH)).text
+        still_qq = (await client.get(f"{qq_api}/session")).json()["data"]
+        assert still_qq["userId"] == qq_session["userId"]
+        assert (await client.post(f"{_PATH}/logout", headers=_HEADERS)).is_redirect
+        assert "自己的待办" not in (await client.get(_PATH)).text
+        assert (await client.get(f"{qq_api}/session")).status_code == HTTPStatus.OK
+    finally:
+        accounts.reset_for_tests()
 
 
 @pytest.mark.asyncio
@@ -412,3 +461,84 @@ async def test_sticker_write_refuses_revoked_or_redirected_scope(
     )
     assert own.read_bytes() == own_before and foreign.read_bytes() == foreign_before
     assert own.is_symlink() == (revocation == "symlink")
+
+
+@pytest.mark.asyncio
+async def test_private_login_alert_status_and_exact_confirmed_session_exit(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_web_account as account
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login as login
+
+    client, bot, sent, complete = web
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT", str(tmp_path))
+    monkeypatch.setattr(account, "get_bots", lambda: {"12": bot})
+
+    async def command(action: str, mid: int, reply: int = 0) -> str:
+        raw = _update(f"/网页登录 {action}")
+        raw["message"]["message_id"] = mid
+        if reply:
+            quote = _update(login.EXIT_PREVIEW)["message"]
+            quote["message_id"] = reply
+            quote["from"].update(id=12, is_bot=True)
+            raw["message"]["reply_to_message"] = quote
+        before = len(sent)
+        await bot.adapter._Adapter__handle_update(bot, raw)
+        assert len(sent) == before + 1
+        assert sent[-1].json is not None
+        return sent[-1].json["text"]
+
+    assert "每次" in await command("提醒 每次", 12)
+    code = login.logins.issue(_scope())
+    assert code
+    opened = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
+    assert opened.status_code == HTTPStatus.SEE_OTHER
+    assert sent[-1].json and "刚刚有网页登录" in sent[-1].json["text"]
+    assert account.account_view(_scope(), "sessions")["active_sessions"] == 1
+    assert account.account_view(_scope(TELEGRAM_ID + 1), "sessions")[
+        "active_sessions"
+    ] == 0
+    assert "会话：1" in await command("设备", 13)
+    assert "不提醒" in await command("提醒 关闭", 14)
+    assert await command("下线", 15) == login.EXIT_PREVIEW
+    receipt = 100 + len(sent)
+    assert "预览无效" in await command("确认下线", receipt + 1, receipt - 1)
+    assert "自己的待办" in (await client.get(_PATH)).text
+    assert "已下线" in await command("确认下线", receipt + 2, receipt)
+    assert "自己的待办" not in (await client.get(_PATH)).text
+    assert "预览无效" in await command("确认下线", receipt + 3, receipt)
+    assert all(
+        call.json and code not in str(call.json)
+        and opened.cookies["yawn_telegram_space"] not in str(call.json)
+        for call in sent
+    )
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exit_is_scoped_to_exact_credentials_and_stops_pending_redemption(
+    platform: Any,  # noqa: ARG001
+) -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login as login
+
+    now = 0
+    store = login.TelegramWebLogins(clock=lambda: now)
+    owner = _scope()
+    code = store.issue(owner)
+    assert code and store.preview_exit(owner, 10)
+    store.bind_exit(owner, 10, 11)
+    assert not store.confirm_exit(_scope(canonical=_STORAGE_ID - 1), 11)
+    now += 35
+    newer = store.issue(owner)
+    assert newer and not store.confirm_exit(owner, 11)
+
+    async def during_check(key: Any) -> bool:
+        assert key == owner and store.preview_exit(owner, 12)
+        store.bind_exit(owner, 12, 13)
+        assert store.confirm_exit(owner, 13)
+        return True
+
+    assert await store.sign_in(newer, during_check) is None
+    assert store.active_count(owner) == 0

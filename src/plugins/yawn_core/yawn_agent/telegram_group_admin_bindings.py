@@ -1,7 +1,9 @@
 """Bind the original QQ tool schemas to human-confirmed Telegram group proposals."""
 
 import os
+import re
 import time
+from dataclasses import replace
 from typing import Any
 
 from nonebot.adapters.telegram import Bot
@@ -12,6 +14,8 @@ from src.plugins.yawn_core.platform.message import IncomingMessage
 from src.yawn_telegram_adapter import Adapter
 
 from . import group_manage
+from .group_trigger import EXPLICIT_WAKE_WORDS
+from .telegram_group_business_tools import addressed_request
 from .telegram_group_manage import (
     _MODEL_COMMANDS,
     _PENDING,
@@ -23,12 +27,22 @@ from .telegram_group_manage import (
     _Native,
     _original,
     _Preview,
+    _Request,
     _run,
+    list_native_mutes,
 )
-from .telegram_group_notices import TOOL_FOR_ACTION, TelegramNotices
+from .telegram_group_notices import TelegramNotices
+from .tool_handlers.history import project_muted_members
+
+_DIRECT = r"(?:请|帮我)?(?:在)?(?:本群)?"
+_WHOLE = re.compile(_DIRECT + r"(开启|关闭|解除)(?:本群)?全员禁言[。！!]?$")
+_RECALL = re.compile(_DIRECT + r"(?:撤回|删除)(?:这条|该|引用的)(?:成员)?消息[。！!]?$")
+_MUTE_LIST = re.compile(
+    r"(?:请|帮我)?(?:查看|列出)?(?:本群)?(?:禁言列表|谁被禁言)[。？?]?"
+)
 
 
-async def admin_bindings(  # noqa: C901, PLR0913
+async def admin_bindings(  # noqa: C901, PLR0913, PLR0915
     *,
     bot: Bot,
     event: GroupMessageEvent,
@@ -51,6 +65,15 @@ async def admin_bindings(  # noqa: C901, PLR0913
     if os.getenv(_SWITCH) != "1":
         return bridges
     keys = (user_id, group_id, bot_id)
+    direct = addressed_request(
+        incoming.text,
+        (f"@{bot.username}" if bot.username else "", *EXPLICIT_WAKE_WORDS),
+    )
+    whole = _WHOLE.fullmatch(direct)
+    recall = _from_command(bot, event, "/撤回成员消息", "")
+    member_message = (
+        recall.native_message if _RECALL.fullmatch(direct) else None
+    )
 
     def binding(name: str) -> Any:  # noqa: C901
         async def permitted() -> bool:
@@ -60,7 +83,10 @@ async def admin_bindings(  # noqa: C901, PLR0913
                 admitted = await _admission(bot, event, incoming, db)
                 if admitted != keys:
                     return False
-                req = _from_command(bot, event, _MODEL_COMMANDS[name], "")
+                req = replace(
+                    _from_command(bot, event, _MODEL_COMMANDS[name], ""),
+                    agent_tool=name,
+                )
                 try:
                     access = await _Native(bot, event, incoming, db, keys, req).access()
                 except (group_manage.ManageError, TelegramAdapterException, ValueError):
@@ -70,7 +96,12 @@ async def admin_bindings(  # noqa: C901, PLR0913
         async def propose(args: dict[str, Any], context: Any) -> ToolHandlerResult:  # noqa: ARG001
             if not await permitted():
                 raise PermissionError("本群不允许此操作。")
-            request = _model_request(bot, event, name, args)
+            if name == "set_whole_group_mute" and (
+                not whole or args.get("enable") is not (whole[1] == "开启")
+            ):
+                raise PermissionError("全员禁言开关与本次请求不符。")
+            # Retain the original registry name through the native confirmation.
+            request = replace(_model_request(bot, event, name, args), agent_tool=name)
             state: dict[str, Any] = {}
             async with get_session() as db:
                 text = await _run(bot, event, db, state, request)
@@ -86,7 +117,7 @@ async def admin_bindings(  # noqa: C901, PLR0913
                 chat_id=event.chat.id,
                 text=text,
                 before_attempt=permitted,
-                verify_sent_text=name in TOOL_FOR_ACTION.values(),
+                verify_sent_text=True,
             )
             if not receipt or receipt <= event.message_id:
                 return ToolHandlerResult(
@@ -113,6 +144,12 @@ async def admin_bindings(  # noqa: C901, PLR0913
             available=permitted,
             execute=propose,
             propose_only=True,
+            allows_owner_only_proposal=name == "set_special_title",
+            platform_description={
+                "set_special_title": "预览设可编辑管理员头衔，须本人引用确认。",
+                "recall_message": "撤回引用的普通成员消息，须本人引用确认。",
+                "set_whole_group_mute": "预览默认发言开关；只恢复本 Bot 所存权限。",
+            }.get(name),
             fields=frozenset({"content", "pinned"})
             if name == "create_group_announcement"
             else None,
@@ -124,7 +161,8 @@ async def admin_bindings(  # noqa: C901, PLR0913
                 }
             }
             if name == "create_group_announcement"
-            else {},
+            else ({"message_id": {"type": "integer", "enum": [member_message]}}
+                  if name == "recall_message" else {}),
         )
 
     async def may_read() -> bool:
@@ -136,11 +174,45 @@ async def admin_bindings(  # noqa: C901, PLR0913
                 and group_manage.policy_for(group_id, strict=True)["enabled"]
             )
 
+    async def may_list_mutes() -> bool:
+        if not await may_read():
+            return False
+        async with get_session() as db:
+            try:
+                native = _Native(bot, event, incoming, db, keys, _Request("mute", ""))
+                await native.access()
+            except (group_manage.ManageError, TelegramAdapterException):
+                return False
+        return True
+
+    async def read_mutes(args: dict[str, Any], _: Any) -> ToolHandlerResult:
+        async with get_session() as db:
+            native = _Native(bot, event, incoming, db, keys, _Request("mute", ""))
+            rows = await list_native_mutes(native)
+        if not await may_list_mutes():
+            raise PermissionError("本群查询权限已失效。")
+        return ToolHandlerResult(
+            project_muted_members(rows, args.get("limit", 30), partial=True)
+        )
+
     notices = TelegramNotices(
         bot, adapter, event.chat.id, group_id, event.message_id, may_read
     )
+    title_target = _from_command(bot, event, "/群头衔", "").native_target
     return {
         **bridges,
-        **{name: binding(name) for name in _MODEL_COMMANDS},
+        **{
+            name: binding(name) for name in _MODEL_COMMANDS
+            if (name != "set_special_title" or title_target is not None)
+            and (name != "recall_message" or member_message is not None)
+            and (name != "set_whole_group_mute" or whole is not None)
+        },
         "list_group_notices": NativeToolBinding(may_read, notices.read_tool),
+        **(
+            {"list_muted_members": NativeToolBinding(
+                may_list_mutes, read_mutes,
+                platform_description="只查本 Bot 在本群仍有效的有限禁言记录。",
+            )}
+            if _MUTE_LIST.fullmatch(direct) else {}
+        ),
     }

@@ -27,7 +27,6 @@ from .sandbox_inbox import (
     Attachment,
     _Fetch,
     effective_max_bytes,
-    sniff_extension,
     write_inbox_file,
 )
 from .sandbox_refs import SANDBOX_REF_PREFIX
@@ -46,30 +45,7 @@ if TYPE_CHECKING:
     from .tool_execution import ToolExecutionContext
 
 
-# Reuse the original QQ inbox and allow known non-executable document types.
 _REPLY_HANDLE = "quoted-own-document"
-_DOCUMENT_SUFFIXES = (
-    ".txt",
-    ".md",
-    ".csv",
-    ".tsv",
-    ".xlsx",
-    ".pdf",
-    ".png",
-    ".jpg",
-    ".jpeg",
-)
-
-
-def _document_matches_type(data: bytes, suffix: str) -> bool:
-    if suffix in {".txt", ".csv"}:
-        return True
-    if suffix in {".md", ".tsv"}:
-        return b"\0" not in data
-    if suffix == ".xlsx":
-        return data.startswith(b"PK\x03\x04")
-    actual = sniff_extension(data)
-    return actual == suffix or (actual == ".jpg" and suffix == ".jpeg")
 
 
 def quoted_group_document(
@@ -110,12 +86,14 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
     require_context: Callable[[ToolExecutionContext], None],
     quoted: bool = False,
 ) -> NativeToolBinding | None:
-    name = document.file_name or ""
+    name = document.file_name or "document.bin"
     declared = document.size_bytes
+    # A native document is just bytes here. Previewing, extracting and executing
+    # are separate QQ tools with their own type checks and authorization.
     if (
         document.kind is not AttachmentKind.DOCUMENT
-        or not name.lower().endswith(_DOCUMENT_SUFFIXES)
-        or not declared
+        or declared is None
+        or declared <= 0
     ):
         return None
 
@@ -127,7 +105,6 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
         1,
     )
     expected = {"file_id": _REPLY_HANDLE} if quoted else {}
-    suffix = "." + name.rsplit(".", 1)[-1].lower()
 
     async def available() -> bool:
         return await allowed() and sandbox_policy.load_settings().inbox_allows("file")
@@ -163,9 +140,6 @@ def group_inbox_binding(  # noqa: C901, PLR0913 - scope and per-turn authorizati
                 raise ToolError(
                     "附件大小不符或授权已变化，未写入", code=ERROR_PERMISSION
                 )
-            if not _document_matches_type(data, suffix):
-                message = "附件内容与文件类型不符，未写入"
-                raise ToolError(message, code=ERROR_PERMISSION)
             _, path, response = await write_inbox_file(
                 client,
                 workspace,

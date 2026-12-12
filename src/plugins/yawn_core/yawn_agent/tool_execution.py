@@ -28,6 +28,8 @@ class NativeToolBinding:
     propose_only: bool = False
     fields: frozenset[str] | None = None
     property_overrides: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    platform_description: str | None = None
+    allows_owner_only_proposal: bool = False
 
     def properties(self, original: dict[str, Any]) -> dict[str, Any]:
         """A non-mutating projection, used by schema and progressive discovery."""
@@ -170,6 +172,7 @@ class ToolHandlerResult:
     ends_turn: bool = False
     # 副作用其实没有发生（例如同名文件夹已存在），执行器据此退还预扣配额。
     refund_quota: bool = False
+    delivery_confirmed: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

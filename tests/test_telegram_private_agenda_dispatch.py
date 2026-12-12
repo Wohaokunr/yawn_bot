@@ -333,3 +333,154 @@ async def test_settings_commands_only_update_the_active_dm_profile(  # noqa: PLR
         model.assert_not_awaited()
     finally:
         matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_task_priority_and_completed_cleanup_follow_original_qq_rules(  # noqa: PLR0915
+    pilot: Any, tmp_path: "Path",
+) -> None:
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as agenda
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    build, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    key = _scope(bot.self_id)
+    other = _scope("13")
+    reminder = agenda.TelegramAgendaItem(
+        1, "reminder", "不应清理的提醒", _NOW, done=True,
+    )
+    assert agenda.provision_telegram_private_agenda(tmp_path, key, (reminder,))
+    neighbor = agenda.TelegramAgendaItem(2, "task", "别人的完成项", None, done=True)
+    assert agenda.provision_telegram_private_agenda(tmp_path, other, (neighbor,))
+    model = AsyncMock(side_effect=AssertionError("todo command must remain local"))
+    matcher = register_private_text_pilot(
+        build(model, agenda_root=tmp_path), clock=lambda: _NOW,
+    )
+
+    async def send(text: str, mid: int) -> str:
+        update = _update(text)
+        update["message"]["message_id"] = mid
+        await bot.handle_event(Event.parse_event(update))
+        return sent[-1]["text"]
+
+    try:
+        await send("/待办 不急 2026-12-12 | 后处理", 40)
+        await send("/待办 重要 2026-12-12 | 先处理", 41)
+        await send("/待办 普通 不限期", 42)
+        view = await send("/待办 查看", 43)
+        assert view.index("先处理") < view.index("后处理") < view.index("不限期")
+        limited = await send("/待办 全部 最近1条", 56)
+        assert "先处理" in limited and "后处理" not in limited
+        assert "还有 2 项未显示" in limited
+        assert "1 到 30 条" in await send("/待办 查看 最近31条", 57)
+        worker = agenda.telegram_pending_todos_for_worker(tmp_path, key, _NOW)
+        assert worker is not None
+        assert [row["content"] for row in worker["todos"]] == [
+            "先处理", "后处理", "不限期",
+        ]
+        await send("/待办 完成 2", 44)
+        preview = await send("/待办 清理已完成", 45)
+        old = preview.rsplit("发送：", 1)[1]
+        assert "1 条" in preview
+        await send("/待办 完成 3", 46)
+        assert "有变化" in await send(old, 47)
+        assert "先处理" in await send("/待办 已完成", 48)
+        preview = await send("/待办 清理已完成", 49)
+        confirmation = preview.rsplit("发送：", 1)[1]
+        assert "2 条" in await send(confirmation, 50)
+        assert "失效" in await send(confirmation, 50)
+        assert agenda.load_telegram_private_agenda(tmp_path, other) == (neighbor,)
+        after = agenda.load_telegram_private_agenda(tmp_path, key)
+        assert after is not None
+        assert after[0] == reminder
+        assert [row.title for row in after[1:]] == ["不限期"]
+        assert "#5" in await send("/待办 添加 清理后继续编号", 51)
+        model.assert_not_awaited()
+    finally:
+        matcher.destroy()
+
+
+@pytest.mark.asyncio
+async def test_native_chat_style_is_used_by_the_shared_private_context(
+    pilot: Any, tmp_path: "Path",
+) -> None:
+    from openai.types.chat import ChatCompletionMessage
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+        TelegramPrivatePilotEnrollment,
+        TelegramPrivatePilotSettings,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        TelegramPrivateProfile,
+        provision_telegram_private_profile,
+    )
+    from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
+
+    build, enable, sent, bot = pilot
+    bot.adapter.driver = nonebot.get_driver()
+    await enable()
+    seen: list[str] = []
+
+    async def complete(messages: Any, *_args: Any, **_kwargs: Any) -> Any:
+        seen.append("\n".join(m["content"] for m in messages if m["role"] == "system"))
+        return ChatCompletionMessage(role="assistant", content="你好呀")
+
+    assert provision_telegram_private_profile(
+        tmp_path, _scope("13"), TelegramPrivateProfile({}, {"call_me": "另一只猫"}),
+    )
+    assert provision_telegram_private_profile(
+        tmp_path, _scope(bot.self_id), TelegramPrivateProfile(
+            {}, {"reply_length": "brief", "morning_greeting": "04:32"},
+        ),
+    )
+    member = TelegramPrivatePilotEnrollment(bot.self_id, str(TELEGRAM_ID), _STORAGE_ID)
+    settings = TelegramPrivatePilotSettings(
+        pilot_enabled=True,
+        private_agent_enabled=True,
+        private_agent_auto_reply=True,
+        allowed_bot_users=frozenset({(member.bot_id, member.user_id)}),
+        enrollment=frozenset({member}),
+    )
+    matcher = register_private_text_pilot(
+        build(complete, profile_root=tmp_path, settings=lambda: settings),
+        clock=lambda: _NOW,
+    )
+
+    async def send(text: str, mid: int, *, group: bool = False) -> None:
+        update = _update(text, chat_type="supergroup" if group else "private")
+        update["message"]["message_id"] = mid
+        await bot.handle_event(Event.parse_event(update))
+
+    try:
+        await send("/聊天偏好 称呼 不在群里改", 20, group=True)
+        assert not sent
+        await send("/聊天偏好 称呼 小尾巴", 21)
+        await send("/聊天偏好 表情 不用", 22)
+        await send("/聊天偏好 称呼 默认", 21)
+        assert "已过时" in sent[-1]["text"]
+        await send("/聊天偏好 称呼 13800138000", 23)
+        assert "单行昵称" in sent[-1]["text"]
+        await send("/聊天偏好 查看", 24)
+        assert "回复长度：简短；表情符号：不用；称呼：小尾巴；" in sent[-1]["text"]
+        await send("/聊天偏好 免打扰 23:00-07:00", 29)
+        await send("/聊天偏好 主动提议 关闭", 30)
+        await send("/聊天偏好 查看", 31)
+        assert "主动消息：关闭；免打扰（北京时间）：23:00-07:00" in sent[-1]["text"]
+        assert not seen
+
+        await send("你好", 32)
+        assert '"call_them":"小尾巴"' in seen[-1]
+        assert '"emoji":"不要用表情符号"' in seen[-1]
+        assert "另一只猫" not in seen[-1]
+        assert "04:32" not in seen[-1]
+        await send("/聊天偏好 称呼 默认", 33)
+        await send("/聊天偏好 表情 默认", 34)
+        await send("你还在吗", 35)
+        assert "小尾巴" not in seen[-1]
+        assert "不要用表情符号" not in seen[-1]
+    finally:
+        matcher.destroy()

@@ -55,14 +55,18 @@ async def group_recent_leaf(  # noqa: C901 - same scope at data and delivery bou
     allowed: Callable[[], Awaitable[bool]],
 ) -> tuple[ScopedPrivateLeaf, Callable[[], Awaitable[bool]]] | None:
     """No transcript export: only isolated, live-member scoped QQ digests."""
+    from .telegram_memory_link_tools import permits_group_digest
+
     adapter = bot.adapter
     if not isinstance(adapter, Adapter) or scope.bot_id != bot.self_id:
         return None
     chat_id, native_bot = int(scope.group.platform_id), int(bot.self_id)
 
     def configured() -> bool:
-        return os.getenv(GROUP_RECENT_FLAG) == "1" and adapter.allows_group_context(
-            bot, chat_id
+        return (
+            os.getenv(GROUP_RECENT_FLAG) == "1"
+            and adapter.allows_group_context(bot, chat_id)
+            and permits_group_digest(scope)
         )
 
     if not configured() or not await allowed():

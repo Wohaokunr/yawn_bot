@@ -1020,8 +1020,14 @@ async def test_native_follow_up_reuses_qq_context_without_files(  # noqa: PLR091
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("platform")
 @pytest.mark.parametrize("mode", ["single", "project"])
-async def test_worker_workspace_status_requires_approval_at_preview_and_confirm(
-    tmp_path: Path, mode: str
+@pytest.mark.parametrize(
+    ("action", "tool", "label"), [
+        ("info", "computer_files", "工作区可用状态"),
+        ("list", "computer_kits", "可委派的电脑能力目录"),
+    ],
+)
+async def test_worker_workspace_view_requires_approval_at_preview_and_confirm(
+    tmp_path: Path, mode: str, action: str, tool: str, label: str,
 ) -> None:
     from dataclasses import replace
 
@@ -1037,23 +1043,27 @@ async def test_worker_workspace_status_requires_approval_at_preview_and_confirm(
     completion = AsyncMock()
     text = (
         _project_message([
-            {"name": "状态", "goal": "查询是否可用", "tools": ["computer_files"]},
+            {
+                "name": "状态", "goal": "查询是否可用", "tools": ["computer"],
+                "computer_action": action,
+            },
             {"name": "复核", "goal": "复核状态", "depends_on": ["状态"]},
         ])
-        if mode == "project" else "后台用工具[computer_files] 查询是否可用：只回答状态"
+        if mode == "project"
+        else f'后台用工具[computer] 查询电脑：{{"action":"{action}"}}'
     )
     inbox = DateTaskInbox(
         tmp_path, _scope("31"), 1, text, datetime.now(timezone.utc),
         current=current, complete=completion, workspace_allowed=allowed,
     )
     args = {"goal": "整理原文"} if mode == "project" else {
-        "goal": "查询是否可用", "tools": ["computer_files"],
+        "goal": "查询电脑", "tools": [tool],
     }
     with pytest.raises(ToolError, match="未获准"):
         await inbox.propose(args)
     allowed.return_value = True
     await inbox.propose(args)
-    assert inbox.preview and "工作区可用状态" in inbox.preview
+    assert inbox.preview and label in inbox.preview
     confirm = replace(inbox, source=2, text=inbox.preview.split("发送：")[1])
     allowed.return_value = False
     assert "没有可确认" in await confirm.confirm()
@@ -1792,14 +1802,19 @@ async def test_scoped_background_web_search_uses_qq_service(  # noqa: C901, PLR0
 
     scope = telegram_private_web_scope(owner, 1, allowed)
     assert scope is not None
-    request = f"后台用工具[web_search] 查公开资料：{query}"
+    prefix = "后台用工具[web] 查公开资料："
+    source = json.dumps({"query": query}, ensure_ascii=False)
+    request = prefix + source if mode == "normal" else (
+        f"后台用工具[web_search] 查公开资料：{query}"
+    )
     approved: dict[str, Any] = {"goal": "查公开资料", "tools": ["web_search"]}
     if kind == "project":
         leaf = {"name": "查资料", "goal": "找发布说明", "tools": ["web_search"]}
         root = {**leaf, "query": query, "tools": ["web"]}
         dependent = {"name": "整理", "goal": "整理结果", "depends_on": ["查资料"]}
         for bad in (leaf, {**root, "tools": ["toolbox"]}, {**root, "query": " "},
-                    {**root, "tools": ["web_search", "toolbox"]}):
+                    {**root, "tools": ["web_search", "computer_files"]},
+                    {**root, "tools": ["web_search", "web_fetch", "toolbox"]}):
             with pytest.raises(ToolError):
                 _project_definition(json.dumps([bad, dependent]))
         request = _project_message([root, dependent])
@@ -1809,6 +1824,13 @@ async def test_scoped_background_web_search_uses_qq_service(  # noqa: C901, PLR0
         datetime.now(timezone.utc), current=current, complete=complete,
         web_scope=scope, workspace_allowed=workspace_allowed,
     )
+    for bad in (
+        '{"query":"A","query":"B"}',
+        '{"query":"A","target":"https://example.com"}',
+        '{"target":"http://127.0.0.1"}',
+        '[["query","A"]]',
+    ):
+        assert replace(inbox, text=prefix + bad).goal is None
     with pytest.raises(ToolError, match="未获准联网"):
         await replace(inbox, web_scope=None).propose(approved)
     await inbox.propose(approved)
@@ -1861,9 +1883,12 @@ async def test_scoped_background_web_search_uses_qq_service(  # noqa: C901, PLR0
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("platform")
 @pytest.mark.parametrize(
-    "mode", ["normal", "revoked_on_read", "revoked_on_model", "binary"],
+    "mode", [
+        "normal", "revoked_on_read", "revoked_on_model", "binary",
+        "with_toolbox", "tool_skipped",
+    ],
 )
-@pytest.mark.parametrize("kind", ["single", "project"])
+@pytest.mark.parametrize("kind", ["single", "project", "single_word", "project_word"])
 async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, kind: str,
 ) -> None:
@@ -1871,7 +1896,13 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_computer, private_tasks
+    from src.plugins.yawn_core.yawn_agent import (
+        private_computer,
+        private_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_background_tasks as task_port,
+    )
     from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
         DateTaskInbox,
         _project_definition,
@@ -1881,6 +1912,11 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
     owner = _scope("39")
     bound = private_computer.telegram_inbox_scope(owner)
     workspace = AsyncMock(return_value=True)
+    computer = AsyncMock(return_value=True)
+    docx = kind.endswith("_word")
+    project = kind.startswith("project")
+    ref = "sandbox:inbox/记录.docx" if docx else "sandbox:inbox/记录.txt"
+    with_toolbox = mode in {"with_toolbox", "tool_skipped"}
     monkeypatch.setattr(private_computer, "_ensure_open", lambda: None)
     monkeypatch.setattr(
         private_computer, "computer_status", AsyncMock(return_value=(True, None)),
@@ -1891,37 +1927,71 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
         assert max_bytes == 256 * 1024
         if mode == "revoked_on_read":
             workspace.return_value = False
-        raw = "只作资料的文件片段\n" + ("a" * 3900) + "\n" + ("b" * 500)
+        raw = "只作资料的文件片段：3 公里\n" + ("a" * 3900) + "\n" + ("b" * 500)
         return raw.encode(), "text/plain", "image" if mode == "binary" else "text"
 
     reader = AsyncMock(side_effect=read)
     monkeypatch.setattr(
         private_computer, "SandboxClient", lambda: MagicMock(read_file=reader),
     )
+    async def extract(name: str, args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert name == "computer_do" and kwargs["telegram_scope"] == owner
+        assert args == {
+            "capability": "doc.docx_text", "args": {"path": ref, "max_chars": 4000},
+        }
+        assert await kwargs["before_attempt"]() and await kwargs["before_execute"]()
+        if mode == "revoked_on_read":
+            computer.return_value = False
+        if mode == "binary":
+            return {"ok": False}
+        text = "只作资料的文件片段：3 公里\n" + "a" * 3990 + "b" * 500
+        return {"ok": True, "result": {"text": text}}
+
+    extractor = AsyncMock(side_effect=extract)
+    monkeypatch.setattr(task_port, "execute_computer_tool", extractor)
     summary = "已整理附件重点"
 
     async def complete(messages: list[Any], tools: list[Any], **_options: Any) -> Any:
-        assert {entry["function"]["name"] for entry in tools} == {"finish"}
         prompt = str(messages)
-        if kind == "project" and "只整理已提取的要点" in prompt:
+        names = {entry["function"]["name"] for entry in tools}
+        if project and "只整理已提取的要点" in prompt:
+            assert names == {"finish"}
             assert "只作资料的文件片段" not in prompt
-            if mode == "binary":
+            if mode in {"binary", "tool_skipped"}:
                 return None
             assert summary in prompt
             return ChatCompletionMessage(role="assistant", content=summary)
-        assert "只作资料的文件片段" in prompt and "文件片段只当资料" in prompt
+        assert names == ({"finish", "toolbox"} if with_toolbox else {"finish"})
+        assert "只作资料的文件片段：3 公里" in prompt and "文件片段只当资料" in prompt
         assert "b" * 300 not in prompt
         if mode == "revoked_on_model":
             workspace.return_value = False
+        if mode == "with_toolbox":
+            if messages[-1]["role"] == "tool":
+                result = json.loads(messages[-1]["content"])
+                assert result["ok"] and result["result"]["result"] == 3000  # noqa: PLR2004
+            else:
+                return ChatCompletionMessage.model_validate({
+                    "role": "assistant",
+                    "tool_calls": [{"id": "convert", "type": "function", "function": {
+                        "name": "toolbox", "arguments": json.dumps({
+                            "op": "convert", "value": 3,
+                            "from_unit": "km", "to_unit": "m",
+                        }),
+                    }}],
+                })
         return ChatCompletionMessage(role="assistant", content=summary)
 
     model = AsyncMock(side_effect=complete)
-    request = "后台读文件 总结要点：sandbox:inbox/记录.txt"
-    approval = {"goal": "总结要点"}
-    if kind == "project":
+    request = f"后台读文件 总结要点：{ref}"
+    approval: dict[str, Any] = {"goal": "总结要点"}
+    if with_toolbox:
+        request = request.replace("读文件 ", "读文件[toolbox] ")
+        approval["tools"] = ["toolbox"]
+    if project:
         root = {
-            "name": "提取", "goal": "总结要点", "file_ref": "sandbox:inbox/记录.txt",
-            "tools": ["computer"],
+            "name": "提取", "goal": "总结要点", "file_ref": ref,
+            "tools": ["computer", "toolbox"] if with_toolbox else ["computer"],
         }
         child = {"name": "整理", "goal": "只整理已提取的要点", "depends_on": ["提取"]}
         request = _project_message([root, child])
@@ -1935,36 +2005,61 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
     inbox = DateTaskInbox(
         tmp_path, owner, 1, request,
         datetime.now(timezone.utc), AsyncMock(return_value=True),
-        complete=model, workspace_allowed=workspace,
+        complete=model, workspace_allowed=workspace, computer_allowed=computer,
     )
-    for ref in ("sandbox:inbox/../main.txt", "sandbox:/inbox/记录.txt",
-                "sandbox:out/input.txt", "sandbox:inbox/image.png"):
-        assert not replace(inbox, text=f"后台读文件 总结要点：{ref}").goal
-    with pytest.raises(ToolError, match="未获准查看工作区"):
+    for invalid_ref in (
+        "sandbox:inbox/../main.txt", "sandbox:/inbox/记录.txt",
+        "sandbox:out/input.txt", "sandbox:inbox/image.png",
+    ):
+        assert not replace(inbox, text=f"后台读文件 总结要点：{invalid_ref}").goal
+    assert not replace(
+        inbox, text="后台读文件[web_search] 总结要点：sandbox:inbox/记录.txt",
+    ).goal
+    error = "未获准运行电脑" if docx else "未获准查看工作区"
+    with pytest.raises(ToolError, match=error):
         await replace(inbox, workspace_allowed=None).propose(approval)
+    if docx:
+        with pytest.raises(ToolError, match="未获准运行电脑"):
+            await replace(inbox, computer_allowed=None).propose(approval)
     await inbox.propose(approval)
-    assert inbox.preview and "sandbox:inbox/记录.txt" in inbox.preview
+    assert inbox.preview and ref in inbox.preview
+    assert ("小工具箱" in inbox.preview) == with_toolbox
     reader.assert_not_awaited()
     confirmation = replace(inbox, text=inbox.preview.split("发送：")[1], source=2)
     assert "没有可确认" in await replace(confirmation, key=_scope("40")).confirm()
     workspace.return_value = False
     assert "没有可确认" in await confirmation.confirm()
     workspace.return_value = True
+    if docx:
+        computer.return_value = False
+        assert "没有可确认" in await confirmation.confirm()
+        computer.return_value = True
     assert "已排队" in await confirmation.confirm()
     await asyncio.wait_for(asyncio.gather(*private_tasks._running.values()), 2)
-    reader.assert_awaited_once()
-    expected_calls = int(mode in {"normal", "revoked_on_model"})
-    if kind == "project" and mode in {"normal", "binary"}:
+    assert reader.await_count == int(not docx)
+    assert extractor.await_count == int(docx)
+    computer.return_value = True
+    expected_calls = 2 if mode == "with_toolbox" else int(
+        mode in {"normal", "revoked_on_model", "tool_skipped"}
+    )
+    if project and mode in {
+        "normal", "binary", "with_toolbox", "tool_skipped",
+    }:
         expected_calls += 1
     assert model.await_count == expected_calls
     assert summary not in str(await inbox.manage({"action": "list"}))
     with pytest.raises(ToolError, match="本人私聊"):
         await inbox.manage({"action": "result", "id": "t1"})
     native = replace(inbox, text="/后台任务 结果 t1", source=3)
-    if mode == "normal":
+    if mode in {"normal", "with_toolbox"}:
         delivered = await native.command()
         assert summary in delivered and "仅依据文件前 4000 字" in delivered
         assert await native.result_is_current()
+        if docx:
+            computer.return_value = False
+            assert not await native.result_is_current()
+            assert "未获准查询电脑任务结果" in await native.command()
+            computer.return_value = True
         workspace.return_value = False
         assert not await native.result_is_current()
     assert summary not in await native.command()
@@ -1973,7 +2068,7 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["read", "skip", "revoked"])
+@pytest.mark.parametrize("mode", ["read", "skip", "preview_skipped", "revoked"])
 async def test_immediate_worker_reuses_private_agenda_read(
     tmp_path: Path, mode: str,
 ) -> None:
@@ -2004,13 +2099,16 @@ async def test_immediate_worker_reuses_private_agenda_read(
 
     async def complete(messages: Any, tools: Any, **_options: Any) -> Any:
         assert [tool["function"]["name"] for tool in tools] == [
-            "toolbox", "todos", "finish", "report_progress",
+            "schedules", "toolbox", "todos", "finish", "report_progress",
         ]
         if mode == "skip":
             return ChatCompletionMessage(role="assistant", content="编造结果")
         if messages[-1]["role"] == "tool":
-            denied, listing = [json.loads(row["content"]) for row in messages[-2:]]
+            denied, listing, preview = [
+                json.loads(row["content"]) for row in messages[-3:]
+            ]
             assert not denied["ok"]
+            assert preview["ok"] is (mode != "preview_skipped")
             assert listing["result"]["todos"] == [{"content": "跑步"}]
             assert "秘密" not in str(messages)
             if mode == "revoked":
@@ -2019,16 +2117,23 @@ async def test_immediate_worker_reuses_private_agenda_read(
         return ChatCompletionMessage.model_validate({
             "role": "assistant",
             "tool_calls": [
-                {"id": kind, "type": "function", "function": {
-                    "name": "todos", "arguments": json.dumps({"action": kind}),
+                {"id": cid, "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args),
                 }}
-                for kind in ("delete", "list")
+                for cid, name, args in [
+                    ("delete", "todos", {"action": "delete"}),
+                    ("list", "todos", {"action": "list"}),
+                    ("preview", "schedules", {
+                        "action": "add" if mode == "preview_skipped" else "preview",
+                        "in_minutes": 15,
+                    }),
+                ]
             ],
         })
 
     model = AsyncMock(side_effect=complete)
-    text = "后台用工具[toolbox,todos] 排序：按紧急程度列出"
-    approval = {"goal": "排序", "tools": ["toolbox", "todos"]}
+    text = "后台用工具[toolbox,todos,schedules] 排序：按紧急程度列出"
+    approval = {"goal": "排序", "tools": ["schedules", "toolbox", "todos"]}
     inbox = DateTaskInbox(
         tmp_path, owner, 1, text, datetime.now(timezone.utc), allowed,
         complete=model, agenda_root=tmp_path,
@@ -2038,6 +2143,7 @@ async def test_immediate_worker_reuses_private_agenda_read(
     assert not replace(inbox, text=text.replace("toolbox", "web_search")).goal
     await inbox.propose(approval)
     assert inbox.preview and "最多十条未完成待办" in inbox.preview
+    assert "定时时间预览" in inbox.preview
     model.assert_not_awaited()
     confirmation = replace(inbox, source=2, text=inbox.preview.split("发送：")[1])
     assert "没有可确认" in await replace(confirmation, key=other).confirm()
@@ -2058,9 +2164,9 @@ async def test_immediate_worker_reuses_private_agenda_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revoked", [False, True])
-async def test_project_worker_reuses_private_agenda_read(
-    tmp_path: Path, *, revoked: bool,
+@pytest.mark.parametrize("mode", ["complete", "revoked", "preview_skipped"])
+async def test_project_worker_reuses_private_agenda_read(  # noqa: PLR0915 - full project contract
+    tmp_path: Path, *, mode: str,
 ) -> None:
     from dataclasses import replace
 
@@ -2077,6 +2183,8 @@ async def test_project_worker_reuses_private_agenda_read(
     )
     from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
 
+    revoked = mode == "revoked"
+    success = mode == "complete"
     owner = _scope("39")
     allowed = AsyncMock(return_value=True)
     assert provision_telegram_private_agenda(tmp_path, owner, (
@@ -2084,36 +2192,48 @@ async def test_project_worker_reuses_private_agenda_read(
     ))
     summary = "项目输出：建议先运动"
     members = [
-        {"name": "提取", "goal": "读取本人待办", "tools": ["todos"]},
+        {"name": "提取", "goal": "读取本人待办", "tools": ["todos", "schedules"]},
         {"name": "整理", "goal": "整理成员结果", "depends_on": ["提取"]},
     ]
     with pytest.raises(ToolError, match="不能同时联网"):
         _project_definition(json.dumps([
             members[0], {**members[1], "tools": ["web_search"], "query": "公开资料"},
         ]))
-    with pytest.raises(ToolError, match="只可额外使用小工具箱"):
+    with pytest.raises(ToolError, match="只可额外使用小工具箱或时间预览"):
         _project_definition(json.dumps([
-            {**members[0], "tools": ["todos", "schedules"]}, members[1],
+            {**members[0], "tools": ["todos", "computer_files"]}, members[1],
         ]))
 
     async def complete(messages: Any, tools: Any, **_options: Any) -> Any:
         names = [tool["function"]["name"] for tool in tools]
         if "整理成员结果" in str(messages):
             assert names == ["finish"] and not revoked
-            assert "成员成果：运动" in str(messages)
+            assert ("成员成果：运动" in str(messages)) is success
             assert "待办的原始标题" not in str(messages)
-            return ChatCompletionMessage(role="assistant", content=summary)
-        assert names == ["todos", "finish"]
+            if not success:
+                assert "提取 没做成" in str(messages)
+            return ChatCompletionMessage(
+                role="assistant", content=summary if success else "缺少经核验的时间。",
+            )
+        assert names == ["schedules", "todos", "finish"]
         if messages[-1]["role"] == "tool":
-            assert "待办的原始标题" in messages[-1]["content"]
+            assert "待办的原始标题" in messages[-2]["content"]
             if revoked:
                 allowed.return_value = False
             return ChatCompletionMessage(role="assistant", content="成员成果：运动")
         return ChatCompletionMessage.model_validate({
             "role": "assistant",
-            "tool_calls": [{"id": "read", "type": "function", "function": {
-                "name": "todos", "arguments": '{"action":"list"}',
-            }}],
+            "tool_calls": [
+                {"id": "read", "type": "function", "function": {
+                    "name": "todos", "arguments": '{"action":"list"}',
+                }},
+                {"id": "preview", "type": "function", "function": {
+                    "name": "schedules", "arguments": json.dumps({
+                        "action": "add" if mode == "preview_skipped" else "preview",
+                        "in_minutes": 15,
+                    }),
+                }},
+            ],
         })
 
     model = AsyncMock(side_effect=complete)
@@ -2139,7 +2259,7 @@ async def test_project_worker_reuses_private_agenda_read(
         await inbox.manage({"action": "result", "id": "t1"})
     native = replace(inbox, text="/后台任务 结果 t1", source=3)
     delivered = await native.command()
-    assert (summary in delivered) is not revoked
+    assert (summary in delivered) is success
     assert "待办的原始标题" not in delivered
     assert summary not in await replace(native, agenda_root=None).command()
     follow = replace(inbox, text="/后台任务 继续 t1 润色", source=4)
@@ -2300,6 +2420,11 @@ def test_project_qq_toolset_names_bind_exact_existing_grants() -> None:
     cases = (
         ({"tools": ["web"], "query": "发布说明"}, ["web_search"]),
         ({"tools": ["web"], "target": url}, ["web_fetch"]),
+        (
+            {"tools": ["web_fetch", "web_search", "toolbox"],
+             "query": "发布说明", "target": url},
+            ["toolbox", "web_fetch", "web_search"],
+        ),
         ({"tools": ["computer"], "file_ref": file_ref}, []),
     )
     for request, normalized in cases:
@@ -2321,14 +2446,21 @@ def test_project_qq_toolset_names_bind_exact_existing_grants() -> None:
             _project_definition(json.dumps([{**root, **request}, follow]))
     with pytest.raises(ToolError):
         _project_definition(json.dumps([
-            {**root, **cases[1][0]}, {**follow, **cases[2][0], "depends_on": []},
+            {**root, "tools": ["web"], "target": url},
+            {**follow, "tools": ["computer"], "file_ref": file_ref, "depends_on": []},
         ]))
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("platform")
-@pytest.mark.parametrize("mode", ["success", "chart", "revoked", "wrong_output"])
-async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR0915
+@pytest.mark.parametrize(
+    "mode", [
+        "success", "chart", "to_csv", "pdf", "image", "revoked", "wrong_output",
+        "no_receipt",
+        "mismatched_file",
+    ],
+)
+async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: C901, PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     from dataclasses import replace
@@ -2347,9 +2479,25 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
     permit = AsyncMock(return_value=True)
     source = '后台用工具[computer_do] 转换表格：{"capability":"doc.csv_to_xlsx",' \
         '"args":{"path":"sandbox:inbox/report.csv"}}'
-    capability = "data.chart" if mode == "chart" else "doc.csv_to_xlsx"
-    ext = ".png" if mode == "chart" else ".xlsx"
-    source = source.replace("doc.csv_to_xlsx", capability)
+    capability, ext = {
+        "chart": ("data.chart", ".png"),
+        "to_csv": ("doc.xlsx_to_csv", ".csv"),
+        "pdf": ("pdf.extract_pages", ".pdf"),
+        "image": ("image.strip_exif", ".png"),
+    }.get(mode, ("doc.csv_to_xlsx", ".xlsx"))
+    input_ext = {"to_csv": "xlsx", "pdf": "pdf", "image": "jpg"}.get(mode, "csv")
+    ref = f"sandbox:inbox/report.{input_ext}"
+    source = source.replace("doc.csv_to_xlsx", capability).replace(
+        "sandbox:inbox/report.csv", ref,
+    )
+    if mode == "pdf":
+        source = source.replace('"args":{', '"args":{"pages":"1-3,5",')
+    if mode in {"success", "pdf"}:
+        source = source.replace("[computer_do]", "[computer]")
+    if mode == "to_csv":
+        kit = source.split("：", 1)[1]
+        assert tasks.approved_telegram_file_kit(kit) is None
+        assert tasks.approved_telegram_file_kit(kit, allow_excel=True) is not None
     inbox = tasks.DateTaskInbox(
         tmp_path, owner, 1, source, datetime.now(timezone.utc), permit,
         workspace_allowed=AsyncMock(return_value=True), computer_allowed=permit,
@@ -2359,14 +2507,16 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
         assert name == "computer_do" and args["capability"] == capability
         assert scope["telegram_scope"] == owner
         assert await scope["before_attempt"]() and await scope["before_execute"]()
-        assert args["args"]["path"] == "sandbox:inbox/report.csv"
+        assert args["args"]["path"] == ref
+        if mode == "pdf":
+            assert args["args"]["pages"] == "1-3,5"
         output = args["args"]["output"]
         assert output.startswith("out/background-") and output.endswith(ext)
         if mode == "revoked":
             permit.return_value = False
         elif mode == "wrong_output":
             output = "out/old.xlsx"
-        scope["record_run_receipt"]({
+        scope["record_run_receipt"](None if mode == "no_receipt" else {
             "workspace": telegram_inbox_scope(owner), "status": "ok",
             "exit_code": 0, "run_id": "one",
             "network": {"allowed": False, "enforced": True},
@@ -2374,7 +2524,8 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
         })
         return {"ok": True, "files": [{"ref": f"sandbox:{output}", "new": True}]}
 
-    file_read = AsyncMock(return_value=(b"abc", "other", "generated.xlsx"))
+    saved_bytes = b"mismatch" if mode == "mismatched_file" else b"abc"
+    file_read = AsyncMock(return_value=(saved_bytes, "other", f"generated{ext}"))
     monkeypatch.setattr(artifacts, "_read_workspace_for_send", file_read)
     computer = AsyncMock(side_effect=execute)
     monkeypatch.setattr(tasks, "execute_computer_tool", computer)
@@ -2384,9 +2535,16 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
         source.replace('"args":{', '"args":{"output":"other.xlsx",'),
     ):
         assert replace(inbox, text=invalid).goal is None
+    for bad in (
+        '{"action":"list"}',
+        '{"action":"info","action":"info"}',
+        '{"action":"info","args":{}}',
+        '{"capability":"doc.csv_to_xlsx","args":{"path":"sandbox:out/data.csv"}}',
+    ):
+        assert replace(inbox, text=f"后台用工具[computer] 转换表格：{bad}").goal is None
     approved = {"goal": "转换表格", "tools": ["computer_do"]}
     await inbox.propose(approved)
-    assert inbox.preview and "sandbox:inbox/report.csv" in inbox.preview
+    assert inbox.preview and ref in inbox.preview
     assert "不联网、不改原文件" in inbox.preview
     computer.assert_not_awaited()
     confirmation = replace(inbox, text=inbox.preview.split("发送：")[1], source=2)
@@ -2398,15 +2556,18 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
     receipt = replace(inbox, text="/后台任务 结果 t1", source=3)
     response = await receipt.command()
     assert ("已生成文件：sandbox:out/background-" in response) is (
-        mode in {"success", "chart"}
+        mode in {"success", "chart", "to_csv", "pdf", "image"}
     )
     assert "out/old.xlsx" not in response
+    if mode in {"no_receipt", "mismatched_file"}:
+        assert "已完成" not in response
     with pytest.raises(ToolError, match="本人私聊"):
         await inbox.manage({"action": "result", "id": "t1"})
 
     request = replace(inbox, text="/后台任务 附件 t1", source=4)
     artifact = await request.artifact("t1")
-    assert (artifact is not None) is (mode in {"success", "chart"})
+    expected_output = mode in {"success", "chart", "to_csv", "pdf", "image"}
+    assert (artifact is not None) is expected_output
     assert ("取回文件：/后台任务 附件 t1" in response) is (artifact is not None)
     assert await replace(request, key=_scope("58")).artifact("t1") is None
     assert await replace(request, text="/后台任务 结果 t1").artifact("t1") is None
@@ -2416,8 +2577,10 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: PLR091
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("platform")
-@pytest.mark.parametrize("mode", ["success", "changed", "revoked"])
-async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(
+@pytest.mark.parametrize(
+    "mode", ["success", "csv_output", "changed", "revoked", "pdf_project"],
+)
+async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(  # noqa: PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     import json
@@ -2433,18 +2596,30 @@ async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(
     )
 
     size = len(b"xls")
-    workbook = "sandbox:out/background-0123456789abcdef.xlsx"
+    capability = "doc.xlsx_to_csv" if mode == "csv_output" else "doc.csv_to_xlsx"
+    source_ext, output_ext = (
+        ("xlsx", "csv") if mode == "csv_output" else ("csv", "xlsx")
+    )
+    source_ref = f"sandbox:inbox/sales.{source_ext}"
+    workbook = f"sandbox:out/background-0123456789abcdef.{output_ext}"
     chart = "sandbox:out/background-1111111111111111.png"
     members = [{
         "name": "表格", "goal": "转换报表", "tools": ["computer"],
-        "file_kit": {"capability": "doc.csv_to_xlsx",
-                     "args": {"path": "sandbox:inbox/sales.csv"}},
+        "file_kit": {"capability": capability, "args": {"path": source_ref}},
     }, {
         "name": "图表", "goal": "画图", "tools": ["computer"], "depends_on": ["表格"],
         "file_kit": {
             "capability": "data.chart", "args": {"y": ["sales"]}, "from": "表格",
         },
     }]
+    if mode == "pdf_project":
+        members.append({
+            "name": "选页", "goal": "保留指定页", "tools": ["computer"],
+            "file_kit": {
+                "capability": "pdf.extract_pages",
+                "args": {"path": "sandbox:inbox/source.pdf", "pages": "1-3,5"},
+            },
+        })
     spec = json.dumps(members, ensure_ascii=False)
     model = AsyncMock()
     permit = AsyncMock(return_value=True)
@@ -2465,7 +2640,7 @@ async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(
     ).project
     await inbox.propose({"goal": inbox.goal})
     assert inbox.preview and "仅取依赖 表格 的新产物" in inbox.preview
-    assert "sandbox:inbox/sales.csv" in inbox.preview
+    assert source_ref in inbox.preview
     confirmation = replace(inbox, text=inbox.preview.split("发送：")[-1], source=2)
     assert "没有可确认" in await replace(confirmation, computer_allowed=None).confirm()
 
@@ -2476,7 +2651,13 @@ async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(
         }
 
     async def execute(kit: dict[str, Any]) -> dict[str, Any]:
-        if kit["capability"] == "doc.csv_to_xlsx":
+        if kit["capability"] == "pdf.extract_pages":
+            assert mode == "pdf_project" and kit["args"] == {
+                "path": "sandbox:inbox/source.pdf", "pages": "1-3,5",
+            }
+            pdf = "sandbox:out/background-2222222222222222.pdf"
+            return {"status": "done", "artifact": proof(pdf)}
+        if kit["capability"] == capability:
             return {"status": "done", "artifact": proof(workbook)}
         assert kit["args"]["path"] == workbook
         return {"status": "done", "artifact": proof(chart)}
@@ -2490,13 +2671,327 @@ async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(
         assert ref == workbook and max_bytes == size
         if mode == "revoked":
             permit.return_value = False
-        return (b"xxx" if mode == "changed" else b"xls"), "other", "generated.xlsx"
+        return (b"xxx" if mode == "changed" else b"xls"), "other", f"file.{output_ext}"
 
     monkeypatch.setattr(artifacts, "_read_workspace_for_send", read)
     assert "已排队" in await confirmation.confirm()
     await asyncio.wait_for(asyncio.gather(*private_tasks._running.values()), 2)
-    assert process.await_count == (2 if mode == "success" else 1)
+    finished = mode in {"success", "csv_output", "pdf_project"}
+    assert process.await_count == (2 if finished else 1) + int(mode == "pdf_project")
     model.assert_not_awaited()
     permit.return_value = True
     result = await replace(inbox, text="/后台任务 结果 t1", source=3).command()
-    assert ("图表：已生成经核验的文件" in result) is (mode == "success")
+    assert ("图表：已生成经核验的文件" in result) is finished
+    assert ("选页：已生成经核验的文件" in result) is (mode == "pdf_project")
+    if mode == "pdf_project":
+        await _verify_project_attachment_claims(inbox, result, permit)
+
+
+async def _verify_project_attachment_claims(
+    inbox: Any, result: str, permit: Any,
+) -> None:
+    from dataclasses import replace
+
+    from test_telegram_private_sticker_command import _scope
+
+    choices = [
+        line.split()[-1] for line in result.splitlines() if line.startswith("取回 ")
+    ]
+    assert choices == ["1", "2", "3"]
+    pdf_choice = next(
+        line.split()[-1] for line in result.splitlines() if ".pdf：" in line
+    )
+    assert await replace(inbox, text="/后台任务 附件 t1").artifact("t1") is None
+    assert await replace(inbox, text="/后台任务 附件 t1 6").artifact("t1") is None
+    claimed = replace(inbox, text=f"/后台任务 附件 t1 {pdf_choice}")
+    proof = await claimed.artifact("t1")
+    assert proof is not None and proof["ref"].endswith(".pdf")
+    assert await replace(claimed, key=_scope("58")).artifact("t1") is None
+    permit.return_value = False
+    assert await claimed.artifact("t1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("platform")
+@pytest.mark.parametrize("entry", ["immediate", "project", "scheduled"])
+@pytest.mark.parametrize("combined", [False, True])
+async def test_fixed_private_notes_query_through_three_worker_entries(  # noqa: C901, PLR0915
+    tmp_path: Path, entry: str, monkeypatch: pytest.MonkeyPatch, *, combined: bool,
+) -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core.yawn_agent import private_organizer, private_tasks
+    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
+    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+        provision_telegram_private_agenda,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
+        DateTaskInbox,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
+
+    owner, neighbor = _scope("39"), _scope("40")
+    now = datetime(2026, 12, 7, 8, tzinfo=timezone.utc)
+    due = datetime.fromisoformat("2026-12-07 16:20")
+    for scope, text, mid in (
+        (owner, "棋谱：在周日复盘", 1),
+        (owner, "无关私事，不可读取", 2),
+        (neighbor, "棋谱：隔离的另一份笔记", 1),
+    ):
+        run_scoped_notes(tmp_path, scope, {"action": "add", "content": text}, now, mid)
+    selected = ["notes", "toolbox", "todos", "schedules"] if combined else ["notes"]
+    request_tools = ",".join(selected)
+    if combined:
+        assert provision_telegram_private_agenda(tmp_path, owner, (
+            TelegramAgendaItem(1, "task", "复盘两局", None, done=False),
+            TelegramAgendaItem(2, "task", "无关私事", None, done=True),
+        ))
+    summary = "棋谱安排在周日复盘。"
+    allow = AsyncMock(return_value=True)
+
+    async def complete(messages: Any, tools: Any, **_options: Any) -> Any:
+        offered = {tool["function"]["name"] for tool in tools}
+        if "notes" not in offered:
+            assert "成员已验证" in str(messages)
+            return ChatCompletionMessage(role="assistant", content=summary)
+        assert not {"web_search", "computer_files"}.intersection(offered)
+        if messages[-1]["role"] == "tool":
+            if combined:
+                todo, preview, calc, allowed = (
+                    json.loads(row["content"]) for row in messages[-4:]
+                )
+                assert todo["result"]["todos"] == [{"content": "复盘两局"}]
+                assert preview["result"]["preview"]
+                assert calc["result"]["result"] == 4  # noqa: PLR2004
+            else:
+                denied, allowed = (json.loads(row["content"]) for row in messages[-2:])
+                assert not denied["ok"]
+            assert allowed["ok"]
+            note, = allowed["result"]["notes"]
+            assert note["content"] == "棋谱：在周日复盘"
+            assert "隔离的" not in str(messages) and "无关私事" not in str(messages)
+            content = "成员已验证" if entry == "project" else summary
+            return ChatCompletionMessage(role="assistant", content=content)
+        assert set(selected) <= offered
+        calls = [
+            ("todos", {"action": "list"}),
+            ("schedules", {"action": "preview", "in_minutes": 15}),
+            ("toolbox", {"op": "calc", "expression": "2+2"}),
+        ] if combined else [("notes", {"action": "search", "keyword": "私事"})]
+        calls.append(("notes", {"action": "search", "keyword": "棋谱"}))
+        return ChatCompletionMessage.model_validate({
+            "role": "assistant",
+            "tool_calls": [
+                {"id": str(cid), "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args),
+                }}
+                for cid, (name, args) in enumerate(calls)
+            ],
+        })
+
+    notes_root = lambda: tmp_path  # noqa: E731 - dynamic authorization source
+    if entry == "scheduled":
+        wire = AsyncMock(return_value="900")
+        monkeypatch.setattr(
+            reminders.TelegramTextOutbound, "send_guarded_private_text", wire,
+        )
+        monkeypatch.setattr(reminders, "_scheduled_agent_enabled", lambda: True)
+        monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
+        created = reminders.handle_telegram_private_reminder(
+            tmp_path, owner,
+            f"/提醒 到点委派[{request_tools}] 棋谱 | 一次 2026-12-07 16:20 | 棋谱",
+            20, now, worker_enabled=True, notes_enabled=True, agenda_enabled=combined,
+        )
+        assert "已安排" in created and "关键词" in created
+        edited = reminders.handle_telegram_private_reminder(
+            tmp_path, owner, "/提醒 改内容 1 | 私事", 21, now,
+        )
+        assert "不能直接改" in edited
+        bot: Any = SimpleNamespace(self_id="39")
+        assert await reminders.dispatch_telegram_private_reminders(
+            tmp_path, owner, bot, due, allow,
+            complete=complete, tasks_root=notes_root, notes_root=notes_root,
+            agenda_root=notes_root if combined else None,
+        ) == 1
+        wire.assert_awaited_once()
+        assert wire.await_args is not None
+        assert wire.await_args.args[0].text == summary
+        return
+
+    if entry == "project":
+        text = _project_message([
+            {"name": "查笔记", "goal": "查相关笔记",
+             "tools": selected, "notes_keyword": "棋谱"},
+            {"name": "汇总", "goal": "整理已验证结果", "depends_on": ["查笔记"]},
+        ])
+        request = {"goal": "整理原文"}
+    else:
+        text = f"后台用工具[{request_tools}] 整理棋谱：棋谱"
+        request = {"goal": "整理棋谱", "tools": selected}
+    inbox = DateTaskInbox(
+        tmp_path, owner, 10, text, now, allow, complete=complete, notes_root=notes_root,
+        agenda_root=tmp_path if combined else None,
+    )
+    await inbox.propose(request)
+    assert inbox.preview is not None
+    assert "棋谱" in inbox.preview and "只读" in inbox.preview
+    confirm = replace(inbox, text=inbox.preview.split("发送：")[1], source=11)
+    assert "没有可确认" in await replace(confirm, notes_root=None).confirm()
+    if combined:
+        assert "待办" in inbox.preview and "定时时间预览" in inbox.preview
+        assert "没有可确认" in await replace(confirm, agenda_root=None).confirm()
+    assert "已排队" in await confirm.confirm()
+    await asyncio.wait_for(asyncio.gather(*private_tasks._running.values()), 2)
+    result = replace(inbox, text="/后台任务 结果 t1", source=12)
+    assert summary not in str(await inbox.manage({"action": "list"}))
+    assert summary in await result.command()
+    assert summary not in await replace(result, notes_root=None).command()
+    if combined:
+        assert summary not in await replace(result, agenda_root=None).command()
+
+
+@pytest.mark.usefixtures("platform")
+def test_personal_read_grants_exclude_network_files_and_duplicates() -> None:
+    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
+    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
+        _confirm_toolsets,
+        _project_definition,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
+        PERSONAL_WORKER_GRANTS,
+    )
+    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+
+    for combo in PERSONAL_WORKER_GRANTS:
+        action = "到点委派[" + ",".join(reversed(combo)) + "]"
+        assert reminders._WORKER_ACTION_TOOLS[action] == combo
+        task = {"preset": "summarize", "source_text": "棋谱", "toolsets": list(combo)}
+        assert _confirm_toolsets(
+            task, workspace_allowed=False, notes_allowed=True, todos_allowed=True,
+        ) == combo
+    for forbidden in ("web_search", "web_fetch", "computer_files", "run_code", "notes"):
+        names = sorted(["notes", forbidden])
+        assert reminders._recorded_worker_tools(names) is None
+        assert _confirm_toolsets(
+            {"preset": "summarize", "source_text": "棋谱", "toolsets": names},
+            workspace_allowed=True, web_allowed=True, notes_allowed=True,
+        ) is None
+        with pytest.raises(ToolError):
+            _project_definition(json.dumps([
+                {"name": "查", "goal": "整理", "tools": names, "notes_keyword": "棋谱"},
+                {"name": "总", "goal": "复盘", "depends_on": ["查"]},
+            ]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("platform")
+@pytest.mark.parametrize("kind", ["single", "project", "scheduled", "missing"])
+async def test_exact_web_pair_runs_through_qq_worker(  # noqa: PLR0915
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    from dataclasses import replace
+
+    from test_telegram_private_sticker_command import _scope
+
+    from src.plugins.yawn_core.yawn_agent import private_tasks
+    from src.plugins.yawn_core.yawn_agent import web_search_client as client
+    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
+    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+        telegram_private_web_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
+        DateTaskInbox,
+        run_scheduled_text_worker,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+        update_telegram_background_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
+        worker_web_targets,
+    )
+
+    owner = _scope("39")
+    allowed = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy, "STATE_DIR", tmp_path / "web")
+    monkeypatch.setattr(
+        policy, "load_settings", lambda: policy.WebSearchSettings(fetch_enabled=True)
+    )
+    monkeypatch.setattr(client, "find_api_key", lambda: "test-only")
+    query = "离线资料"
+    url = "https://example.com/releases"
+    hit = client.SearchHit("资料", "https://example.com/other", "搜索证据")
+    search = AsyncMock(return_value=client.SearchResponse(query, (hit,), 1, 0))
+    fetch = AsyncMock(return_value=client.FetchedPage(url, "原文", "网页证据", 0))
+    monkeypatch.setattr(
+        client, "DeepSeekWebClient", lambda: MagicMock(search=search, fetch=fetch)
+    )
+    summary = "已对照两项资料"
+    names = ("toolbox", "web_fetch", "web_search")
+    values = {"query": query, "target": url}
+    source = json.dumps(values, ensure_ascii=False)
+    for bad in (
+        '{"query":"a","query":"b"}', '{"query":"a"}',
+        json.dumps({**values, "extra": "x"}),
+        json.dumps({**values, "target": "http://127.0.0.1"}),
+    ):
+        assert worker_web_targets(names, bad) is None
+    for other in ("notes", "todos", "computer_files"):
+        assert worker_web_targets((other, *names[1:]), source) is None
+
+    async def complete(messages: Any, tools: Any, **_kw: Any) -> Any:
+        projected = {item["function"]["name"]: item["function"] for item in tools}
+        if "web_search" not in projected:
+            assert kind == "project" and set(projected) == {"finish"}
+            return ChatCompletionMessage(role="assistant", content=summary)
+        assert set(names) <= projected.keys()
+        if messages[-1]["role"] == "tool":
+            return ChatCompletionMessage(role="assistant", content=summary)
+        calls = []
+        for name, field in (("web_search", "query"), ("web_fetch", "target")):
+            props = projected[name]["parameters"]["properties"]
+            assert set(props) == {field} and props[field]["enum"] == [values[field]]
+            if kind == "missing" and name == "web_fetch":
+                continue
+            calls.append({"id": name, "type": "function", "function": {
+                "name": name, "arguments": json.dumps({field: values[field]}),
+            }})
+        return ChatCompletionMessage.model_validate({
+            "role": "assistant", "tool_calls": calls,
+        })
+
+    scope = telegram_private_web_scope(owner, 8, allowed)
+    assert scope is not None
+    request = f"后台用工具[web_search,web_fetch,toolbox] 对照：{source}"
+    approved: dict[str, Any] = {"goal": "对照", "tools": list(names)}
+    if kind == "project":
+        request = _project_message([
+            {"name": "查资料", "goal": "对照", "tools": list(names), **values},
+            {"name": "整理", "goal": "整理结果", "depends_on": ["查资料"]},
+        ])
+        approved = {"goal": "整理原文"}
+    inbox = DateTaskInbox(
+        tmp_path, owner, 1, request, datetime.now(timezone.utc),
+        current=allowed, complete=complete, web_scope=scope,
+    )
+    if kind in {"scheduled", "missing"}:
+        result = await run_scheduled_text_worker(
+            inbox, title="定时对照", goal=source, toolsets=names,
+        )
+        assert result == (None if kind == "missing" else summary)
+    else:
+        await inbox.propose(approved)
+        assert inbox.preview and url in inbox.preview and query in inbox.preview
+        assert not search.await_count and not fetch.await_count
+        confirm = replace(inbox, text=inbox.preview.split("发送：")[1], source=2)
+        assert "已排队" in await confirm.confirm()
+        await asyncio.wait_for(asyncio.gather(*private_tasks._running.values()), 3)
+        record = update_telegram_background_tasks(inbox.root, owner, dict)
+        assert record["tasks"][-1]["status"] == "done"
+
+    search.assert_awaited_once()
+    assert fetch.await_count == (0 if kind == "missing" else 1)

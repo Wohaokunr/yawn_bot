@@ -2,14 +2,24 @@
 
 import json
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from nonebot.adapters.telegram.event import Event
 from nonebot.drivers import Request, Response
 from openai.types.chat import ChatCompletionMessage
 from test_telegram_media_upload import _message, _success
-from test_telegram_private_sticker_command import _QUERY, _directory, _index, _scope
+from test_telegram_private_sticker_command import (
+    _PNG,
+    _QUERY,
+    _directory,
+    _index,
+    _scope,
+)
+from test_telegram_private_sticker_intake import _collect
 from test_telegram_private_text_pilot import _STORAGE_ID, chat, pilot, platform, runtime
 from test_telegram_private_transport import TELEGRAM_ID, _update
 
@@ -20,7 +30,7 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 
 
 @pytest.mark.asyncio
-async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
+async def test_collected_sticker_is_reviewed_and_selected_by_the_same_agent_turn(  # noqa: PLR0915
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
@@ -30,12 +40,16 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
     from src.plugins.yawn_core.yawn_agent import (
         telegram_private_pilot_bootstrap as boot,
     )
+    from src.plugins.yawn_core.yawn_agent import (
+        telegram_private_sticker_intake as intake,
+    )
     from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _, bot = pilot
     await enable()
     bot.adapter.driver = nonebot.get_driver()
+    bot.bot_config.api_server = "https://api.telegram.org/"
     monkeypatch.setattr(boot, "get_session", chat.factory)
     monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
@@ -44,7 +58,12 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
     )
     monkeypatch.setenv("AGENT_FILE_ROOT", str(tmp_path))
     own = _directory(tmp_path, _scope(bot.self_id))
-    _index(own)
+    own.mkdir(parents=True)
+    (own / "index.json").write_text('{"stickers":[]}', encoding="utf-8")
+    monkeypatch.setattr(intake, "load_settings", StickerSettings)
+    monkeypatch.setattr(
+        intake.TelegramFileDownload, "download", AsyncMock(return_value=_PNG)
+    )
     other = _directory(tmp_path, _scope(bot.self_id, user=TELEGRAM_ID + 1))
     _index(other, fields={"name": "不该出现的表情"})
     enrollment = f"{bot.self_id}:{TELEGRAM_ID}:{_STORAGE_ID}"
@@ -53,7 +72,10 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
         "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT": enrollment,
         "YAWN_TELEGRAM_PRIVATE_PILOT_OUTBOUND": "1",
         "YAWN_TELEGRAM_PRIVATE_AUTO_STICKER": "1",
+        "YAWN_TELEGRAM_PRIVATE_STICKER_INTAKE": "1",
     }
+    for key, value in config.items():
+        monkeypatch.setenv(key, value)
     prompts: list[str] = []
     methods: list[str] = []
 
@@ -76,6 +98,12 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
     )
     assert matcher is not None
     try:
+        await bot.adapter._Adapter__handle_update(
+            bot, _collect(f"/收藏表情 {_QUERY} | 开心 俏皮")
+        )
+        assert methods == ["sendMessage"] and not prompts
+        await _approve_collected_sticker(bot, chat, monkeypatch)
+        methods.clear()
         await bot.handle_event(Event.parse_event(_update("你好")))
         await bot.handle_event(Event.parse_event(_update("再聊一句")))
     finally:
@@ -87,6 +115,34 @@ async def test_same_agent_turn_sends_only_an_offered_approved_sticker_once(
     usage = json.loads((own / "delivery-state" / "usage.json").read_bytes())
     assert usage["totals"]["private_sent"] == 1
     assert not (other / "delivery-state").exists()
+
+
+async def _approve_collected_sticker(
+    bot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.plugins.yawn_core.webui import deps
+    from src.plugins.yawn_core.webui import telegram_private_access as review
+
+    monkeypatch.setattr(review, "get_session", chat.factory)
+    app = FastAPI()
+    app.include_router(review.router)
+    app.dependency_overrides[deps.admin_read_session] = lambda: None
+    app.dependency_overrides[deps.admin_write_session] = lambda: None
+    base = f"{review.API_PATH}/telegram-private-access/{bot.self_id}"
+    path = f"{base}/{TELEGRAM_ID}/stickers"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as api:
+        response = await api.get(path)
+        assert response.is_success
+        data = response.json()["data"]
+        assert data["platform"] == "telegram"
+        (entry,) = data["items"]
+        assert entry["name"] == _QUERY and entry["tags"] == ["开心", "俏皮"]
+        asset = f"{path}/{entry['ref']}"
+        assert (await api.get(asset)).content == _PNG
+        decision = await api.post(f"{asset}/approve")
+        assert decision.json()["data"] == {"approved": True}
 
 
 _EXPECTED_PROMPTS = (1, 2)

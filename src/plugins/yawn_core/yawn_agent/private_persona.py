@@ -966,15 +966,23 @@ def tool_view(user_id: int) -> dict[str, Any]:
     }
 
 
+def _preset_options(policy: PersonaPolicy) -> list[dict[str, str]]:
+    return [
+        {"id": preset.id, "label": preset.label, "description": preset.description}
+        for preset in PERSONA_PRESETS.values()
+    ] if policy.allow_presets else []
+
+
+def scoped_tool_preset_options() -> dict[str, Any]:
+    """Expose only built-in presets, never the operator's QQ library."""
+    policy = load_policy()
+    return {"presets": _preset_options(policy) if policy.enabled and policy.self_edit else []}
+
+
 def tool_options() -> dict[str, Any]:
     policy = load_policy()
     return {
-        "presets": [
-            {"id": preset.id, "label": preset.label, "description": preset.description}
-            for preset in PERSONA_PRESETS.values()
-        ]
-        if policy.allow_presets
-        else [],
+        "presets": _preset_options(policy),
         "library": [item["name"] for item in library_choices()] if policy.allow_library else [],
         "fields": {key: FIELD_LABELS[key] for key in policy.self_fields},
     }
