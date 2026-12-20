@@ -81,7 +81,7 @@ def _excerpt_scope(key: TelegramTextHistoryKey) -> str:
 
 
 def _agent(key: TelegramTextHistoryKey) -> str:
-    from .telegram_private_personal import personal_fact_scope
+    from .account_binding import personal_fact_scope
 
     return personal_fact_scope(key.bot_id)
 
@@ -99,15 +99,15 @@ async def recall_authorized(
         db, group_memory_filters.PrivateReceiver(_agent(key)), {user}, now
     )
     state = filters.get(user, memory_link.LinkState())
-    facts = await private_memory.list_facts(db, user, now=now, memory_scope=_agent(key))
+    facts = await private_memory.person_facts(
+        db, user, now=now, memory_scope=_agent(key)
+    )
     remembered = [
-        private_memory.fact_view(row)
-        for row in facts
-        if row.source_kind == "agent"
-        and row.memory_key in memory_self.SELF_FACT_KEYS
-        and any(term in row.content for term in terms)
+        item
+        for item in facts
+        if any(term in item["content"] for term in terms)
         and not memory_link.suppressed(
-            user, row.memory_key, row.content, now=now, state=state
+            user, item["key"], item["content"], now=now, state=state
         )
     ]
     saved = await private_memory.list_facts(
@@ -159,6 +159,7 @@ class _Snapshot:
         values = sorted(
             (
                 r.id,
+                r.subject_user_id,
                 r.scope,
                 r.memory_type,
                 r.memory_key,
@@ -178,6 +179,8 @@ class _Snapshot:
             kind = (
                 f"绑定群 {rooms[row.group_id]}"
                 if row.group_id is not None
+                else "关联账号"
+                if row.scope == private_memory.PRIVATE_SCOPE
                 else "命令"
                 if row.scope.startswith("tg")
                 else "授权原文"
@@ -283,6 +286,10 @@ class MemoryTurn:
                 rows.extend(
                     (await db.scalars(private_memory._base_query(user, scope))).all()
                 )
+            _, linked = await private_memory.linked_fact_rows(
+                db, user, private, now_beijing()
+            )
+            rows.extend(linked)
             legacy = load_telegram_private_note(self.root, self.key)
             if legacy and request.keyword and request.keyword not in legacy:
                 legacy = None
@@ -352,11 +359,24 @@ class MemoryTurn:
         now = now_beijing()
         by_room = {receiver.group_id: receiver for receiver in receivers}
         expected = {item.id for item in snapshot.entries}
+        private = _agent(self.key)
         for scope, category, room in {
-            (item.scope, item.memory_key, item.group_id) for item in snapshot.entries
+            (
+                private
+                if item.subject_user_id != user and item.group_id is None
+                else item.scope,
+                item.memory_key,
+                item.group_id,
+            )
+            for item in snapshot.entries
         }:
             if room is None:
-                outcome = await private_memory.forget(
+                remove = (
+                    private_memory.forget_person
+                    if scope == private
+                    else private_memory.forget
+                )
+                outcome = await remove(
                     db,
                     user,
                     key=category,
@@ -387,7 +407,7 @@ class MemoryTurn:
         if request.keyword and (
             snapshot.legacy
             or any(
-                row.group_id is None and row.scope != _agent(self.key)
+                row.group_id is None and row.scope.startswith(("tg", "tm"))
                 for row in snapshot.entries
             )
         ):

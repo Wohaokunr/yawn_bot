@@ -4,12 +4,18 @@
 import json
 import math
 
-from nonebot import logger
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
+from nonebot import logger, on_message
+from nonebot.adapters import Event
+from nonebot.adapters.onebot.v11 import (
+    GroupMessageEvent, Message, MessageEvent, MessageSegment, PrivateMessageEvent,
+)
 from nonebot.matcher import Matcher
 from nonebot.params import ArgPlainText, CommandArg
+from nonebot.rule import Rule
 from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy.exc import SQLAlchemyError
+
+from src.yawn_binding import BIND, BINDING_CODE, binding_command
 
 from ..command_definition import build_matcher
 from ..command_ux import (
@@ -17,6 +23,7 @@ from ..command_ux import (
     scope_required,
     validation_failed,
 )
+from .account_binding import Owner, handle_binding
 from .command_definitions import COMMAND_BY_NAME
 from ..permission import can_manage_group, require_feature
 from ..session_interaction import (
@@ -1470,3 +1477,33 @@ __all__ = [
     "agent_persona",
     "agent_privacy",
 ]
+
+
+def _binding_event(event: Event) -> bool:
+    if not isinstance(event, MessageEvent):
+        return False
+    text = event.get_plaintext()
+    reply = getattr(event, "reply", None)
+    return bool(
+        binding_command(text) or BINDING_CODE.search(text)
+        or (reply and BINDING_CODE.search(str(reply.message)))
+    )
+
+
+# 早于普通私聊、游戏与群消息收集器，误发群里的验证码也不进历史。
+_binding = on_message(
+    rule=Rule(_binding_event), priority=COMMAND_BY_NAME[BIND[1:]].priority, block=True
+)
+
+
+@_binding.handle()
+async def handle_account_binding(event: MessageEvent, session: async_scoped_session) -> None:
+    if not isinstance(event, PrivateMessageEvent) or event.sub_type != "friend":
+        await _binding.finish("账号绑定只能在好友私聊中完成，请勿公开验证码。")
+    if (
+        event.reply is not None or not binding_command(event.get_plaintext())
+        or any(segment.type != "text" for segment in event.message)
+    ):
+        await _binding.finish("请单独发送绑定命令，不要引用或转发。")
+    notice = await handle_binding(session, Owner.qq(int(event.user_id)), event.get_plaintext())
+    await _binding.finish(notice)

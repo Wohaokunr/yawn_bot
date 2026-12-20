@@ -44,6 +44,8 @@ from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata, on_command, on_message
 from nonebot.rule import Rule
 
+from src.yawn_binding import BINDING_CODE, binding_command
+
 from . import webui_accounts, webui_devices
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
 from .platform.qq_bots import get_qq_bots as get_bots
@@ -152,7 +154,11 @@ def _install_log_redaction() -> None:
                 text = self.get_plaintext()
             except Exception:  # noqa: BLE001
                 text = ""
-            if is_password_command_text(text) or _capture_hides(self):
+            if (
+                is_password_command_text(text) or _capture_hides(self)
+                or binding_command(text) or BINDING_CODE.search(text)
+                or BINDING_CODE.search(str(getattr(self, "reply", "") or ""))
+            ):
                 raise NoLogException("OneBot V11")  # noqa: TRY003
             return _original(self)
 

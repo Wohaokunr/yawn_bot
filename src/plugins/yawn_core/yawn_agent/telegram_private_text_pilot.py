@@ -20,9 +20,11 @@ from src.plugins.yawn_core.platform.telegram_rate_limit import (
     TelegramOutboundAuthorizationError,
 )
 from src.plugins.yawn_core.private_chat_bridge import private_turn_lock
+from src.yawn_binding import binding_command
 
 from . import private_memory
 from . import telegram_private_affinity_actions as affinity_actions
+from .account_binding import Owner, handle_binding
 from .private_schedule_tool import scoped_schedule_preview
 from .private_sticker_tool import (
     explicit_private_sticker_query,
@@ -391,7 +393,8 @@ class TelegramPrivateTextPilot:
         stripped = text.strip()
         return (
             not stripped.startswith("/")
-            or stripped in {
+            or stripped
+            in {
                 affinity_actions.CONFIRM,
                 affinity_actions.CANCEL,
                 affinity_actions.CHECK,
@@ -406,7 +409,8 @@ class TelegramPrivateTextPilot:
             or (
                 self._profile_root is not None
                 and (
-                    is_reply_length_command(stripped) or is_countdown_command(stripped)
+                    is_reply_length_command(stripped)
+                    or is_countdown_command(stripped)
                     or is_persona_preset_command(stripped)
                     or is_chat_prefs_command(stripped)
                 )
@@ -431,9 +435,14 @@ class TelegramPrivateTextPilot:
                     or telegram_todo_command(stripped) is not None
                 )
             )
-            or (self._memory_root is not None and (
-                _memory_command(stripped) is not None or lifecycle_command(stripped)
-            ))
+            or (
+                self._memory_root is not None
+                and (
+                    binding_command(stripped)
+                    or _memory_command(stripped) is not None
+                    or lifecycle_command(stripped)
+                )
+            )
         )
 
     def _select_incoming(self, event: PrivateMessageEvent) -> IncomingMessage | None:
@@ -586,6 +595,30 @@ class TelegramPrivateTextPilot:
         from .telegram_private_reminders import is_reminder_command
 
         local_text = incoming.text.strip()
+        if self._memory_root is not None and binding_command(local_text):
+            if (
+                incoming.forwarded
+                or not _original(event)
+                or getattr(event, "edit_date", None) is not None
+                or event.reply_to_message is not None
+                or self._authorize_in_session is None
+                or not self._enrolled(key)
+                or incoming.chat != actor.user
+            ):
+                return None
+            async with private_turn_lock(key), self._session() as db:
+                if await self._authorize_in_session(bot, event, db) != actor:
+                    return None
+                notice = await handle_binding(
+                    db,
+                    Owner.telegram(
+                        actor.storage_user_id, actor.user.platform_id, bot_id
+                    ),
+                    local_text,
+                )
+            return await self._reply_local(
+                bot, incoming, key, same_authorized_actor, notice
+            )
         if self._memory_root is not None and lifecycle_command(local_text):
             if (
                 incoming.forwarded or self._authorize_in_session is None

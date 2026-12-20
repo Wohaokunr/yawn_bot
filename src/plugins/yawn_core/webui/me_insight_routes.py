@@ -37,6 +37,7 @@ from ..game_registry import game_module
 from ..private_chat_bridge import PRIVATE_MEMORY_LABELS
 from ..yawn_agent import memory_link, private_memory
 from ..yawn_agent import private_store as store
+from ..yawn_agent.account_binding import linked_owners
 from ..yawn_agent.context import now_beijing
 from .config import API_PATH
 from .deps import UserReadSession, UserWriteSession, ok
@@ -97,7 +98,11 @@ async def _memory_payload(user_id: int) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - 记忆表未迁移时只读降级
             detail, available = {}, False
         rows = []
+        platforms = []
         if available:
+            if memory_link.enabled():
+                peers = await linked_owners(db, user_id, private_memory.PRIVATE_SCOPE)
+                platforms = [peer.platform for peer in peers]
             for row in await private_memory.list_facts(db, user_id, now=now):
                 rows.append(
                     {
@@ -125,6 +130,7 @@ async def _memory_payload(user_id: int) -> dict[str, Any]:
         "labels": dict(PRIVATE_MEMORY_LABELS),
         "listKeys": sorted(private_memory.LIST_KEYS),
         "facts": rows,
+        "linkedPlatforms": platforms,
         "groupProfile": [
             {
                 "key": item["key"],

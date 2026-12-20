@@ -19,6 +19,7 @@ from src.plugins.yawn_core.platform.identity import ChatIdentity, IdentityKind, 
 from src.yawn_telegram_adapter import Adapter
 
 from . import private_memory
+from .account_binding import personal_fact_scope
 from .private_context import SharedGroup
 from .private_tools import (
     PrivateTool,
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     from .telegram_private_history import TelegramTextHistoryKey
 
 # Do not send local /我的记忆 to a model. Facts explicitly shared with the Agent
-# use the same core service with a separate scope and are never auto-recalled.
+# use a separate scope. Only verified, linked owners opt into automatic recall.
 _FACT_TYPES = {
     "称呼": "preferred_address",
     "昵称": "display_name",
@@ -100,10 +101,6 @@ _BATCH_CHECK_IN = re.compile(
 def personal_fact_request(text: str) -> bool:
     text = text.strip()
     return any(pattern.fullmatch(text) for pattern in (_SAVE, _READ, _FORGET, _QUERY))
-
-
-def personal_fact_scope(bot_id: int) -> str:
-    return f"ta{bot_id:014x}"
 
 
 def _denied() -> ToolError:
@@ -522,14 +519,12 @@ class PersonalTools:
             return await recall_authorized(db, self.key, args["query"], now)
         if name == "recall" and (read := _READ.fullmatch(self.text)):
             wanted = _FACT_TYPES.get(read[1])
-            rows = await private_memory.list_facts(
+            facts = await private_memory.person_facts(
                 db, user, now=now, memory_scope=scope
             )
             return {
                 "remembered": [
-                    private_memory.fact_view(row)
-                    for row in rows
-                    if wanted is None or row.memory_key == wanted
+                    item for item in facts if wanted is None or item["key"] == wanted
                 ]
             }
         if name == "remember_about_me" and (save := _SAVE.fullmatch(self.text)):
@@ -557,7 +552,7 @@ class PersonalTools:
             wanted = _FACT_TYPES.get(forget[1])
             if args.get("key") != wanted:
                 raise _denied()
-            result = await private_memory.forget(
+            result = await private_memory.forget_person(
                 db, user, key=wanted, now=now, memory_scope=scope
             )
         else:

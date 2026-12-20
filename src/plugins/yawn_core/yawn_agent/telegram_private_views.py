@@ -254,7 +254,7 @@ def _file_counts(personal: PersonalTools) -> dict[str, int]:
 async def _data(
     personal: PersonalTools, db: AsyncSession, now: datetime
 ) -> dict[str, Any]:
-    from .telegram_private_personal import personal_fact_scope
+    from .account_binding import personal_fact_scope
 
     task_root = personal.tasks_root()
     counts = await asyncio.to_thread(_file_counts, personal)

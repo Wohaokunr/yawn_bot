@@ -37,8 +37,8 @@ SELF_FACT_KEYS: tuple[str, ...] = (
     "skill",
     "current_status",
 )
-_SELF_LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill"})
-_FORGET_LIST_KEYS = _SELF_LIST_KEYS | {"recurring_topic"}
+SELF_LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill"})
+_FORGET_LIST_KEYS = SELF_LIST_KEYS | {"recurring_topic"}
 # 称呼类自述是最强证据，直接作为核心记忆（不过期、不衰减）。
 _SELF_CORE_KEYS = frozenset({"display_name", "preferred_address"})
 # 亲口要求记住的普通事实保留期是自动画像的两倍。
@@ -107,7 +107,7 @@ async def remember_member_fact(  # noqa: PLR0913
     if rejected is not None:
         raise ValueError(_REJECT_MESSAGES.get(rejected, "该内容不能作为记忆保存"))
     content = sanitize_fact(raw_content, max_chars=100) or ""
-    if key in _SELF_LIST_KEYS:
+    if key in SELF_LIST_KEYS:
         content = normalize_list_fact(content)
     if not content:
         raise ValueError("内容不能为空")
@@ -140,7 +140,7 @@ async def remember_member_fact(  # noqa: PLR0913
         )
         return {"ok": True, "created": True, "key": key, "content": content}
     old_content = str(existing.content or "")
-    if key in _SELF_LIST_KEYS and existing.source_kind == "agent":
+    if key in SELF_LIST_KEYS and existing.source_kind == "agent":
         merged, _confidence = merge_list_profile_update(
             old_content, SELF_FACT_CONFIDENCE, content, SELF_FACT_CONFIDENCE
         )
@@ -221,6 +221,7 @@ async def forget_member_facts(  # noqa: PLR0913
 
 __all__ = [
     "SELF_FACT_KEYS",
+    "SELF_LIST_KEYS",
     "forget_member_facts",
     "remember_member_fact",
 ]

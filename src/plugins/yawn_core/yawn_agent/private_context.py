@@ -33,7 +33,7 @@ from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.user_group import UserGroup
 from .bot_bond import bond_summary
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
-from .private_memory import EXPLICIT_NOTE_KEY, PRIVATE_SCOPE, fact_view, list_facts
+from .private_memory import PRIVATE_SCOPE, person_facts
 
 # 每一层上下文的字符上限（JSON）：长期资料一份、本轮资料一份。
 CONTEXT_CHAR_BUDGET = 2400
@@ -84,6 +84,7 @@ class PrivateContextScope:
     """
 
     memory_scope: str | None = None
+    linked_only: bool = False
     reply_emoji: str = "some"
     reply_address: str | None = None
 
@@ -843,11 +844,9 @@ async def build_private_context(
         payload = _base_private_payload(nickname, now)
         memory_scope = scope.memory_scope
         if memory_scope is not None:
-            rows = await list_facts(session, user_id, now=now, memory_scope=memory_scope)
-            # 显式命令保存的笔记只供本人查看，不用于模型上下文。
-            private_facts = [
-                fact_view(row) for row in rows if row.memory_key != EXPLICIT_NOTE_KEY
-            ]
+            private_facts = await person_facts(
+                session, user_id, now=now, memory_scope=memory_scope, linked_only=scope.linked_only,
+            )
             _include_private_facts(payload, private_facts)
         else:
             private_facts = []
@@ -875,9 +874,7 @@ async def build_private_context(
     readable_ids = [item.group_id for item in seen_groups if item.agent_readable]
     profile = await group_profile_facts(session, user_id, readable_ids, now=now, link=link)
     bonds = await group_bonds(session, user_id, bot_id, seen_groups, now=now)
-    private_facts = [
-        fact_view(row) for row in await list_facts(session, user_id, now=now)
-    ]
+    private_facts = await person_facts(session, user_id, now=now)
     group_memory = _group_memory_enabled()
     people = (
         await people_you_both_know(session, user_id, seen_groups, now=now)

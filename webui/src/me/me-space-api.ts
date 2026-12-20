@@ -186,6 +186,7 @@ export interface MemoryState {
   labels: Record<string, string>;
   listKeys: string[];
   facts: MemoryFact[];
+  linkedPlatforms?: string[];
   groupProfile: Array<{ key: string; label: string; content: string; groups: string[]; selfTold: boolean; asOf: string }>;
   settings: { groupsInPrivate: boolean; mutedGroups: string[]; shareKeys: string[]; shareGroups: string[] };
   shareableKeys: Array<{ key: string; label: string }>;

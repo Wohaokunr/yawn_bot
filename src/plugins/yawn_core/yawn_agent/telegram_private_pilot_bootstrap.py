@@ -100,6 +100,21 @@ def _configured_private_root(environ: Mapping[str, str], key: str) -> Path | Non
     return None
 
 
+def memory_enrolled(bot_id: int, native_id: str, user_id: int) -> bool:
+    """跨端召回同样检查当前 Bot 的开关、存储配置和精确的三元组。"""
+    settings = _settings(os.environ)
+    return bool(
+        settings.active
+        and settings.enrollment
+        and _configured_private_root(os.environ, _MEMORY_ROOT)
+        and any(
+            (entry.bot_id, entry.user_id, entry.storage_user_id)
+            == (str(bot_id), native_id, user_id)
+            for entry in settings.enrollment
+        )
+    )
+
+
 async def _complete(
     messages: list[ChatCompletionMessageParam],
     tools: list[ChatCompletionToolParam],

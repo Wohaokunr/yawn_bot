@@ -1,6 +1,9 @@
 """本子插件的命令声明；matcher 与帮助目录共享同一数据源。"""
 
+from src.yawn_binding import BIND
+
 from ..command_definition import CommandDefinition, command_map  # noqa: TID252
+from ..platform.identity import Platform  # noqa: TID252
 
 COMMAND_DEFINITIONS = (
     CommandDefinition(
@@ -11,6 +14,18 @@ COMMAND_DEFINITIONS = (
         scope="group",
         permission="group_admin",
         namespace_path=("Agent",),
+    ),
+    CommandDefinition(
+        name=BIND.removeprefix("/"),
+        description=(
+            "通过两端私聊验证，关联 QQ 和 Telegram 的本人资料。"
+            "可用 /绑定状态 查看，/解除绑定 停止共享"
+        ),
+        feature="ai_chat",
+        scope="private",
+        platforms=frozenset({Platform.QQ, Platform.TELEGRAM}),
+        display_level="advanced",
+        priority=-3,
     ),
     CommandDefinition(
         name="Agent状态",

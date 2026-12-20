@@ -40,6 +40,8 @@ from nonebot.drivers import (
 )
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError
 
+from src.yawn_binding import BINDING_CODE, BINDING_COMMANDS, binding_command
+
 from .yawn_telegram_media_update import (
     has_native_media,
     parse_media_update,
@@ -85,6 +87,7 @@ _PRIVATE_RELAY_COMMANDS = frozenset(
     }
 )
 _PRIVATE_COMMAND_DESCRIPTIONS = {
+    **dict.fromkeys(BINDING_COMMANDS, "Telegram memory binding (content omitted)"),
     **dict.fromkeys(
         ("/授权记忆原文", "/查我的记忆", "/预览忘记", "/确认忘记", "/取消忘记"),
         "Telegram private owner memory (content omitted)",
@@ -105,14 +108,29 @@ TELEGRAM_WEB_CODE = re.compile(r"tgspace_[A-Za-z0-9_-]{24}")
 def _contains_web_code(update: dict[str, Any]) -> bool:
     # Telegram can include the entire bot response in a quoted message. Drop
     # those updates before the SDK logs the raw payload or a model sees it.
+    message = update.get("message")
+    allowed = (
+        isinstance(message, dict)
+        and isinstance(message.get("chat"), dict)
+        and message["chat"].get("type") == "private"
+        and isinstance(message.get("text"), str)
+        and binding_command(message["text"])
+    )
     values: list[Any] = [update]
     while values:
         value = values.pop()
         if isinstance(value, dict):
-            values.extend(value.values())
+            for key, part in value.items():
+                if value is message and key == "text" and allowed:
+                    if TELEGRAM_WEB_CODE.search(part):
+                        return True
+                    continue
+                values.append(part)
         elif isinstance(value, list):
             values.extend(value)
-        elif isinstance(value, str) and TELEGRAM_WEB_CODE.search(value):
+        elif isinstance(value, str) and (
+            TELEGRAM_WEB_CODE.search(value) or BINDING_CODE.search(value)
+        ):
             return True
     return False
 

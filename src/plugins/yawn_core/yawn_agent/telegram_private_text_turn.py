@@ -178,6 +178,7 @@ async def _run_text_turn(  # noqa: PLR0913
                     profile,
                     now=now,
                     sticker_instruction=sticker_instruction,
+                    personal=personal_tools,
                 ),
                 tuple(available),
                 now,
@@ -316,6 +317,7 @@ async def _messages(  # noqa: PLR0913 - optional shared turn menu
     now: datetime,
     sticker_instruction: str,
     round_note: tuple[str, str] | None = None,
+    personal: PersonalTools | None = None,
 ) -> list[ChatCompletionMessageParam]:
     from .private_agent import PrivatePromptInput, PrivatePromptScope, build_messages
     from .private_context import PrivateContextScope, build_private_context
@@ -326,19 +328,50 @@ async def _messages(  # noqa: PLR0913 - optional shared turn menu
         history.append({"role": "assistant", "content": pair.assistant})
     history.append({"role": "user", "content": current})
 
-    # Same Agent context and prompt assembly as QQ. No QQ session, account
-    # preferences, group data, or explicit Telegram notes enter the model.
-    context = await build_private_context(
-        None,
-        key.actor.storage_user_id,
-        bot_id=key.bot_id,
-        nickname=None,
-        now=now,
-        scope=PrivateContextScope(
-            reply_emoji=profile.emoji if profile is not None else "some",
-            reply_address=profile.call_me if profile is not None else None,
-        ),
+    from src.plugins.yawn_core.checkin_service import CHECKIN_TIMEZONE
+
+    from .account_binding import personal_fact_scope
+
+    scope = PrivateContextScope(
+        reply_emoji=profile.emoji if profile is not None else "some",
+        reply_address=profile.call_me if profile is not None else None,
     )
+    uid = key.actor.storage_user_id
+    local_now = (
+        now.astimezone(CHECKIN_TIMEZONE).replace(tzinfo=None) if now.tzinfo else now
+    )
+    if (
+        personal
+        and personal.key == key
+        and personal.memory_enabled
+        and personal.organizer_original
+        and personal.same_inbox()
+        and personal.enrolled()
+    ):
+        async with personal.session() as db:
+            if not await personal.current_actor(db):
+                raise PermissionError
+            context = await build_private_context(
+                db,
+                uid,
+                bot_id=key.bot_id,
+                nickname=None,
+                now=local_now,
+                scope=replace(
+                    scope,
+                    memory_scope=personal_fact_scope(key.bot_id),
+                    linked_only=True,
+                ),
+            )
+    else:
+        context = await build_private_context(
+            None,
+            uid,
+            bot_id=key.bot_id,
+            nickname=None,
+            now=local_now,
+            scope=scope,
+        )
     messages = build_messages(
         {},
         context,

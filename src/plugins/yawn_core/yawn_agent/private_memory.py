@@ -40,14 +40,14 @@ from .memory_hygiene import (
     reject_reason,
     sanitize_fact,
 )
-from .memory_self import SELF_FACT_KEYS
+from .memory_self import SELF_FACT_KEYS, SELF_LIST_KEYS
 from .private_prompt import PRIVATE_MEMORY_RECAP, PRIVATE_MEMORY_SYSTEM
 from .prompt_sections import system_messages
 
 PRIVATE_SCOPE = PRIVATE_MEMORY_SCOPE
 EXPLICIT_NOTE_KEY = "explicit_note"
 EXPLICIT_NOTE_LIMIT = 240
-LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill"})
+LIST_KEYS = SELF_LIST_KEYS
 # 亲口要求记住的：一年；自动整理的：90 天；近期状态：14 天。
 AGENT_TTL_DAYS = 365
 AUTO_TTL_DAYS = 90
@@ -91,6 +91,143 @@ async def list_facts(
 ) -> list[AgentMemory]:
     rows = (await session.execute(_base_query(user_id, memory_scope))).scalars().all()
     return [row for row in rows if row.expires_at is None or row.expires_at >= now]
+
+
+async def linked_fact_rows(
+    session: Any, user_id: int, memory_scope: str, now: datetime
+) -> tuple[bool, list[AgentMemory]]:
+    """只读本人主动交给 Agent 的事实。笔记、原文、摘要、群权限都不跨账号。"""
+
+    from . import memory_link
+    from .account_binding import linked_owners
+
+    if not memory_link.enabled():
+        return False, []
+    peers = await linked_owners(session, user_id, memory_scope)
+    if not peers:
+        return False, []
+
+    async def rules(uid: int, scope: str) -> memory_link.LinkState:
+        if scope == PRIVATE_SCOPE:
+            return memory_link.load(uid, now=now)
+        receiver = private_receiver(scope)
+        if receiver is None:
+            raise ValueError("未知的私聊记忆分区")
+        states = await load_filters(session, receiver, {uid}, now)
+        return states.get(uid, memory_link.LinkState())
+
+    local = await rules(user_id, memory_scope)
+    visible = []
+    for peer in peers:
+        source = await rules(peer.user_id, peer.scope)
+        rows = await list_facts(session, peer.user_id, now=now, memory_scope=peer.scope)
+        for row in rows:
+            if (
+                row.memory_key not in SELF_FACT_KEYS
+                or row.source_kind != "agent"
+                or row.visibility != "private"
+                or row.related_user_ids != [peer.user_id]
+                or reject_reason(row.content)
+                or sanitize_fact(row.content, max_chars=_CONTENT_LIMIT) != row.content
+            ):
+                continue
+            if any(
+                memory_link.suppressed(
+                    uid, row.memory_key, row.content, now=now, state=state
+                )
+                for uid, state in ((user_id, local), (peer.user_id, source))
+            ):
+                continue
+            visible.append(row)
+    return True, visible
+
+
+async def person_facts(
+    session: Any,
+    user_id: int,
+    *,
+    now: datetime,
+    memory_scope: str = PRIVATE_SCOPE,
+    linked_only: bool = False,
+) -> list[dict[str, Any]]:
+    """统一私聊画像，单值按来源和更新时间取舍，列表去重，绝不复制到另一端。"""
+
+    linked, rows = await linked_fact_rows(session, user_id, memory_scope, now)
+    if linked_only and not linked:
+        return []
+    local = await list_facts(session, user_id, now=now, memory_scope=memory_scope)
+    rows.extend(
+        row
+        for row in local
+        if row.memory_key in SELF_FACT_KEYS
+        and (memory_scope == PRIVATE_SCOPE or row.source_kind == "agent")
+        and not reject_reason(row.content)
+    )
+    rank = {"auto": 0, "agent": 1, "manual": 2}
+    merged: dict[str, dict[str, Any]] = {}
+    for row in sorted(
+        rows, key=lambda r: (rank.get(r.source_kind, 0), r.updated_at, r.id)
+    ):
+        item = fact_view(row)
+        key = item["key"]
+        if key in LIST_KEYS and key in merged:
+            item["content"] = _merge_list(merged[key]["content"], item["content"])[
+                :_CONTENT_LIMIT
+            ]
+        merged[key] = item
+    return [merged[key] for key in SELF_FACT_KEYS if key in merged]
+
+
+async def forget_person(  # noqa: PLR0913
+    session: Any,
+    user_id: int,
+    *,
+    now: datetime,
+    key: str | None,
+    keyword: str | None = None,
+    memory_scope: str = PRIVATE_SCOPE,
+    expected_ids: set[int] | None = None,
+) -> dict[str, Any]:
+    """仅用于本人私聊请求。跨端删除限本次读得出的、允许共享的行。"""
+
+    from . import memory_link
+
+    _, rows = await linked_fact_rows(session, user_id, memory_scope, now)
+    if expected_ids is not None:
+        rows = [row for row in rows if row.id in expected_ids]
+    result = await forget(
+        session,
+        user_id,
+        now=now,
+        key=key,
+        keyword=keyword,
+        memory_scope=memory_scope,
+        expected_ids=expected_ids,
+    )
+    for uid, scope in {(row.subject_user_id, row.scope) for row in rows}:
+        changed = await forget(
+            session,
+            uid,
+            key=key,
+            keyword=keyword,
+            now=now,
+            memory_scope=scope,
+            expected_ids={
+                row.id
+                for row in rows
+                if row.subject_user_id == uid and row.scope == scope
+            },
+        )
+        if not changed["changed"]:
+            continue
+        if scope == PRIVATE_SCOPE:
+            memory_link.add_tombstone(
+                uid, key=key, keyword=keyword, scope="private", now=now
+            )
+        result["changed"] = True
+        for field in ("removed", "trimmed"):
+            result[field] = sorted(set(result[field]) | set(changed[field]))
+    return result
 
 
 def fact_view(row: AgentMemory) -> dict[str, Any]:

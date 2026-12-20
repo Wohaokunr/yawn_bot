@@ -968,12 +968,7 @@ def _visible(ctx: PrivateToolContext, link: Any) -> list[SharedGroup]:
 async def _remembered(ctx: PrivateToolContext) -> dict[str, Any]:
     from . import memory_link
 
-    private = [
-        private_memory.fact_view(row)
-        for row in await private_memory.list_facts(
-            ctx.session, ctx.user_id, now=ctx.now
-        )
-    ]
+    private = await private_memory.person_facts(ctx.session, ctx.user_id, now=ctx.now)
     link = _link(ctx)
     readable = _visible(ctx, link)
     names = {g.group_id: g.name for g in readable}
@@ -1052,8 +1047,8 @@ async def _remember(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
 async def _forget(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
     key = args.get("key")
     keyword = args.get("keyword")
-    result = await private_memory.forget(
-        ctx.session, ctx.user_id, key=key, keyword=keyword
+    result = await private_memory.forget_person(
+        ctx.session, ctx.user_id, key=key, keyword=keyword, now=ctx.now
     )
     groups_changed: list[str] = []
     if args.get("include_groups"):
@@ -1534,10 +1529,8 @@ def _snippet(text: str, terms: list[str]) -> str:
 
 async def _recall_facts(ctx: PrivateToolContext, query: str) -> list[dict[str, Any]]:
     from .memory_retrieval import query_terms
-    from .private_memory import fact_view, list_facts
-
     terms = [query, *query_terms(query)]
-    facts = [fact_view(row) for row in await list_facts(ctx.session, ctx.user_id, now=ctx.now)]
+    facts = await private_memory.person_facts(ctx.session, ctx.user_id, now=ctx.now)
     return [
         {"what": item["label"], "content": item["content"]}
         for item in facts

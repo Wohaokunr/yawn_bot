@@ -156,6 +156,13 @@ function LinkTab({ data, setData }: { data: MemoryState; setData: (next: MemoryS
   };
   if (!data.enabled) return <Alert type="info" showIcon message="管理员没有开启群聊和私聊记忆互通" description="现在私聊和群里的记忆是分开的，互不影响。" />;
   return <div className="me-stack">
+    <MeSection icon={<TeamOutlined />} title="跨平台共用个人资料" hint="网页只管理本账号的记忆。绑定后，两端私聊都能使用你明确让 Bot 记住的个人资料。">
+      <div className="me-plain-main">
+        <strong>{data.linkedPlatforms?.length ? `正在和 ${data.linkedPlatforms.map((p) => p === "telegram" ? "Telegram" : p).join("、")} 共享` : "当前没有启用跨平台共享"}</strong>
+        <Text type="secondary" className="me-hint">在 QQ 或 Telegram 私聊发送 <code>/绑定账号</code>，按提示在两个账号中确认。只在自己的私聊中输入验证码。</Text>
+        <Text type="secondary" className="me-hint">私聊发 <code>/绑定状态</code> 查看关联，发 <code>/解除绑定</code> 停止共享。要求忘记时会同步删除匹配的共享资料。聊天原文、便签和群权限各自独立。</Text>
+      </div>
+    </MeSection>
     <MeSection icon={<TeamOutlined />} title="群里的事带不带进私聊">
       <div className="me-switch-row">
         <span className="me-plain-main"><strong>私聊里可以提群里的事</strong><Text type="secondary" className="me-hint">比如“你刚在 xx 群说……”。关掉后私聊只聊私聊里的事。</Text></span>
