@@ -197,7 +197,7 @@ export function MemberDrawer({
               )}
               <Space wrap>
                 <Button size="small" icon={<AimOutlined />} onClick={() => ctx.focusInGraph(userId)}>图谱中聚焦</Button>
-                <Button size="small" icon={<FilterOutlined />} onClick={() => { ctx.patchFilters({ member: userId }); ctx.setView("table"); onClose(); }}>列表只看 TA</Button>
+                <Button size="small" icon={<FilterOutlined />} onClick={() => { ctx.patchFilters({ member: userId }, "table"); onClose(); }}>列表只看 TA</Button>
                 {!ctx.readOnly && <Button size="small" icon={<PlusOutlined />} disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>新增与 TA 的关系</Button>}
               </Space>
               <div className="rel-member-edges-head">

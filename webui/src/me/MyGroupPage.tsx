@@ -49,14 +49,6 @@ export function MyGroupPage(): React.JSX.Element {
 
   useEffect(() => setFeatures(query.data?.features ?? null), [query.data]);
 
-  // 关系标签默认打开“洞察”视图（群管理员最关心的全局结构）
-  useEffect(() => {
-    if (tab !== "relations" || searchParams.has("relations.view")) return;
-    const next = new URLSearchParams(searchParams);
-    next.set("relations.view", "insights");
-    setSearchParams(next, { replace: true });
-  }, [tab, searchParams, setSearchParams]);
-
   const forbidden = query.error && !query.data && query.error.includes("不是这个群的群主或管理员");
   if (forbidden) {
     return <div className="me-page">
@@ -148,7 +140,7 @@ export function MyGroupPage(): React.JSX.Element {
             <Text type="secondary" className="me-hint me-tab-hint">
               看看 Bot 在群里的位置、和谁有来往，以及群友之间的关系。这里仅展示概况，已退出记忆的成员不会出现。
             </Text>
-            <RelationsPanel key={groupId} groupId={groupId} readOnly />
+            <RelationsPanel key={groupId} groupId={groupId} defaultView="insights" readOnly />
           </>,
         },
         {

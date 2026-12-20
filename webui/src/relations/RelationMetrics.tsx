@@ -59,7 +59,7 @@ export function RelationMetrics({
       hint: summary.lowConfidenceCount === undefined ? "" : `${summary.lowConfidenceCount} 条存疑`,
       tone: summary.avgConfidence != null && summary.avgConfidence < 0.5 ? "warn" : undefined,
       tip: "点击只看置信度低于 40% 的关系",
-      onClick: summary.lowConfidenceCount ? () => { ctx.patchFilters({ minConfidence: null, maxConfidence: 0.39 }); ctx.setView("table"); } : undefined,
+      onClick: summary.lowConfidenceCount ? () => ctx.patchFilters({ minConfidence: null, maxConfidence: 0.39 }, "table") : undefined,
     },
     {
       key: "fresh",

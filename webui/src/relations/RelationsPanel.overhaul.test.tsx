@@ -93,11 +93,11 @@ beforeEach(() => {
   });
 });
 
-function renderPanel(url = "/agent/100?tab=relations", readOnly = false) {
+function renderPanel(url = "/agent/100?tab=relations", readOnly = false, defaultView?: "insights") {
   return render(
     <AntApp>
       <MemoryRouter initialEntries={[url]}>
-        <RelationsPanel groupId="100" readOnly={readOnly} />
+        <RelationsPanel groupId="100" readOnly={readOnly} defaultView={defaultView} />
       </MemoryRouter>
     </AntApp>,
   );
@@ -150,6 +150,9 @@ describe("RelationsPanel 2.0", () => {
     expect(await screen.findByText("喜欢科幻小说")).toBeInTheDocument();
     expect(screen.getByText("与 小眠 的来往")).toBeInTheDocument();
     expect(screen.queryByText("经历原文仅在详情")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /列表只看 TA/ }));
+    expect(await screen.findByText("常聊天")).toBeInTheDocument();
+    await waitFor(() => expect(listCalls().at(-1)).toContain("member=1"));
   });
 
   it("洞察视图给出健康分与待复核队列", async () => {
@@ -169,7 +172,7 @@ describe("RelationsPanel 2.0", () => {
   });
 
   it("只读洞悉可以看相处概况，不查看群摘要、个人画像和经历详情", async () => {
-    renderPanel("/agent/100?tab=relations&relations.view=insights", true);
+    renderPanel("/me/groups/100?tab=relations", true, "insights");
     fireEvent.click(await screen.findByRole("button", { name: /阿一 朋友/ }));
     expect(await screen.findByText("常聊读书")).toBeInTheDocument();
     expect(screen.queryByText("周五有读书会")).toBeNull();

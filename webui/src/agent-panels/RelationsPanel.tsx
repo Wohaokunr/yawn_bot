@@ -82,15 +82,17 @@ export function RelationsPanel({
   groupId,
   readOnly = false,
   rosterOnly = false,
+  defaultView = "table",
 }: {
   groupId: string;
   readOnly?: boolean;
   rosterOnly?: boolean;
+  defaultView?: RelationsView;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
-  const requestedView = searchParams.get("relations.view") ?? "table";
-  const view: RelationsView = VIEW_KEYS.has(requestedView as RelationsView) ? requestedView as RelationsView : "table";
+  const requestedView = searchParams.get("relations.view") ?? defaultView;
+  const view: RelationsView = VIEW_KEYS.has(requestedView as RelationsView) ? requestedView as RelationsView : defaultView;
   const filters = useMemo(() => readFilters(searchParams), [searchParams]);
   const [table, setTable] = useState<RelationTableState>({ page: 1, pageSize: 20, sort: "confidence", order: "desc" });
   const [searchDraft, setSearchDraft] = useState(filters.search);
@@ -114,14 +116,12 @@ export function RelationsPanel({
   }, [setSearchParams]);
 
   const setView = useCallback((value: RelationsView) => {
-    writeParams((next) => {
-      if (value === "table") next.delete("relations.view");
-      else next.set("relations.view", value);
-    });
+    writeParams((next) => next.set("relations.view", value));
   }, [writeParams]);
 
-  const patchFilters = useCallback((patch: Partial<RelationFilters>) => {
+  const patchFilters = useCallback((patch: Partial<RelationFilters>, target?: RelationsView) => {
     writeParams((next) => {
+      if (target) next.set("relations.view", target);
       for (const [key, value] of Object.entries(patch) as Array<[keyof RelationFilters, RelationFilters[keyof RelationFilters]]>) {
         if (value === null || value === "" || value === undefined) next.delete(FILTER_PARAM[key]);
         else next.set(FILTER_PARAM[key], String(value));

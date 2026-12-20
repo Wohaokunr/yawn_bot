@@ -38,7 +38,7 @@ export interface RelationsContext {
   graph: RelationGraphState;
   filters: RelationFilters;
   nameOf: (userId: string) => string;
-  patchFilters: (patch: Partial<RelationFilters>) => void;
+  patchFilters: (patch: Partial<RelationFilters>, target?: RelationsView) => void;
   openEdge: (edge: AgentRelationItem) => void;
   openMember: (userId: string) => void;
   openCreate: (prefill?: RelationCreatePrefill) => void;
