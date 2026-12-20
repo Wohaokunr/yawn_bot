@@ -139,20 +139,19 @@ AUDIT_TTL_DAYS = 90
 RAW_RETENTION_HARD_CAP_DAYS = 30
 # 相关性重排只看最近 N 条消息，避免老话题稀释当前话题的匹配信号。
 _RELEVANCE_TEXTS = 10
-_FACT_KEYS = frozenset(
-    {
-        "display_name",
-        "preferred_address",
-        "hobby",
-        "preference",
-        "dislike",
-        "skill",
-        "recurring_topic",
-        "current_status",
-    }
+# 本人可维护的个人事实也是跨平台共享的上限。常聊话题只属于群画像。
+SELF_FACT_KEYS: tuple[str, ...] = (
+    "display_name",
+    "preferred_address",
+    "hobby",
+    "preference",
+    "dislike",
+    "skill",
+    "current_status",
 )
+_FACT_KEYS = frozenset((*SELF_FACT_KEYS, "recurring_topic"))
 # 多值画像键：新值追加而非覆盖，避免"喜欢爬山"抹掉"会编程"。
-_LIST_FACT_KEYS = frozenset(
+LIST_FACT_KEYS = frozenset(
     {"hobby", "preference", "dislike", "skill", "recurring_topic"}
 )
 # 短期状态（"最近在备考""这周出差"）只在短窗口内有效：过期快、不晋升核心，
@@ -199,7 +198,7 @@ _KNOWN_FACT_CHARS = 80
 BACKLOG_MAX_BATCHES = 5
 _LIST_FACT_MAX = 5
 _RECURRING_TOPIC_MAX = 3
-_CORE_FACT_KEYS = frozenset({"display_name", "preferred_address"})
+CORE_FACT_KEYS = frozenset({"display_name", "preferred_address"})
 # 反复确认的高置信画像晋升为核心记忆：不过期、排序不衰减，防止称呼
 # 偏好这类稳定事实在数月无人复述后被 TTL 或时间衰减静默遗忘。
 _CORE_PROMOTE_CONFIDENCE = 0.85
@@ -642,7 +641,7 @@ def _maybe_promote_core(row: AgentMemory) -> None:
     if (
         row.source_kind != "auto"
         or row.memory_type != "profile"
-        or row.memory_key not in _CORE_FACT_KEYS
+        or row.memory_key not in CORE_FACT_KEYS
     ):
         return
     if (
@@ -918,7 +917,7 @@ def _store_model_facts(
             )
             continue
         content = sanitize_fact(raw_content) or ""
-        if key in _LIST_FACT_KEYS:
+        if key in LIST_FACT_KEYS:
             content = normalize_list_fact(content)
         if not content:
             continue
@@ -954,7 +953,7 @@ def _store_model_facts(
             if existing.source_kind in ("manual", "agent"):
                 continue
             old_content = str(existing.content or "")
-            if key in _LIST_FACT_KEYS:
+            if key in LIST_FACT_KEYS:
                 if correction:
                     # 对多值事实，明确纠正意味着用当前自述重建该键，避免被否定的
                     # 偏好/技能继续残留在“、”列表中。
@@ -2328,8 +2327,11 @@ def _extract_structured_memories(
 
 
 __all__ = [
+    "CORE_FACT_KEYS",
+    "LIST_FACT_KEYS",
     "RELATION_MENTION_TYPE",
     "RELATION_TYPE_CHOICES",
+    "SELF_FACT_KEYS",
     "SYMMETRIC_RELATION_TYPES",
     "compact_group_memory",
     "compact_group_memory_backlog",

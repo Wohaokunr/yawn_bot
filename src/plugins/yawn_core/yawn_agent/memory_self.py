@@ -20,7 +20,10 @@ from .group_memory_scope import (
     qq_memory_clauses,
 )
 from .memory import (
+    CORE_FACT_KEYS,
+    LIST_FACT_KEYS,
     PROFILE_TTL_DAYS,
+    SELF_FACT_KEYS,
     SHORT_TERM_FACT_TTL_DAYS,
     merge_list_profile_update,
     normalize_fact_key,
@@ -32,19 +35,7 @@ from .memory_hygiene import (
     sanitize_fact,
 )
 
-SELF_FACT_KEYS: tuple[str, ...] = (
-    "display_name",
-    "preferred_address",
-    "hobby",
-    "preference",
-    "dislike",
-    "skill",
-    "current_status",
-)
-SELF_LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill"})
-_FORGET_LIST_KEYS = SELF_LIST_KEYS | {"recurring_topic"}
-# 称呼类自述是最强证据，直接作为核心记忆（不过期、不衰减）。
-_SELF_CORE_KEYS = frozenset({"display_name", "preferred_address"})
+SELF_LIST_KEYS = LIST_FACT_KEYS.intersection(SELF_FACT_KEYS)
 # 亲口要求记住的普通事实保留期是自动画像的两倍。
 SELF_FACT_TTL_DAYS = PROFILE_TTL_DAYS * 2
 SELF_FACT_CONFIDENCE = 0.9
@@ -122,7 +113,7 @@ async def remember_member_fact(  # noqa: PLR0913
     if existing is not None and existing.source_kind == "manual":
         raise PermissionError("这条资料由管理员维护，不能通过对话修改")
     ttl_days = SHORT_TERM_FACT_TTL_DAYS.get(key, SELF_FACT_TTL_DAYS)
-    memory_type = "core" if key in _SELF_CORE_KEYS else "profile"
+    memory_type = "core" if key in CORE_FACT_KEYS else "profile"
     expires_at = None if memory_type == "core" else now + timedelta(days=ttl_days)
     if existing is None:
         session.add(
@@ -201,7 +192,7 @@ async def forget_member_facts(  # noqa: PLR0913
         if row.source_kind == "manual":
             protected.append(row_key)
             continue
-        if needle and row_key in _FORGET_LIST_KEYS:
+        if needle and row_key in LIST_FACT_KEYS:
             values = [part for part in content.split("、") if part.strip()]
             kept = [
                 part

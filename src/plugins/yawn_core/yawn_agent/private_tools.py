@@ -39,7 +39,12 @@ from .group_memory_scope import qq_memory_clauses
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
 from .memory_self import SELF_FACT_KEYS, forget_member_facts, remember_member_fact
 from .private_computer import COMPUTER_TOOL_SPECS
-from .private_context import SharedGroup, group_bonds, group_profile_facts
+from .private_context import (
+    SharedGroup,
+    group_bonds,
+    group_profile_facts,
+    group_profile_rows,
+)
 from .private_offers import TOOL_DESCRIPTION as _OFFERS_DESCRIPTION
 from .private_offers import TOOL_PROPERTIES as _OFFERS_PROPERTIES
 from .private_schedule_tool import TOOL_DESCRIPTION as _SCHEDULES_DESCRIPTION
@@ -1102,7 +1107,7 @@ async def _still_in_groups(
     readable = [g for g in ctx.groups if g.agent_readable]
     if not readable or not (key or keyword):
         return []
-    facts = await group_profile_facts(
+    facts = await group_profile_rows(
         ctx.session, ctx.user_id, [g.group_id for g in readable], now=ctx.now
     )
     names = {g.group_id: g.name for g in readable}
@@ -1112,9 +1117,7 @@ async def _still_in_groups(
             continue
         if keyword and keyword not in fact["content"]:
             continue
-        for gid in fact.get("group_ids") or [fact["group_id"]]:
-            if gid in names:
-                hit.add(names[gid])
+        hit.add(names[fact["group_id"]])
     return sorted(hit)
 
 

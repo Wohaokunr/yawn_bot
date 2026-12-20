@@ -428,6 +428,41 @@ async def test_group_profiles_merge_across_groups(maker) -> None:
 
 
 @pytest.mark.asyncio
+async def test_private_list_dedup_retains_other_groups_and_their_sources(maker) -> None:
+    async with maker() as session:
+        await _add_second_group(session)
+        await pmem.remember(session, USER, "hobby", "喜欢猫", now=NOW)
+        context = await pctx.build_private_context(
+            session, USER, bot_id=BOT, nickname="小明", now=NOW
+        )
+        forgotten = await _run(
+            await _tool_ctx(session), "forget_about_me", key="hobby", keyword="猫"
+        )
+        after = await pctx.build_private_context(
+            session, USER, bot_id=BOT, nickname="小明", now=NOW
+        )
+
+    for turn in (context, after):
+        hobby = next(item for item in turn.payload["group_profile"] if item["key"] == "hobby")
+        assert hobby["content"] == "爬山"
+        assert hobby["group"] == "第二个群"
+    assert forgotten["result"]["still_in_groups"] == ["开着的群"]
+
+
+@pytest.mark.asyncio
+async def test_one_forgotten_item_does_not_mask_an_entire_group_list(maker) -> None:
+    async with maker() as session:
+        session.add(_profile(G_ON, "skill", "园艺、木工", source="agent"))
+        await session.commit()
+        await _run(await _tool_ctx(session), "forget_about_me", key="skill", keyword="园艺")
+        context = await pctx.build_private_context(
+            session, USER, bot_id=BOT, nickname="小明", now=NOW
+        )
+    assert "园艺" not in context.render()
+    assert "木工" in context.render()
+
+
+@pytest.mark.asyncio
 async def test_private_fact_wins_and_conflict_is_noted(maker) -> None:
     async with maker() as session:
         session.add(_profile(G_ON, "preferred_address", "小明同学", source="agent"))

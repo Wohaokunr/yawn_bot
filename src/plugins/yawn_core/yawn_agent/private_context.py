@@ -1,4 +1,4 @@
-# ruff: noqa: TID252, TC003, E501, C901, PLR0912, PLR0913, PLR0915, PLW2901
+# ruff: noqa: TID252, TC003, E501, C901, PLR0912, PLR0913, PLR0915
 """私聊 Agent 的上下文：Bot 对这位用户的了解，从签到、好感、群里的关系和记忆汇总。
 
 边界（与 AGENTS.md「私聊 Agent」一节一致）：
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select
 
 from .. import affinity
 from ..checkin_service import checkin_overview
@@ -35,7 +35,14 @@ from ..data_models.user_group import UserGroup
 from .bot_bond import bond_summary
 from .context_repository import AgentContextRepository
 from .group_memory_scope import qq_memory_clauses
-from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
+from .memory import LIST_FACT_KEYS
+from .memory_hygiene import (
+    contains_pii,
+    is_near_duplicate,
+    looks_like_instruction,
+    normalize_list_fact,
+    scrub_pii,
+)
 from .private_memory import PRIVATE_SCOPE, person_facts
 from .social_memory import group_positions, private_view
 
@@ -226,7 +233,7 @@ async def superuser_tool_groups(
     return [*known, *extra]
 
 
-def _safe_text(text: object, limit: int = _FACT_CHARS) -> str | None:
+def _safe_text(text: object, limit: int | None = _FACT_CHARS) -> str | None:
     value = str(text or "").strip()
     if not value or looks_like_instruction(value):
         return None
@@ -236,7 +243,6 @@ def _safe_text(text: object, limit: int = _FACT_CHARS) -> str | None:
 
 
 # 能跨群合并的列表类画像（爱好可能分散在几个群里）。
-_PROFILE_LIST_KEYS = frozenset({"hobby", "preference", "dislike", "skill", "recurring_topic"})
 _PROFILE_LIST_MAX = 6
 
 
@@ -248,13 +254,20 @@ async def group_profile_facts(
     now: datetime,
     link: Any = None,
 ) -> list[dict[str, Any]]:
-    """各群画像里关于本人的事实。
+    """各群关于本人的画像。保留来源、记忆 ID 和有贡献的群。"""
+    rows = await group_profile_rows(session, user_id, group_ids, now=now, link=link)
+    return merge_with_private(rows, [])[0]
 
-    单值类别（称呼、近期状态……）按显著性取一条；列表类（爱好、喜好……）跨群合并去重，
-    不再“哪个群先到就只给哪个群的”。他让我忘掉的（``memory_link`` 墓碑）在私聊里不再提。
-    """
 
-    from .memory_hygiene import is_near_duplicate
+async def group_profile_rows(
+    session: Any,
+    user_id: int,
+    group_ids: list[int],
+    *,
+    now: datetime,
+    link: Any = None,
+) -> list[dict[str, Any]]:
+    """每条记录先按可见性和遗忘规则筛选，保留逐项分辨群来源的能力。"""
     from .memory_link import suppressed
 
     if not group_ids:
@@ -268,6 +281,7 @@ async def group_profile_facts(
                     *qq_memory_clauses(),
                     AgentMemory.subject_user_id == user_id,
                     AgentMemory.memory_type.in_(_PROFILE_TYPES),
+                    or_(AgentMemory.expires_at.is_(None), AgentMemory.expires_at >= now),
                 )
                 .order_by(AgentMemory.salience.desc(), AgentMemory.updated_at.desc(), AgentMemory.id.desc())
                 .limit(60)
@@ -276,50 +290,27 @@ async def group_profile_facts(
         .scalars()
         .all()
     )
-    by_key: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
+    profile = []
     for row in await AgentContextRepository(session).exclude_opted_out(rows):
-        if row.expires_at is not None and row.expires_at < now:
-            continue
         key = str(row.memory_key)
-        content = _safe_text(row.content)
+        content = _safe_text(row.content, None if key in LIST_FACT_KEYS else _FACT_CHARS)
         if content is None:
             continue
-        if link is not None and suppressed(user_id, key, content, now=now, state=link):
+        parts = normalize_list_fact(content).split("、") if key in LIST_FACT_KEYS else [content]
+        if link is not None:
+            parts = [part for part in parts if not suppressed(user_id, key, part, now=now, state=link)]
+        if not any(parts):
             continue
         updated = row.updated_at or row.created_at
-        existing = by_key.get(key)
-        if existing is None:
-            if len(order) >= MAX_PROFILE_FACTS:
-                continue
-            by_key[key] = {
-                "key": key,
-                "content": content,
-                "group_id": int(row.group_id or 0),
-                "id": int(row.id or 0),
-                "ids": [int(row.id or 0)],
-                "group_ids": [int(row.group_id or 0)],
-                "self_told": row.source_kind == "agent",
-                "as_of": f"{updated:%Y-%m-%d}" if updated else "",
-            }
-            order.append(key)
-            continue
-        if key not in _PROFILE_LIST_KEYS:
-            continue
-        parts = [part for part in existing["content"].split("、") if part.strip()]
-        added = False
-        for part in content.split("、"):
-            part = part.strip()
-            if part and not any(is_near_duplicate(part, item) for item in parts):
-                parts.append(part)
-                added = True
-        if added:
-            existing["content"] = "、".join(parts[:_PROFILE_LIST_MAX])[:_FACT_CHARS]
-            existing["ids"].append(int(row.id or 0))
-            if int(row.group_id or 0) not in existing["group_ids"]:
-                existing["group_ids"].append(int(row.group_id or 0))
-            existing["self_told"] = existing["self_told"] or row.source_kind == "agent"
-    return [by_key[key] for key in order]
+        profile.append({
+            "key": key,
+            "content": "、".join(parts),
+            "group_id": int(row.group_id or 0),
+            "id": int(row.id or 0),
+            "self_told": row.source_kind == "agent",
+            "as_of": f"{updated:%Y-%m-%d}" if updated else "",
+        })
+    return profile
 
 
 async def group_bonds(
@@ -664,9 +655,6 @@ def visible_groups(groups: list[SharedGroup], link: Any) -> list[SharedGroup]:
     ]
 
 
-_SINGLE_VALUE_KEYS = ("display_name", "preferred_address", "current_status")
-
-
 def resolve_call_them(
     private_facts: list[dict[str, Any]],
     assistant_style: dict[str, Any],
@@ -688,40 +676,48 @@ def resolve_call_them(
 def merge_with_private(
     profile: list[dict[str, Any]], private_facts: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """群画像与私聊事实合并：私聊里亲口说的优先。
-
-    - 内容和私聊事实近似重复的群画像不再重复给；
-    - 单值类别（称呼、近期状态）私聊里有就不再给群里的版本，不同时记一条 conflict，
-      让模型知道“群里还记着旧说法”，必要时问一句；
-    - 列表类去掉已在私聊事实里的那几项。
-    """
-
-    from .memory_hygiene import is_near_duplicate
-
-    by_key = {str(item.get("key")): str(item.get("content") or "") for item in private_facts}
-    kept: list[dict[str, Any]] = []
+    """先和私聊同类事实逐项比对，再按显著性合并群来源。"""
+    private = {item["key"]: item["content"] for item in private_facts}
+    merged: dict[str, dict[str, Any]] = {}
     conflicts: list[dict[str, Any]] = []
+    seen_single: set[str] = set()
     for item in profile:
-        key = str(item["key"])
-        content = str(item["content"])
-        private = by_key.get(key)
-        if any(is_near_duplicate(content, other) or content == other for other in by_key.values()):
+        key, content = item["key"], item["content"]
+        current = merged.get(key)
+        if current is None and len(merged) >= MAX_PROFILE_FACTS:
             continue
-        if private is not None and key in _SINGLE_VALUE_KEYS:
-            conflicts.append({"key": key, "private": private[:40], "group": content[:40], "group_id": item["group_id"]})
-            continue
-        if private is not None and key in _PROFILE_LIST_KEYS:
-            private_parts = [p for p in private.split("、") if p.strip()]
-            parts = [
-                part
-                for part in content.split("、")
-                if part.strip() and not any(is_near_duplicate(part, p) for p in private_parts)
-            ]
-            if not parts:
+        known = private.get(key, "")
+        if key in LIST_FACT_KEYS:
+            parts = current["content"].split("、") if current else []
+            before = len(parts)
+            private_parts = known.split("、") if known else []
+            for part in content.split("、"):
+                if len(parts) >= _PROFILE_LIST_MAX:
+                    break
+                if not part or any(is_near_duplicate(part, other) for other in [*parts, *private_parts]):
+                    continue
+                if len("、".join([*parts, part])) <= _FACT_CHARS:
+                    parts.append(part)
+            if len(parts) == before:
                 continue
-            item = {**item, "content": "、".join(parts)}
-        kept.append(item)
-    return kept, conflicts
+            content = "、".join(parts)
+        else:
+            if key in seen_single:
+                continue
+            seen_single.add(key)
+            if known and is_near_duplicate(content, known):
+                continue
+            if known:
+                conflicts.append({"key": key, "private": known[:40], "group": content[:40], "group_id": item["group_id"]})
+                continue
+        if current is None:
+            current = merged[key] = {**item, "ids": [], "group_ids": []}
+        current["content"] = content
+        current["ids"].append(item["id"])
+        if item["group_id"] not in current["group_ids"]:
+            current["group_ids"].append(item["group_id"])
+        current["self_told"] = current["self_told"] and item["self_told"]
+    return list(merged.values()), conflicts
 
 
 LAST_CHAT_GAP_MINUTES = 30
@@ -857,7 +853,7 @@ async def build_private_context(
     snap = await affinity.snapshot(session, user_id, now=now)
     statuses = await checkin_overview(session, user_id, now=now)
     readable_ids = [item.group_id for item in seen_groups if item.agent_readable]
-    profile = await group_profile_facts(session, user_id, readable_ids, now=now, link=link)
+    profile_all = await group_profile_rows(session, user_id, readable_ids, now=now, link=link)
     bonds = await group_bonds(session, user_id, bot_id, seen_groups, now=now)
     private_facts = await person_facts(session, user_id, now=now)
     group_memory = _group_memory_enabled()
@@ -886,8 +882,7 @@ async def build_private_context(
         else []
     )
     # 私聊里亲口说过的优先：同样内容的群画像不再重复，单值类别冲突时记下来。
-    profile_all = list(profile)
-    profile, conflicts = merge_with_private(profile, private_facts)
+    profile, conflicts = merge_with_private(profile_all, private_facts)
 
     payload = _base_private_payload(nickname or (user.nickname if user else None), now)
     payload["relationship"] = {
