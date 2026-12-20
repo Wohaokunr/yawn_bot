@@ -94,10 +94,7 @@ jobs:
           from pathlib import Path
 
           # These reviewed distributions are expected to retain standalone
-          # license files in the installed wheel payload. tqdm==4.70.0 is a
-          # documented exception: its reviewed MPL-2.0 AND MIT expression is
-          # enforced by tools/license_audit.py, but the wheel has no separate
-          # LICENSE/COPYING file.
+          # license files in the installed wheel payload.
           for package in ("text-unidecode", "certifi"):
               dist = metadata.distribution(package)
               retained = []

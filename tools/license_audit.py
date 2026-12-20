@@ -9,7 +9,10 @@ import re
 from collections import Counter
 from importlib import metadata
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 _PYTHON_LICENSE_OVERRIDES = {
     # Upstream offers Artistic OR GPL; YawnBot selects the Artistic option.
@@ -70,6 +73,31 @@ def _license_from_distribution(dist: metadata.Distribution) -> str:
     return " ; ".join(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
+def _python_license_error(name: str, version: str, license_name: str) -> str | None:
+    error = None
+    if not license_name:
+        error = "missing/unknown license metadata"
+    elif _RESTRICTIVE_RE.search(license_name):
+        error = f"restrictive license {license_name!r}"
+    elif _WEAK_COPYLEFT_RE.search(license_name):
+        review = _REVIEWED_COPYLEFT.get(name)
+        unreviewed = f"copyleft license {license_name!r} has not been reviewed"
+        if review is None:
+            return unreviewed
+        reviewed_version, expected_fragments = review
+        if reviewed_version != version:
+            error = f"{unreviewed} for this version"
+        elif not any(
+            fragment.lower() in license_name.lower() for fragment in expected_fragments
+        ):
+            error = f"reviewed license expression changed to {license_name!r}"
+    elif _GPL_RE.search(license_name):
+        error = "GPL license requires manual review"
+    elif not _PERMISSIVE_RE.search(license_name):
+        error = f"unrecognized license {license_name!r}; review required"
+    return error
+
+
 def _audit_python() -> int:
     failures: list[str] = []
     counts: Counter[str] = Counter()
@@ -91,50 +119,16 @@ def _audit_python() -> int:
             reviewed_version, reviewed_license = override
             if version != reviewed_version:
                 failures.append(
-                    f"{name} changed from reviewed version {reviewed_version} to {version}"
+                    f"{name} changed from reviewed version "
+                    f"{reviewed_version} to {version}"
                 )
                 continue
             raw_license = reviewed_license
 
         counts[raw_license or "<missing>"] += 1
 
-        if not raw_license:
-            failures.append(f"{name}=={version}: missing/unknown license metadata")
-            continue
-        if _RESTRICTIVE_RE.search(raw_license):
-            failures.append(f"{name}=={version}: restrictive license {raw_license!r}")
-            continue
-        if _WEAK_COPYLEFT_RE.search(raw_license):
-            review = _REVIEWED_COPYLEFT.get(normalized)
-            if review is None:
-                failures.append(
-                    f"{name}=={version}: copyleft license {raw_license!r} has not "
-                    "been reviewed"
-                )
-                continue
-            reviewed_version, expected_fragments = review
-            if reviewed_version != version:
-                failures.append(
-                    f"{name}=={version}: copyleft license {raw_license!r} has not "
-                    "been reviewed for this version"
-                )
-                continue
-            if not any(
-                fragment.lower() in raw_license.lower()
-                for fragment in expected_fragments
-            ):
-                failures.append(
-                    f"{name}=={version}: reviewed license expression changed to "
-                    f"{raw_license!r}"
-                )
-            continue
-        if _GPL_RE.search(raw_license):
-            failures.append(f"{name}=={version}: GPL license requires manual review")
-            continue
-        if not _PERMISSIVE_RE.search(raw_license):
-            failures.append(
-                f"{name}=={version}: unrecognized license {raw_license!r}; review required"
-            )
+        if error := _python_license_error(normalized, version, raw_license):
+            failures.append(f"{name}=={version}: {error}")
 
     print(f"PYTHON_RUNTIME_PACKAGE_COUNT={len(seen)}")
     for license_name, count in sorted(counts.items()):
@@ -185,23 +179,29 @@ def _audit_npm(root: Path) -> int:
         if isinstance(license_value, str):
             license_name = license_value.strip()
         else:
-            license_name = json.dumps(license_value, sort_keys=True) if license_value else ""
+            license_name = (
+                json.dumps(license_value, sort_keys=True) if license_value else ""
+            )
         counts[license_name or "<missing>"] += 1
 
         if not license_name:
             failures.append(f"{name}@{version}: missing license metadata")
             continue
         if _RESTRICTIVE_RE.search(license_name) or _GPL_RE.search(license_name):
-            failures.append(f"{name}@{version}: license {license_name!r} requires review")
+            failures.append(
+                f"{name}@{version}: license {license_name!r} requires review"
+            )
             continue
         if _WEAK_COPYLEFT_RE.search(license_name):
             failures.append(
-                f"{name}@{version}: weak-copyleft license {license_name!r} requires review"
+                f"{name}@{version}: weak-copyleft license {license_name!r} "
+                "requires review"
             )
             continue
         if not _PERMISSIVE_RE.search(license_name):
             failures.append(
-                f"{name}@{version}: unrecognized license {license_name!r}; review required"
+                f"{name}@{version}: unrecognized license {license_name!r}; "
+                "review required"
             )
 
     print(f"NPM_RUNTIME_PACKAGE_COUNT={package_count}")
