@@ -1774,7 +1774,10 @@ async def test_update_relation_only_touches_note_and_confidence(
 
 
 class _FakeGraphSession:
-    """图谱端点用到的 get/execute 路径：按查询目标模型分发结果。"""
+    """按查询目标模型分发图谱、群背景和互动资料。"""
+
+    async def scalars(self, stmt: Any) -> list[Any]:
+        return (await self.execute(stmt)).scalars().all()
 
     def __init__(
         self,

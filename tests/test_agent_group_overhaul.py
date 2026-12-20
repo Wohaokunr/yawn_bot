@@ -740,10 +740,13 @@ def test_segment_routing_is_structural_not_keyword_based() -> None:
     assert router.MAX_TOOL_ROUNDS == 5
 
 
-def test_webui_allowlist_literal_matches_controlled_tools() -> None:
+def test_webui_allowlist_matches_controlled_tools_and_telegram_grants() -> None:
+    from src.plugins.yawn_core.webui.service import TELEGRAM_MEMORY_GRANTS
+
+    assert registry.CONTROLLED_TOOLS.isdisjoint(TELEGRAM_MEMORY_GRANTS)
     field = route_models.AgentConfigPatch.model_fields["tool_allowlist"]
     literal = typing.get_args(typing.get_args(field.annotation)[0])[0]
-    assert set(typing.get_args(literal)) == set(registry.CONTROLLED_TOOLS)
+    assert set(typing.get_args(literal)) == set(registry.CONTROLLED_TOOLS).union(TELEGRAM_MEMORY_GRANTS)
 
 
 # ---------------------------------------------------------------- G. 发言清洗
