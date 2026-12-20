@@ -56,36 +56,19 @@ async def refresh_global_persona(session: Any) -> None:
     """从人设库读取全局默认并刷新进程缓存；表缺失时回退内置默认。"""
 
     try:
-        row = await session.scalar(
-            select(AgentPersonaTemplate)
-            .where(AgentPersonaTemplate.is_global.is_(True))
-            .order_by(AgentPersonaTemplate.id)
-            .limit(1)
-        )
-    except SQLAlchemyError:
-        dbg("人设库表不可用（可能尚未迁移），全局人设使用内置默认")
-        set_global_persona_card(None)
-        from .private_persona import set_library_snapshot
-
-        set_library_snapshot(None)
-        return
-    if row is None:
-        set_global_persona_card(None)
-    else:
-        set_global_persona_card(template_card(row), name=row.name)
-    await refresh_private_library(session)
-
-
-async def refresh_private_library(session: Any) -> None:
-    """私聊每用户人设用的人设库快照（模板 id → 名字、卡片），热路径不查库。"""
-
-    from .private_persona import set_library_snapshot
-
-    try:
         rows = await list_templates(session)
     except SQLAlchemyError:
-        set_library_snapshot(None)
-        return
+        dbg("人设库表不可用（可能尚未迁移），全局人设使用内置默认")
+        rows = []
+    # 两种会话在同一次读取后同步切换，不允许旧请求在锁外覆盖新快照。
+    default = next((row for row in rows if row.is_global), None)
+    set_global_persona_card(template_card(default) if default else None, name=default.name if default else None)
+    refresh_private_library(rows)
+
+
+def refresh_private_library(rows: list[AgentPersonaTemplate]) -> None:
+    from .private_persona import set_library_snapshot
+
     set_library_snapshot([(int(row.id), row.name, template_card(row)) for row in rows])
 
 
@@ -123,7 +106,7 @@ async def _clear_global(session: Any, *, keep_id: int | None = None) -> None:
     stmt = update(AgentPersonaTemplate).where(AgentPersonaTemplate.is_global.is_(True))
     if keep_id is not None:
         stmt = stmt.where(AgentPersonaTemplate.id != keep_id)
-    await session.execute(stmt.values(is_global=False))
+    await session.execute(stmt.values(is_global=False, revision=AgentPersonaTemplate.revision + 1))
 
 
 async def create_template(

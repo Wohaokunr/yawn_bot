@@ -366,7 +366,7 @@ def stable_view(points: int | None, pol: AffinityPolicy | None = None) -> dict[s
     """只随等级变的部分：头衔、说话风格、主动性（私聊放长期资料，前缀缓存稳定）。"""
 
     pol = pol or load_policy()
-    if not pol.enabled:
+    if not (pol.enabled and pol.prompt_bond_enabled):
         return {}
     level = level_for(points)
     perks = pol.perks(level.name)
@@ -379,19 +379,52 @@ def stable_view(points: int | None, pol: AffinityPolicy | None = None) -> dict[s
     return out
 
 
-def _fresh_moment(record: dict[str, Any], now: datetime) -> dict[str, Any] | None:
-    for row in reversed(record.get("moments") or []):
+def conversation_moments(record: dict[str, Any], group_id: int | None) -> list[dict[str, Any]]:
+    """只取同一会话中的来往。旧版没有群号的记录仍可在本人面板查看。"""
+
+    channel = "private" if group_id is None else "group"
+    return [
+        row for row in reversed(record.get("moments") or [])
+        if row.get("channel") == channel and row.get("group_id") == group_id
+    ]
+
+
+def forget_conversation_moments(
+    user_id: int, group_id: int | None, *, keyword: str | None = None,
+) -> int:
+    """清除本会话的描述。已结算的积分、冷却和日限额不回滚。"""
+
+    needle = str(keyword or "").strip().casefold()
+    with store.locked_user_path(user_id) as path:
+        if not path.exists():
+            return 0
+        record = store.load(user_id)
+        removed = [
+            row for row in conversation_moments(record, group_id)
+            if needle in str(row.get("reason") or "").casefold()
+        ]
+        if removed:
+            record["moments"] = [row for row in record["moments"] if row not in removed]
+            store.save(user_id, record)
+        return len(removed)
+
+
+def _fresh_moment(record: dict[str, Any], now: datetime, group_id: int | None) -> dict[str, Any] | None:
+    for row in conversation_moments(record, group_id):
         try:
             at = datetime.fromisoformat(str(row.get("at")))
         except ValueError:
             continue
-        if now - at <= timedelta(days=3):
+        if timedelta(0) <= now - at <= timedelta(days=3):
             return row
         break
     return None
 
 
-def volatile_view(user_id: int, points: int | None, record: dict[str, Any], now: datetime, pol: AffinityPolicy | None = None, *, limit: int | None = None) -> dict[str, Any]:
+def volatile_view(
+    user_id: int, points: int | None, record: dict[str, Any], now: datetime,
+    pol: AffinityPolicy | None = None, *, limit: int | None = None, group_id: int | None = None,
+) -> dict[str, Any]:
     """每天都可能变的部分（只有词语）：心情、氛围、缘分、纪念日、快升级、最近的心动瞬间。
 
     ``limit`` 给群聊用：发言人层有字符预算，按重要程度只留前几项。
@@ -409,7 +442,7 @@ def volatile_view(user_id: int, points: int | None, record: dict[str, Any], now:
     gap = gap_days(record, today)
     data = bond(record)
     if gap is not None and gap >= 3 and data.get("last_active") != today.isoformat():
-        rows.append(("missed_you", f"他隔了 {gap} 天才来找你，可以说想他了"))
+        rows.append(("missed_you", f"隔了 {gap} 天又聊上了，别责怪他没来"))
     elif data.get("first_day") and data.get("last_active") != today.isoformat():
         rows.append(("first_time_today", "这是他今天第一次来找你"))
     streak = live_streak(record, today)
@@ -423,10 +456,10 @@ def volatile_view(user_id: int, points: int | None, record: dict[str, Any], now:
         left = level.to_next(int(points or 0)) or 0
         if 0 < left <= max(3, span // 10):
             rows.append(("almost_next_level", f"你们离「{level.next_name}」只差一点了"))
-    moment = _fresh_moment(record, now)
+    moment = _fresh_moment(record, now, group_id)
     if moment and moment.get("reason"):
         word = "让你心动" if moment.get("kind") == "up" else "让你有点受伤"
-        rows.append(("last_moment", f"最近他{word}的事：{moment['reason']}"))
+        rows.insert(0, ("last_moment", f"最近他{word}的事：{moment['reason']}"))
     mood = mood_for(record, now) if pol.bot_mood_enabled else None
     if mood is not None:
         rows.append(("your_mood", f"{mood.label}（{mood.hint}）"))
@@ -478,7 +511,7 @@ async def record_moment(
     reason: str,
     *,
     group_id: int | None = None,
-    channel: str = "group",
+    channel: str = "private",
     now: datetime,
 ) -> dict[str, Any]:
     """Bot 记一个心动瞬间（up）或小受伤（down）。业务错误抛 :class:`BondError`。"""
@@ -490,6 +523,8 @@ async def record_moment(
     rules = pol.moments
     if not (pol.enabled and rules.enabled):
         raise BondError("心动瞬间现在没开", code="disabled")
+    if (channel, group_id is None) not in {("private", True), ("group", False)}:
+        raise BondError("缺少有效的会话来源", code="invalid")
     if kind not in {"up", "down"}:
         raise BondError("kind 只能是 up 或 down", code="invalid")
     if kind == "down" and not rules.allow_down:
@@ -511,14 +546,14 @@ async def record_moment(
     points = await load_points(session, user_id)
     applied = 0
     if kind == "up":
-        change = await affinity.grant(session, user_id, "moment", 1, group_id=group_id, note=f"心动：{text}", now=now)
+        change = await affinity.grant(session, user_id, "moment", 1, group_id=group_id, note="心动瞬间", now=now)
         applied = change.applied
         level_after = change.level_after.name if change.available else level_for(points).name
     else:
         floor = level_for(points).floor if rules.keep_level else 0
         allowed = rules.daily_down - int(counter.get("down") or 0)
         if allowed > 0 and points - 1 >= floor:
-            change = await affinity.grant(session, user_id, "moment", -1, group_id=group_id, note=f"受伤：{text}", now=now)
+            change = await affinity.grant(session, user_id, "moment", -1, group_id=group_id, note="不愉快的互动", now=now)
             applied = change.applied
         level_after = level_for(points + applied).name
 
@@ -528,7 +563,10 @@ async def record_moment(
         current[kind] = int(current.get(kind) or 0) + (1 if applied else 0)
         current["last_at"] = now.isoformat(timespec="seconds")
         d["moment_today"] = current
-        store.push_limited(rec, "moments", {"kind": kind, "reason": text, "at": now.isoformat(timespec="seconds"), "channel": channel, "changed": bool(applied)}, MOMENT_LIMIT)
+        store.push_limited(rec, "moments", {
+            "kind": kind, "reason": text, "at": now.isoformat(timespec="seconds"),
+            "channel": channel, "group_id": group_id, "changed": bool(applied),
+        }, MOMENT_LIMIT)
         if kind == "up":
             _stat(rec, "moment_up")
         else:
@@ -1017,9 +1055,11 @@ __all__ = [
     "bond_payload",
     "bot_mood",
     "clean_reason",
+    "conversation_moments",
     "days_together",
     "draw_fortune",
     "ensure_weekly",
+    "forget_conversation_moments",
     "format_fortune",
     "fortune_weights",
     "gap_days",

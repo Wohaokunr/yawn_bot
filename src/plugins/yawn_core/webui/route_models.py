@@ -254,6 +254,7 @@ class PersonaApplyTemplateBody(BaseModel):
 
     version: str | None = None
     template_id: int = Field(alias="templateId", ge=1)
+    template_version: str | None = Field(default=None, alias="templateVersion")
 
 
 class PersonaTemplateCreateBody(BaseModel):
@@ -360,6 +361,9 @@ class AgentDebugRunBody(BaseModel):
         default=None, alias="personaDraft"
     )
     # 提示词分段草稿：{section_id: {mode, text}}，只影响这一次调试构建。
+    prompt_scope: Literal["group", "global"] = Field(
+        default="group", alias="promptScope"
+    )
     prompt_overrides: dict[str, PromptDraftOverride] | None = Field(
         default=None, alias="promptOverrides", max_length=400
     )

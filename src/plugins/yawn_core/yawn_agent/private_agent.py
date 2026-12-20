@@ -41,13 +41,10 @@ from ..private_chat_bridge import (
 from . import deepseek_turn, llm_retry, private_rhythm
 from . import private_turn_taking as turn_taking
 from .context import now_beijing
+from .emotion import emotion_context_state, update_emotion_state
 from .log import dbg, dbg_exc
 from .private_context import build_private_context, superuser_tool_groups
-from .private_memory import (
-    consolidate_in_background,
-    should_consolidate,
-    user_message_count,
-)
+from .private_memory import schedule_consolidation
 from .private_persona import (
     persona_scope_needed,
     private_persona_prompt,
@@ -170,8 +167,6 @@ _CLAIM_ALIASES: dict[str, tuple[str, ...]] = {
 }
 # 私聊里用户找 Bot 聊一轮给的好感；每日上限见 affinity.SOURCE_RULES。
 PRIVATE_CHAT_AFFINITY = 1
-
-_background: set[asyncio.Task[Any]] = set()
 
 
 @dataclass(slots=True)
@@ -796,6 +791,7 @@ async def _deliver_text(
     *,
     pipeline: str = "turn",
     speak: bool = False,
+    emotion: object = None,
 ) -> Delivery:
     """依次发出去；分条期间他发来新消息就停（``PRIVATE_AGENT_INTERRUPT``）。
 
@@ -816,11 +812,13 @@ async def _deliver_text(
         interrupt=InterruptWatch.start(user_id),
         pipeline=pipeline,
         speak=speak,
+        emotion=emotion,
     )
 
 
 async def _send_parts(
-    request: PrivateTurnRequest, text: str, now: datetime, *, speak: bool = False
+    request: PrivateTurnRequest, text: str, now: datetime, *, speak: bool = False,
+    emotion: object = None,
 ) -> Delivery:
     async def send(message: Any) -> None:
         if request.event is None:
@@ -830,7 +828,7 @@ async def _send_parts(
         await request.bot.send(request.event, message)
 
     return await _deliver_text(
-        request.bot, request.user_id, text, send, now, speak=speak
+        request.bot, request.user_id, text, send, now, speak=speak, emotion=emotion
     )
 
 
@@ -863,7 +861,10 @@ async def handle_private_turn(request: PrivateTurnRequest) -> str | None:
         deepseek.qq_turn(enabled=use_deepseek),
     ):
         async with AsyncExitStack() as stack:
-            return await _handle_private_turn(request, stack=stack)
+            result = await _handle_private_turn(request, stack=stack)
+    if result is not None and pipeline == "turn" and request.extra.get("handoff") is None:
+        await schedule_consolidation(request.session, request.user_id, now_beijing())
+    return result
 
 
 async def _handle_private_turn(
@@ -1048,7 +1049,8 @@ async def _handle_private_turn(
     mix = private_rhythm.mix_note(user_id, request.history)
     if mix:
         context.payload["recent_rhythm"] = mix
-    emoji_pref = (private_store.load(user_id).get("prefs") or {}).get("emoji")
+    record = private_store.load(user_id)
+    emoji_pref = (record.get("prefs") or {}).get("emoji")
     persona = resolve_private_persona(user_id)
     meta: dict[str, Any] = {}
     messages = build_messages(
@@ -1324,8 +1326,17 @@ async def _handle_private_turn(
         return None
     # 这一轮要开口了：上一条被打断的记录用过了（这轮自己被打断会重新记）。
     private_rhythm.clear_cut(user_id)
+    from .persona import persona_style_levels
+    from .speech_rhythm import declared_emotion
+
+    previous = record.get("emotion") or {}
+    expression = update_emotion_state(previous, declared_emotion(text), now=now)
+    pace = emotion_context_state(
+        expression, now=now,
+        expressiveness=persona_style_levels(persona).get("expressiveness", 1),
+    )
     sent = await _send_parts(
-        request, text, now, **({"speak": True} if speak else {})
+        request, text, now, speak=speak, emotion=pace,
     )
     if sent.delivery_unknown:
         return ""
@@ -1342,8 +1353,16 @@ async def _handle_private_turn(
             mark_reported(user_id, [str(item["id"]) for item in just_finished], via="chat")
         except Exception:  # noqa: BLE001
             dbg_exc(f"私聊用户 {user_id} 标记已顺带告知的结果失败(忽略)")
-    if offer is None:
-        # 主动提议是我找他：不加好感、不算一次聊天去触发记忆整理。
+    if not opening and "my_data.wipe" not in ctx.succeeded:
+        # 提议、定时唤醒和群聊转接都不是这位用户刚来找我。
+        if expression != previous:
+            try:
+                private_store.update(user_id, lambda data: data.update(emotion=expression))
+            except OSError:
+                dbg_exc(f"私聊用户 {user_id} 保存语气失败")
+        from ..affinity_perks import acknowledge_levelup
+
+        acknowledge_levelup(user_id, "private", context.payload.get("relationship_today", {}).get("just_leveled_up"))
         await _after_turn(session, user_id, now)
     return "\n".join(delivered)
 
@@ -1460,7 +1479,7 @@ async def resume_after_wait(bot: Any, user_id: int) -> None:
 
 
 async def _after_turn(session: Any, user_id: int, now: datetime) -> None:
-    """好感 +1（有日上限）、到点触发私聊记忆整理。都不能影响已发出的回复。"""
+    """送达后结算好感和每日任务，不影响已发出的回复。"""
 
     try:
         await affinity.grant(
@@ -1482,14 +1501,6 @@ async def _after_turn(session: Any, user_id: int, now: datetime) -> None:
             await session.rollback()
         except Exception:  # noqa: BLE001
             dbg_exc("私聊好感回滚失败(忽略)")
-    try:
-        count = await user_message_count(session, user_id)
-    except Exception:  # noqa: BLE001
-        return
-    if should_consolidate(count):
-        task = asyncio.create_task(consolidate_in_background(user_id, now))
-        _background.add(task)
-        task.add_done_callback(_background.discard)
 
 
 # ── 子任务汇报轮与进度 ────────────────────────────────────────────────────

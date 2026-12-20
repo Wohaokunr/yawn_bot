@@ -41,6 +41,7 @@ from .auth import (
 from .config import API_PATH, BASE_PATH, COOKIE_NAME, config
 from .deps import UserReadSession, UserWriteSession, ok
 from .hub import hub
+from .private_agent_models import PersonaRevision
 from .service import group_feature_rows, iso, set_group_feature
 from .user_account_models import (
     ChangePasswordBody,
@@ -398,7 +399,7 @@ def _persona_state(user_id: int) -> dict[str, Any]:
         else "管理员没有开放自己改私聊人设"
     )
     state["editsLeftToday"] = (
-        max(0, policy.self_edit_daily - int(state["selfEditsToday"])) if can_edit else 0
+        max(0, state["selfEditDaily"] - state["selfEditsToday"]) if can_edit else 0
     )
     state["options"] = _self_options()
     return state
@@ -439,7 +440,7 @@ async def get_my_persona(session: UserReadSession) -> dict[str, Any]:
 
 @router.patch("/persona")
 async def patch_my_persona(
-    body: PersonaFieldsBody, session: UserWriteSession
+    body: PersonaFieldsBody, session: UserWriteSession, revision: PersonaRevision = None
 ) -> dict[str, Any]:
     """只改给出的字段（字段名可用 camelCase 或 snake_case）。"""
 
@@ -455,7 +456,8 @@ async def patch_my_persona(
         fields[name] = value
     try:
         result = private_persona.patch_fields(
-            user_id, fields, by=private_persona.BY_SELF, actor="webui"
+            user_id, fields, by=private_persona.BY_SELF, actor="webui",
+            expected_revision=revision,
         )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc
@@ -468,13 +470,14 @@ async def patch_my_persona(
 
 @router.post("/persona/preset")
 async def use_my_persona_preset(
-    body: PersonaPickBody, session: UserWriteSession
+    body: PersonaPickBody, session: UserWriteSession, revision: PersonaRevision = None
 ) -> dict[str, Any]:
     _persona_guard()
     user_id = _uid(session)
     try:
         result = private_persona.use_preset(
-            user_id, body.id, by=private_persona.BY_SELF, actor="webui"
+            user_id, body.id, by=private_persona.BY_SELF, actor="webui",
+            expected_revision=revision,
         )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc
@@ -483,7 +486,7 @@ async def use_my_persona_preset(
 
 @router.post("/persona/template")
 async def use_my_persona_template(
-    body: PersonaPickBody, session: UserWriteSession
+    body: PersonaPickBody, session: UserWriteSession, revision: PersonaRevision = None
 ) -> dict[str, Any]:
     _persona_guard()
     if not body.id.isdigit():
@@ -491,7 +494,8 @@ async def use_my_persona_template(
     user_id = _uid(session)
     try:
         result = private_persona.use_template(
-            user_id, int(body.id), by=private_persona.BY_SELF, actor="webui"
+            user_id, int(body.id), by=private_persona.BY_SELF, actor="webui",
+            expected_revision=revision,
         )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc
@@ -499,12 +503,15 @@ async def use_my_persona_template(
 
 
 @router.post("/persona/reset")
-async def reset_my_persona(session: UserWriteSession) -> dict[str, Any]:
+async def reset_my_persona(
+    session: UserWriteSession, revision: PersonaRevision = None
+) -> dict[str, Any]:
     _persona_guard()
     user_id = _uid(session)
     try:
         result = private_persona.reset(
-            user_id, by=private_persona.BY_SELF, actor="webui"
+            user_id, by=private_persona.BY_SELF, actor="webui",
+            expected_revision=revision,
         )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc
@@ -512,12 +519,15 @@ async def reset_my_persona(session: UserWriteSession) -> dict[str, Any]:
 
 
 @router.post("/persona/undo")
-async def undo_my_persona(session: UserWriteSession) -> dict[str, Any]:
+async def undo_my_persona(
+    session: UserWriteSession, revision: PersonaRevision = None
+) -> dict[str, Any]:
     _persona_guard()
     user_id = _uid(session)
     try:
         result = private_persona.undo(
-            user_id, by=private_persona.BY_SELF, actor="webui"
+            user_id, by=private_persona.BY_SELF, actor="webui",
+            expected_revision=revision,
         )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc

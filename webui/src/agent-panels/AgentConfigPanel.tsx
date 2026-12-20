@@ -11,6 +11,7 @@ import {
   useUnsavedChanges,
 } from "../shared";
 import type { AgentConfig } from "../types";
+import { useAgentPhone } from "../agent-workspace/AgentSheet";
 import { ConfigTransferBar } from "../agent-workspace/ConfigTransferBar";
 import { VisionStatusCard } from "./VisionStatusCard";
 import { type PortableAgentConfig, TOOL_PRESETS } from "../agent-workspace/config-transfer";
@@ -48,6 +49,8 @@ export function AgentConfigPanel({
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const qq = platform === "qq";
+  const phone = useAgentPhone();
+  const [screen, setScreen] = useState("chat");
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
@@ -107,6 +110,15 @@ export function AgentConfigPanel({
   const data = query.data;
   if (!data) return query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} /> : <Spin />;
   const limits = data.limits;
+  const proactive = watchedProactiveEnabled ?? data.proactiveEnabled;
+  const views = [
+    ["chat", "聊天参与"],
+    ...(proactive ? [["frequency", "主动参与"], ["probability", "参与概率"]] : []),
+    ["memory", qq ? "记忆与媒体" : "消息留存"], ["tools", "工具权限"],
+    ...(qq ? [["transfer", "复制与导入导出"]] : []),
+  ];
+  const current = views.some(([key]) => key === screen) ? screen : "chat";
+  const hide = (...screens: string[]) => phone && !screens.includes(current);
   const intensity = participationIntensity(
     watchedWarmupProbability ?? data.proactiveProbability,
     watchedInterjectProbability ?? data.proactiveActiveProbability,
@@ -130,12 +142,33 @@ export function AgentConfigPanel({
     const current = [...(watchedAllowlist ?? data.toolAllowlist)].sort().join(",");
     return [...preset.tools].sort().join(",") === current;
   })?.key;
+  const toolPreset = {
+    "aria-label": "特权工具预设",
+    value: activeToolPreset ?? "custom",
+    onChange: (value: string | number) => {
+      const preset = TOOL_PRESETS.find((item) => item.key === value);
+      if (!preset) return;
+      form.setFieldsValue({ toolAllowlist: preset.tools });
+      setDirty(true);
+    },
+    options: [
+      ...TOOL_PRESETS.map((preset) => ({ value: preset.key, label: preset.label })),
+      { value: "custom", label: "自定义", disabled: true },
+    ],
+  };
+  const submit = <Button type="primary" htmlType="submit" size="large" loading={saving} disabled={!dirty || !!serverState.remoteUpdate}>
+    保存配置
+  </Button>;
 
   return (
     <Form
       form={form}
       layout="vertical"
       onFinish={save}
+      onFinishFailed={({ errorFields }) => {
+        const field = errorFields[0]?.name[0];
+        if (phone && field === "toolAllowlist") setScreen("tools");
+      }}
       onValuesChange={() => setDirty(true)}
       className="agent-config-form"
     >
@@ -154,8 +187,14 @@ export function AgentConfigPanel({
           onClose={() => setDiffOpen(false)}
         />
 
-        <section className="agent-config-hero agent-studio-hero agent-config-floating" data-manager={manager}>
-          <div className="agent-config-hero-copy">
+        {phone && <div className="agent-config-toolbar">
+          <Select aria-label="运行配置分类" value={current} onChange={setScreen}
+            options={views.map(([value, label]) => ({ value, label }))} />
+          {dirty && submit}
+        </div>}
+        <section className="agent-config-hero agent-studio-hero agent-config-floating" data-manager={manager}
+          hidden={hide("transfer", ...(manager ? ["chat"] : []))}>
+          <div className="agent-config-hero-copy" hidden={hide("transfer")}>
             <div className="agent-config-eyebrow">GROUP AGENT</div>
             <div className="agent-config-title-row">
               <div>
@@ -163,7 +202,8 @@ export function AgentConfigPanel({
                 <p>控制 Agent 在这个群里的响应方式、主动行为、记忆边界与管理能力。</p>
               </div>
               <div className="agent-config-title-actions">
-                <SaveStatus dirty={dirty} saving={saving} />
+                {phone ? <p>导入或复制只会填入草稿，保存后生效。导出包含当前修改，群总开关保持不变。</p>
+                  : <SaveStatus dirty={dirty} saving={saving} />}
                 {qq && <ConfigTransferBar groupId={groupId} getValues={() => form.getFieldsValue(true)} onApply={applyDraft} loadGroups={loadGroups} />}
               </div>
             </div>
@@ -187,7 +227,7 @@ export function AgentConfigPanel({
             </div>}
           </div>
 
-          {manager && <div className="agent-master-card">
+          {manager && <div className="agent-master-card" hidden={hide("chat")}>
             <div className="agent-master-copy">
               <div className="agent-master-label">总开关</div>
               <div className="agent-master-title">启用 Agent</div>
@@ -201,9 +241,9 @@ export function AgentConfigPanel({
           </div>}
         </section>
 
-        <div className="agent-config-layout">
+        <div className="agent-config-layout" hidden={phone && current === "transfer"}>
           <div className="agent-config-main">
-            <section className="agent-config-section liquid-glass agent-config-floating">
+            <section className="agent-config-section liquid-glass agent-config-floating" hidden={hide("chat")}>
               <div className="agent-config-section-head">
                 <div>
                   <div className="agent-config-section-kicker">CONVERSATION</div>
@@ -251,18 +291,19 @@ export function AgentConfigPanel({
               </div>
             </section>
 
-            {(watchedProactiveEnabled ?? data.proactiveEnabled) && <section className="agent-config-section liquid-glass agent-config-floating">
+            {proactive && <section className="agent-config-section liquid-glass agent-config-floating" hidden={hide("frequency", "probability")}>
               <div className="agent-config-section-head">
                 <div>
                   <div className="agent-config-section-kicker">PARTICIPATION</div>
                   <h3>主动参与策略</h3>
-                  <p>{limits ? "Telegram 只参与活跃话题。每日最多 " + limits.maxDaily + " 次，主动插话至少间隔 " + limits.minCooldown + " 分钟。" : "按群聊活跃程度选择暖场或加入正在进行的话题。"}</p>
+                  <p hidden={hide("frequency")}>{limits ? "Telegram 只参与活跃话题。每日最多 " + limits.maxDaily + " 次，主动插话至少间隔 " + limits.minCooldown + " 分钟。" : "按群聊活跃程度选择暖场或加入正在进行的话题。"}</p>
                 </div>
               </div>
+              <div className="agent-config-frequency" hidden={hide("frequency")}>
               {qq && <div className="agent-config-toggle-card agent-config-toggle-card-featured">
                 <div>
                   <div className="agent-config-toggle-title">参与强度</div>
-                  <div className="agent-config-toggle-help">同时调整暖场和加入话题的积极程度，不需要分别理解两套概率。</div>
+                  <div className="agent-config-toggle-help">同时调整暖场和加入话题的积极程度。</div>
                 </div>
                 <Segmented
                   value={intensity}
@@ -295,8 +336,8 @@ export function AgentConfigPanel({
                   <InputNumber min={0} max={1000} />
                 </Form.Item>
               </div>
-              <details className="agent-debug-details">
-                <summary>精细调节（高级）</summary>
+              </div>
+              <div hidden={hide("probability")}>
                 <div className="agent-config-grid agent-config-grid-3 section-row">
                   {qq && <Form.Item name="proactiveProbability" label="暖场基础概率" extra="满足冷场条件后的基础概率">
                     <InputNumber min={0} max={1} step={0.05} />
@@ -308,10 +349,10 @@ export function AgentConfigPanel({
                     <InputNumber min={1} max={1440} />
                   </Form.Item>
                 </div>
-              </details>
+              </div>
             </section>}
 
-            <section className="agent-config-section liquid-glass agent-config-floating">
+            <section className="agent-config-section liquid-glass agent-config-floating" hidden={hide("memory")}>
               <div className="agent-config-section-head">
                 <div>
                   <div className="agent-config-section-kicker">MEMORY & MEDIA</div>
@@ -341,31 +382,17 @@ export function AgentConfigPanel({
                   <Switch />
                 </Form.Item>
               </div>}
-              {qq && !manager && <VisionStatusCard />}
+              {qq && !manager && !hide("memory") && <VisionStatusCard />}
             </section>
 
-            <section className="agent-config-section liquid-glass agent-config-floating">
+            <section className="agent-config-section liquid-glass agent-config-floating" hidden={hide("tools")}>
               <div className="agent-config-section-head">
                 <div>
                   <div className="agent-config-section-kicker">TOOLS</div>
                   <h3>特权工具权限</h3>
                   <p>限制 Agent 可以调用的高副作用能力，以及每天的调用额度。读取、记忆写入和普通消息发送不占此额度。</p>
                 </div>
-                {qq && <Segmented
-                  size="small"
-                  aria-label="特权工具预设"
-                  value={activeToolPreset ?? "custom"}
-                  onChange={(value) => {
-                    const preset = TOOL_PRESETS.find((item) => item.key === value);
-                    if (!preset) return;
-                    form.setFieldsValue({ toolAllowlist: preset.tools });
-                    setDirty(true);
-                  }}
-                  options={[
-                    ...TOOL_PRESETS.map((preset) => ({ value: preset.key, label: preset.label })),
-                    { value: "custom", label: "自定义", disabled: true },
-                  ]}
-                />}
+                {qq && (phone ? <Select {...toolPreset} prefix="预设" /> : <Segmented {...toolPreset} size="small" />)}
               </div>
               <div className="agent-config-grid agent-config-grid-2">
                 <Form.Item name="adminToolDailyLimit" label="每日特权工具上限" extra="群管理操作和群文件发送共用此额度">
@@ -387,7 +414,7 @@ export function AgentConfigPanel({
                   }]}
                 >
                   <Select
-                    mode="multiple"
+                    mode="multiple" maxTagCount={phone ? 3 : undefined}
                     placeholder="未选择时不允许调用特权工具"
                     options={[
                       { value: "mute_member", label: "禁言 / 解除禁言" },
@@ -422,7 +449,7 @@ export function AgentConfigPanel({
             </section>
           </div>
 
-          <aside className="agent-config-aside">
+          {!phone && <aside className="agent-config-aside">
             <div className="agent-config-note-card liquid-glass agent-config-floating">
               <div className="agent-config-note-title">配置说明</div>
               <p>总开关只控制运行状态，不会清空这里的参数、已有记忆或人设。</p>
@@ -437,18 +464,16 @@ export function AgentConfigPanel({
                 <li>最后开放管理工具</li>
               </ol>
             </div>
-          </aside>
+          </aside>}
         </div>
 
-        <div className="agent-config-savebar agent-config-floating" data-dirty={dirty}>
+        {!phone && <div className="agent-config-savebar agent-config-floating" data-dirty={dirty}>
           <div>
             <strong>{dirty ? "有未保存的修改" : "配置已同步"}</strong>
             <span>{dirty ? "保存后立即按新策略运行" : "修改任意选项后可统一保存"}</span>
           </div>
-          <Button type="primary" htmlType="submit" size="large" loading={saving} disabled={!dirty}>
-            保存配置
-          </Button>
-        </div>
+          {submit}
+        </div>}
       </div>
     </Form>
   );

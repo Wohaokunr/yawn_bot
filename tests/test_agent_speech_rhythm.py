@@ -986,7 +986,7 @@ async def test_dialogue_sends_marked_parts_and_persists_each(
     ids = iter(range(900, 999))
 
     async def fake_complete(*_a: Any, **_k: Any) -> Any:
-        return _completion("我看了一下|||端口写成 8080 就行")
+        return _completion("【节奏:分条|亲和】我看了一下|||端口写成 8080 就行")
 
     async def fake_send(_bot: Any, _group_id: int, prepared: Any, **_kwargs: Any) -> Any:
         sent.append(prepared)
@@ -1018,6 +1018,8 @@ async def test_dialogue_sends_marked_parts_and_persists_each(
             ).scalars().all()
             texts = [(row.message_id, row.normalized_text) for row in rows]
             config = await session.scalar(select(config_models.GroupAgentConfig))
+            assert config.emotion_state["label"] == "warm"
+            assert config.emotion_state["actor"] == ALICE
             recent = list(config.recent_response_fingerprints or [])
     finally:
         await engine.dispose()

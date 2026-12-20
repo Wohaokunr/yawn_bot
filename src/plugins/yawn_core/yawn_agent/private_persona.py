@@ -243,7 +243,7 @@ def library_template(template_id: int | None) -> tuple[str, PersonaCard] | None:
 
 def library_choices() -> list[dict[str, Any]]:
     return [
-        {"id": str(tid), "name": name, "summary": persona_card_summary(card)}
+        {"id": str(tid), "name": name, "summary": persona_card_summary(card), "presetId": card.preset_id}
         for tid, (name, card) in sorted(_LIBRARY.items(), key=lambda item: item[1][0])
     ]
 
@@ -367,9 +367,15 @@ def resolve_from_record(
     return _fallback(policy)
 
 
-def resolve_user_persona(user_id: int) -> ResolvedUserPersona:
+def resolve_user_persona(
+    user_id: int, *, expected_revision: int | None = None,
+) -> ResolvedUserPersona:
     try:
-        return resolve_from_record(private_store.load(user_id))
+        record = private_store.load(user_id)
+        _check_revision(_raw_state(record), expected_revision)
+        return resolve_from_record(record)
+    except PersonaEditError:
+        raise
     except Exception:  # noqa: BLE001
         dbg(f"私聊人设解析失败，回退全局: 用户 {user_id}")
         return _fallback(PersonaPolicy())
@@ -466,6 +472,11 @@ def self_edit_limit(base: int, user_id: int) -> int:
         return int(base)
 
 
+def _check_revision(raw: dict[str, Any], expected_revision: int | None) -> None:
+    if expected_revision is not None and expected_revision != int(raw.get("revision") or 0):
+        raise PersonaEditError("这位用户的私聊人设已被其他地方修改，请刷新后再保存", status=409, code="conflict")
+
+
 def _apply(  # noqa: C901 - one policy, history and revision path for both stores
     user_id: int,
     *,
@@ -492,8 +503,7 @@ def _apply(  # noqa: C901 - one policy, history and revision path for both store
     def change(record: dict[str, Any]) -> dict[str, Any]:
         raw = dict(_raw_state(record))
         revision = int(raw.get("revision") or 0)
-        if expected_revision is not None and int(expected_revision) != revision:
-            raise PersonaEditError("这位用户的私聊人设已被其他地方修改，请刷新后再保存", status=409, code="conflict")
+        _check_revision(raw, expected_revision)
         if by == BY_SELF:
             if raw.get("locked"):
                 raise PersonaEditError("管理员锁定了你的私聊人设，暂时不能自己改", status=403, code="permission")
@@ -680,6 +690,7 @@ def patch_fields(
     user_id: int,
     fields: dict[str, Any],
     *,
+    expected_revision: int | None = None,
     by: str = BY_SELF,
     actor: str = "",
 ) -> dict[str, Any]:
@@ -707,7 +718,9 @@ def patch_fields(
         data[key] = value
     data["preset_id"] = "custom"
     card = PersonaCard.model_validate(data)
-    return set_custom(user_id, card, by=by, actor=actor, action="patch")
+    return set_custom(
+        user_id, card, by=by, actor=actor, action="patch", expected_revision=expected_revision
+    )
 
 
 def reset(
@@ -729,20 +742,16 @@ def reset(
     )
 
 
-def undo(user_id: int, *, by: str = BY_ADMIN, actor: str = "") -> dict[str, Any]:
+def undo(
+    user_id: int, *, by: str = BY_ADMIN, actor: str = "", expected_revision: int | None = None,
+) -> dict[str, Any]:
     """撤销上一次修改：恢复历史里最近一版，并把这一条历史弹出。"""
-
-    record = private_store.load(user_id)
-    raw = _raw_state(record)
-    history = [item for item in raw.get("history") or [] if isinstance(item, dict)]
-    if not history:
-        raise PersonaEditError("没有可以撤销的修改", status=404, code="not_found")
-    if by == BY_SELF and raw.get("locked"):
-        raise PersonaEditError("管理员锁定了你的私聊人设，暂时不能自己改", status=403, code="permission")
-    last = history[-1]
 
     def change(rec: dict[str, Any]) -> dict[str, Any]:
         state = dict(_raw_state(rec))
+        _check_revision(state, expected_revision)
+        if by == BY_SELF and state.get("locked"):
+            raise PersonaEditError("管理员锁定了你的私聊人设，暂时不能自己改", status=403, code="permission")
         before = resolve_from_record(rec)
         items = [item for item in state.get("history") or [] if isinstance(item, dict)]
         if not items:
@@ -772,15 +781,18 @@ def undo(user_id: int, *, by: str = BY_ADMIN, actor: str = "") -> dict[str, Any]
             "label": after.label,
             "changed": card_changes(before.card, after.card),
             "summary": persona_card_summary(after.card),
-            "undone": last.get("action"),
+            "undone": prev.get("action"),
         }
 
     return private_store.update(user_id, change)
 
 
-def set_locked(user_id: int, locked: bool, *, actor: str = "") -> dict[str, Any]:
+def set_locked(
+    user_id: int, locked: bool, *, actor: str = "", expected_revision: int | None = None,
+) -> dict[str, Any]:
     def change(record: dict[str, Any]) -> dict[str, Any]:
         raw = dict(_raw_state(record))
+        _check_revision(raw, expected_revision)
         raw["locked"] = bool(locked)
         raw["revision"] = int(raw.get("revision") or 0) + 1
         raw["locked_by"] = str(actor or "")[:32] if locked else ""
@@ -790,10 +802,11 @@ def set_locked(user_id: int, locked: bool, *, actor: str = "") -> dict[str, Any]
     return private_store.update(user_id, change)
 
 
-def clear(user_id: int) -> bool:
+def clear(user_id: int, *, expected_revision: int | None = None) -> bool:
     """彻底删掉这位用户的私聊人设（含历史）；返回是否真的有东西被删。"""
 
     def change(record: dict[str, Any]) -> bool:
+        _check_revision(_raw_state(record), expected_revision)
         had = bool(record.get("persona"))
         record["persona"] = {}
         return had
@@ -840,6 +853,13 @@ def history_payload(raw: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+def _template_name(raw: dict[str, Any]) -> str | None:
+    if _mode(raw) != MODE_LIBRARY:
+        return None
+    item = library_template(raw.get("template_id"))
+    return item[0] if item else raw.get("template_name") or None
+
+
 def state_payload(user_id: int) -> dict[str, Any]:
     record = private_store.load(user_id)
     raw = _raw_state(record)
@@ -858,7 +878,7 @@ def state_payload(user_id: int) -> dict[str, Any]:
         "sourceLabel": resolved.label,
         "personal": resolved.source in PERSONAL_SOURCES,
         "templateId": str(raw.get("template_id")) if raw.get("template_id") else None,
-        "templateName": raw.get("template_name") or None,
+        "templateName": _template_name(raw),
         "missingTemplate": resolved.missing_template,
         "suspended": resolved.suspended,
         "summary": persona_card_summary(resolved.card),
@@ -871,7 +891,7 @@ def state_payload(user_id: int) -> dict[str, Any]:
         "updatedAt": raw.get("updated_at") or None,
         "updatedBy": raw.get("updated_by") or None,
         "selfEditsToday": self_edits_today(raw),
-        "selfEditDaily": policy.self_edit_daily,
+        "selfEditDaily": self_edit_limit(policy.self_edit_daily, user_id),
         # 最终怎么称呼他：他在聊天偏好里设的 call_me 优先于人设卡里的称呼。
         "callThem": call_me or resolved.card.user_title or None,
         "callThemSource": "chat_prefs" if call_me else ("persona" if resolved.card.user_title else None),
@@ -898,7 +918,7 @@ def user_rows(limit: int = 500) -> list[dict[str, Any]]:
                 "sourceLabel": resolved.label,
                 "name": resolved.card.name,
                 "summary": persona_card_summary(resolved.card),
-                "templateName": raw.get("template_name") or None,
+                "templateName": _template_name(raw),
                 "missingTemplate": resolved.missing_template,
                 "locked": bool(raw.get("locked")),
                 "revision": int(raw.get("revision") or 0),
@@ -959,7 +979,7 @@ def tool_view(user_id: int) -> dict[str, Any]:
         "avoid_topics": card.avoid_topics,
         "levels": levels,
         "can_edit": can_edit,
-        "edits_left_today": max(0, policy.self_edit_daily - state["selfEditsToday"]) if can_edit else 0,
+        "edits_left_today": max(0, state["selfEditDaily"] - state["selfEditsToday"]) if can_edit else 0,
         "editable_fields": [FIELD_LABELS[key] for key in policy.self_fields] if can_edit else [],
         "locked": state["locked"],
         "note": "这是你们私聊里的人设，只在和他的私聊里生效，群里照旧",

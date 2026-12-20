@@ -8,6 +8,7 @@ import {
   SearchOutlined,
   UserOutlined,
 } from "@ant-design/icons";
+import { useAgentPhone } from "./agent-workspace/AgentSheet";
 import { App as AntApp, Breadcrumb, Button, Drawer, Layout, Menu, Popconfirm, Spin, Tag, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -136,6 +137,8 @@ export function Shell({
   const location = useLocation();
   const { message } = AntApp.useApp();
   const isGuest = session.role === "guest";
+  const compact = useAgentPhone() && /^\/(?:agent\/|groups\/[^/]+\/?$|private-agent(?:\/|$))/.test(location.pathname);
+  const [mobileTitle, setMobileTitle] = useState<HTMLDivElement | null>(null);
   const field = platformField(location.pathname);
   const scope = platformScope(session.platforms, field ? new URLSearchParams(location.search).get(field) : "");
   const isUser = session.role === "user";
@@ -264,6 +267,37 @@ export function Shell({
     onLogout();
   };
 
+  const paletteButton = (
+    <button type="button" className="palette-trigger" onClick={() => { setMobileOpen(false); setPaletteOpen(true); }}
+      aria-label={limited ? "搜索页面" : "搜索页面、群组或用户"}>
+      <SearchOutlined />
+      <span className="palette-trigger-text">{limited ? "搜索页面" : "搜索页面、群组或用户"}</span>
+      <kbd className="palette-kbd">Ctrl K</kbd>
+    </button>
+  );
+  const accountTools = <>
+    {!compact && <ThemeToggle />}
+    {isUser ? (
+      // 手机上这是挨着主题切换的纯图标按钮，误触代价是重新输密码，所以先确认一下
+      <Popconfirm title="退出登录？" description="这台设备要重新输入密码才能进来。" okText="退出" onConfirm={() => void logout()} placement="bottomRight">
+        <Button className="logout-button" icon={<LogoutOutlined />} aria-label="退出登录">
+          <span className="logout-text">退出</span>
+        </Button>
+      </Popconfirm>
+    ) : (
+      <Tooltip title={isGuest ? "退出访客" : "退出登录"}>
+        <Button
+          className="logout-button"
+          icon={<LogoutOutlined />}
+          aria-label={isGuest ? "退出访客" : "退出"}
+          onClick={() => void logout()}
+        >
+          <span className="logout-text">{isGuest ? "退出访客" : "退出"}</span>
+        </Button>
+      </Tooltip>
+    )}
+  </>;
+
   const menu = (
     <Menu
       mode="inline"
@@ -306,8 +340,10 @@ export function Shell({
         open={mobileOpen}
         onClose={() => setMobileOpen(false)}
         className="mobile-nav-drawer"
+        extra={compact && accountTools}
         title={<div className="brand drawer-brand"><Wordmark /></div>}
       >
+        {compact && paletteButton}
         {menu}
         {siderFooter}
       </Drawer>
@@ -321,7 +357,8 @@ export function Shell({
               aria-label="打开导航"
               onClick={() => setMobileOpen(true)}
             />
-            <span className="mobile-brand" aria-hidden="true"><Wordmark /></span>
+            {compact ? <div className="mobile-page-title" ref={setMobileTitle} />
+              : <span className="mobile-brand" aria-hidden="true"><Wordmark /></span>}
             <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"}>
               <Button
                 className="sider-toggle"
@@ -334,16 +371,7 @@ export function Shell({
             <Breadcrumb className="app-breadcrumb" items={crumbs} />
           </div>
           <div className="app-header-right">
-            <button
-              type="button"
-              className="palette-trigger"
-              onClick={() => setPaletteOpen(true)}
-              aria-label={limited ? "搜索页面" : "搜索页面、群组或用户"}
-            >
-              <SearchOutlined />
-              <span className="palette-trigger-text">{limited ? "搜索页面" : "搜索页面、群组或用户"}</span>
-              <kbd className="palette-kbd">Ctrl K</kbd>
-            </button>
+            {compact ? <ThemeToggle /> : paletteButton}
             {isUser && <MeHeaderTools onNavigate={go} />}
             {isGuest ? (
               <Tag color="blue" icon={<EyeOutlined />}>访客 · 只读</Tag>
@@ -357,34 +385,15 @@ export function Shell({
                 </span>
               </Tooltip>
             )}
-            {!limited && dirtyCount > 0 && <Tag color="gold">{dirtyCount} 处未保存</Tag>}
-            <ThemeToggle />
-            {isUser ? (
-              // 手机上这是挨着主题切换的纯图标按钮，误触代价是重新输密码，所以先确认一下
-              <Popconfirm title="退出登录？" description="这台设备要重新输入密码才能进来。" okText="退出" onConfirm={() => void logout()} placement="bottomRight">
-                <Button className="logout-button" icon={<LogoutOutlined />} aria-label="退出登录">
-                  <span className="logout-text">退出</span>
-                </Button>
-              </Popconfirm>
-            ) : (
-              <Tooltip title={isGuest ? "退出访客" : "退出登录"}>
-                <Button
-                  className="logout-button"
-                  icon={<LogoutOutlined />}
-                  aria-label={isGuest ? "退出访客" : "退出"}
-                  onClick={() => void logout()}
-                >
-                  <span className="logout-text">{isGuest ? "退出访客" : "退出"}</span>
-                </Button>
-              </Tooltip>
-            )}
+            {!compact && !limited && dirtyCount > 0 && <Tag color="gold">{dirtyCount} 处未保存</Tag>}
+            {!compact && accountTools}
           </div>
         </Header>
         <Content className="app-content-shell">
           <div className="app-content-scroll">
             <main className="app-content" key={location.pathname}>
               <Suspense fallback={<div className="route-loading"><Spin size="large" /></div>}>
-                <Workspace.Provider value={session}><Outlet /></Workspace.Provider>
+                <Workspace.Provider value={session}><Outlet context={compact ? mobileTitle : null} /></Workspace.Provider>
               </Suspense>
             </main>
           </div>

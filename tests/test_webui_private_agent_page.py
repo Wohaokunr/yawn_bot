@@ -258,7 +258,27 @@ async def test_save_as_template_then_library_usage_and_delete(env):
     assert result["state"]["source"] == pp.SOURCE_USER_LIBRARY
     library = (await persona_routes.list_persona_library(ADMIN))["data"]
     assert library[0]["privateUsers"] == 1
-    deleted = (await persona_routes.delete_persona_library_item(template_id, ADMIN, if_match=None))["data"]
+    assert "privateUsers" not in (await persona_routes.list_persona_library(SimpleNamespace(role="user")))["data"][0]
+    pp.save_policy({"defaultTemplateId": template_id})
+    await persona_routes.patch_persona_library_item(
+        template_id, route_models.PersonaTemplatePatchBody(name="橘子", version="1"), ADMIN,
+    )
+    assert pp.state_payload(USER)["templateName"] == "橘子"
+    assert (await persona_routes.list_persona_library(ADMIN))["data"][0]["isPrivateDefault"]
+    previous = (await persona_routes.get_agent_persona(GROUP, ADMIN))["data"]
+    apply = route_models.PersonaApplyTemplateBody.model_validate({
+        "templateId": template_id, "version": previous["version"], "templateVersion": "1",
+    })
+    with pytest.raises(HTTPException) as stale:
+        await persona_routes.apply_agent_persona_template(GROUP, apply, ADMIN)
+    assert stale.value.status_code == 409
+    applied = (await persona_routes.apply_agent_persona_template(
+        GROUP, apply.model_copy(update={"template_version": "2"}), ADMIN
+    ))["data"]
+    assert applied["effectiveCard"]["name"] == "小橘"
+    deleted = (await persona_routes.delete_persona_library_item(template_id, ADMIN, if_match="2"))["data"]
+    assert pp.load_policy().default_template_id is None
+    assert (await persona_routes.get_agent_persona(GROUP, ADMIN))["data"]["effectiveCard"] == applied["effectiveCard"]
     assert deleted["privateUsersAffected"] == 1
     # 删除后私聊侧快照已刷新：这位用户回退到默认，并标记模板丢失。
     state = (await routes.get_private_persona_user(USER, ADMIN))["data"]

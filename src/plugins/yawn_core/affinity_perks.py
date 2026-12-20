@@ -522,57 +522,78 @@ def nickname_for(record: dict[str, Any], points: int | None, pol: AffinityPolicy
     return name if has_unlock(points, "nickname", pol) else ""
 
 
-def speaker_view(user_id: int, points: int | None, now: datetime, *, channel: str, include_bond: bool = True) -> dict[str, Any]:
-    """给 Agent 发言人层的字段（只有词语）：称呼、分寸、刚升级、今天的礼物。
+def _levelup_notice(pending: dict[str, Any], pol: AffinityPolicy) -> str:
+    text = f"你们的关系刚升到「{pending['level']}」"
+    unlocked = unlock_summary(pol.perks(str(pending["level"])))
+    if unlocked:
+        text += f"（他现在能用：{unlocked}）"
+    return text + "，可以自然地提一句，别报数值"
 
-    ``channel`` 为 ``group`` / ``private``：刚升级的提示每个渠道各出现一次就标记掉。
-    ``include_bond`` 时再并上羁绊字段（头衔、说话风格、主动性、心情、氛围……，见
-    :mod:`affinity_bond`）；私聊自己拆成稳定/本轮两份，传 False。
-    """
+
+def acknowledge_levelup(user_id: int, channel: str, notice: str | None) -> None:
+    """仅在确实送达后确认本轮见过的那条升级提示。预览、沉默和失败可重读。"""
+
+    if not notice:
+        return
+
+    def mark(record: dict[str, Any]) -> None:
+        pending = record.get("pending_levelup") or {}
+        if pending.get("level") and notice == _levelup_notice(pending, load_policy()):
+            pending[channel] = True
+
+    try:
+        store.update(user_id, mark)
+    except OSError:
+        from nonebot import logger
+
+        logger.warning(f"好感升级提示确认失败，用户 {user_id}")
+
+
+# 私聊长期资料只包含这些稳定字段。今日礼物、刚升级和最近往来都留在本轮。
+STABLE_SPEAKER_KEYS = frozenset({"call_them", "what_you_can_do", "title", "speech_style", "initiative"})
+
+
+def speaker_view(  # noqa: PLR0913
+    user_id: int, points: int | None, now: datetime, *, channel: str,
+    group_id: int | None = None, first_seen: datetime | None = None,
+) -> dict[str, Any]:
+    """只读发言人资料。群聊仅含本群经历，私聊按 STABLE_SPEAKER_KEYS 拆层。"""
+
+    from .affinity_bond import (
+        GROUP_VOLATILE_LIMIT,
+        backfill_first_day,
+        stable_view,
+        volatile_view,
+    )
 
     pol = load_policy()
     if not pol.enabled:
         return {}
     remember_points(user_id, points)
-    view: dict[str, Any] = {}
-    perks = pol.perks(level_for(points).name)
-    if perks.behavior and level_for(points).index > 0:
+    level = level_for(points)
+    perks = pol.perks(level.name)
+    view = stable_view(points, pol)
+    if perks.behavior and level.index > 0:
         view["what_you_can_do"] = perks.behavior
-    try:
-        record = store.load(user_id)
-    except Exception:  # noqa: BLE001
-        return view
+    record = store.load(user_id)
     name = nickname_for(record, points, pol)
     if name:
         view["call_them"] = name
+    backfill_first_day(record, first_seen)
+    recent = {}
     pending = _fresh_levelup(record, now) if pol.announce_levelup else None
     if pending and not pending.get(channel):
-        text = f"你们的关系刚升到「{pending['level']}」"
-        unlocked = unlock_summary(pol.perks(str(pending["level"])))
-        if unlocked:
-            text += f"（他现在能用：{unlocked}）"
-        view["just_leveled_up"] = text + "；可以自然地提一句，别报数值"
-
-        def mark(rec: dict[str, Any]) -> None:
-            if isinstance(rec.get("pending_levelup"), dict) and rec["pending_levelup"].get("level") == pending["level"]:
-                rec["pending_levelup"][channel] = True
-
-        try:
-            store.update(user_id, mark)
-        except Exception:  # noqa: BLE001
-            pass
+        recent["just_leveled_up"] = _levelup_notice(pending, pol)
     gifts = record.get("gifts_today") or {}
     if gifts.get("day") == _day(now) and gifts.get("names"):
-        view["gifts_today"] = f"他今天送了你：{'、'.join(list(gifts['names'])[-3:])}"
-    if include_bond:
-        from .affinity_bond import GROUP_VOLATILE_LIMIT, stable_view, volatile_view
-
-        try:
-            view.update(stable_view(points, pol))
-            view.update(volatile_view(user_id, points, record, now, pol, limit=GROUP_VOLATILE_LIMIT if channel == "group" else None))
-        except Exception:  # noqa: BLE001
-            pass
-    return view
+        recent["gifts_today"] = f"他今天送了你：{'、'.join(list(gifts['names'])[-3:])}"
+    in_group = channel == "group"
+    recent.update(volatile_view(
+        user_id, points, record, now, pol,
+        group_id=(group_id or 0) if in_group else None,
+        limit=GROUP_VOLATILE_LIMIT - len(recent) if in_group else None,
+    ))
+    return {**view, **recent}
 
 
 # ── 衰减 ────────────────────────────────────────────────────────────
@@ -784,6 +805,8 @@ __all__ = [
     "INTERACT_KEYS",
     "QUEST_BY_KEY",
     "QUEST_KINDS",
+    "STABLE_SPEAKER_KEYS",
+    "acknowledge_levelup",
     "after_grant",
     "apply_bonus",
     "bonus_limit",

@@ -933,6 +933,7 @@ def serialize_persona(row: GroupAgentConfig | None, group_id: int) -> dict[str, 
         "promptTokens": persona_prompt_tokens(resolved),
         "promptTokenLimit": PERSONA_PROMPT_TOKEN_LIMIT,
         "trimmed": bool(resolved.get("trimmed")),
+        "trimmedFields": resolved["trimmed_fields"],
         "version": persona_content_version(row),
     }
 

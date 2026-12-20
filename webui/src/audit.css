@@ -8,8 +8,7 @@
 .audit-ledger tbody tr:hover { background: var(--surface-muted); }
 .audit-ledger :is(small,time) { color: var(--ink-secondary); font: 12px/1.65 var(--mono); }
 .audit-ledger :is(strong,small,td:last-child a) { display: block; }
-.audit-ledger summary { cursor: pointer; font-weight: 600; color: var(--aqua); }
-.audit-ledger pre { white-space: pre-wrap; margin: 4px 0; padding: 8px; color: var(--ink); background: var(--surface-muted); }
+.audit-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0; padding: 12px; font: 15px/1.65 var(--mono); color: var(--ink); background: var(--surface-muted); }
 @container ledger (width < 720px) {
   .audit-ledger :is(table,tbody) { display: block; }
   .audit-ledger thead { position: absolute; overflow: hidden; clip-path: inset(100%); width: 1px; height: 1px; }
@@ -27,11 +26,22 @@
   .audit-ledger td:nth-child(4) { grid-area: result; }
   .audit-ledger td:last-child { grid-area: detail; }
   .audit-ledger td:last-child > small { display: none; }
-  .audit-ledger strong { font-size: 15px; }
+  .audit-ledger strong { font-size: 16px; }
 }
 
 @media (max-width: 540px) {
   .audit-card .ant-card-head-wrapper { flex-wrap: wrap; gap: 6px; padding-block: 12px; }
-  .audit-card .ant-card-head-title { flex-basis: 100%; }
+  .audit-card .ant-card-head-title { flex: 1 1 auto; }
   .audit-card .ant-card-extra { margin-inline-start: 0; }
+}
+
+@media (max-width: 767px) {
+  .audit-card .ant-card-body { padding: 10px 16px; }
+  .audit-card .ant-select, .audit-ledger .ant-btn { min-height: 44px; font-size: 16px; }
+  .audit-ledger tbody tr { grid-template-areas: "time result" "action detail" "target detail"; gap: 4px 8px; padding-block: 10px; }
+  .audit-ledger :is(time, .ant-tag, td) { font-size: 14px; }
+  .audit-detail a { display: flex; min-height: 44px; align-items: center; font-size: 16px; }
+  .audit-ledger td:nth-child(2) small, .audit-ledger td:nth-child(3) small { display: none; }
+  .audit-ledger td:last-child { display: flex; justify-content: end; align-items: center; }
+  .audit-ledger td:last-child .ant-btn { padding-inline: 4px; }
 }

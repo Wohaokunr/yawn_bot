@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const designCss = readFileSync("src/design-system.css", "utf8");
+const personaCss = readFileSync("src/agent-panels/persona.css", "utf8");
 const debugCss = readFileSync("src/agent-debug/debug-console.css", "utf8");
 const relationsCss = readFileSync("src/relations/relations.css", "utf8");
 
@@ -29,7 +30,7 @@ describe("WebUI design-system contract", () => {
     expect(designCss).toContain("--surface-interactive-bg");
     expect(designCss).toContain(".app-content .ant-card:hover");
     expect(designCss).toContain("transform: none !important");
-    expect(designCss).toContain(".persona-preset-card:hover");
+    expect(personaCss).toContain(".persona-choice[aria-pressed=false]:hover");
     expect(debugCss).toContain(".dbg-nav-item:hover");
   });
 
@@ -46,7 +47,8 @@ describe("WebUI design-system contract", () => {
 
   it("locks the target panels to the responsive contract", () => {
     expect(designCss).toContain(".agent-config-hero");
-    expect(designCss).toContain(".persona-config-hero");
+    expect(personaCss).toContain(".persona-stage");
+    expect(personaCss).toContain("@container (max-width: 744px)");
     expect(relationsCss).toContain(".rel .rel-toolbar");
     expect(designCss).toContain(".agent-debug-workbench");
     expect(designCss).toContain("height: clamp(480px, calc(100dvh - 224px), 720px)");

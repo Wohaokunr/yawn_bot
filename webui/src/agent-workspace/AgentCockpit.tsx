@@ -4,16 +4,19 @@ import {
   ClearOutlined,
   CopyOutlined,
   ReloadOutlined,
+  RightOutlined,
   SettingOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import { Alert, App as AntApp, Button, Card, Col, List, Popconfirm, Row, Segmented, Space, Spin, Switch, Tag, Typography } from "antd";
+import { Alert, App as AntApp, Button, Card, Col, Popconfirm, Row, Segmented, Space, Spin, Switch, Tag, Typography } from "antd";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { triggerSourceLabel } from "../agent-debug/debug-utils";
 import { api } from "../api";
 import { AdminEmpty, type ApiQuery, formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentActivity, AgentCapabilities, AgentDiagnostics, AgentExecutionTraceSummary } from "../types";
+import { AgentSheet, AgentViews } from "./AgentSheet";
+import { AgentStatusBar } from "./AgentStatusBar";
 import { ActivityChart } from "../activity-chart";
 import { diagnosticsReport, healthScore, healthTone, MemoryHealthCard, PersonaMoodCard, ToolUsageCard } from "./CockpitExtras";
 import { formatDuration, relativeTime } from "../time";
@@ -42,7 +45,8 @@ function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
-function ActivityCard({ groupId, onNavigate }: { groupId: string; onNavigate: Navigate }): React.JSX.Element {
+function ActivityCard({ groupId, onNavigate, phone }: { groupId: string; onNavigate: Navigate; phone: boolean }): React.JSX.Element {
+  const [showMembers, setShowMembers] = useState(false);
   const [hours, setHours] = useState(24);
   const query = useApiQuery({
     queryKey: ["agent-activity", groupId, hours],
@@ -52,12 +56,30 @@ function ActivityCard({ groupId, onNavigate }: { groupId: string; onNavigate: Na
   const data = query.data;
   const total = data ? data.totals.members + data.totals.bot : 0;
   const replyShare = data && total ? data.totals.bot / total : null;
+  const members = <div className="agent-cockpit-chips">
+    {data?.topMembers.map((member) => (
+      <button
+        key={member.userId}
+        type="button"
+        className="agent-cockpit-chip"
+        onClick={() => {
+          setShowMembers(false);
+          onNavigate("profiles", { "profiles.userId": member.userId });
+        }}
+        title="查看成员画像"
+      >
+        {member.name || member.userId}<em>{member.count}</em>
+      </button>
+    ))}
+  </div>;
+  const active = <><span>活跃成员</span><strong>{data?.totals.activeMembers}</strong></>;
   return (
     <Card
       className="agent-cockpit-card"
       title="群聊活跃度"
       extra={<Segmented
-        size="small"
+        aria-label="统计时段"
+        block
         value={hours}
         onChange={(value) => setHours(Number(value))}
         options={[{ value: 6, label: "6h" }, { value: 24, label: "24h" }, { value: 72, label: "3 天" }, { value: 168, label: "7 天" }]}
@@ -69,29 +91,19 @@ function ActivityCard({ groupId, onNavigate }: { groupId: string; onNavigate: Na
           <div className="agent-cockpit-kpis">
             <div><span>成员消息</span><strong>{data.totals.members}</strong></div>
             <div><span>Bot 回复</span><strong>{data.totals.bot}</strong></div>
-            <div><span>活跃成员</span><strong>{data.totals.activeMembers}</strong></div>
+            <div>{phone && data.topMembers.length > 0
+              ? <button className="agent-active-members" type="button" onClick={() => setShowMembers(true)}>{active}<RightOutlined /></button>
+              : active}</div>
             <div><span>回复占比</span><strong>{replyShare === null ? "—" : percent(replyShare)}</strong></div>
           </div>
           <ActivityChart key={hours} data={data.buckets} group
             openHour={(hour) => onNavigate("messages", { "messages.hour": hour })} />
-          {data.topMembers.length > 0 && (
-            <div className="agent-cockpit-top">
-              <div className="agent-cockpit-subtitle">最活跃成员</div>
-              <div className="agent-cockpit-chips">
-                {data.topMembers.map((member) => (
-                  <button
-                    key={member.userId}
-                    type="button"
-                    className="agent-cockpit-chip"
-                    onClick={() => onNavigate("profiles", { "profiles.userId": member.userId })}
-                    title="查看成员画像"
-                  >
-                    {member.name || member.userId}<em>{member.count}</em>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {data.topMembers.length > 0 && (phone
+            ? <AgentSheet title="最活跃成员" open={showMembers} onClose={() => setShowMembers(false)}>{members}</AgentSheet>
+            : <div className="agent-cockpit-top">
+                <div className="agent-cockpit-subtitle">最活跃成员</div>
+                {members}
+              </div>)}
         </Spin>}
     </Card>
   );
@@ -137,33 +149,28 @@ function PulseCard({ groupId, onNavigate }: { groupId: string; onNavigate: Navig
             <div><span>异常</span><strong className={failures ? "is-danger" : undefined}>{failures} / {degraded}</strong></div>
           </div>
           <Segmented
-            size="small"
+            aria-label="筛选最近执行"
             className="agent-pulse-filter"
             value={filter}
             onChange={(value) => setFilter(String(value))}
             options={PULSE_FILTERS.map((item) => ({ value: item.value, label: item.label }))}
           />
-          <List
-            size="small"
-            className="agent-pulse-list"
-            dataSource={visibleRows.slice(0, 6)}
-            locale={{ emptyText: <AdminEmpty description="本进程启动后还没有真实执行回合" /> }}
-            renderItem={(trace) => {
+          {!visibleRows.length ? <AdminEmpty description="没有符合条件的执行回合" />
+            : <div className="agent-pulse-list">{visibleRows.slice(0, 6).map((trace) => {
               const tone = traceTone(trace);
               return (
-                <List.Item className="agent-pulse-item" onClick={() => onNavigate("debug", { "debug.trace": trace.traceId })}>
-                  <div className="agent-feed-row">
+                <button type="button" key={trace.traceId} className="agent-pulse-item" onClick={() => onNavigate("debug", { "debug.trace": trace.traceId })}>
+                  <span className="agent-feed-row">
                     <Tag color={tone.color}>{tone.label}</Tag>
                     <span className="agent-feed-main">{triggerSourceLabel(trace.triggerSource ?? trace.mode)}</span>
                     {trace.hasTool && <Tag className="agent-feed-flag">工具</Tag>}
                     {trace.hasMedia && <Tag className="agent-feed-flag">媒体</Tag>}
                     <span className="agent-feed-meta">{formatDuration(trace.durationMs)}</span>
                     <span className="agent-feed-time">{relativeTime(trace.startedAt)}</span>
-                  </div>
-                </List.Item>
+                  </span>
+                </button>
               );
-            }}
-          />
+            })}</div>}
           <Text type="secondary" className="agent-cockpit-footnote">Trace 只保存在当前进程内存，重启后清空；点一条可在调试台查看完整事件。</Text>
         </>}
     </Card>
@@ -199,10 +206,10 @@ function HealthCard({
   return (
     <Card className="agent-cockpit-card" title="健康检查与快捷操作">
       {data.blockers.length === 0
-        ? <Alert type="success" showIcon message="没有发现阻塞" description="触发条件、LLM 路由、主动额度和记忆治理状态均未发现明确异常。" />
+        ? <Alert type="success" showIcon title="没有发现阻塞" description="触发条件、LLM 路由、主动额度和记忆治理状态均未发现明确异常。" />
         : <Space orientation="vertical" size="small" style={{ width: "100%" }}>
           {data.blockers.map((item) => (
-            <Alert key={item.code} type={item.severity} showIcon message={item.title} description={item.detail} />
+            <Alert key={item.code} type={item.severity} showIcon title={item.title} description={item.detail} />
           ))}
         </Space>}
       <div className="agent-cockpit-actions">
@@ -373,7 +380,7 @@ function CapabilityCard({ groupId, platform }: { groupId: string; platform: stri
               <Alert
                 type="warning"
                 showIcon
-                message="存在运行时降级能力"
+                title="存在运行时降级能力"
                 description={capabilities.segments
                   .filter((item) => item.runtimeUnsupported)
                   .map((item) => `${item.type}: ${item.lastFailureReason || "后端不兼容"}`)
@@ -394,20 +401,15 @@ function LlmRouteCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
         ? <Tag color="red">Provider 未配置</Tag>
         : <Tag color="green">路由可用</Tag>}
     >
-      <List
-        size="small"
-        dataSource={data.llm.routes}
-        locale={{ emptyText: <AdminEmpty description="暂无 LLM 路由" /> }}
-        renderItem={(route) => (
-          <List.Item>
-            <List.Item.Meta
-              title={<Space><Text strong>{LLM_TASK_LABELS[route.task] ?? route.task}</Text><Tag>{route.profile}</Tag></Space>}
-              description={`${route.provider} · ${route.model || "未配置模型"} · thinking=${route.thinking}${route.reasoningEffort && route.reasoningEffort !== "auto" ? ` · effort=${route.reasoningEffort}` : ""}`}
-            />
-            <Tag color={route.configured ? "green" : "red"}>{route.configured ? "可用" : "不可用"}</Tag>
-          </List.Item>
-        )}
-      />
+      {!data.llm.routes.length ? <AdminEmpty description="暂无 LLM 路由" /> : data.llm.routes.map((route) => (
+        <div key={route.task} className="agent-route">
+          <Text strong>{LLM_TASK_LABELS[route.task] ?? route.task}</Text>
+          <Tag>{route.profile}</Tag>
+          <Tag color={route.configured ? "green" : "red"}>{route.configured ? "可用" : "不可用"}</Tag>
+          <p>{route.provider} · {route.model || "未配置模型"} · thinking={String(route.thinking)}
+            {route.reasoningEffort && route.reasoningEffort !== "auto" && ` · effort=${route.reasoningEffort}`}</p>
+        </div>
+      ))}
     </Card>
   );
 }
@@ -416,6 +418,7 @@ function LlmRouteCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
 export function AgentCockpit({
   groupId,
   groupLabel,
+  phone,
   diagnosticsQuery,
   autoRefresh,
   onAutoRefreshChange,
@@ -423,12 +426,14 @@ export function AgentCockpit({
 }: {
   groupId: string;
   groupLabel: string;
+  phone: boolean;
   diagnosticsQuery: ApiQuery<AgentDiagnostics>;
   autoRefresh: boolean;
   onAutoRefreshChange: (value: boolean) => void;
   onNavigate: Navigate;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
+  const [view, setView] = useState("activity");
   const data = diagnosticsQuery.data;
   if (!data) {
     return diagnosticsQuery.error
@@ -444,9 +449,27 @@ export function AgentCockpit({
       message.error("浏览器不允许写入剪贴板");
     }
   };
+  const telegram = data.platform === "telegram";
+  const capability = { key: "capabilities", label: "平台连接", xl: telegram ? 24 : 12, content: <CapabilityCard groupId={groupId} platform={data.platform} /> };
+  const cards: Array<{ key: string; label: string; xl: number; lg?: number; content: React.ReactNode }> = [
+    ...(telegram ? [capability] : []),
+    { key: "activity", label: "群聊活跃度", xl: 14, content: <ActivityCard groupId={groupId} onNavigate={onNavigate} phone={phone} /> },
+    { key: "pulse", label: "最近执行", xl: 10, content: <PulseCard groupId={groupId} onNavigate={onNavigate} /> },
+    { key: "health", label: "诊断与额度", xl: 10, content: <HealthCard groupId={groupId} data={data} onNavigate={onNavigate} onChanged={diagnosticsQuery.reload} /> },
+    { key: "rhythm", label: "对话节奏", xl: 14, content: <RhythmCard data={data} /> },
+    { key: "mood", label: "人设与心情", xl: 8, lg: 12, content: <PersonaMoodCard groupId={groupId} onNavigate={onNavigate} /> },
+    { key: "memory", label: "记忆整理", xl: 8, lg: 12, content: <MemoryHealthCard data={data} onNavigate={onNavigate} /> },
+    { key: "tools", label: "工具使用", xl: 8, content: <ToolUsageCard groupId={groupId} onNavigate={onNavigate} /> },
+    ...(!telegram ? [capability] : []),
+    { key: "routes", label: "模型路由", xl: telegram ? 24 : 12, content: <LlmRouteCard data={data} /> },
+  ];
   return (
     <div className="agent-cockpit">
-      <div className="agent-cockpit-toolbar">
+      {phone && <>
+        <AgentStatusBar groupId={groupId} diagnosticsQuery={diagnosticsQuery} compact={view !== "health"} onNavigate={() => setView("health")} />
+        <AgentViews views={cards.map((card) => [card.key, card.label])} value={view} onChange={setView} label="选择查看内容" />
+      </>}
+      {(!phone || view === "health") && <div className="agent-cockpit-toolbar">
         <div className={`agent-health-score is-${healthTone(score)}`} aria-label={`健康分 ${score}`}>
           <strong>{score}</strong>
           <span>健康分</span>
@@ -462,21 +485,10 @@ export function AgentCockpit({
           <Button size="small" icon={<ReloadOutlined />} onClick={diagnosticsQuery.reload} loading={diagnosticsQuery.refreshing}>刷新诊断</Button>
           <Button size="small" icon={<CopyOutlined />} onClick={() => void copyReport()}>复制诊断报告</Button>
         </div>
-      </div>
-      <Row gutter={[16, 16]}>
-        {data.platform === "telegram" && <Col xs={24}><CapabilityCard groupId={groupId} platform={data.platform} /></Col>}
-        <Col xs={24} xl={14}><ActivityCard groupId={groupId} onNavigate={onNavigate} /></Col>
-        <Col xs={24} xl={10}><PulseCard groupId={groupId} onNavigate={onNavigate} /></Col>
-        <Col xs={24} xl={10}>
-          <HealthCard groupId={groupId} data={data} onNavigate={onNavigate} onChanged={diagnosticsQuery.reload} />
-        </Col>
-        <Col xs={24} xl={14}><RhythmCard data={data} /></Col>
-        <Col xs={24} lg={12} xl={8}><PersonaMoodCard groupId={groupId} onNavigate={onNavigate} /></Col>
-        <Col xs={24} lg={12} xl={8}><MemoryHealthCard data={data} onNavigate={onNavigate} /></Col>
-        <Col xs={24} xl={8}><ToolUsageCard groupId={groupId} onNavigate={onNavigate} /></Col>
-        {data.platform !== "telegram" && <Col xs={24} xl={12}><CapabilityCard groupId={groupId} platform={data.platform} /></Col>}
-        <Col xs={24} xl={data.platform === "telegram" ? 24 : 12}><LlmRouteCard data={data} /></Col>
-      </Row>
+      </div>}
+      {phone ? cards.find((card) => card.key === view)?.content : <Row gutter={[16, 16]}>
+        {cards.map(({ key, content, xl, lg }) => <Col key={key} xs={24} lg={lg} xl={xl}>{content}</Col>)}
+      </Row>}
     </div>
   );
 }

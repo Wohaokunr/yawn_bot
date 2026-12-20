@@ -1,5 +1,7 @@
 import { BarChartOutlined, ClearOutlined, DiffOutlined, ExperimentOutlined, QuestionCircleOutlined } from "@ant-design/icons";
 import { Button, Modal, Popconfirm, Segmented, Tooltip, Typography } from "antd";
+import { useState } from "react";
+import { AgentSheet, AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
 import type { AgentExecutionTraceStats } from "../types";
 import { formatDuration } from "./trace-analysis";
 
@@ -72,6 +74,32 @@ export function DebugHeader({
   onClearBuffer: () => void;
   clearing: boolean;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [statsOpen, setStatsOpen] = useState(false);
+  const clear = (
+  <Popconfirm
+    title="清空本群的 Trace 缓冲？"
+    description="只清理 Bot 进程内存里的诊断记录，不影响数据库、审计和 Agent 状态。"
+    okText="清空"
+    cancelText="取消"
+    okButtonProps={{ danger: true }}
+    onConfirm={onClearBuffer}
+    disabled={!stats || stats.total === 0}
+  >
+    <Button icon={<ClearOutlined />} loading={clearing} disabled={!stats || stats.total === 0}>清空缓冲</Button>
+  </Popconfirm>
+  );
+  if (phone) return <>
+    <AgentViews label="调试台视图" views={[
+      ["trace", "执行"], ...(simulation ? [["lab", "模拟"]] : []), ["compare", "对比"], ["stats", "统计"],
+    ]} value={view} onChange={(key) => key === "stats" ? setStatsOpen(true) : onViewChange(key as DebugView)} />
+    <AgentSheet title="本群执行统计" open={statsOpen} onClose={() => setStatsOpen(false)} footer={clear}>
+      <div className="dbg">
+        <DebugStatsStrip stats={stats} error={statsError} />
+        <Text type="secondary">只统计当前进程最近 {stats?.capacity ?? 12} 条执行记录，重启后清空。</Text>
+      </div>
+    </AgentSheet>
+  </>;
   return <div className="dbg-header">
     <div className="dbg-header-bar">
       <Segmented
@@ -83,17 +111,7 @@ export function DebugHeader({
       />
       <div className="dbg-header-actions">
         <Text type="secondary" className="dbg-safety">{simulation ? "模拟不会执行工具操作" : "真实执行记录 · 仅分析与对比"}</Text>
-        <Popconfirm
-          title="清空本群的 Trace 缓冲？"
-          description="只清理 Bot 进程内存里的诊断记录，不影响数据库、审计和 Agent 状态。"
-          okText="清空"
-          cancelText="取消"
-          okButtonProps={{ danger: true }}
-          onConfirm={onClearBuffer}
-          disabled={!stats || stats.total === 0}
-        >
-          <Button icon={<ClearOutlined />} loading={clearing} disabled={!stats || stats.total === 0}>清空缓冲</Button>
-        </Popconfirm>
+        {clear}
         <Tooltip title="快捷键（?）">
           <Button aria-label="查看快捷键" icon={<QuestionCircleOutlined />} onClick={onShowShortcuts} />
         </Tooltip>

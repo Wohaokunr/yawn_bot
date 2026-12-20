@@ -1,7 +1,6 @@
 // 「私聊 Agent」页的纯函数（无 React，便于单测）。
-import { composeText } from "../agent-prompts/prompt-meta";
 import type { PromptOverride } from "../agent-prompts/prompt-meta";
-import type { PersonaMode, PrivatePromptIssue, PrivateScope, PrivateSectionRow, PrivateSnapshot } from "./private-api";
+import type { PersonaMode, PrivatePromptIssue, PrivateSectionRow } from "./private-api";
 
 export type PrivateTab = "prompts" | "persona" | "captures" | "bridge" | "memory" | "offers";
 export const PRIVATE_TABS: PrivateTab[] = ["prompts", "persona", "captures", "bridge", "memory", "offers"];
@@ -29,22 +28,6 @@ export function parsePrivateTab(value: string | null): PrivateTab {
 export function cleanUserId(value: string | null | undefined): string {
   const text = String(value ?? "").trim();
   return /^\d{5,12}$/.test(text) ? text : "";
-}
-
-export function ownOverride(row: PrivateSectionRow, scope: PrivateScope): PromptOverride | null {
-  return scope === "user" ? row.userOverride : row.globalOverride;
-}
-
-export function baseOf(row: PrivateSectionRow): string {
-  return row.defaultText ?? row.sample?.text ?? "";
-}
-
-/** 本人范围下“下一层”（全局）的生效文字：本人覆盖叠在它上面。 */
-export function inheritedOf(row: PrivateSectionRow, scope: PrivateScope): string {
-  const base = baseOf(row);
-  if (scope === "global" || !row.globalOverride) return base;
-  if (row.globalOverride.mode === "builtin") return base;
-  return composeText(base, row.globalOverride.mode, row.globalOverride.text);
 }
 
 export type PrivateFilter = "all" | "modified" | "mine" | "safety" | "disabled" | "tools";
@@ -214,11 +197,6 @@ export function parsePrivateImport(raw: string): { changes: Array<{ sectionId: s
 export function tokenBar(used: number, limit: number): { percent: number; status: "normal" | "exception" } {
   const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   return { percent, status: used > limit ? "exception" : "normal" };
-}
-
-/** 私聊快照按链路显示（任务名都是 agent_dialogue，看不出是主回合还是小助手）。 */
-export function withPipelineTask(snapshot: PrivateSnapshot): PrivateSnapshot {
-  return snapshot.pipeline ? { ...snapshot, task: `private_${snapshot.pipeline}` } : snapshot;
 }
 
 // 群聊 ↔ 私聊协作：状态与原因的中文标签

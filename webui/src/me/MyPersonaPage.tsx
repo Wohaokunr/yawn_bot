@@ -1,12 +1,15 @@
 import { LockOutlined, ReloadOutlined, SaveOutlined, UndoOutlined } from "@ant-design/icons";
-import { Alert, App as AntApp, Button, Card, Empty, Popconfirm, Select, Skeleton, Space, Tag, Timeline, Typography } from "antd";
-import { useEffect, useMemo, useState } from "react";
-import { PersonaCardForm } from "../private-agent/PersonaTab";
+import { Alert, App as AntApp, Button, Card, Empty, Popconfirm, Skeleton, Space, Tag, Timeline, Typography } from "antd";
+import { useMemo, useState } from "react";
+import { PersonaCardForm } from "../agent-panels/PersonaEditor";
+import { PrivatePersonaPicker } from "../agent-panels/PersonaLibrary";
+import { AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { ApiError } from "../api";
 import { PERSONA_MODE_META, personaActionLabel } from "../private-agent/private-meta";
-import { PageHeader, QueryErrorAlert, useApiQuery, useUnsavedChanges } from "../shared";
+import { DraftDiffModal, PageHeader, QueryErrorAlert, ServerDraftUpdateAlert, useApiQuery, useDraftSafeServerData, useUnsavedChanges } from "../shared";
 import type { PersonaCard } from "../types";
 import { meApi, type MyPersonaState, type PersonaWriteResult } from "./me-api";
-import { formatQqTime, personaDiff } from "./me-meta";
+import { formatQqTime, personaDiff, personaFieldKey } from "./me-meta";
 import "./me.css";
 
 const { Text, Paragraph } = Typography;
@@ -15,18 +18,22 @@ function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
+function snapshot(state: MyPersonaState) {
+  return { ...state, version: JSON.stringify([state.revision, state.effectiveCard, state.canEdit, state.options.fields]) };
+}
+
 export function MyPersonaPage(): React.JSX.Element {
   const { message } = AntApp.useApp();
-  const query = useApiQuery({ queryKey: ["me", "persona"], fetcher: () => meApi.persona() });
+  const phone = useAgentPhone();
+  const [page, setPage] = useState("");
+  const query = useApiQuery({
+    queryKey: ["me", "persona"], fetcher: () => meApi.persona(),
+    invalidation: { resources: ["user_private_agent", "private_agent_persona", "agent_persona_library"] },
+  });
+  const [diffOpen, setDiffOpen] = useState(false);
   const [state, setState] = useState<MyPersonaState | null>(null);
   const [draft, setDraft] = useState<PersonaCard | null>(null);
   const [busy, setBusy] = useState("");
-
-  useEffect(() => {
-    if (!query.data) return;
-    setState(query.data);
-    setDraft(query.data.effectiveCard);
-  }, [query.data]);
 
   const diff = useMemo(
     () => (state && draft ? personaDiff(state.effectiveCard, draft, state.options.fields) : null),
@@ -36,15 +43,20 @@ export function MyPersonaPage(): React.JSX.Element {
 
   // 有没保存的改动时，切页面会先确认
   useUnsavedChanges(dirty);
+  const server = useMemo(() => query.data ? snapshot(query.data) : null, [query.data]);
+  const drafts = useDraftSafeServerData(server, dirty, (value) => {
+    setState(value);
+    setDraft(value.effectiveCard);
+  }, setState);
 
   const run = async (key: string, action: () => Promise<PersonaWriteResult>, done: (result: PersonaWriteResult) => string): Promise<void> => {
     setBusy(key);
     try {
       const result = await action();
-      setState(result.state);
-      setDraft(result.state.effectiveCard);
+      drafts.acceptServerData(snapshot(result.state));
       message.success(done(result));
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) query.reload();
       message.error(errorText(reason));
     } finally {
       setBusy("");
@@ -57,11 +69,23 @@ export function MyPersonaPage(): React.JSX.Element {
   const mode = PERSONA_MODE_META[state.mode];
   const editable = state.canEdit;
   const options = state.options;
+  const canSpend = editable && state.editsLeftToday > 0 && !busy && !drafts.remoteUpdate;
 
-  return <div className="me-page">
+  const library = editable && (options.library.length > 0 || options.presets.length > 0);
+  const pages = [
+    ...(library ? [["library", "切换人设"]] : []),
+    ["current", "正在使用"], ["profile", "基本资料"], ["traits", "性格调节"], ["lists", "表达与偏好"],
+    ["compiled", "生效提示词"], ["history", "修改与撤销"],
+  ];
+  const pane = pages.find(([key]) => page === key)?.[0] ?? pages[0][0];
+  const show = (key: string) => !phone || pane === key;
+  const editing = !phone || ["profile", "traits", "lists"].includes(pane);
+  const remaining = editable && <Text type="secondary" className="me-hint">今天还能改 {state.editsLeftToday}/{state.selfEditDaily} 次</Text>;
+
+  return <div className="me-page me-persona">
     <PageHeader
       title="私聊人设"
-      subtitle="Bot 和你一对一私聊时用的人设，只对你生效，群里照旧"
+      subtitle={phone ? "只对你生效" : "只对你的私聊生效，群里照旧"}
       status={<Tag color={mode?.color}>{state.sourceLabel}</Tag>}
       onRefresh={query.reload}
       refreshing={query.refreshing}
@@ -72,85 +96,71 @@ export function MyPersonaPage(): React.JSX.Element {
         type="warning"
         showIcon
         icon={<LockOutlined />}
-        message={state.blockedReason ?? "现在不能自己改"}
-        description="可以看当前人设；需要调整请联系管理员。"
+        title={state.blockedReason ?? "现在不能自己改"}
+        description="可以查看当前人设，需要调整请联系管理员。"
       />
     )}
 
+    {phone && <AgentViews label="我的人设操作" views={pages} value={pane} onChange={setPage} />}
     <div className="me-persona-grid">
-      <Card
+      {(editing || (phone && pane === "library")) && <Card
         size="small"
-        title="编辑人设"
+        title={phone ? draft.name : "编辑人设"}
         className="me-persona-editor"
-        extra={editable && <Text type="secondary" className="me-hint">今天还能改 {state.editsLeftToday}/{state.selfEditDaily} 次</Text>}
+        extra={remaining}
       >
-        {editable && (options.presets.length > 0 || options.library.length > 0) && (
-          <div className="me-quick-pick">
-            {options.presets.length > 0 && (
-              <Select
-                placeholder="套用内置模板"
-                aria-label="套用内置模板"
-                value={null}
-                loading={busy === "preset"}
-                onChange={(id: string) => void run("preset", () => meApi.usePreset(id), () => "已套用模板，名字保持不变")}
-                options={options.presets.map((item) => ({ value: item.id, label: item.label, title: item.description }))}
-                style={{ minWidth: 180 }}
-              />
-            )}
-            {options.library.length > 0 && (
-              <Select
-                placeholder="用人设库里的人设"
-                aria-label="用人设库里的人设"
-                value={state.mode === "library" ? state.templateId : null}
-                loading={busy === "template"}
-                onChange={(id: string) => void run("template", () => meApi.useTemplate(id), (result) => `已改为跟随「${result.state.templateName ?? "模板"}」`)}
-                options={options.library.map((item) => ({ value: item.id, label: item.name, title: item.summary }))}
-                style={{ minWidth: 200 }}
-              />
-            )}
-          </div>
-        )}
-        <fieldset disabled={!editable} className="me-fieldset">
-          <PersonaCardForm value={draft} onChange={setDraft} />
-        </fieldset>
+        {drafts.remoteUpdate && <ServerDraftUpdateAlert onKeep={drafts.keepDraft}
+          onCompare={() => setDiffOpen(true)} onReload={drafts.reloadRemote} />}
+        <DraftDiffModal open={diffOpen} draft={draft} server={drafts.remoteUpdate?.effectiveCard} onClose={() => setDiffOpen(false)} />
+        {library && show("library") && <PrivatePersonaPicker options={options} current={state.mode === "library" ? state.templateId : null}
+          disabled={!canSpend || dirty}
+          onTemplate={(id) => void run("template", () => meApi.useTemplate(id, state.revision), () => "私聊会跟随这套人设")}
+          onPreset={(id) => void run("preset", () => meApi.usePreset(id, state.revision), () => "已套用预设，名字保持不变")} />}
+        {editable && show("library") && dirty && <p className="me-hint">保存或放弃当前改动后可切换人设。</p>}
+        {editable && state.editsLeftToday === 0 && <p className="me-hint">今天的修改次数已用完，仍可撤销或回到默认。</p>}
+        {editing && <PersonaCardForm value={draft} original={state.effectiveCard} onChange={setDraft} page={phone ? pane : undefined} privateChat
+          canEdit={(key) => canSpend && personaFieldKey(key) in options.fields} />}
         {diff && diff.blocked.length > 0 && (
-          <Alert type="info" showIcon message={`管理员没开放这些字段给你改：${diff.blocked.join("、")}，保存时会被拒绝`} />
+          <Alert type="info" showIcon title={`管理员没开放这些字段给你改：${diff.blocked.join("、")}，保存时会被拒绝`} />
         )}
-        {editable && (
+        {editable && dirty && (
           <div className="me-actions">
             <Space wrap>
               <Button
                 type="primary"
                 icon={<SaveOutlined />}
-                disabled={!dirty || (diff?.blocked.length ?? 0) > 0}
+                disabled={!canSpend || !dirty || (diff?.blocked.length ?? 0) > 0}
                 loading={busy === "save"}
-                onClick={() => diff && void run("save", () => meApi.patchPersona(diff.fields), (result) => (result.changed.length ? `已保存：${result.changed.join("、")}` : "已保存"))}
-              >保存（下一句就生效）</Button>
-              <Button disabled={!dirty} onClick={() => setDraft(state.effectiveCard)}>放弃改动</Button>
-            </Space>
-            <Space wrap>
-              <Button icon={<UndoOutlined />} disabled={state.history.length === 0} loading={busy === "undo"} onClick={() => void run("undo", () => meApi.undoPersona(), () => "已撤销上一次修改")}>撤销上一次</Button>
-              <Popconfirm title="回到默认人设？" description="当前的设置会留在历史里，可以撤销。" onConfirm={() => run("reset", () => meApi.resetPersona(), () => "已回到默认人设")}>
-                <Button icon={<ReloadOutlined />} loading={busy === "reset"} disabled={state.mode === "follow"}>回到默认</Button>
-              </Popconfirm>
+                onClick={() => diff && void run("save", () => meApi.patchPersona(diff.fields, state.revision), (result) => (result.changed.length ? `已保存：${result.changed.join("、")}` : "已保存"))}
+              >保存人设</Button>
+              <Button disabled={!dirty} onClick={() => drafts.remoteUpdate ? drafts.reloadRemote() : setDraft(state.effectiveCard)}>放弃改动</Button>
             </Space>
           </div>
         )}
-      </Card>
+      </Card>}
 
-      <div className="me-persona-side">
-        <Card size="small" title="现在的样子">
-          <Paragraph className="me-summary">{state.summary}</Paragraph>
-          <Text type="secondary" className="me-hint">
-            {mode?.hint}
-            {state.callThem && <> · 称呼你“{state.callThem}”{state.callThemSource === "chat_prefs" ? "（来自你在聊天里说的偏好）" : ""}</>}
-          </Text>
-          <details className="me-compiled">
-            <summary>模型实际看到的人设（约 {state.promptTokens}/{state.promptTokenLimit} Token）</summary>
+      {(!phone || ["current", "compiled", "history"].includes(pane)) && <div className="me-persona-side">
+        {(show("current") || show("compiled")) && <Card size="small" title={state.effectiveCard.name}>
+          {show("current") && <>
+            <Paragraph className="me-summary">{state.summary}</Paragraph>
+            <Text type="secondary" className="me-hint">
+              {mode?.hint}
+              {state.callThem && <> · 称呼你“{state.callThem}”{state.callThemSource === "chat_prefs" ? "（来自聊天偏好）" : ""}</>}
+            </Text>
+          </>}
+          {show("compiled") && <div className="me-compiled">
+            <span>当前提示词 · 约 {state.promptTokens}/{state.promptTokenLimit} tokens</span>
             <pre>{state.compiled}</pre>
-          </details>
-        </Card>
-        <Card size="small" title="最近的修改">
+          </div>}
+        </Card>}
+        {show("history") && <Card size="small" title="最近的修改">
+          {editable && <Space wrap className="me-undo">
+            <Button icon={<UndoOutlined />} disabled={!!busy || dirty || state.history.length === 0} loading={busy === "undo"} onClick={() => void run("undo", () => meApi.undoPersona(state.revision), () => "已撤销上一次修改")}>撤销上一次</Button>
+            <Popconfirm title="回到默认人设？" description="当前的设置会留在历史里，可以撤销。" onConfirm={() => run("reset", () => meApi.resetPersona(state.revision), () => "已回到默认人设")}>
+              <Button icon={<ReloadOutlined />} loading={busy === "reset"} disabled={!!busy || dirty || state.mode === "follow"}>回到默认</Button>
+            </Popconfirm>
+          </Space>}
+          {dirty && <p className="me-hint">保存或放弃草稿后可撤销。</p>}
           {state.history.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没改过" /> : (
             <Timeline
               items={state.history.slice(0, 8).map((item) => ({
@@ -166,8 +176,8 @@ export function MyPersonaPage(): React.JSX.Element {
             />
           )}
           <Text type="secondary" className="me-hint">在私聊里对 Bot 说“以后自称本喵”这类话，也会记在这里。</Text>
-        </Card>
-      </div>
+        </Card>}
+      </div>}
     </div>
   </div>;
 }

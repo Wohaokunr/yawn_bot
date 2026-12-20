@@ -156,10 +156,12 @@ function renderDebugger(initial = "/agent/1?tab=debug"): void {
   );
 }
 
+let phone = false;
+
 beforeAll(() => {
   vi.stubGlobal("ResizeObserver", ResizeObserverMock);
-  vi.stubGlobal("matchMedia", vi.fn(() => ({
-    matches: false,
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: phone && query === "(max-width: 767px)",
     media: "",
     onchange: null,
     addListener: vi.fn(),
@@ -173,6 +175,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   runCount = 0;
+  phone = false;
   window.localStorage.clear();
   apiMock.mockReset();
   apiMock.mockImplementation((path: string, init?: RequestInit) => {
@@ -199,6 +202,26 @@ beforeEach(() => {
 });
 
 describe("AgentDebugger 2.0", () => {
+  it("手机只在选中记录时加载详情，深链可直接查看单个事件", async () => {
+    phone = true;
+    const page = render(<MemoryRouter initialEntries={["/agent/1?tab=debug"]}>
+      <AntApp><AgentDebugger groupId="1" /><LocationProbe /></AntApp>
+    </MemoryRouter>);
+    const list = await screen.findByRole("listbox", { name: "Trace" });
+    expect(screen.getByLabelText("location")).not.toHaveTextContent("debug.trace");
+    expect(apiMock.mock.calls.some(([path]) => String(path).includes("/execution-traces/trace-"))).toBe(false);
+    fireEvent.click(within(list).getAllByRole("option")[0]);
+    expect(await screen.findByText("总耗时")).toBeInTheDocument();
+    expect(document.querySelector(".dbg-timeline")).toBeNull();
+    fireEvent.click(document.querySelector(".agent-sheet .ant-drawer-close")!);
+    await waitFor(() => expect(screen.getByLabelText("location")).not.toHaveTextContent("debug.trace"));
+    page.unmount();
+    renderDebugger("/agent/1?tab=debug&debug.trace=trace-new-0001&debug.event=e3");
+    await waitFor(() => expect(document.querySelector(".dbg-event")).toHaveAttribute("data-event-id", "e3"));
+    expect(document.querySelectorAll(".dbg-event")).toHaveLength(1);
+    expect(document.querySelector(".dbg-event details")).toBeNull();
+  });
+
   it("switches back to Trace analysis with a message replay in the URL", async () => {
     renderDebugger("/agent/1?tab=debug&debug.messageId=501");
     await screen.findByText("生成调试快照");

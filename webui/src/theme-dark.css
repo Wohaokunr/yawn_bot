@@ -92,30 +92,8 @@
   background: var(--surface-muted);
 }
 
-:root[data-theme="dark"] .persona-note-soft {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .persona-trial-run-row {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .persona-trial-result {
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .persona-compiled-preview pre {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .persona-library-item {
-  background: var(--surface);
-}
-
 :root[data-theme="dark"] .agent-studio-page .agent-config-eyebrow,
-:root[data-theme="dark"] .agent-studio-page .persona-config-eyebrow,
-:root[data-theme="dark"] .agent-studio-page .agent-config-section-kicker,
-:root[data-theme="dark"] .agent-studio-page .persona-config-section-kicker {
+:root[data-theme="dark"] .agent-studio-page .agent-config-section-kicker {
   border-color: var(--border);
   background: var(--surface);
 }
@@ -134,8 +112,7 @@
   background: var(--brand-50);
 }
 
-:root[data-theme="dark"] .agent-studio-page .agent-config-note-soft,
-:root[data-theme="dark"] .agent-studio-page .persona-note-soft {
+:root[data-theme="dark"] .agent-studio-page .agent-config-note-soft {
   background: var(--info-bg);
 }
 
@@ -211,10 +188,7 @@
 }
 
 :root[data-theme="dark"] .agent-studio-page .agent-config-metric,
-:root[data-theme="dark"] .agent-studio-page .persona-config-metric,
 :root[data-theme="dark"] .agent-studio-page .agent-master-card,
-:root[data-theme="dark"] .agent-studio-page .persona-master-card,
-:root[data-theme="dark"] .agent-studio-page .persona-master-card.is-enabled,
 :root[data-theme="dark"] .agent-studio-page .agent-config-toggle-card,
 :root[data-theme="dark"] .agent-studio-page .agent-config-toggle-card-featured {
   background: var(--surface);
@@ -288,26 +262,6 @@
 
 :root[data-theme="dark"] .dbg-behavior.is-changed {
   background: var(--surface-muted);
-}
-
-/* ── agent-prompts/prompts.css ── */
-:root[data-theme="dark"] .ps-chip.is-safety {
-  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
-  color: var(--danger);
-}
-
-:root[data-theme="dark"] .pst-safety-icon {
-  color: var(--danger);
-}
-
-:root[data-theme="dark"] .pst-diff-add {
-  background: var(--surface-muted);
-  color: var(--success);
-}
-
-:root[data-theme="dark"] .pst-diff-del {
-  background: var(--surface-muted);
-  color: var(--danger);
 }
 
 /* ── relations/relations.css ── */
@@ -436,11 +390,4 @@
 :root[data-theme="dark"] .rg-node-core > circle,
 :root[data-theme="dark"] .rg-node-pin {
   stroke: var(--surface);
-}
-
-/* 人设模板卡选中态：原样式是浅色渐变，深色下文字看不清（群管理员人设页暴露出来） */
-:root[data-theme="dark"] .persona-preset-card.is-selected {
-  border-color: var(--brand);
-  background: var(--brand-50);
-  box-shadow: 0 0 0 3px var(--brand-100);
 }

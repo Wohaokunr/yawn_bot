@@ -77,6 +77,7 @@ export interface PromptSpan {
   title?: string;
   category?: string | null;
   safety?: boolean;
+  editable?: boolean;
   mode?: string | null;
   scope?: string | null;
 }
@@ -93,6 +94,8 @@ export interface PromptMessage {
 
 export interface PromptSnapshot {
   id: string;
+  pipeline?: string | null;
+  persona?: { source: string; label: string; name: string | null; templateName: string | null } | null;
   round: number;
   capturedAt: string;
   kind: "complete" | "tools" | "unsent" | string;
@@ -159,7 +162,7 @@ export const TASK_LABELS: Record<string, string> = {
   agent_router: "工具路由",
   agent_image: "识图",
   agent_memory: "记忆整理",
-  // 私聊请求按链路标注（「私聊 Agent → 最近请求」把 pipeline 换成这些键）。
+  // 私聊链路的展示名称，不修改捕获的原始任务名。
   private_turn: "私聊主回合",
   private_report: "私聊汇报",
   private_coordinate: "私聊协调",
@@ -170,6 +173,7 @@ export const TASK_LABELS: Record<string, string> = {
 export const SCOPE_LABELS: Record<string, string> = {
   global: "全局",
   group: "本群",
+  user: "本人",
   draft: "草稿",
 };
 
@@ -191,28 +195,41 @@ export function composeText(base: string, mode: PromptMode | "default" | "inheri
 }
 
 /** 这一行的“基础文字”：固定段落用默认值，动态段落用最近一次生成的样例。 */
-export function baseText(row: PromptSectionRow): string {
+export function baseText(row: Pick<PromptSectionRow, "defaultText" | "sample">): string {
   return row.defaultText ?? row.sample?.text ?? "";
 }
 
-/** 当前范围下“这一层”的覆盖；全局范围看 globalOverride，本群范围看 groupOverride。 */
-export function scopedOverride(row: PromptSectionRow, scope: PromptScope): PromptOverride | null {
-  return scope === "group" ? row.groupOverride : row.globalOverride;
+type ScopedContent = Pick<PromptSectionRow, "defaultText" | "sample" | "globalOverride"> & {
+  groupOverride?: PromptOverride | null;
+  userOverride?: PromptOverride | null;
+};
+type Scope = PromptScope | "user";
+
+export function scopedOverride(row: ScopedContent, scope: Scope): PromptOverride | null {
+  if (scope === "global") return row.globalOverride;
+  return (scope === "group" ? row.groupOverride : row.userOverride) ?? null;
 }
 
-/** 本群范围下下层（全局）的生效文字，用来预览“本群改动叠在全局之上”的效果。 */
-export function inheritedText(row: PromptSectionRow, scope: PromptScope): string {
+/** 只在继承时读取全局配置。运行时只取优先级最高的一层，再与默认文本组合。 */
+export function inheritedText(row: ScopedContent, scope: Scope): string {
   const base = baseText(row);
   if (scope === "global" || !row.globalOverride) return base;
   return composeText(base, row.globalOverride.mode, row.globalOverride.text);
 }
 
-export function validateDraft(row: PromptSectionRow, mode: PromptMode, text: string, confirmSafety: boolean): string | null {
+export function draftText(row: ScopedContent, scope: Scope, mode: PromptMode | "inherit", text: string): string {
+  return mode === "inherit" ? inheritedText(row, scope) : composeText(baseText(row), mode, text);
+}
+
+export function validateDraft(row: Pick<PromptSectionRow, "id" | "editable" | "safety" | "modes">, mode: PromptMode, text: string, confirmSafety: boolean): string | null {
   if (!row.editable) return "这一段是本轮数据，不能修改";
   if (!row.modes.includes(mode)) return `这一段不支持“${modeLabel(mode)}”`;
   if ((mode === "replace" || mode === "append" || mode === "prepend") && !text.trim()) return "替换/追加/前置需要填写文字；想去掉这段请选“删除”";
   if (text.length > 12_000) return "文字最长 12000 字";
   if (row.safety && (mode === "disable" || mode === "replace") && !confirmSafety) return "这是安全相关分段，请先勾选确认";
+  if (row.id === "private.attachment_excerpt" && mode === "replace" && !(text.includes("{title}") && text.includes("{text}"))) {
+    return "替换文字需要保留 {title} 和 {text} 两个占位符";
+  }
   return null;
 }
 
@@ -353,18 +370,20 @@ export interface TextSegment {
 
 /** 按分段区间把一条消息切开，重叠/越界的区间按先到先得处理。 */
 export function segmentText(text: string, spans: PromptSpan[]): TextSegment[] {
+  // Python 的分段偏移使用 Unicode 码点，JS 的 slice 使用 UTF-16。
+  const chars = Array.from(text);
   const ordered = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
   const segments: TextSegment[] = [];
   let cursor = 0;
   for (const span of ordered) {
     const start = Math.max(span.start, cursor);
-    const end = Math.min(span.end, text.length);
+    const end = Math.min(span.end, chars.length);
     if (end <= start) continue;
-    if (start > cursor) segments.push({ text: text.slice(cursor, start), sectionId: null, span: null });
-    segments.push({ text: text.slice(start, end), sectionId: span.sectionId, span });
+    if (start > cursor) segments.push({ text: chars.slice(cursor, start).join(""), sectionId: null, span: null });
+    segments.push({ text: chars.slice(start, end).join(""), sectionId: span.sectionId, span });
     cursor = end;
   }
-  if (cursor < text.length) segments.push({ text: text.slice(cursor), sectionId: null, span: null });
+  if (cursor < chars.length) segments.push({ text: chars.slice(cursor).join(""), sectionId: null, span: null });
   return segments.length ? segments : [{ text, sectionId: null, span: null }];
 }
 
@@ -379,12 +398,13 @@ export function spansByMessage(spans: PromptSpan[]): Map<number, PromptSpan[]> {
 }
 
 /** 相对上一次请求新增的消息下标（工具循环每轮会在末尾追加 assistant/tool 消息）。 */
-export function newMessageIndexes(previous: PromptSnapshot | null, current: PromptSnapshot): Set<number> {
+type MessageList = Pick<PromptSnapshot, "task" | "messages">;
+export function newMessageIndexes(previous: MessageList | null, current: MessageList): Set<number> {
   const added = new Set<number>();
   if (!previous || previous.task !== current.task) return added;
   current.messages.forEach((message, index) => {
     const before = previous.messages[index];
-    if (!before || messageRole(before) !== messageRole(message) || messageText(before) !== messageText(message)) added.add(index);
+    if (!before || JSON.stringify(before) !== JSON.stringify(message)) added.add(index);
   });
   return added;
 }
@@ -424,9 +444,10 @@ export function snapshotAsText(snapshot: PromptSnapshot): string {
 }
 
 export function snapshotLabel(snapshot: PromptSnapshot): string {
-  const base = taskLabel(snapshot.task);
+  const base = taskLabel(snapshot.pipeline ? "private_" + snapshot.pipeline : snapshot.task);
   if (snapshot.api === "decisions") return `${base} · Decisions`;
   if (snapshot.kind === "unsent") return `${base} · 未发送`;
+  if (snapshot.pipeline) return base;
   return snapshot.task === "agent_dialogue" || snapshot.task === "agent_proactive" ? `${base} 第 ${snapshot.round} 轮` : base;
 }
 
@@ -442,7 +463,7 @@ export const OUTCOME_META: Record<string, { label: string; color: string }> = {
 };
 
 export function sectionCoverage(snapshot: PromptSnapshot): { chars: number; covered: number; ratio: number } {
-  const chars = snapshot.messages.reduce((sum, message) => sum + messageText(message).length, 0);
+  const chars = snapshot.messages.reduce((sum, message) => sum + Array.from(messageText(message)).length, 0);
   const covered = snapshot.sections.reduce((sum, span) => sum + Math.max(0, span.end - span.start), 0);
   return { chars, covered, ratio: chars ? Math.min(1, covered / chars) : 0 };
 }

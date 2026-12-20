@@ -444,6 +444,19 @@ async def turns_today(session: Any, user_id: int, now: datetime) -> int:
     )
 
 
+def private_messages_query(user_id: int) -> Any:
+    return (
+        select(ChatMessage)
+        .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+        .where(
+            ChatSession.user_id == user_id,
+            ChatSession.group_id.is_(None),
+            ChatSession.is_deleted.is_(False),
+            ChatMessage.is_deleted.is_(False),
+        )
+    )
+
+
 def private_memory_query(
     user_id: int, *, memory_scope: str = PRIVATE_MEMORY_SCOPE
 ) -> Any:
@@ -496,6 +509,7 @@ __all__ = [
     "media_accepted",
     "private_agent_config",
     "private_memory_query",
+    "private_messages_query",
     "private_turn_lock",
     "register_private_handler",
     "reset_state_for_tests",

@@ -279,8 +279,8 @@ PIPELINES: tuple[Pipeline, ...] = (
     Pipeline(
         "memory",
         "记忆整理",
-        "一段私聊结束后整理成私聊记忆（scope=private），只有一条 system。",
-        "私聊回合结束后",
+        "按用户发言整理私聊事实，启用回顾时同时提取尚未结束的话题。",
+        "累计 6 条新发言后在后台整理",
         (
             _S("private.memory_system", "system#1"),
             _S("private.memory_recap", "system#1", "开着对话回顾"),

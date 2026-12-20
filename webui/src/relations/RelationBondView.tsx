@@ -9,26 +9,26 @@ import type { AgentBondItem, AgentBondSummary } from "../types";
 import { BondDetailDrawer } from "./BondDetailDrawer";
 import { Meter } from "./RelationCharts";
 import { affinityWord, BOND_STAGE_ORDER, initiativeRatio, stageMeta } from "./bond-meta";
+import { useAgentPage } from "../agent-workspace/PagedRows";
 import { relativeTime } from "./relation-analysis";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
-const PAGE_SIZE = 48;
 
 type BondSort = "familiarity" | "affinity" | "recent" | "days";
 
 export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.Element {
+  const { page, pageSize, setPage } = useAgentPage(4, 48);
   const [stage, setStage] = useState("");
   const [sort, setSort] = useState<BondSort>("familiarity");
   const [keyword, setKeyword] = useState("");
-  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AgentBondItem | null>(null);
   const search = (keyword || ctx.filters.search).trim();
 
   const listQuery = useApiQuery({
-    queryKey: ["agent-bonds", ctx.groupId, stage, sort, search, page],
+    queryKey: ["agent-bonds", ctx.groupId, stage, sort, search, page, pageSize],
     fetcher: (signal) => {
-      const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort, order: "desc", search });
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), sort, order: "desc", search });
       if (stage) params.set("stage", stage);
       return api<AgentBondItem[]>(`/agent/groups/${ctx.groupId}/bonds?${params.toString()}`, { signal })
         .then((response) => ({
@@ -189,11 +189,11 @@ export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.
           })}
         </div>
       )}
-      {total > PAGE_SIZE && (
+      {total > pageSize && (
         <div className="rel-center">
-          <Button disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>上一页</Button>
-          <Text type="secondary" className="rel-small">第 {page} / {Math.ceil(total / PAGE_SIZE)} 页</Text>
-          <Button disabled={page * PAGE_SIZE >= total} onClick={() => setPage((value) => value + 1)}>下一页</Button>
+          <Button disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</Button>
+          <Text type="secondary" className="rel-small">第 {page} / {Math.ceil(total / pageSize)} 页</Text>
+          <Button disabled={page * pageSize >= total} onClick={() => setPage(page + 1)}>下一页</Button>
         </div>
       )}
       <BondDetailDrawer

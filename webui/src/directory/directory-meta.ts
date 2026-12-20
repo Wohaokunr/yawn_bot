@@ -183,17 +183,21 @@ export interface MemberFilters {
   overrides: boolean;
   sort: MemberSort;
   page: number;
+  pageSize: number;
 }
 
-export function parseMemberFilters(params: URLSearchParams): MemberFilters {
+export function parseMemberFilters(params: URLSearchParams, pageSize = 20): MemberFilters {
   const role = params.get("members.role");
+  const savedSize = params.get("members.pageSize") === "5" ? 5 : 20;
+  const offset = (positiveInt(params.get("members.page")) - 1) * savedSize;
   return {
     q: (params.get("members.q") ?? "").slice(0, 120),
     role: role === "owner" || role === "admin" || role === "member" ? role : "",
     activity: pick(params.get("members.active"), ACTIVITY_OPTIONS, ""),
     overrides: params.get("members.overrides") === "1",
     sort: pick(params.get("members.sort"), MEMBER_SORT_OPTIONS, "recent"),
-    page: positiveInt(params.get("members.page")),
+    page: Math.floor(offset / pageSize) + 1,
+    pageSize,
   };
 }
 
@@ -205,11 +209,12 @@ export function memberFiltersToParams(filters: Partial<MemberFilters>): Record<s
     "members.overrides": filters.overrides ? "1" : null,
     "members.sort": filters.sort && filters.sort !== "recent" ? filters.sort : null,
     "members.page": filters.page && filters.page > 1 ? String(filters.page) : null,
+    "members.pageSize": filters.page && filters.page > 1 && filters.pageSize === 5 ? "5" : null,
   };
 }
 
-export function memberListQuery(filters: MemberFilters, pageSize = 20): string {
-  const query = new URLSearchParams({ page: String(filters.page), pageSize: String(pageSize), sort: filters.sort });
+export function memberListQuery(filters: MemberFilters): string {
+  const query = new URLSearchParams({ page: String(filters.page), pageSize: String(filters.pageSize), sort: filters.sort });
   if (filters.q) query.set("search", filters.q);
   if (filters.role) query.set("role", filters.role);
   if (filters.activity) query.set("activity", filters.activity);

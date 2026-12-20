@@ -184,6 +184,11 @@ async def forget_member_facts(  # noqa: PLR0913
     result = await forget_fact_rows(
         session, rows.values(), key=key, keyword=keyword, expected_ids=expected_ids
     )
+    if not key and expected_ids is None:
+        from .bot_bond import forget_group_moments
+
+        if await forget_group_moments(session, group_id, user_id, keyword=keyword):
+            result["changed"] = True
     return {"ok": True, **result}
 
 

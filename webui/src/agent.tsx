@@ -13,11 +13,13 @@ import {
 } from "@ant-design/icons";
 import { Spin } from "antd";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import { api } from "./api";
 import { platformName } from "./workspace";
+import { MobileAgentMenu } from "./agent-workspace/MobileAgentMenu";
 import { AgentCockpit } from "./agent-workspace/AgentCockpit";
 import { AgentStatusBar } from "./agent-workspace/AgentStatusBar";
+import { AgentViews } from "./agent-workspace/AgentSheet";
 import { AGENT_NAV, AGENT_NAV_ORDER, AGENT_TAB_KEYS } from "./agent-workspace/nav";
 import { useAgentTabShortcuts } from "./agent-workspace/shortcuts";
 import { GroupWorkspaceSwitch } from "./group-workspace";
@@ -127,12 +129,16 @@ export function AgentDetailPage(): React.JSX.Element {
   return <AgentWorkspace key={groupId} groupId={groupId} />;
 }
 
+const menuArea = (key: string) => ["overview", "config", "debug", "privacy", "audit"].includes(key) ? "admin" : "chat";
+
 function AgentWorkspace({ groupId }: { groupId: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab") ?? "overview";
   const tab = AGENT_TAB_KEYS.has(requestedTab) ? requestedTab : "overview";
   // 访问过的面板保持挂载，切走再回来时草稿、调试基准等本地状态都还在。
+  const mobile = useOutletContext<HTMLElement | null>();
   const nav = useRef<HTMLDivElement>(null);
+  const [area, setArea] = useState(menuArea(tab));
   const [visited, setVisited] = useState<Set<string>>(() => new Set([tab]));
   const groupQuery = useApiQuery({
     queryKey: ["agent-group-detail", groupId],
@@ -164,6 +170,7 @@ function AgentWorkspace({ groupId }: { groupId: string }) {
   }, [requestedTab, searchParams, setSearchParams, tab]);
 
   useEffect(() => {
+    setArea(menuArea(tab));
     setVisited((current) => current.has(tab) ? current : new Set(current).add(tab));
   }, [tab]);
 
@@ -172,7 +179,9 @@ function AgentWorkspace({ groupId }: { groupId: string }) {
     const active = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
     const distance = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-    strip.scrollLeft += distance - (strip.clientWidth - active.offsetWidth) / 2;
+    if (distance < 8 || distance + active.offsetWidth > strip.clientWidth - 8) {
+      strip.scrollLeft += distance - (strip.clientWidth - active.offsetWidth) / 2;
+    }
   }, [tab, groupQuery.data?.groupId]);
 
   const navigate = (key: string, extra?: Record<string, string>) => {
@@ -193,11 +202,12 @@ function AgentWorkspace({ groupId }: { groupId: string }) {
   const platform = groupQuery.data.platform;
   const qq = platform === "qq";
   const groupName = groupQuery.data.groupName?.trim() || "未命名群";
-  const title = "Agent · " + groupName + "（" + groupId + "）";
+
   const diagnostics = diagnosticsQuery.data;
 
   const panels: Record<string, () => React.ReactNode> = {
     overview: () => <AgentCockpit
+      phone={!!mobile}
       groupId={groupId}
       groupLabel={`${groupName}（${groupId}）`}
       diagnosticsQuery={diagnosticsQuery}
@@ -220,15 +230,53 @@ function AgentWorkspace({ groupId }: { groupId: string }) {
     audit: () => panel(<LazyAgentAuditsPanel groupId={groupId} />),
   };
 
+  const label = (item: { key: string; label: string }) => item.key === "debug" && !qq ? "执行记录" : item.label;
+  const current = AGENT_NAV.flatMap((section) => section.items).find((item) => item.key === tab)!;
+  const subtitle = `${platformName(platform)} 群 ${groupId} · ${groupQuery.data.memberCount} 名成员`;
+  const sections = (close?: () => void) => AGENT_NAV.map((section) => (
+    <div key={section.key} className="agent-ws-nav-group" role="group" aria-label={section.label}>
+      {section.items.filter((item) => !mobile || menuArea(item.key) === area).map((item) => {
+        const badge = navBadge(item.key, diagnostics);
+        const active = item.key === tab;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role={mobile ? undefined : "tab"}
+            id={`agent-ws-tab-${item.key}`}
+            aria-selected={mobile ? undefined : active}
+            aria-current={mobile && active ? "page" : undefined}
+            tabIndex={mobile || active ? 0 : -1}
+            aria-controls={`agent-ws-panel-${item.key}`}
+            className={`agent-ws-nav-item${active ? " is-active" : ""}`}
+            title={shortcutDigit(item.key) ? `${item.hint}（Alt+${shortcutDigit(item.key)}）` : item.hint}
+            onClick={() => { close?.(); navigate(item.key); }}
+          >
+            <span className="agent-ws-nav-icon" aria-hidden="true">{NAV_ICONS[item.key]}</span>
+            <span className="agent-ws-nav-label">{label(item)}</span>
+            {badge && <span className={`agent-ws-nav-badge is-${badge}`} aria-label={badge === "error" ? "有阻塞" : "需要关注"} />}
+          </button>
+        );
+      })}
+    </div>
+  ));
+
   return <>
-    <PageHeader
-      title={title}
-      subtitle={platformName(platform) + " · " + groupQuery.data.memberCount + " 名成员 · 群级运行状态与数据治理"}
-      extra={<GroupWorkspaceSwitch groupId={groupId} active="agent" />}
-    />
-    <AgentStatusBar groupId={groupId} diagnosticsQuery={diagnosticsQuery} onNavigate={navigate} compact={tab !== "overview"} />
+    {mobile ? <>
+      <MobileAgentMenu target={mobile} title={groupName} current={label(current)}>
+        {(close) => <>
+          <p>{subtitle}</p>
+          <AgentViews label="分区" views={[["chat", "对话与记忆"], ["admin", "运行与管理"]]} value={area} onChange={setArea} />
+          <nav key={area} className="agent-menu-links" aria-label="切换分区">{sections(close)}</nav>
+          <GroupWorkspaceSwitch groupId={groupId} active="agent" compact />
+        </>}
+      </MobileAgentMenu>
+    </> : <div className="agent-context">
+      <PageHeader title={groupName} subtitle={subtitle} extra={<GroupWorkspaceSwitch groupId={groupId} active="agent" />} />
+      <AgentStatusBar groupId={groupId} diagnosticsQuery={diagnosticsQuery} onNavigate={navigate} compact={tab !== "overview"} />
+    </div>}
     <div className="agent-ws">
-      <nav className="agent-ws-nav" aria-label="Agent 工作台导航">
+      {!mobile && <nav className="agent-ws-nav" aria-label="Agent 工作台导航">
         <div ref={nav} role="tablist" aria-label="工作台分区" className="agent-ws-nav-list"
           onKeyDown={(event) => {
             const index = AGENT_NAV_ORDER.indexOf(tab);
@@ -246,43 +294,17 @@ function AgentWorkspace({ groupId }: { groupId: string }) {
             nav.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus({ preventScroll: true });
             navigate(AGENT_NAV_ORDER[target]);
           }}>
-          {AGENT_NAV.map((section) => (
-            <div key={section.key} className="agent-ws-nav-group">
-              <div className="agent-ws-nav-heading">{section.label}</div>
-              {section.items.map((item) => {
-                const badge = navBadge(item.key, diagnostics);
-                const active = item.key === tab;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="tab"
-                    id={`agent-ws-tab-${item.key}`}
-                    aria-selected={active}
-                    tabIndex={active ? 0 : -1}
-                    aria-controls={`agent-ws-panel-${item.key}`}
-                    className={`agent-ws-nav-item${active ? " is-active" : ""}`}
-                    title={shortcutDigit(item.key) ? `${item.hint}（Alt+${shortcutDigit(item.key)}）` : item.hint}
-                    onClick={() => navigate(item.key)}
-                  >
-                    <span className="agent-ws-nav-icon" aria-hidden="true">{NAV_ICONS[item.key]}</span>
-                    <span className="agent-ws-nav-label">{item.key === "debug" && !qq ? "执行记录" : item.label}</span>
-                    {badge && <span className={`agent-ws-nav-badge is-${badge}`} aria-label={badge === "error" ? "有阻塞" : "需要关注"} />}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+          {sections()}
         </div>
-        <div className="agent-ws-nav-tip">Alt + 数字键快速切换</div>
-      </nav>
+      </nav>}
       <div className="agent-ws-content">
         {[...visited].filter((key) => key in panels).map((key) => (
           <section
             key={key}
-            role="tabpanel"
+            role={mobile ? "region" : "tabpanel"}
             id={`agent-ws-panel-${key}`}
-            aria-labelledby={`agent-ws-tab-${key}`}
+            aria-labelledby={mobile ? undefined : `agent-ws-tab-${key}`}
+            aria-label={mobile && tab === key ? label(current) : undefined}
             hidden={key !== tab}
             className="agent-ws-panel"
           >

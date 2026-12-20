@@ -453,7 +453,9 @@ async def run_agent_debug(
     }
     previous_trace = current_execution_trace()
     try:
-        with use_draft_overrides(drafts, group_id=group_id):
+        # 预览全局草稿时仍要尊重此群已保存的独立设置。
+        scope_group = group_id if body.prompt_scope == "group" else None
+        with use_draft_overrides(drafts, group_id=scope_group):
             return await _run_agent_debug(group_id, body)
     finally:
         bind_execution_trace(previous_trace)  # pyright: ignore[reportArgumentType]
@@ -788,7 +790,7 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             emotion_raw, expressiveness=applied_expressiveness
         )
         draft_emotion_context = emotion_context_state(
-            emotion_raw, expressiveness=applied_expressiveness
+            emotion_raw, actor=actor_user_id, expressiveness=applied_expressiveness
         )
         context = dict(context)
         if draft_emotion_context:

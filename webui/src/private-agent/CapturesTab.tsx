@@ -1,9 +1,12 @@
-import { DeleteOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, BarChartOutlined, DeleteOutlined, ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Empty, Popconfirm, Skeleton, Space, Switch, Tag, Typography } from "antd";
-import { PromptSnapshotView } from "../agent-prompts/PromptSnapshotView";
+import { useState } from "react";
+import { AgentSheet, AgentViews } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
+import { EditableSnapshot } from "../agent-prompts/PromptSectionEditor";
 import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import { privateApi, type CacheStats } from "./private-api";
-import { formatHitRate, pipelineLabel, PERSONA_SOURCE_LABELS, PREFIX_LAYER_LABELS, withPipelineTask } from "./private-meta";
+import { formatHitRate, pipelineLabel, PREFIX_LAYER_LABELS } from "./private-meta";
 
 const { Text, Paragraph } = Typography;
 
@@ -11,26 +14,22 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function UserCaptures({ userId, onOpenSection }: { userId: string; onOpenSection: (sectionId: string) => void }): React.JSX.Element {
+function UserCaptures({ userId, onBack, stats }: { userId: string; stats: React.ReactNode; onBack: () => void }): React.JSX.Element {
   const query = useApiQuery({
     queryKey: ["private-captures", userId],
     fetcher: (signal) => privateApi.userCaptures(userId, signal),
   });
-  if (query.error && !query.data) return <QueryErrorAlert error={query.error} onRetry={query.reload} />;
-  if (!query.data) return <Skeleton active paragraph={{ rows: 6 }} />;
-  const prompts = query.data.prompts.map(withPipelineTask);
-  const latest = prompts[0];
-  return <section className="dbg-panel">
+  return <section className="pa-reader">
     <div className="pst-section-head">
-      <Text strong>用户 {userId} 最近 {prompts.length} 次请求</Text>
-      {latest?.persona && <Tag color={latest.persona.source.startsWith("user") ? "magenta" : "default"}>人设：{PERSONA_SOURCE_LABELS[latest.persona.source] ?? latest.persona.label}{latest.persona.name ? ` · ${latest.persona.name}` : ""}</Tag>}
-      <span className="dbg-grow" />
-      <Button size="small" icon={<ReloadOutlined />} onClick={query.reload} loading={query.refreshing}>刷新</Button>
+      <Button icon={<ArrowLeftOutlined />} type="text" aria-label="返回请求列表" onClick={onBack} />
+      <strong>用户 {userId}</strong>
+      {stats}
+      <Button type="text" aria-label="刷新最近请求" icon={<ReloadOutlined />} onClick={query.reload} loading={query.refreshing} />
     </div>
-    <div className="pa-capture-tags">
-      {prompts.map((item) => <Tag key={item.id} className="dbg-tag-soft">{pipelineLabel(item.pipeline)} #{item.round} · {formatTime(item.capturedAt)}</Tag>)}
-    </div>
-    <PromptSnapshotView snapshots={prompts} filenamePrefix={`private-${userId}`} emptyHint="这位用户最近还没有请求" onOpenSection={onOpenSection} />
+    {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
+      : query.data ? <EditableSnapshot owner={{ userId }} newestFirst snapshots={query.data.prompts} filenamePrefix={`private-${userId}`}
+          emptyHint="这位用户最近还没有请求" />
+      : <Skeleton active paragraph={{ rows: 6 }} />}
   </section>;
 }
 
@@ -149,8 +148,9 @@ export function RhythmStatsPanel({ userId }: { userId?: string | null }): React.
   </section>;
 }
 
-export function CapturesTab({ userId, onPickUser, onOpenSection }: { userId: string; onPickUser: (userId: string | null) => void; onOpenSection: (sectionId: string) => void }): React.JSX.Element {
+export function CapturesTab({ userId, onPickUser }: { userId: string; onPickUser: (userId: string | null) => void }): React.JSX.Element {
   const { message } = AntApp.useApp();
+  const [pane, setPane] = useState("");
   const query = useApiQuery({
     queryKey: ["private-captures-index"],
     fetcher: (signal) => privateApi.captures(signal),
@@ -161,31 +161,49 @@ export function CapturesTab({ userId, onPickUser, onOpenSection }: { userId: str
   if (query.error && !query.data) return <QueryErrorAlert error={query.error} onRetry={query.reload} />;
   if (!query.data) return <Skeleton active paragraph={{ rows: 4 }} />;
   const data = query.data;
-  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-    <section className="dbg-panel">
-      <div className="pst-section-head">
-        <Text strong>私聊最近请求</Text>
-        <Text type="secondary" className="dbg-small">每次真实发给模型的完整请求，按用户分开保存（每人最近 {data.perUser} 次，最多 {data.maxUsers} 位，只在内存里，重启清空）。</Text>
-        <span className="dbg-grow" />
-        <Space size={4}><Switch size="small" checked={!data.paused} onChange={(on) => void run(() => privateApi.setCapturePaused(!on), on ? "已恢复抓取" : "已暂停抓取")} aria-label="抓取私聊请求" /><Text type="secondary" className="dbg-small">抓取</Text></Space>
-        <Button size="small" icon={<ReloadOutlined />} onClick={query.reload} loading={query.refreshing}>刷新</Button>
-        <Popconfirm title="清空全部私聊抓取？" onConfirm={() => run(() => privateApi.clearCaptures(), "已清空")}><Button size="small" danger icon={<DeleteOutlined />}>全部清空</Button></Popconfirm>
-      </div>
-      {!data.captureEnabled && <Alert type="info" showIcon message="完整提示词抓取已关闭（AGENT_TRACE_PROMPT_CAPTURE=off）" />}
-      <Paragraph type="secondary" className="pa-block">链接与本机路径会脱敏，图片和文件只留类型和大小。点请求里的分段可以跳到「提示词」页编辑。</Paragraph>
-      {data.users.length === 0
-        ? <Empty description="还没有私聊请求。有人私聊 Bot 后这里就会出现。" />
-        : <ul className="pa-user-list">
-          {data.users.map((row) => <li key={row.userId} className={row.userId === userId ? "is-active" : ""}>
-            <button type="button" className="pa-user-btn" onClick={() => onPickUser(row.userId)}>{row.userId}</button>
-            <Text type="secondary" className="dbg-small">{row.count} 次 · 最近{pipelineLabel(row.lastPipeline)} {row.lastAt ? formatTime(row.lastAt) : ""}</Text>
-            <span className="dbg-grow" />
-            <Button size="small" type="text" danger onClick={() => void run(() => privateApi.clearCaptures(row.userId), "已清空")} aria-label={`清空 ${row.userId} 的抓取`} icon={<DeleteOutlined />} />
-          </li>)}
-        </ul>}
+  const stats = <Button type="text" icon={<BarChartOutlined />} aria-label="缓存、工具与发送统计"
+    onClick={() => setPane(userId ? "rhythm" : "cache")} />;
+  return <div className="pa-captures">
+    {userId && <UserCaptures key={userId} userId={userId} onBack={() => onPickUser(null)} stats={stats} />}
+    <section className="pa-reader" hidden={!!userId}>
+        <div className="pst-section-head">
+          <strong>私聊最近请求</strong>
+          {stats}
+          <Button type="text" icon={<SettingOutlined />} aria-label="抓取设置" onClick={() => setPane("settings")} />
+          <Button type="text" icon={<ReloadOutlined />} aria-label="刷新请求列表" onClick={query.reload} loading={query.refreshing} />
+        </div>
+        {data.paused && <p>抓取已暂停</p>}
+        {!data.captureEnabled && <Alert type="info" showIcon title="完整提示词抓取已关闭（AGENT_TRACE_PROMPT_CAPTURE=off）" />}
+        {!data.users.length ? <Empty description="还没有私聊请求" />
+          : <PagedRows rows={data.users}>{(rows) => <ul className="pa-directory">
+            {rows.map((row) => <li key={row.userId}>
+              <button type="button" aria-label={row.userId} onClick={() => onPickUser(row.userId)}>
+                <strong>{row.userId}</strong>
+                <span>{row.count} 次 · 最近{pipelineLabel(row.lastPipeline)} {row.lastAt && formatTime(row.lastAt)}</span>
+              </button>
+              <Popconfirm title={`清空用户 ${row.userId} 的请求记录？`} okText="清空" cancelText="取消"
+                onConfirm={() => run(() => privateApi.clearCaptures(row.userId), "已清空")}>
+                <Button type="text" aria-label={`清空 ${row.userId} 的抓取`} icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </li>)}
+          </ul>}</PagedRows>}
     </section>
-    <CacheStatsPanel />
-    <RhythmStatsPanel userId={userId || null} />
-    {userId && <UserCaptures key={userId} userId={userId} onOpenSection={onOpenSection} />}
-  </Space>;
+    <AgentSheet title="请求与统计" open={!!pane} onClose={() => setPane("")}>
+      <AgentViews label="查看请求统计" views={[["cache", "缓存与工具"], ["rhythm", "发送节奏"], ["settings", "抓取设置"]]}
+        value={pane} onChange={setPane} />
+      {pane === "cache" && <CacheStatsPanel />}
+      {pane === "rhythm" && <RhythmStatsPanel userId={userId || null} />}
+      {pane === "settings" && <div>
+          <Paragraph>每位用户保留最近 {data.perUser} 次请求，最多 {data.maxUsers} 位。记录只存在内存里，重启后清空。链接与本机路径会脱敏，图片和文件只留类型和大小。</Paragraph>
+          <Space wrap>
+            <Switch checked={!data.paused} disabled={!data.captureEnabled}
+              onChange={(on) => void run(() => privateApi.setCapturePaused(!on), on ? "已恢复抓取" : "已暂停抓取")} aria-label="抓取私聊请求" />
+            <Text>抓取私聊请求</Text>
+            <Popconfirm title="清空全部私聊抓取？" okText="清空" cancelText="取消" onConfirm={() => run(() => privateApi.clearCaptures(), "已清空")}>
+              <Button danger disabled={!data.users.length} icon={<DeleteOutlined />}>全部清空</Button>
+            </Popconfirm>
+          </Space>
+      </div>}
+    </AgentSheet>
+  </div>;
 }

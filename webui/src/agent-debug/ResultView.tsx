@@ -1,7 +1,9 @@
 import { DownloadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Descriptions, List, Progress, Segmented, Space, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
-import { PromptSnapshotView } from "../agent-prompts/PromptSnapshotView";
+import { AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PromptMessages } from "../agent-prompts/PromptMessages";
+import { EditableSnapshot } from "../agent-prompts/PromptSectionEditor";
 import type { AgentDebugResponse, AgentDeliveryPreview } from "../types";
 import { ContextBudgetInspector, ContextInspector, CurrentTurnInspector } from "./ContextInspector";
 import {
@@ -23,7 +25,8 @@ import type { DebugRun } from "./useDebugRuns";
 const { Paragraph, Text } = Typography;
 
 function DebugModelInspector({ result }: { result: AgentDebugResponse["result"] }): React.JSX.Element {
-  if (!result) return <Alert type="info" showIcon message="本次只生成提示词快照，没有调用模型" description="打开“调用真实模型”后重新运行即可看到模型输出；依旧不会执行任何工具或发送。" />;
+  const phone = useAgentPhone();
+  if (!result) return <Alert type="info" showIcon title="本次只生成提示词快照，没有调用模型" description="打开“调用真实模型”后重新运行即可看到模型输出；依旧不会执行任何工具或发送。" />;
   const decision = result.decision ? debugRecord(result.decision) : null;
   const cacheRate = result.usage.promptTokens && result.usage.cachedTokens != null
     ? Math.round((result.usage.cachedTokens / result.usage.promptTokens) * 100)
@@ -49,6 +52,7 @@ function DebugModelInspector({ result }: { result: AgentDebugResponse["result"] 
     {result.delivery && <DeliveryPreview delivery={result.delivery} />}
     {result.toolCalls.length > 0 && <Card size="small" title={`工具意图（${result.toolCalls.length}）`}><List
       size="small"
+      pagination={phone && result.toolCalls.length > 1 ? { simple: { readOnly: true }, pageSize: 1, showSizeChanger: false } : false}
       dataSource={result.toolCalls}
       renderItem={(call) => <List.Item><div className="agent-debug-list-item">
         <Space wrap>
@@ -56,7 +60,8 @@ function DebugModelInspector({ result }: { result: AgentDebugResponse["result"] 
           <Text type="secondary" code>{call.name}</Text>
           <Tag color="blue">模型计划 · 未执行</Tag>
         </Space>
-        <details className="agent-debug-details"><summary>查看工具参数（JSON）</summary><DebugRawBlock value={call.arguments} /></details>
+        {phone ? <DebugRawBlock value={call.arguments} />
+          : <details className="agent-debug-details"><summary>查看工具参数（JSON）</summary><DebugRawBlock value={call.arguments} /></details>}
       </div></List.Item>}
     /></Card>}
   </Space>;
@@ -94,7 +99,7 @@ export function DeliveryPreview({ delivery }: { delivery: AgentDeliveryPreview }
         <span className="dbg-delivery-bubble">{part.text}</span>
       </li>)}
     </ol>
-    {delivery.settings.mode === "off" && <Alert type="info" showIcon message="AGENT_REPLY_SPLIT=off：所有回复都一条发完" />}
+    {delivery.settings.mode === "off" && <Alert type="info" showIcon title="AGENT_REPLY_SPLIT=off：所有回复都一条发完" />}
   </Card>;
 }
 
@@ -140,14 +145,18 @@ function PersonaInspector({ persona }: { persona: AgentDebugResponse["persona"] 
 }
 
 export function ResultView({
+  groupId,
   run,
   baseline,
   onPickBaseline,
 }: {
+  groupId: string;
   run: DebugRun;
   baseline: DebugRun | null;
   onPickBaseline: () => void;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [tab, setTab] = useState("summary");
   const result = run.result;
   const [traceMode, setTraceMode] = useState<"timeline" | "waterfall">("timeline");
   const stats = useMemo(() => promptStats(result.promptMessages), [result.promptMessages]);
@@ -155,9 +164,9 @@ export function ResultView({
   const modeLabel = AGENT_DEBUG_MODES.find((item) => item.value === result.mode)?.label ?? result.mode;
   const exposedTools = result.toolPermissions.filter((item) => item.exposed).length;
 
-  return <div className="dbg-result">
-    {!result.route.configured && <Alert type="warning" showIcon message="这个场景的模型路由还没有配置完整" description="缺少 Provider 地址、API Key 或模型名。快照仍可生成，但“调用真实模型”会失败，请先到“环境配置”补齐。" />}
-    {result.warnings.length > 0 && <Alert type="info" showIcon message="调试提示" description={<ul className="dbg-plain-list">{result.warnings.map((item) => <li key={item}>{item}</li>)}</ul>} />}
+  const summary = <>
+    {!result.route.configured && <Alert type="warning" showIcon title="这个场景的模型路由还没有配置完整" description="缺少 Provider 地址、API Key 或模型名。快照仍可生成，但“调用真实模型”会失败，请先到“环境配置”补齐。" />}
+    {result.warnings.length > 0 && <Alert type="info" showIcon title="调试提示" description={<ul className="dbg-plain-list">{result.warnings.map((item) => <li key={item}>{item}</li>)}</ul>} />}
 
     <div className="dbg-result-summary">
       <div className="dbg-kpis">
@@ -174,53 +183,60 @@ export function ResultView({
         </Tooltip>
       </div>
     </div>
-
-    <Tabs
-      className="dbg-tabs"
-      defaultActiveKey="overview"
-      items={[
-        {
-          key: "overview",
-          label: "概览",
-          // 当前消息的 Descriptions 按视口断点分列，放进窄栏会被挤成竖排，所以单独占满一行。
-          children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-            <CurrentTurnInspector value={result.currentTurn} />
-            <div className="agent-debug-inspector-grid">
-              <PersonaInspector persona={result.persona} />
-              <ContextBudgetInspector stats={result.stats} />
-            </div>
-          </Space>,
-        },
-        {
-          key: "trace",
-          label: `执行轨迹 ${result.executionTrace.events.length}`,
-          children: <Space orientation="vertical" size="small" style={{ width: "100%" }}>
-            <Segmented size="small" value={traceMode} onChange={(value) => setTraceMode(value as typeof traceMode)} options={[{ value: "timeline", label: "时间线" }, { value: "waterfall", label: "瀑布图" }]} />
-            {traceMode === "timeline" ? <TraceTimeline trace={result.executionTrace} /> : <TraceWaterfall trace={result.executionTrace} />}
-          </Space>,
-        },
-        { key: "context", label: "上下文", children: <ContextInspector context={result.context} selection={result.contextSelection} budget={result.contextBudget} /> },
-        { key: "prompt", label: `Prompt ${result.promptMessages.length}`, children: <PromptInspector messages={result.promptMessages} /> },
-        {
-          key: "request",
-          label: "完整请求",
-          children: <PromptSnapshotView
-            snapshots={result.promptSnapshots ?? []}
-            filenamePrefix={`debug-${result.mode}`}
-            emptyHint="后端版本较旧，没有返回完整请求快照"
-          />,
-        },
-        { key: "tools", label: `工具 ${exposedTools}/${result.toolPermissions.length}`, children: <ToolInspector tools={result.tools} permissions={result.toolPermissions} /> },
-        { key: "model", label: "模型结果", children: <DebugModelInspector result={result.result} /> },
-        {
-          key: "compare",
-          label: "Diff",
-          children: compareAvailable
-            ? <TraceCompareView baseline={baseline.result} current={result} />
-            : <Alert type="info" showIcon message="还没有选对比基准" description="在运行历史里把另一次结果设为基准（A），这里就会按 Context、Prompt、Tools、Speech、Token、Model 六个维度对比。" action={<Button size="small" onClick={onPickBaseline}>把这次设为基准</Button>} />,
-        },
-        { key: "raw", label: "原始数据", children: <DebugRawBlock value={result} /> },
-      ]}
-    />
+  </>;
+  const items = [
+    {
+      key: "overview",
+      label: "概览",
+      // 当前消息的 Descriptions 按视口断点分列，放进窄栏会被挤成竖排，所以单独占满一行。
+      children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <CurrentTurnInspector value={result.currentTurn} />
+        <div className="agent-debug-inspector-grid">
+          <PersonaInspector persona={result.persona} />
+          <ContextBudgetInspector stats={result.stats} />
+        </div>
+      </Space>,
+    },
+    {
+      key: "trace",
+      label: `执行轨迹 ${result.executionTrace.events.length}`,
+      children: <Space orientation="vertical" size="small" style={{ width: "100%" }}>
+        <Segmented size="small" value={traceMode} onChange={(value) => setTraceMode(value as typeof traceMode)} options={[{ value: "timeline", label: "时间线" }, { value: "waterfall", label: "瀑布图" }]} />
+        {traceMode === "timeline" ? <TraceTimeline trace={result.executionTrace} /> : <TraceWaterfall trace={result.executionTrace} />}
+      </Space>,
+    },
+    { key: "context", label: "上下文", children: <ContextInspector context={result.context} selection={result.contextSelection} budget={result.contextBudget} /> },
+    { key: "prompt", label: `Prompt ${result.promptMessages.length}`, children: phone
+      ? <PromptMessages snapshot={{ id: run.id, task: run.input.mode, messages: result.promptMessages, messageStats: [], sections: [] }}
+          previous={null} onOpen={null} />
+      : <PromptInspector messages={result.promptMessages} /> },
+    {
+      key: "request",
+      label: "完整请求",
+      children: <EditableSnapshot owner={{ groupId, simulation: true }}
+        snapshots={result.promptSnapshots ?? []}
+        filenamePrefix={`debug-${result.mode}`}
+        emptyHint="后端版本较旧，没有返回完整请求快照"
+      />,
+    },
+    { key: "tools", label: `工具 ${exposedTools}/${result.toolPermissions.length}`, children: <ToolInspector tools={result.tools} permissions={result.toolPermissions} /> },
+    { key: "model", label: "模型结果", children: <DebugModelInspector result={result.result} /> },
+    {
+      key: "compare",
+      label: "Diff",
+      children: compareAvailable
+        ? <TraceCompareView baseline={baseline.result} current={result} />
+        : <Alert type="info" showIcon title="还没有选对比基准" description="在运行历史里把另一次结果设为基准（A），这里就会按 Context、Prompt、Tools、Speech、Token、Model 六个维度对比。" action={<Button size="small" onClick={onPickBaseline}>把这次设为基准</Button>} />,
+    },
+    { key: "raw", label: "原始数据", children: <DebugRawBlock value={result} /> },
+  ];
+  if (phone) return <>
+    <AgentViews label="模拟内容" value={tab} onChange={setTab}
+      views={[["summary", "运行结果"], ...items.map(({ key, label }) => [key, label])]} />
+    {tab === "summary" ? summary : items.find((item) => item.key === tab)?.children}
+  </>;
+  return <div className="dbg-result">
+    {summary}
+    <Tabs className="dbg-tabs" defaultActiveKey="overview" items={items} />
   </div>;
 }

@@ -12,6 +12,7 @@ from nonebot.adapters.onebot.v11 import Bot
 
 from ..data_models.group_agent_config import GroupAgentConfig
 from .context import now_beijing
+from .emotion import emotion_context_state, update_emotion_state
 from .execution_trace import trace_event
 from .log import dbg, dbg_exc
 from .member_standing import reward_group_interaction
@@ -69,11 +70,22 @@ async def finalize_reply(  # noqa: PLR0913
     persist_func: PersistFunc,
     mark_func: MarkFunc,
     duplicate_func: DuplicateFunc,
-    emotion_state: object = None,
+    context: dict[str, Any],
     actor_user_id: int | None = None,
     speak: bool = False,
 ) -> None:
+    next_emotion = None
+    emotion_state = context.get("emotion_state")
     if isinstance(content, SpeechPlan):
+        if content.emotion is not None and actor_user_id:
+            now = now_beijing()
+            next_emotion = update_emotion_state(
+                config.emotion_state, content.emotion, now=now, actor=actor_user_id
+            )
+            emotion_state = emotion_context_state(
+                next_emotion, now=now, actor=actor_user_id,
+                expressiveness=content.style.expressiveness,
+            )
         recent_speech = tuple(
             str(item.get("text") or "")
             for item in (config.recent_response_fingerprints or [])
@@ -211,6 +223,9 @@ async def finalize_reply(  # noqa: PLR0913
                 actor_user_id=actor_user_id,
                 trigger_source=normalized.trigger_source,
                 now=now,
+                config=config,
+                emotion=next_emotion,
+                context=context,
             )
         # AsyncSession.commit() may expire ORM attributes. Snapshot values needed
         # by post-commit diagnostics before committing to avoid implicit IO /
@@ -291,16 +306,19 @@ async def record_tool_send(  # noqa: PLR0913
     from .speech_runtime import build_runtime_speech_plan
 
     raw_result = result.get("result")
-    payload = raw_result.get("outbound", {}) if isinstance(raw_result, dict) else {}
+    if not isinstance(raw_result, dict):
+        return
+    payload = raw_result.get("outbound")
     if not isinstance(payload, dict):
         return
 
     text = str(payload.get("text") or "")
-    parts = raw_result.get("outbound_parts") if isinstance(raw_result, dict) else None
+    parts = raw_result.get("outbound_parts")
+    confirmed = raw_result.get("sent") is True
     entries = (
         [item for item in parts if isinstance(item, dict)]
         if isinstance(parts, list) and parts
-        else [payload]
+        else [payload] if confirmed else []
     )
     for entry in entries:
 
@@ -349,6 +367,17 @@ async def record_tool_send(  # noqa: PLR0913
     config.last_response_input_fingerprint = input_fingerprint
     config.last_response_at = now
     config.last_agent_at = now
+    # 工具分条只计一次。未知回执结束本轮，但不能据此发奖励。
+    if confirmed:
+        await reward_group_interaction(
+            session,
+            group_id=group_id,
+            bot_id=bot_id,
+            actor_user_id=current_turn.user_id,
+            trigger_source=current_turn.trigger,
+            now=now,
+            context=context,
+        )
     speech_plan = build_runtime_speech_plan(
         text=text,
         persona=resolve_persona(config),

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 class ResizeObserverMock {
@@ -75,11 +75,13 @@ function LocationProbe(): React.JSX.Element {
   return <output aria-label="location">{location.pathname}{location.search}</output>;
 }
 
-function renderPage(entry: string): void {
+function renderPage(entry: string, mobileTitle?: HTMLElement): void {
   render(
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
-        <Route path="/agent/:groupId" element={<><AgentDetailPage /><LocationProbe /></>} />
+        <Route element={<Outlet context={mobileTitle} />}>
+          <Route path="/agent/:groupId" element={<><AgentDetailPage /><LocationProbe /></>} />
+        </Route>
       </Routes>
     </MemoryRouter>,
   );
@@ -90,7 +92,7 @@ beforeEach(() => {
   apiMock.mockImplementation((path: string) => {
     if (path === "/groups/1") {
       return Promise.resolve({
-        data: { groupId: "1", groupName: "测试群", memberCount: 12 },
+        data: { groupId: "1", groupName: "测试群", platform: "qq", memberCount: 12 },
         meta: {},
       });
     }
@@ -101,10 +103,11 @@ beforeEach(() => {
 describe("AgentDetailPage information architecture", () => {
   it("shows the grouped workspace nav, the group name and number, and keeps Studio panels lazy", async () => {
     renderPage("/agent/1");
-    await screen.findByText("Agent · 测试群（1）");
+    await screen.findByText("测试群");
+    expect(screen.getByText("QQ 群 1 · 12 名成员")).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Agent 工作台导航" });
     for (const heading of ["运行", "知识", "调试", "治理"]) {
-      expect(within(nav).getByText(heading)).toBeTruthy();
+      expect(within(nav).getByRole("group", { name: heading })).toBeInTheDocument();
     }
     expect(screen.getByRole("tab", { name: "驾驶舱" }).getAttribute("aria-selected")).toBe("true");
     expect(panelLoads).toEqual({
@@ -124,6 +127,28 @@ describe("AgentDetailPage information architecture", () => {
     expect(panelLoads.config).toBe(1);
     expect(panelLoads.persona).toBe(0);
     expect(panelLoads.debug).toBe(0);
+  });
+
+  it("keeps the phone header to one menu and shows only the selected group of destinations", async () => {
+    const title = document.createElement("div");
+    renderPage("/agent/1?tab=persona", title);
+    await screen.findByText("persona mock");
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByText("成员与权限")).toBeNull();
+    const menu = within(title).getByRole("button", { name: /测试群.*人设/ });
+    fireEvent.click(menu);
+    const links = await screen.findByRole("navigation", { name: "切换分区" });
+    expect(within(links).getByText("记忆")).toBeTruthy();
+    expect(within(links).queryByText("运行配置")).toBeNull();
+    fireEvent.keyDown(links, { code: "Digit4", altKey: true });
+    expect(screen.getByLabelText("location")).toHaveTextContent("tab=persona");
+    fireEvent.click(screen.getByText("运行与管理"));
+    const admin = await screen.findByRole("navigation", { name: "切换分区" });
+    expect(within(admin).queryByText("记忆")).toBeNull();
+    fireEvent.click(within(admin).getByText("运行配置"));
+    await screen.findByLabelText("config draft");
+    expect(menu).toHaveTextContent("运行配置");
+    expect(menu).toHaveAttribute("aria-expanded", "false");
   });
 
   it("keeps visited panels mounted and preserves namespaced URL state", async () => {

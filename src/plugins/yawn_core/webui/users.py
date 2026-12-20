@@ -436,6 +436,10 @@ async def delete_user_private_memories(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "不支持的记忆类别")
     async with get_session() as db:
         await _require_qq_private_user(db, user_id)
+        if get_private_handler() is not None:
+            from ..yawn_agent.private_memory import reset_consolidation
+
+            await reset_consolidation(db, user_id, forget_moments=not key)
         removed = await delete_private_memories(db, user_id, key=key or None)
         await db.commit()
         payload = await _private_agent_payload(db, user_id)

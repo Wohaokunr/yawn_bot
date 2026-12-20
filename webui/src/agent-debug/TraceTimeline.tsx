@@ -1,6 +1,7 @@
 import { FireOutlined } from "@ant-design/icons";
 import { Button, Input, Select, Space, Switch, Tag, Typography } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentSheet, useAgentPhone } from "../agent-workspace/AgentSheet";
 import { AdminEmpty } from "../shared";
 import type { AgentExecutionTrace, AgentExecutionTraceEvent } from "../types";
 import { CopyButton, debugJson, DebugRawBlock, TRACE_STATUS_META } from "./debug-utils";
@@ -24,6 +25,8 @@ export function TraceTimeline({
   selectedEventId?: string;
   onSelectEvent?: (eventId: string) => void;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [eventId, setEventId] = useState("");
   const [phases, setPhases] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -34,8 +37,8 @@ export function TraceTimeline({
   const availablePhases = useMemo(() => [...new Set(trace.events.map((event) => event.phase))], [trace.events]);
   const slowest = useMemo(() => new Set(slowestEvents(trace, 1).map((event) => event.id)), [trace]);
   const filtered = useMemo(() => filterEvents(trace.events, { phases, statuses, query }), [phases, query, statuses, trace.events]);
-  const selectedIndex = filtered.findIndex((event) => event.id === selectedEventId);
-  const visible = filtered.slice(0, Math.max(limit, selectedIndex + 1));
+  const selectedIndex = Math.max(0, filtered.findIndex((event) => event.id === (onSelectEvent ? selectedEventId : eventId)));
+  const visible = phone ? filtered.slice(selectedIndex, selectedIndex + 1) : filtered.slice(0, Math.max(limit, selectedIndex + 1));
   const filtering = phases.length > 0 || statuses.length > 0 || query.trim() !== "";
 
   useEffect(() => {
@@ -43,10 +46,10 @@ export function TraceTimeline({
   }, [trace.traceId]);
 
   useEffect(() => {
-    if (!selectedEventId) return;
+    if (phone || !selectedEventId) return;
     const node = listRef.current?.querySelector<HTMLElement>(`[data-event-id="${selectedEventId.replace(/"/g, "")}"]`);
     node?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-  }, [selectedEventId, trace.traceId]);
+  }, [phone, selectedEventId, trace.traceId]);
 
   if (trace.events.length === 0) return <AdminEmpty description="这条 Trace 没有记录到事件" />;
 
@@ -85,11 +88,14 @@ export function TraceTimeline({
         aria-label="按状态过滤"
         className="dbg-toolbar-select"
       />
-      <label className="dbg-inline-switch">
+      {!phone && <label className="dbg-inline-switch">
         <Switch size="small" checked={expandAll} onChange={setExpandAll} />
         <span>展开原始字段</span>
-      </label>
+      </label>}
     </div>
+    {phone && filtered.length > 1 && <Select className="dbg-event-picker" aria-label="选择事件"
+      value={visible[0].id} onChange={onSelectEvent ?? setEventId}
+      options={filtered.map((event, index) => ({ value: event.id, label: `${index + 1} / ${filtered.length}　${event.label}` }))} />}
     {filtering && <Text type="secondary" className="dbg-small">匹配 {filtered.length} / {trace.events.length} 个事件</Text>}
     {filtered.length === 0
       ? <AdminEmpty description="没有符合过滤条件的事件" />
@@ -101,10 +107,10 @@ export function TraceTimeline({
           slowest={slowest.has(event.id)}
           selected={event.id === selectedEventId}
           expandAll={expandAll}
-          onSelect={onSelectEvent ? () => onSelectEvent(event.id === selectedEventId ? "" : event.id) : undefined}
+          onSelect={!phone && onSelectEvent ? () => onSelectEvent(event.id === selectedEventId ? "" : event.id) : undefined}
         />)}
       </ol>}
-    {visible.length < filtered.length && <Button block onClick={() => setLimit((value) => value + PAGE_SIZE)}>
+    {!phone && visible.length < filtered.length && <Button block onClick={() => setLimit((value) => value + PAGE_SIZE)}>
       再显示 {Math.min(PAGE_SIZE, filtered.length - visible.length)} 个事件（剩余 {filtered.length - visible.length}）
     </Button>}
   </div>;
@@ -125,6 +131,8 @@ function TimelineEvent({
   expandAll: boolean;
   onSelect?: () => void;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [raw, setRaw] = useState(false);
   const meta = TRACE_STATUS_META[event.status] ?? { label: event.status, color: "default" };
   const hasInput = Object.keys(event.input ?? {}).length > 0;
   const hasOutput = Object.keys(event.output ?? {}).length > 0;
@@ -152,13 +160,18 @@ function TimelineEvent({
       <TraceHumanSummary event={event} />
       {event.detail && <Text type={event.status === "failed" ? "danger" : "secondary"}>{event.detail}</Text>}
       <TraceDiagnosticFields input={event.input ?? {}} output={event.output ?? {}} />
-      {(hasInput || hasOutput) && <details className="agent-debug-details" open={expandAll || undefined}>
+      {(hasInput || hasOutput) && (phone ? <>
+        <Button onClick={() => setRaw(true)}>查看输入与输出</Button>
+        <AgentSheet open={raw} title={event.label} onClose={() => setRaw(false)}>
+          <div className="dbg"><DebugRawBlock value={{ input: event.input, output: event.output }} /></div>
+        </AgentSheet>
+      </> : <details className="agent-debug-details" open={expandAll || undefined}>
         <summary>原始诊断字段（JSON）</summary>
         <Space orientation="vertical" size={6} style={{ width: "100%" }}>
           {hasInput && <><Text type="secondary">输入</Text><DebugRawBlock value={event.input} /></>}
           {hasOutput && <><Text type="secondary">输出</Text><DebugRawBlock value={event.output} /></>}
         </Space>
-      </details>}
+      </details>)}
     </div>
   </li>;
 }

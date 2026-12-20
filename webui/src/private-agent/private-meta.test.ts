@@ -1,3 +1,4 @@
+import { inheritedText, scopedOverride } from "../agent-prompts/prompt-meta";
 import { describe, expect, it } from "vitest";
 import type { PrivateSectionRow } from "./private-api";
 import {
@@ -10,9 +11,7 @@ import {
   formatHitRate,
   filterPrivateSections,
   groupCounts,
-  inheritedOf,
   issueScopeLabel,
-  ownOverride,
   parsePrivateImport,
   parsePrivateTab,
   personaActionLabel,
@@ -65,11 +64,11 @@ describe("private-meta", () => {
 
   it("layers user overrides on top of global", () => {
     const item = row({ globalOverride: override("append", "全局追加"), userOverride: override("disable") });
-    expect(ownOverride(item, "user")?.mode).toBe("disable");
-    expect(ownOverride(item, "global")?.mode).toBe("append");
-    expect(inheritedOf(item, "user")).toBe("默认规则\n全局追加");
-    expect(inheritedOf(item, "global")).toBe("默认规则");
-    expect(inheritedOf(row({ globalOverride: override("builtin") }), "user")).toBe("默认规则");
+    expect(scopedOverride(item, "user")?.mode).toBe("disable");
+    expect(scopedOverride(item, "global")?.mode).toBe("append");
+    expect(inheritedText(item, "user")).toBe("默认规则\n全局追加");
+    expect(inheritedText(item, "global")).toBe("默认规则");
+    expect(inheritedText(row({ globalOverride: override("builtin") }), "user")).toBe("默认规则");
   });
 
   it("filters by group, pipeline, own overrides and search", () => {
@@ -106,13 +105,12 @@ describe("private-meta", () => {
   });
 });
 
-describe("withPipelineTask", () => {
-  it("labels private snapshots by pipeline", async () => {
-    const { withPipelineTask } = await import("./private-meta");
-    const { taskLabel } = await import("../agent-prompts/prompt-meta");
-    const snap = withPipelineTask({ task: "agent_dialogue", pipeline: "worker" } as never);
-    expect(taskLabel(snap.task)).toBe("私聊小助手");
-    expect(withPipelineTask({ task: "agent_dialogue" } as never).task).toBe("agent_dialogue");
+describe("snapshotLabel", () => {
+  it("用私聊链路展示名称，保留请求的原始任务名", async () => {
+    const { snapshotLabel } = await import("../agent-prompts/prompt-meta");
+    const snap = { task: "agent_dialogue", pipeline: "worker" };
+    expect(snapshotLabel(snap as never)).toBe("私聊小助手");
+    expect(snap.task).toBe("agent_dialogue");
   });
 });
 

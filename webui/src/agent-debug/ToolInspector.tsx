@@ -1,5 +1,6 @@
 import { Input, List, Segmented, Select, Space, Tag, Typography } from "antd";
 import { useMemo, useState } from "react";
+import { useAgentPhone } from "../agent-workspace/AgentSheet";
 import type { AgentDebugResponse } from "../types";
 import { AdminEmpty } from "../shared";
 import {
@@ -84,6 +85,8 @@ export function ToolInspector({
   permissions: AgentDebugResponse["toolPermissions"];
 }): React.JSX.Element {
   const [exposure, setExposure] = useState<"all" | "exposed" | "blocked">("all");
+  const phone = useAgentPhone();
+  const [chosen, setChosen] = useState("");
   const [level, setLevel] = useState("");
   const [query, setQuery] = useState("");
   const schemas = useMemo(() => {
@@ -109,6 +112,7 @@ export function ToolInspector({
     acc[item.reason] = (acc[item.reason] ?? 0) + 1;
     return acc;
   }, {});
+  const selected = rows.find((row) => row.name === chosen) ?? rows[0];
   return <div className="dbg-tools">
     <div className="dbg-prompt-stats">
       <span>开放 <strong>{exposedCount}</strong> / {permissions.length} 个工具</span>
@@ -120,9 +124,11 @@ export function ToolInspector({
       <Segmented size="small" value={exposure} onChange={(value) => setExposure(value as typeof exposure)} options={[{ value: "all", label: "全部" }, { value: "exposed", label: "已开放" }, { value: "blocked", label: "未开放" }]} />
       <Select size="small" value={level} onChange={setLevel} options={[{ value: "", label: "全部权限等级" }, ...levels.map((value) => ({ value, label: TOOL_PERMISSION_LABELS[value] ?? value }))]} aria-label="按权限等级过滤" className="dbg-toolbar-select" />
     </div>
+    {phone && rows.length > 1 && <Select className="dbg-event-picker" aria-label="选择工具" value={selected.name}
+      onChange={setChosen} options={rows.map((row, i) => ({ value: row.name, label: `${i + 1} / ${rows.length}　${toolDisplayName(row.name)}` }))} />}
     {rows.length === 0 ? <AdminEmpty description="没有符合条件的工具" /> : <List
       className="agent-debug-list"
-      dataSource={rows}
+      dataSource={phone ? [selected] : rows}
       renderItem={(permission) => {
         const tool = schemas.get(permission.name);
         const row = tool ? debugRecord(tool) : {};
@@ -138,7 +144,8 @@ export function ToolInspector({
             </Space>
             {(fn.description || row.description) ? <Text type="secondary">{debugDisplay(fn.description || row.description)}</Text> : null}
             {permission.actions.length > 0 && <Text type="secondary">OneBot：{permission.actions.join(" / ")}</Text>}
-            {tool && <details className="agent-debug-details"><summary>查看 Schema</summary><DebugRawBlock value={tool} /></details>}
+            {tool && (phone ? <DebugRawBlock value={tool} />
+              : <details className="agent-debug-details"><summary>查看 Schema</summary><DebugRawBlock value={tool} /></details>)}
           </div>
         </List.Item>;
       }}

@@ -614,6 +614,11 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             session, group_id=group_id, user_id=int(context.actor_user_id),
             receiver=receiver, bot_id=int(getattr(context.bot, "self_id", 0) or 0),
         )
+        from ..bot_bond import forget_group_moments
+
+        forgotten["moments"] += await forget_group_moments(
+            session, group_id, int(context.actor_user_id)
+        )
         result = {
             "removed": (
                 ["bot_bond"] if forgotten["removed"] or forgotten["moments"] else []

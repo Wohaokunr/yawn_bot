@@ -2342,7 +2342,7 @@ def manifest_for(messages: list[Any]) -> list[dict[str, Any]] | None:
 
 
 def locate_sections(  # noqa: C901
-    messages: list[Any], *, known: list[dict[str, Any]] | None = None
+    messages: list[Any], *, known: list[dict[str, Any]] | None = None, group_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """没有构建清单的消息（路由、识图、工具循环追加的 system）按生效文本定位分段。"""
 
@@ -2355,7 +2355,7 @@ def locate_sections(  # noqa: C901
         default = section.default_text()
         if not default:
             continue
-        effective = apply_section_preview(section.id, default)
+        effective = apply_section_preview(section.id, default, group_id=group_id)
         if len(effective) >= 8:  # noqa: PLR2004
             candidates.append((section.id, effective))
     for index, message in enumerate(messages):

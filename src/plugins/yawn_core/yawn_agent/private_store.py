@@ -53,6 +53,8 @@ def empty_record() -> dict[str, Any]:
         "reminders": [],
         "countdowns": [],
         "moods": [],
+        # Bot 上一次对这位用户的语气，与用户主动记录的心情日记分开。
+        "emotion": {},
         "flags": {},
         # 子智能体任务（private_tasks）：最近 MAX_TASKS 个，旧的自动丢弃
         "tasks": [],
@@ -62,7 +64,7 @@ def empty_record() -> dict[str, Any]:
         "projects": [],
         # 私聊每用户人设（private_persona）：模式、卡片、历史、锁定、自助次数
         "persona": {},
-        # 对话回顾（private_memory.save_recap）：最近聊了什么、还没下文的事
+        # 对话回顾（private_memory.consolidate）：最近聊了什么、还没下文的事
         "recap": {},
         # 群聊 ↔ 私聊协作（agent_bridge）：从群里转来的事 handoffs、替他在群里转告/提问 relays
         "bridge": {},

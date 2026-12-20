@@ -154,7 +154,9 @@ describe("PersonaPanel v3", () => {
     render(<AntApp><PersonaPanel groupId="100" /></AntApp>);
 
     fireEvent.click(await screen.findByRole("button", { name: /傲娇猫娘/ }));
-    fireEvent.click(screen.getByText("当前群自定义", { selector: ".ant-segmented-item-label" }));
+    expect(apiMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "调整后使用" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "示例台词" }), { target: { value: "喂，你别跑！\n行, 算我一个" } });
     fireEvent.click(screen.getByRole("button", { name: "保存人设" }));
 
     await waitFor(() => expect(apiMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
@@ -166,13 +168,15 @@ describe("PersonaPanel v3", () => {
     expect(body.card.selfName).toBe("本喵");
     expect(body.card.catchphrases).toEqual(["哼", "喵"]);
     expect(body.card.name).toBe("Yawn");
+    expect(body.card.examples).toEqual(["喂，你别跑！", "行, 算我一个"]);
   });
 
   it("人设库列出全局人设，可以一键用于本群", async () => {
     mockApi();
     render(<AntApp><PersonaPanel groupId="100" /></AntApp>);
 
-    expect(await screen.findByText("全局人设", { selector: ".ant-tag" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /猫娘 全局人设/ }));
+    expect(screen.getByText(/用于本群会复制一份/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "用于本群" }));
 
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
@@ -180,7 +184,36 @@ describe("PersonaPanel v3", () => {
       expect.objectContaining({ method: "POST" }),
     ));
     const [, init] = apiMock.mock.calls.find(([path]) => path === "/agent/groups/100/persona/apply-template")!;
-    expect(JSON.parse(String(init.body))).toEqual({ templateId: 7, version: "v1" });
+    expect(JSON.parse(String(init.body))).toEqual({ templateId: 7, version: "v1", templateVersion: "1" });
+  });
+
+  it("管理多套人设时可以搜索和重命名，不会修改本群设置", async () => {
+    mockApi();
+    render(<AntApp><PersonaPanel groupId="100" /></AntApp>);
+    const search = await screen.findByRole("textbox", { name: "搜索人设" });
+    fireEvent.change(search, { target: { value: "自称本喵" } });
+    expect(screen.queryByRole("button", { name: /傲娇猫娘/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /猫娘 全局人设/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑模板" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "人设库名称" }), { target: { value: "猫咪" } });
+    fireEvent.click(screen.getByRole("button", { name: "更新模板" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(dialog.querySelector(".ant-btn-primary")!);
+    await waitFor(() => expect(apiMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(true));
+    const [path, init] = apiMock.mock.calls.find(([, init]) => init?.method === "PATCH")!;
+    expect(path).toBe("/agent/persona-library/7");
+    expect(JSON.parse(init.body)).toEqual({ name: "猫咪", version: "1", card: catCard });
+    expect(apiMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  });
+
+  it("群管理员只可调整本群或复制模板，不能改库和试演", async () => {
+    mockApi();
+    render(<AntApp><PersonaPanel groupId="100" manager /></AntApp>);
+    fireEvent.click(await screen.findByRole("button", { name: /猫娘 全局人设/ }));
+    expect(screen.queryByRole("button", { name: "新建人设" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "编辑模板" })).toBeNull();
+    expect(screen.queryByText("试演对话")).toBeNull();
+    expect(screen.getByRole("button", { name: "用于本群" })).toBeTruthy();
   });
 
   it("全局人设变化时会重新读取本群人设", async () => {

@@ -73,7 +73,7 @@ function usePageHidden(): boolean {
   return hidden;
 }
 
-export function useExecutionTraces(groupId: string): ExecutionTracesState {
+export function useExecutionTraces(groupId: string, autoSelect = true): ExecutionTracesState {
   const [searchParams, setSearchParams] = useSearchParams();
   const status = searchParams.get("debug.status") ?? "";
   const selectedTraceId = searchParams.get("debug.trace") ?? "";
@@ -164,10 +164,10 @@ export function useExecutionTraces(groupId: string): ExecutionTracesState {
   // 用户没有手动选过时跟随最新 Trace；手动选择后绝不自动跳走。
   useEffect(() => {
     const firstId = summaries[0]?.traceId ?? "";
-    if (firstId && (!selectedTraceId || !userSelectedTrace.current)) {
+    if (autoSelect && firstId && (!selectedTraceId || !userSelectedTrace.current)) {
       if (selectedTraceId !== firstId) updateParams({ "debug.trace": firstId });
     }
-  }, [selectedTraceId, summaries, updateParams]);
+  }, [autoSelect, selectedTraceId, summaries, updateParams]);
 
   useEffect(() => {
     const firstId = summaries[0]?.traceId ?? "";

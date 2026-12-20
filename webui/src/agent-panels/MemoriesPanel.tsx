@@ -2,7 +2,9 @@ import {
   Alert, App as AntApp, Button, Card, Col, Drawer, Form, Input, InputNumber,
   Empty, Pagination, Popconfirm, Row, Select, Skeleton, Space, Statistic, Tag, Typography,
 } from "antd";
-import { SearchOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined, SearchOutlined } from "@ant-design/icons";
+import { AgentSheet } from "../agent-workspace/AgentSheet";
+import { useAgentPage } from "../agent-workspace/PagedRows";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -24,6 +26,7 @@ function memorySourceLabel(kind: string): string {
   return "自动";
 }
 
+const visibilityLabels: Record<string, string> = { public: "公开", group: "本群可见", telegram_group: "本群可见", private: "仅本人", internal: "内部" };
 const memoryTypes = Object.entries(MEMORY_TYPE_META).map(([value, { label }]) => ({ value, label }));
 
 export function MemoriesPanel({ groupId, readOnly = false, subject }: {
@@ -33,7 +36,9 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [page, setPage] = useState(1);
+  const { phone, page, pageSize, setPage } = useAgentPage();
+  const [detailId, setDetailId] = useState<string>();
+  const [maintenance, setMaintenance] = useState(false);
   const [search, setSearch] = useState("");
   const [type, setType] = useState("");
   const term = useDebouncedValue(search.trim());
@@ -44,10 +49,10 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
   const [createForm] = Form.useForm();
 
   const query = useApiQuery({
-    queryKey: ["agent-memories", groupId, subject, page, term, type, readOnly],
+    queryKey: ["agent-memories", groupId, subject, page, pageSize, term, type, readOnly],
     keepPreviousData: false,
     fetcher: (signal) => api<MemoryItem[]>(
-      `/agent/groups/${groupId}/memories?page=${page}&pageSize=20&search=${encodeURIComponent(term)}`
+      `/agent/groups/${groupId}/memories?page=${page}&pageSize=${pageSize}&search=${encodeURIComponent(term)}`
       + (type ? `&type=${type}` : "") + (subject ? `&subjectUserId=${encodeURIComponent(subject)}&portraitOnly=true` : ""),
       { signal },
     ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
@@ -73,6 +78,7 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
 
   const openProfile = (userId: string): void => {
     const next = new URLSearchParams(searchParams);
+    setDetailId(undefined);
     next.set("tab", "profiles");
     next.set("profiles.userId", userId);
     setSearchParams(next, { replace: true });
@@ -81,6 +87,8 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
     if (readOnly || query.stale) return;
     try {
       await api(`/agent/groups/${groupId}/memories/${id}`, { method: "DELETE" });
+      setDetailId(undefined);
+      if (page > 1 && query.data?.rows.length === 1) setPage(page - 1);
       message.success("记忆已删除");
       query.reload();
     } catch (error) {
@@ -101,6 +109,8 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
     if (readOnly || query.stale) return;
     try {
       const result = await api<{ deleted: number }>(`/agent/groups/${groupId}/data`, { method: "DELETE" });
+      setMaintenance(false);
+      setPage(1);
       message.success(`已清理 ${result.data.deleted} 条群 Agent 数据`);
       query.reload();
     } catch (error) {
@@ -173,10 +183,10 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
 
   const rows = query.data?.rows ?? [];
   const total = query.data?.total;
+  const detail = rows.find((item) => item.id === detailId);
   const disabled = query.stale || !query.data || !!query.error;
 
-  return <>
-    {manageGroup && <>
+  const metrics = (
       <Row gutter={[12, 12]} className="section-row">
         <Col xs={12} md={6}><Card size="small"><Statistic title="有效记忆" value={status?.total ?? "—"} suffix="条" /></Card></Col>
         <Col xs={12} md={6}><Card size="small"><Statistic title="待整理消息" value={status?.pendingMessages ?? "—"} suffix="条" /></Card></Col>
@@ -186,21 +196,26 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
           {status?.accessTotal !== undefined && <Text type="secondary">累计召回 {status.accessTotal} 次 · 被用到过 {status.accessedMemories ?? 0} 条 · 周摘要 {status.weeklySummaries ?? 0} 条 · 7 天内到期 {status.expiringWithin7Days ?? 0} 条</Text>}
         </div></Card></Col>
       </Row>
-      {status && !status.runtimeEnabled && <Alert type="info" showIcon message="Agent 总开关已关闭，自动记忆已暂停" description="新群消息不会进入 Agent 记忆采集，定时整理也不会运行；已有记忆仍可查看、导出或手工维护。" className="section-alert" />}
-      {status?.lastError && <Alert type="error" showIcon closable message={`最近整理失败（连续 ${status.consecutiveFailures} 次）`} description={status.lastError} className="section-alert" />}
-      {status?.rebuildRequired && <Alert type="warning" showIcon message="派生记忆正在重建" description="系统会按连续批次处理保留期内原始消息；手工记忆不会被覆盖。" className="section-alert" />}
+  );
+  return <>
+    {manageGroup && <>
+      {!phone && metrics}
+      {status && !status.runtimeEnabled && <Alert type="info" showIcon title="Agent 总开关已关闭，自动记忆已暂停" description="新群消息不会进入 Agent 记忆采集，定时整理也不会运行；已有记忆仍可查看、导出或手工维护。" className="section-alert" />}
+      {status?.lastError && <Alert type="error" showIcon closable title={`最近整理失败（连续 ${status.consecutiveFailures} 次）`} description={status.lastError} className="section-alert" />}
+      {status?.rebuildRequired && <Alert type="warning" showIcon title="派生记忆正在重建" description="系统会按连续批次处理保留期内原始消息；手工记忆不会被覆盖。" className="section-alert" />}
     </>}
     <section className="memory-archive">
       <header>
         <h3>{subject ? "成员记忆" : readOnly ? "公开记忆" : "群记忆"} <span>{total ?? "—"}</span> {platformTag}</h3>
         {manageGroup && <>
           <Button type="primary" disabled={disabled} onClick={() => { setCreating(true); createForm.resetFields(); }}>新增记忆</Button>
-          <Button disabled={disabled} onClick={exportData}>导出 JSON</Button>
+          <Button onClick={() => setMaintenance(true)}>管理</Button>
         </>}
       </header>
-      {manageGroup && <details className="memory-maintenance">
-        <summary>整理与清理</summary>
+      {manageGroup && <AgentSheet open={maintenance} title="记忆管理" onClose={() => setMaintenance(false)}>
+        {phone && metrics}
         <Space wrap>
+          <Button disabled={disabled} onClick={exportData}>导出 JSON</Button>
           <Popconfirm title="立即整理本群记忆？" description="包含模型摘要，将在后台运行数十秒。" onConfirm={compact}>
             <Button loading={status?.inFlight} disabled={disabled}>立即整理</Button>
           </Popconfirm>
@@ -211,9 +226,9 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
             <DangerActionButton disabled={disabled}>清理全群 Agent 数据</DangerActionButton>
           </Popconfirm>
         </Space>
-      </details>}
+      </AgentSheet>}
       <div className="memory-filters">
-        <Input prefix={<SearchOutlined />} placeholder="搜索标题或内容" allowClear maxLength={120} aria-label="搜索记忆"
+        <Input prefix={<SearchOutlined />} placeholder={phone ? "标题或内容" : "搜索标题或内容"} allowClear maxLength={120} aria-label="搜索记忆"
           value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
         <Select aria-label="记忆类型" value={type} options={[{ value: "", label: "全部类型" }, ...memoryTypes.filter(({ value }) => !subject || value !== "summary")]}
           onChange={(value) => { setType(value); setPage(1); }} />
@@ -221,43 +236,47 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
       {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
         : !query.data ? <Skeleton active />
         : rows.length ? <div className="memory-grid">
-          {rows.map((row) => <article key={row.id}>
-            <header>
-              <Tag color={MEMORY_TYPE_META[row.type]?.color}>{memoryTypeLabel(row.type)}</Tag>
-              <strong title={row.key}>{profileKeyLabel(row.key)}</strong>
-            </header>
-            <Paragraph copyable={!readOnly}>{row.content}</Paragraph>
+          {rows.map((row) => <button key={row.id} type="button" onClick={() => setDetailId(row.id)}>
+            <strong>{profileKeyLabel(row.key)} <ArrowRightOutlined /></strong>
+            <span className="memory-brief">{row.content}</span>
             <footer>
-              {row.subjectUserId && !subject
-                ? <Button type="link" size="small" onClick={() => openProfile(row.subjectUserId!)}>成员 {row.subjectUserId} ↗</Button>
-                : !subject && <span>全群</span>}
-              <span>置信度 {Math.round(row.confidence * 100)}%</span>
-              <time>{formatTime(row.updatedAt)}</time>
+              <span>{memoryTypeLabel(row.type)}{!subject && row.subjectUserId && ` · ${row.subjectUserId}`}</span>
+              <time>{formatTime(row.updatedAt).slice(0, 10)}</time>
             </footer>
-            {!readOnly && <>
-              <details>
-                <summary>{memorySourceLabel(row.sourceKind)} · 召回 {row.accessCount ?? 0} 次 · 证据 {row.provenance.evidenceCount} 条</summary>
-                <div>权重 {Math.round(row.salience * 100)}% · {row.visibility} · {row.expiresAt ? `至 ${formatTime(row.expiresAt)}` : "永久有效"}</div>
-                <div>首次观察 {formatTime(row.provenance.firstObservedAt)} · 最近确认 {formatTime(row.provenance.lastConfirmedAt)}</div>
-                {row.lastAccessedAt && <div>最后召回 {formatTime(row.lastAccessedAt)}</div>}
-                {row.evidenceMessageIds.length > 0 && <Text type="secondary" copyable={{ text: row.evidenceMessageIds.join(",") }}>证据消息 {row.evidenceMessageIds.join(", ")}</Text>}
-              </details>
-              <Space wrap>
-                <Button size="small" disabled={disabled} onClick={() => openEdit(row)}>编辑</Button>
-                <Popconfirm title="删除这一条记忆？" onConfirm={() => remove(row.id)}>
-                  <Button size="small" danger disabled={disabled}>删除</Button>
-                </Popconfirm>
-              </Space>
-            </>}
-          </article>)}
+          </button>)}
         </div> : <Empty description={term || type ? "没有符合筛选条件的记忆" : "暂无记忆"} />}
-      <Pagination current={page} pageSize={20} total={total} hideOnSinglePage showSizeChanger={false} onChange={setPage} />
+      <Pagination current={page} pageSize={pageSize} simple={phone} total={total} hideOnSinglePage showSizeChanger={false} onChange={setPage} />
       {subject && !readOnly && <Popconfirm title={`清理成员 ${subject} 的全部 Agent 数据？`} onConfirm={() => removeMember(subject)}>
         <DangerActionButton disabled={disabled || !total}>清理该成员的 Agent 数据</DangerActionButton>
       </Popconfirm>}
     </section>
+    <AgentSheet open={!!detail} title={detail ? profileKeyLabel(detail.key) : "记忆详情"} onClose={() => setDetailId(undefined)}
+      extra={!readOnly && detail && <Button type="primary" disabled={disabled} onClick={() => openEdit(detail)}>编辑</Button>}>
+      {detail && <div className="memory-reading">
+        <Space wrap>
+          <Tag color={MEMORY_TYPE_META[detail.type]?.color}>{memoryTypeLabel(detail.type)}</Tag>
+          {detail.subjectUserId && !subject && !readOnly
+            ? <Button type="link" onClick={() => openProfile(detail.subjectUserId!)}>成员 {detail.subjectUserId} ↗</Button>
+            : !subject && <span>{detail.subjectUserId || "全群"}</span>}
+        </Space>
+        <Paragraph copyable={!readOnly}>{detail.content}</Paragraph>
+        <div>置信度 {Math.round(detail.confidence * 100)}% · 更新于 {formatTime(detail.updatedAt)}</div>
+        {!readOnly && <>
+          <div>{memorySourceLabel(detail.sourceKind)} · 召回 {detail.accessCount ?? 0} 次 · 证据 {detail.provenance.evidenceCount} 条</div>
+          <div>权重 {Math.round(detail.salience * 100)}% · {visibilityLabels[detail.visibility] ?? detail.visibility} · {detail.expiresAt ? `至 ${formatTime(detail.expiresAt)}` : "永久有效"}</div>
+          <div>首次观察 {formatTime(detail.provenance.firstObservedAt)}<br />最近确认 {formatTime(detail.provenance.lastConfirmedAt)}</div>
+          {detail.lastAccessedAt && <div>最后召回 {formatTime(detail.lastAccessedAt)}</div>}
+          {!!detail.evidenceMessageIds.length && <Text type="secondary" copyable={{ text: detail.evidenceMessageIds.join(",") }}>
+            证据消息 {detail.evidenceMessageIds.join(", ")}
+          </Text>}
+          <Popconfirm title="删除这一条记忆？" onConfirm={() => remove(detail.id)}>
+            <Button danger disabled={disabled}>删除记忆</Button>
+          </Popconfirm>
+        </>}
+      </div>}
+    </AgentSheet>
     {!readOnly && <><MemoryEditDrawer memory={editing} saving={saving} onClose={() => setEditing(null)} onSave={saveEdit} />
-    <Drawer open={creating} width={520} title="新增记忆" onClose={() => setCreating(false)}>
+    <Drawer open={creating} size="min(520px, 100vw)" rootClassName="agent-sheet" title="新增记忆" onClose={() => setCreating(false)}>
       <Form form={createForm} layout="vertical" onFinish={saveCreate} initialValues={{ type: "manual", salience: 0.7, confidence: 0.9 }}>
         <Form.Item name="type" label="类型" rules={[{ required: true }]}><Select options={memoryTypes} /></Form.Item>
         <Form.Item name="key" label="Key（同类型下唯一）" rules={[{ required: true, message: "请输入 key" }]}><Input maxLength={128} placeholder="如 群规 / display_name" /></Form.Item>

@@ -1,5 +1,5 @@
 import { CopyOutlined, DownloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { App as AntApp, Button, Modal, Select, Space } from "antd";
+import { App as AntApp, Button, Modal, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AgentConfig, GroupSummary } from "../types";
@@ -81,7 +81,7 @@ export function ConfigTransferBar({
 
   return (
     <>
-      <Space wrap size={6} className="agent-config-transfer">
+      <div className="agent-config-transfer">
         <Button size="small" icon={<DownloadOutlined />} onClick={exportConfig}>导出</Button>
         <Button size="small" icon={<UploadOutlined />} onClick={() => fileRef.current?.click()}>导入</Button>
         <Button size="small" icon={<CopyOutlined />} onClick={() => { setSearch(""); setSelected(undefined); setGroups([]); setCopyOpen(true); }}>从其它群复制</Button>
@@ -93,7 +93,7 @@ export function ConfigTransferBar({
           aria-label="导入配置文件"
           onChange={(event) => void importFile(event.target.files?.[0])}
         />
-      </Space>
+      </div>
       <Modal
         open={copyOpen}
         title="从其它群复制运行配置"
@@ -105,11 +105,9 @@ export function ConfigTransferBar({
       >
         <p className="agent-config-transfer-help">从其他 QQ 群复制触发方式、主动参与、记忆边界和工具权限。总开关保持不变，保存后生效。</p>
         <Select
-          showSearch
+          showSearch={{ filterOption: false, onSearch: setSearch }}
           style={{ width: "100%" }}
           placeholder="搜索群名或群号"
-          filterOption={false}
-          onSearch={setSearch}
           value={selected}
           onChange={setSelected}
           options={groups.map((row) => ({ value: row.groupId, label: `${row.groupName || "未命名群"}（${row.groupId}）` }))}

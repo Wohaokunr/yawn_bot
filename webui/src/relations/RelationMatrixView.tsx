@@ -50,20 +50,20 @@ export function RelationMatrixView({ ctx, graph }: { ctx: RelationsContext; grap
   return (
     <div className="rel-matrix-view">
       <div className="rel-subbar">
-        <Text type="secondary" className="rel-small">行 = 主体，列 = 客体；同色头像属于同一个小圈子。点格子看关系详情。</Text>
+        <Text type="secondary" className="rel-small">点格子看两人的关系，同色圆点表示同一个圈子。</Text>
         <span className="rel-grow" />
-        <Segmented
+        {graph.nodes.length > 16 && <Segmented
           size="small"
           value={limit}
           onChange={(value) => setLimit(Number(value))}
           options={[{ value: 16, label: "前 16" }, { value: 24, label: "前 24" }, { value: 40, label: "前 40" }]}
-        />
+        />}
       </div>
       <div className="rel-matrix-scroll" onPointerLeave={() => setHover(null)}>
         <table className="rel-matrix" style={{ "--rel-matrix-n": members.length } as React.CSSProperties}>
           <thead>
             <tr>
-              <th className="rel-matrix-corner" scope="col"><span>主体 \ 客体</span></th>
+              <th className="rel-matrix-corner" scope="col"><span>谁 → 对谁</span></th>
               {members.map((member, col) => (
                 <th key={member.userId} scope="col" className={hover?.col === col ? "is-hover" : undefined}>
                   <button type="button" className="rel-matrix-colhead" onClick={() => ctx.openMember(member.userId)} title={member.name}>

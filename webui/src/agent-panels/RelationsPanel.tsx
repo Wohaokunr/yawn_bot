@@ -2,7 +2,7 @@
 // 视图与筛选写进 URL（relations.*），刷新或分享链接能回到同一现场；写操作统一在这里完成后刷新各数据源。
 import {
   AppstoreOutlined, BulbOutlined, RobotOutlined, CloseOutlined, DeploymentUnitOutlined, DownloadOutlined, FilterOutlined,
-  PlusOutlined, ReloadOutlined, TeamOutlined, UnorderedListOutlined,
+  MoreOutlined, PlusOutlined, ReloadOutlined, TeamOutlined, UnorderedListOutlined,
 } from "@ant-design/icons";
 import {
   App as AntApp, Badge, Button, Dropdown, Input, Popover, Segmented, Select, Slider, Space, Spin, Tag, Tooltip, Typography,
@@ -10,6 +10,9 @@ import {
 import type { InputRef } from "antd";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { AgentSheet, AgentViews } from "../agent-workspace/AgentSheet";
+import { useAgentPage } from "../agent-workspace/PagedRows";
+import { hasWorkspaceOverlay } from "../agent-workspace/shortcuts";
 import { api } from "../api";
 import { RELATION_SOURCE_META, RELATION_TYPE_PRESETS } from "../agent-meta";
 import { nodeDisplayName, relationTypeColor, withAgentContacts } from "../relation-meta";
@@ -93,7 +96,14 @@ export function RelationsPanel({
   const requestedView = searchParams.get("relations.view") ?? defaultView;
   const view: RelationsView = VIEW_KEYS.has(requestedView as RelationsView) ? requestedView as RelationsView : defaultView;
   const filters = useMemo(() => readFilters(searchParams), [searchParams]);
-  const [table, setTable] = useState<RelationTableState>({ page: 1, pageSize: 20, sort: "confidence", order: "desc" });
+  const [sheet, setSheet] = useState("");
+  const [options, setOptions] = useState<Omit<RelationTableState, "page">>({ pageSize: 20, sort: "confidence", order: "desc" });
+  const { phone, page, pageSize, setPage } = useAgentPage(5, options.pageSize);
+  const table = { ...options, page, pageSize };
+  const updateTable = ({ page = 1, ...patch }: Partial<RelationTableState>) => {
+    setPage(page);
+    setOptions({ ...options, ...patch });
+  };
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [editorMode, setEditorMode] = useState<"create" | "edit" | null>(null);
   const [prefill, setPrefill] = useState<RelationCreatePrefill | undefined>();
@@ -126,15 +136,16 @@ export function RelationsPanel({
         else next.set(FILTER_PARAM[key], String(value));
       }
     });
-    setTable((current) => ({ ...current, page: 1 }));
+    setPage(1);
     if (patch.search !== undefined) setSearchDraft(patch.search);
-  }, [writeParams]);
+    setSheet((current) => current === "summary" ? "" : current);
+  }, [writeParams, setPage]);
 
   const resetFilters = useCallback(() => {
     writeParams((next) => Object.values(FILTER_PARAM).forEach((key) => next.delete(key)));
     setSearchDraft("");
-    setTable((current) => ({ ...current, page: 1 }));
-  }, [writeParams]);
+    setPage(1);
+  }, [writeParams, setPage]);
 
   // 搜索框防抖写回 URL，避免每敲一个字就请求一次。
   useEffect(() => {
@@ -169,12 +180,12 @@ export function RelationsPanel({
       if (filters.minConfidence !== null) params.set("minConfidence", String(filters.minConfidence));
       if (filters.maxConfidence !== null) params.set("maxConfidence", String(filters.maxConfidence));
       return api<AgentRelationListItem[]>(`/agent/groups/${groupId}/relations?${params.toString()}`, { signal })
-        .then((response) => ({ rows: response.data, total: response.meta.total ?? 0 }));
+        .then((response) => ({ rows: response.data, total: response.meta.total ?? 0, pageSize }));
     },
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
   const summaryQuery = useApiQuery({
-    enabled: showMetrics,
+    enabled: showMetrics && (!phone || sheet === "summary"),
     queryKey: ["agent-relation-summary", groupId],
     fetcher: (signal) => api<AgentRelationSummary>(`/agent/groups/${groupId}/relations/summary`, { signal }).then((response) => response.data),
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
@@ -319,7 +330,7 @@ export function RelationsPanel({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target)) return;
       const root = rootRef.current;
-      if (!root || root.offsetParent === null || document.querySelector(".ant-drawer-open, .ant-modal-wrap:not([style*='none'])")) return;
+      if (!root || root.offsetParent === null || hasWorkspaceOverlay()) return;
       if (event.key === "/") {
         event.preventDefault();
         searchRef.current?.focus();
@@ -393,13 +404,13 @@ export function RelationsPanel({
         return (
           <RelationTableView
             ctx={ctx}
-            rows={listQuery.data?.rows ?? []}
+            rows={listQuery.data?.pageSize === pageSize ? listQuery.data.rows : []}
             total={listQuery.data?.total ?? 0}
             loading={listQuery.loading}
             error={listQuery.error}
             reload={listQuery.reload}
             state={table}
-            onStateChange={(patch) => setTable((current) => ({ ...current, ...patch }))}
+            onStateChange={updateTable}
             hasFilters={filterCount > 0}
             onResetFilters={resetFilters}
           />
@@ -438,11 +449,85 @@ export function RelationsPanel({
   if (filters.search) chips.push({ key: "search", label: `搜索：${filters.search}`, clear: () => patchFilters({ search: "" }) });
   if (confidenceActive) chips.push({ key: "confidence", label: `置信度：${Math.round((filters.minConfidence ?? 0) * 100)}%–${Math.round((filters.maxConfidence ?? 1) * 100)}%`, clear: () => patchFilters({ minConfidence: null, maxConfidence: null }) });
 
+  const search = (
+    <Input
+      ref={searchRef}
+      className="rel-search"
+      allowClear
+      placeholder={phone ? "搜索成员" : "搜索成员昵称或编号（/）"}
+      value={searchDraft}
+      onChange={(event) => setSearchDraft(event.target.value)}
+      onPressEnter={() => patchFilters({ search: searchDraft.trim() })}
+      aria-label="搜索成员"
+    />
+  );
+  const selectors = <>
+    <Select
+      className="rel-type-select"
+      value={filters.type}
+      onChange={(value) => patchFilters({ type: value })}
+      options={[{ value: "", label: "全部类型" }, ...typeOptions]}
+      popupMatchSelectWidth={false}
+      aria-label="按类型筛选"
+    />
+    {!readOnly && (
+      <Select
+        className="rel-source-select"
+        value={filters.source}
+        onChange={(value) => patchFilters({ source: value })}
+        options={[{ value: "", label: "全部来源" }, ...Object.entries(RELATION_SOURCE_META).map(([value, meta]) => ({ value, label: meta.label }))]}
+        aria-label="按来源筛选"
+      />
+    )}
+  </>;
+  const metrics = showMetrics && summaryQuery.data?.edgeCount !== 0 && <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />;
+  const exportItems = [
+    { key: "csv", label: "导出 CSV（按当前筛选）" },
+    { key: "json", label: "导出 JSON（含成员节点）" },
+  ];
   return (
     <div className="rel" ref={rootRef}>
-      {showMetrics && summaryQuery.data?.edgeCount !== 0 && <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />}
+      {!phone && metrics}
       <section className="rel-card">
-        <div className="rel-toolbar">
+        {phone ? <div className="rel-mobile-tools">
+          <AgentViews label="查看关系" views={RELATION_VIEWS.map((item) =>
+            [item.key, item.key === "bot" ? "与 Bot 的关系" : "关系" + item.label])}
+            value={view} onChange={(value) => setView(value as RelationsView)} />
+          {!readOnly && view === "table" && <Button type="primary" icon={<PlusOutlined />} disabled={locked} onClick={() => openCreate()}>新增</Button>}
+          <Dropdown trigger={["click"]} menu={{ items: [
+            ...(!readOnly && view !== "table" && view !== "bot" ? [{ key: "new", label: "新增关系", disabled: locked }] : []),
+            ...(showMetrics ? [{ key: "summary", label: "关系统计" }] : []),
+            { key: "refresh", label: "刷新关系" }, ...exportItems,
+          ], onClick: ({ key }) => {
+            if (key === "summary") setSheet(key);
+            else if (key === "new") openCreate();
+            else if (key === "refresh") refreshAll();
+            else void exportData(key as "csv" | "json");
+          } }}>
+            <Button icon={<MoreOutlined />} aria-label="更多关系操作" loading={exporting} />
+          </Dropdown>
+          {view === "table" && search}
+          {view !== "bot" && <Button className={view === "table" ? "rel-filter-trigger" : undefined}
+            aria-label="筛选关系" icon={<FilterOutlined />} onClick={() => setSheet("filter")}>
+            筛选{filterCount ? ` · ${filterCount}` : ""}
+          </Button>}
+          <AgentSheet title={sheet === "summary" ? "关系统计" : "筛选关系"} open={!!sheet} onClose={() => setSheet("")}
+            extra={sheet === "filter" && <Button type="primary" onClick={() => setSheet("")}>完成</Button>}>
+            {sheet === "summary" ? metrics : <div className="rel-mobile-filter">
+              {view === "insights" && search}
+              {selectors}
+              {confidencePopover}
+              {view === "table" && <>
+                <Select aria-label="按字段排序" value={table.sort} onChange={(sort) => updateTable({ sort })}
+                  options={[{ value: "confidence", label: "置信度" }, { value: "lastSeen", label: "最后见到" },
+                    ...(!readOnly ? [{ value: "evidence", label: "证据数" }] : [])]} />
+                <Segmented<RelationTableState["order"]> block value={table.order} onChange={(order) => updateTable({ order })}
+                  options={[{ value: "desc", label: "降序" }, { value: "asc", label: "升序" }]} />
+              </>}
+              <Button onClick={resetFilters} disabled={!filterCount}>清除筛选</Button>
+            </div>}
+          </AgentSheet>
+        </div> : <div className="rel-toolbar">
           <div className="rel-toolbar-row">
             <Segmented
               className="rel-view-switch"
@@ -458,10 +543,7 @@ export function RelationsPanel({
               <Dropdown
                 trigger={["click"]}
                 menu={{
-                  items: [
-                    { key: "csv", label: "导出 CSV（按当前筛选）" },
-                    { key: "json", label: "导出 JSON（含成员节点）" },
-                  ],
+                  items: exportItems,
                   onClick: ({ key }) => { void exportData(key as "csv" | "json"); },
                 }}
               >
@@ -475,33 +557,8 @@ export function RelationsPanel({
             </div>
           </div>
           <div className="rel-toolbar-filters">
-            <Input
-              ref={searchRef}
-              className="rel-search"
-              allowClear
-              placeholder="搜索成员昵称或编号（/）"
-              value={searchDraft}
-              onChange={(event) => setSearchDraft(event.target.value)}
-              onPressEnter={() => patchFilters({ search: searchDraft.trim() })}
-              aria-label="搜索成员"
-            />
-            <Select
-              className="rel-type-select"
-              value={filters.type}
-              onChange={(value) => patchFilters({ type: value })}
-              options={[{ value: "", label: "全部类型" }, ...typeOptions]}
-              popupMatchSelectWidth={false}
-              aria-label="按类型筛选"
-            />
-            {!readOnly && (
-              <Select
-                className="rel-source-select"
-                value={filters.source}
-                onChange={(value) => patchFilters({ source: value })}
-                options={[{ value: "", label: "全部来源" }, ...Object.entries(RELATION_SOURCE_META).map(([value, meta]) => ({ value, label: meta.label }))]}
-                aria-label="按来源筛选"
-              />
-            )}
+            {search}
+            {selectors}
             <Popover content={confidencePopover} trigger="click" placement="bottomLeft">
               <Button icon={<FilterOutlined />} type={confidenceActive ? "primary" : "default"} ghost={confidenceActive}>置信度</Button>
             </Popover>
@@ -510,7 +567,7 @@ export function RelationsPanel({
               <kbd>/</kbd> 搜索{readOnly ? "" : <> · <kbd>N</kbd> 新增</>} · <kbd>1</kbd>–<kbd>6</kbd> 切视图
             </Text>
           </div>
-        </div>
+        </div>}
         {chips.length > 0 && (
           <div className="rel-chips" aria-label="已生效的筛选">
             <Badge count={filterCount} size="small" color="var(--brand)"><FilterOutlined className="rel-chips-icon" /></Badge>

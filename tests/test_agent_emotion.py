@@ -20,7 +20,6 @@ if nonebot.get_plugin("yawn_core") is None:
 
 from src.plugins.yawn_core.yawn_agent.emotion import (
     EMOTION_HALF_LIFE_MINUTES,
-    detect_emotion_signal,
     emotion_context_state,
     emotion_public_state,
     resolve_emotion_state,
@@ -40,95 +39,72 @@ def test_dynamic_emotion_starts_neutral_and_keeps_prompt_sparse() -> None:
     assert emotion_context_state({}, now=_now(), expressiveness=4) == {}
 
 
-def test_direct_positive_feedback_updates_private_bot_stance_without_raw_text() -> None:
-    mutation = update_emotion_state(
-        {}, text="谢谢你，刚才解释得真棒", directed=True, now=_now()
-    )
-    assert mutation.storage_changed is True
-    assert mutation.signal is not None and mutation.signal.label == "warm"
-    assert mutation.state["label"] == "warm"
-    assert mutation.state["source"] == "direct"
-    assert mutation.state["reason"] == "收到友好或积极反馈"
-    assert "谢谢" not in repr(mutation.state)
-    assert "解释" not in repr(mutation.state)
+def test_only_declared_reply_stance_changes_emotion() -> None:
+    from src.plugins.yawn_core.yawn_agent.speech import speech_plan_from_text
+    from src.plugins.yawn_core.yawn_agent.speech_rhythm import declared_emotion
+
+    for body in (
+        "垃圾回收为什么慢",
+        "他说你是废物，闭嘴",
+        "谢谢你真棒",
+        "哈哈哈哈",
+        "引用【节奏:整段|不耐】",
+    ):
+        assert declared_emotion(body) is None
+    assert declared_emotion("【节奏:整段】普通聊天") is None
+    assert declared_emotion("【节奏:整段|发火】普通聊天") is None
+    reply = "【节奏:分条|关切】明白了|||先歇会儿"
+    plan = speech_plan_from_text(reply)
+    assert plan.emotion == "concerned"
+    assert plan.parts == ("明白了", "先歇会儿")
+    assert "关切" not in plan.visible_text
+    assert declared_emotion("【节奏:整段|平静】嗯") == "neutral"
 
 
-def test_ambient_conflict_is_guarded_while_direct_hostility_is_irritated() -> None:
-    ambient = update_emotion_state(
-        {}, text="你们都闭嘴，烦死了", directed=False, now=_now()
-    )
-    direct = update_emotion_state(
-        {}, text="你这个废物，闭嘴", directed=True, now=_now()
-    )
-    assert ambient.state["label"] == "guarded"
-    assert ambient.state["source"] == "ambient"
-    assert direct.state["label"] == "irritated"
-    assert direct.state["source"] == "direct"
-    assert float(direct.state["intensity"]) > float(ambient.state["intensity"])
-
-
-def test_emotion_decays_lazily_toward_neutral() -> None:
-    initial = update_emotion_state(
-        {}, text="哈哈哈哈笑死", directed=True, now=_now()
-    ).state
-    first = resolve_emotion_state(initial, now=_now())
+def test_decays_without_reinforcement_and_never_crosses_speakers() -> None:
+    state = update_emotion_state({}, "amused", now=_now(), actor=34)
+    assert state["source"] == "dialogue" and state["label"] == "amused"
+    first = resolve_emotion_state(state, now=_now())
     half = resolve_emotion_state(
-        initial, now=_now() + timedelta(minutes=EMOTION_HALF_LIFE_MINUTES)
+        state, now=_now() + timedelta(minutes=EMOTION_HALF_LIFE_MINUTES)
     )
-    stale = resolve_emotion_state(initial, now=_now() + timedelta(hours=4))
-
-    assert first.label == "amused"
     assert half.intensity == pytest.approx(first.intensity / 2, rel=0.02)
     assert abs(half.valence) < abs(first.valence)
-    assert stale.label == "neutral"
-
-
-def test_no_signal_prunes_only_stale_state() -> None:
-    state = update_emotion_state(
-        {}, text="谢谢，太棒了", directed=True, now=_now()
-    ).state
-    fresh = update_emotion_state(
-        state, text="今天周一", directed=False, now=_now() + timedelta(minutes=5)
+    assert emotion_context_state(state, actor=34, now=_now())["label"] == "amused"
+    assert not emotion_context_state(state, actor=35, now=_now())
+    assert not emotion_context_state(state, actor=34, now=_now() + timedelta(hours=4))
+    assert (
+        update_emotion_state(state, "amused", actor=34, now=_now())["intensity"]
+        > state["intensity"]
     )
-    stale = update_emotion_state(
-        state, text="今天周一", directed=False, now=_now() + timedelta(hours=4)
+    assert (
+        update_emotion_state(state, "amused", actor=35, now=_now())["intensity"]
+        == state["intensity"]
     )
-    assert fresh.storage_changed is False
-    assert fresh.state == state
-    assert stale.storage_changed is True
-    assert stale.state == {}
+    assert update_emotion_state(state, "neutral", actor=34, now=_now()) == {}
+    assert update_emotion_state(state, None, actor=34, now=_now()) == state
+    assert "actor" not in repr(emotion_public_state(state, now=_now()))
 
 
 def test_persona_expressiveness_controls_visibility_not_the_underlying_state() -> None:
-    state = update_emotion_state(
-        {}, text="哈哈这个真的太好笑了", directed=True, now=_now()
-    ).state
+    state = update_emotion_state({}, "amused", now=_now())
     quiet = emotion_public_state(state, now=_now(), expressiveness=0)
     expressive = emotion_public_state(state, now=_now(), expressiveness=4)
-
     assert quiet["label"] == expressive["label"] == "amused"
     assert quiet["intensity"] == expressive["intensity"]
     assert quiet["expressionIntensity"] < expressive["expressionIntensity"]
 
 
 def test_irritated_expression_hint_never_authorizes_retaliation() -> None:
-    state = update_emotion_state(
-        {}, text="你是废物，滚", directed=True, now=_now()
-    ).state
+    state = update_emotion_state({}, "irritated", now=_now())
     context = emotion_context_state(state, now=_now(), expressiveness=4)
     assert context["label"] == "irritated"
     assert "不得攻击" in context["expression_hint"]
     assert "报复" in context["expression_hint"]
 
 
-def test_signal_detection_does_not_infer_emotion_from_plain_neutral_text() -> None:
-    assert detect_emotion_signal("明天几点开会", directed=False) is None
-    curious = detect_emotion_signal("这到底是为什么", directed=True)
-    assert curious is not None and curious.label == "curious"
-
-
 @pytest.mark.asyncio
-async def test_group_listener_updates_dynamic_emotion_before_message_persist(
+async def test_group_listener_never_interprets_member_words_as_emotion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -202,10 +178,7 @@ async def test_group_listener_updates_dynamic_emotion_before_message_persist(
     bot = SimpleNamespace(self_id="100")
     await agent.handle_group_agent_message(bot, event, Session())
 
-    assert persisted_states
-    assert persisted_states[0]["label"] == "warm"
-    assert persisted_states[0]["source"] == "direct"
-    assert config.emotion_state["reason"] == "收到友好或积极反馈"
+    assert persisted_states == [{}]
 
 
 @pytest.mark.asyncio

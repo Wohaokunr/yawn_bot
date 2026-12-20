@@ -18,6 +18,9 @@ import {
   Tag,
   Typography,
 } from "antd";
+import { RightOutlined } from "@ant-design/icons";
+import { AgentSheet, useAgentPhone } from "./agent-workspace/AgentSheet";
+import { PagedRows } from "./agent-workspace/PagedRows";
 import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "./api";
@@ -211,6 +214,26 @@ export function turnsText(turnsToday: number, dailyTurns: number): string {
 
 // ── 好感与签到 ────────────────────────────────────────────────
 
+function InsightSection({ title, hint, extra, children }: {
+  title: string;
+  hint?: React.ReactNode;
+  extra?: React.ReactNode;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [open, setOpen] = useState(false);
+  if (!phone) return <Card title={title} size="small" extra={extra}>{children}</Card>;
+  return <>
+    <button type="button" className="dir-insight-link" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      {title}<span>{hint}</span><RightOutlined />
+    </button>
+    <AgentSheet className="dir-insight-sheet" open={open} title={title} onClose={() => setOpen(false)}>
+      {extra && <div className="dir-insight-extra">{extra}</div>}
+      {children}
+    </AgentSheet>
+  </>;
+}
+
 function AccountInventory({ userId }: { userId: string }) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
@@ -241,7 +264,7 @@ function AccountInventory({ userId }: { userId: string }) {
 
   if (error) return <QueryErrorAlert error={error} onRetry={reload} />;
   if (!data) return <Spin />;
-  return <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
     <Space wrap>
       <Text type="secondary">专属称呼</Text>
       <Text>{data.nickname || "未设置"}</Text>
@@ -272,6 +295,7 @@ function AccountInventory({ userId }: { userId: string }) {
 
 export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element {
   const [inventory, setInventory] = useState(false);
+  const phone = useAgentPhone();
   const { message } = AntApp.useApp();
   const [delta, setDelta] = useState<number | null>(null);
   const [note, setNote] = useState("");
@@ -305,13 +329,13 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
   const data = query.data;
   if (!data) return <Spin />;
 
-  return <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+  return <div className="dir-insights">
     {!data.available && (
-      <Alert type="warning" showIcon message="好感流水表还没迁移" description="当前只显示余额，流水与手动调整需要先执行数据库迁移。" />
+      <Alert type="warning" showIcon title="好感流水表还没迁移" description="当前只显示余额，流水与手动调整需要先执行数据库迁移。" />
     )}
-    <Card size="small" title="全局好感" extra={<Button size="small" aria-expanded={inventory}
+    <Card size="small" title="全局好感" extra={!phone && <Button size="small" aria-expanded={inventory}
       onClick={() => setInventory(!inventory)}>{inventory ? "收起背包" : "背包与称呼"}</Button>}>
-      <Space direction="vertical" style={{ width: "100%" }}>
+      <Space orientation="vertical" style={{ width: "100%" }}>
         <Space wrap>
           <Tag color="magenta">{data.level}</Tag>
           <Text strong>{data.points}</Text>
@@ -320,14 +344,15 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
           </Text>
         </Space>
         <Progress percent={Math.round(data.progress * 100)} size="small" showInfo={false} />
-        {inventory && <AccountInventory key={userId} userId={userId} />}
+        {!phone && inventory && <AccountInventory key={userId} userId={userId} />}
       </Space>
     </Card>
-    <Card size="small" title="来源">
+    {phone && <InsightSection title="背包与称呼"><AccountInventory userId={userId} /></InsightSection>}
+    <InsightSection title="好感来源" hint={`${Object.keys(data.sources).length} 项`}>
       <Table
         size="small"
         rowKey="key"
-        pagination={false}
+        pagination={phone ? { simple: true, pageSize: 6, hideOnSinglePage: true, showSizeChanger: false } : false}
         dataSource={sourceRows(data)}
         columns={[
           { title: "来源", dataIndex: "label" },
@@ -338,11 +363,17 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
           { title: "近 30 天", dataIndex: "last30", render: (value: number) => formatDelta(value) },
         ]}
       />
-    </Card>
-    <Card size="small" title="各群签到">
+    </InsightSection>
+    <InsightSection title="各群签到" hint={`${data.groups.length} 个群`}>
       {data.groups.length === 0
         ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没在任何群签到" />
-        : (
+        : phone ? <PagedRows rows={data.groups} phoneSize={4}>{(rows) => <ul className="dir-insight-list">
+          {rows.map((row) => <li key={row.groupId}>
+            <strong>{row.groupName || row.groupId} · {row.checkedToday ? "已签到" : "未签到"}</strong>
+            <span>连签 {row.streakDays} 天 · 累计 {row.totalDays} 天</span>
+            <span>积分 {row.points} · 群好感 {row.groupAffinity}</span>
+          </li>)}
+        </ul>}</PagedRows> : (
           <Table
             size="small"
             rowKey="groupId"
@@ -358,9 +389,9 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
             ]}
           />
         )}
-    </Card>
-    <Card size="small" title="手动调整">
-      <Form layout="inline" onFinish={() => void adjust()}>
+    </InsightSection>
+    <InsightSection title="手动调整">
+      <Form layout={phone ? "vertical" : "inline"} onFinish={() => void adjust()}>
         <Form.Item label="增减">
           <InputNumber min={-500} max={500} value={delta} onChange={(value) => setDelta(value)} placeholder="如 10 或 -5" />
         </Form.Item>
@@ -371,9 +402,15 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
           <Button type="primary" htmlType="submit" loading={saving} disabled={!delta || !data.available}>调整</Button>
         </Form.Item>
       </Form>
-    </Card>
-    <Card size="small" title="最近流水">
-      <Table
+    </InsightSection>
+    <InsightSection title="最近流水" hint={`${data.events.length} 条`}>
+      {phone && data.events.length ? <PagedRows rows={data.events} phoneSize={4}>{(rows) =>
+        <ul className="dir-insight-list">{rows.map((row) => <li key={row.id}>
+          <strong>{row.source_label} {formatDelta(row.delta)} · 余额 {row.balance_after}</strong>
+          {row.note && <span>{row.note}</span>}
+          <span>{formatTime(row.created_at)}</span>
+        </li>)}</ul>
+      }</PagedRows> : <Table
         size="small"
         rowKey="id"
         pagination={{ pageSize: 10, showSizeChanger: false }}
@@ -390,14 +427,38 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
           { title: "余额", dataIndex: "balance_after" },
           { title: "备注", dataIndex: "note" },
         ]}
-      />
-    </Card>
-  </Space>;
+      />}
+    </InsightSection>
+  </div>;
 }
 
 // ── 私聊 Agent ────────────────────────────────────────────────
 
+function PrivateMemoryList({ facts, remove, clear }: {
+  facts: PrivateFact[];
+  remove: (row: PrivateFact) => React.ReactNode;
+  clear: React.ReactNode;
+}): React.JSX.Element {
+  const [manage, setManage] = useState(false);
+  if (!facts.length) return <Empty description="还没有私聊记忆" />;
+  return <>
+    <div className="dir-memo-tools">
+      {manage ? clear : <span>共 {facts.length} 条</span>}
+      <Button onClick={() => setManage(!manage)}>{manage ? "完成" : "管理"}</Button>
+    </div>
+    <PagedRows rows={facts} phoneSize={3}>{(rows) => <ul className="dir-insight-list">
+      {rows.map((row) => <li key={row.key}>
+        <div><strong>{row.label}{row.expired && " · 已过期"}</strong>{manage && remove(row)}</div>
+        {row.content}
+        <span>{[row.sourceLabel, row.updatedAt && formatTime(row.updatedAt)].filter(Boolean).join(" · ")}</span>
+      </li>)}
+    </ul>}</PagedRows>
+  </>;
+}
+
 export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [taskId, setTaskId] = useState("");
   const { message } = AntApp.useApp();
   const [busy, setBusy] = useState(false);
   const query = useApiQuery<UserPrivateAgent>({
@@ -426,7 +487,43 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
   const meta = PRIVATE_AGENT_STATE_META[state];
   const base = `/users/${userId}/private-agent`;
 
-  return <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+  const task = data.tasks?.find((item) => item.id === taskId) ?? data.tasks?.[0];
+  const cancelTask = (row: PrivateHelperTask) => taskCancellable(row) && (
+    <Popconfirm
+      title={`取消「${row.title}」？`}
+      description="小助手会立刻停下，不会再汇报。"
+      onConfirm={() => run(`${base}/tasks/${encodeURIComponent(row.id)}`, { method: "DELETE" }, "已取消")}
+    >
+      <Button type="link" danger size="small">{phone ? "取消任务" : "取消"}</Button>
+    </Popconfirm>
+  );
+  const clearFacts = data.facts.length > 0 && (
+    <Popconfirm
+      title="清空这位用户的全部私聊记忆？"
+      description="只删私聊里记的，群里的记忆不受影响。"
+      onConfirm={() => run(`${base}/memories`, { method: "DELETE" }, "私聊记忆已清空")}
+    >
+      <Button danger size="small" loading={busy}>全部清空</Button>
+    </Popconfirm>
+  );
+  const removeFact = (row: PrivateFact) => (
+    <Popconfirm
+      title={`删除「${row.label}」？`}
+      onConfirm={() => run(`${base}/memories?key=${encodeURIComponent(row.key)}`, { method: "DELETE" }, "已删除")}
+    >
+      <Button type="link" danger size="small">删除</Button>
+    </Popconfirm>
+  );
+  const taskDetails = (row: PrivateHelperTask) => <Space orientation="vertical" size={4}>
+    {row.goal && <Text type="secondary">目标 · {row.goal}</Text>}
+    <PagedRows rows={row.progress} desktopSize={row.progress.length || 1}>{(page) => page.map((item, index) => <div key={index}>
+      {item.step ? `${item.step}${item.total ? `/${item.total}` : ""} ` : "· "}{item.note}
+      {item.at && <Text type="secondary"> （{item.at}）</Text>}
+    </div>)}</PagedRows>
+    {row.files.map((ref) => <Text key={ref} code>{ref}</Text>)}
+  </Space>;
+
+  return <div className="dir-insights">
     <Card size="small" title="状态">
       <Descriptions size="small" column={1}>
         <Descriptions.Item label="当前">
@@ -451,8 +548,7 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
         </Descriptions.Item>
       </Descriptions>
     </Card>
-    {data.persona && <Card
-      size="small"
+    {data.persona && <InsightSection hint={data.persona.name}
       title="私聊人设与提示词"
       extra={<Link to={`/private-agent?pa.tab=persona&pa.user=${encodeURIComponent(userId)}`}>去「私聊 Agent」页管理</Link>}
     >
@@ -470,16 +566,23 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
             : <Text type="secondary">没有，跟随全局</Text>}
         </Descriptions.Item>
       </Descriptions>
-    </Card>}
-    {data.tasks && <Card
-      size="small"
+    </InsightSection>}
+    {data.tasks && <InsightSection hint={`${data.tasks.length} 项`}
       title="后台小助手"
       extra={data.taskLimits && <Text type="secondary">
         今日 {data.tasksToday ?? 0} / {data.taskLimits.daily} 个 · 同时 {data.taskLimits.perUser} 个 · 每个 {Math.round(data.taskLimits.timeoutSeconds / 60)} 分钟
       </Text>}
     >
-      {data.tasksEnabled === false && <Alert type="info" showIcon message="后台小助手已关闭（PRIVATE_AGENT_TASKS_ENABLED）" style={{ marginBottom: 8 }} />}
-      <Table
+      {data.tasksEnabled === false && <Alert type="info" showIcon title="后台小助手已关闭" style={{ marginBottom: 8 }} />}
+      {phone ? task ? <div className="dir-task">
+        <Select aria-label="选择任务" value={task.id} onChange={setTaskId}
+          options={data.tasks.map((item) => ({ value: item.id, label: `${item.title} · ${item.id}` }))} />
+        <div><Tag color={TASK_STATE_COLORS[task.state]}>{task.status}</Tag>{task.held && "免打扰中待汇报"} {task.createdAt}</div>
+        {task.toolsets.length > 0 && <span>工具 · {task.toolsets.map((key) => TOOLSET_LABELS[key] ?? key).join("、")}</span>}
+        {(!task.progress.length || task.state !== "running") && <strong>{taskOutcomeText(task)}</strong>}
+        <div key={task.id}>{taskDetails(task)}</div>
+        {cancelTask(task)}
+      </div> : <Empty description="还没有派过任务" /> : <Table
         size="small"
         rowKey="id"
         pagination={false}
@@ -487,14 +590,7 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
         locale={{ emptyText: "还没有派过任务" }}
         expandable={{
           rowExpandable: (row) => row.progress.length > 0 || row.files.length > 0,
-          expandedRowRender: (row) => <Space direction="vertical" size={2}>
-            {row.goal && <Text type="secondary">目标：{row.goal}</Text>}
-            {row.progress.map((item, index) => <Text key={index}>
-              {item.step ? `${item.step}${item.total ? `/${item.total}` : ""} ` : "· "}{item.note}
-              {item.at && <Text type="secondary"> （{item.at}）</Text>}
-            </Text>)}
-            {row.files.map((ref) => <Text key={ref} code>{ref}</Text>)}
-          </Space>,
+          expandedRowRender: taskDetails,
         }}
         columns={[
           { title: "编号", dataIndex: "id", width: 64 },
@@ -513,38 +609,22 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
           {
             title: "",
             width: 64,
-            render: (_, row) => taskCancellable(row) && (
-              <Popconfirm
-                title={`取消「${row.title}」？`}
-                description="小助手会立刻停下，不会再汇报。"
-                onConfirm={() => run(`${base}/tasks/${encodeURIComponent(row.id)}`, { method: "DELETE" }, "已取消")}
-              >
-                <Button type="link" danger size="small">取消</Button>
-              </Popconfirm>
-            ),
+            render: (_, row) => cancelTask(row),
           },
         ]}
-      />
+      />}
       {data.computer && <Text type="secondary" style={{ display: "block", marginTop: 8 }}>
         虚拟电脑（工作区 {data.computer.workspace}）：今日运行 {data.computer.runsToday} / {data.computer.dailyLimit} 次，
         附件入箱 {(data.computer.inboxBytes / 1024 / 1024).toFixed(1)} MB
       </Text>}
-    </Card>}
-    <Card
-      size="small"
+    </InsightSection>}
+    <InsightSection
       title="私聊记忆"
-      extra={data.facts.length > 0 && (
-        <Popconfirm
-          title="清空这位用户的全部私聊记忆？"
-          description="只删私聊里记的，群里的记忆不受影响。"
-          onConfirm={() => run(`${base}/memories`, { method: "DELETE" }, "私聊记忆已清空")}
-        >
-          <Button danger size="small" loading={busy}>全部清空</Button>
-        </Popconfirm>
-      )}
+      hint={data.memoryAvailable ? `${data.facts.length} 条` : "不可用"}
+      extra={!phone && clearFacts}
     >
-      {!data.memoryAvailable && <Alert type="warning" showIcon message="记忆表不可用，暂时无法读取" />}
-      <Table
+      {!data.memoryAvailable && <Alert type="warning" showIcon title="记忆表不可用，暂时无法读取" />}
+      {phone ? <PrivateMemoryList facts={data.facts} clear={clearFacts} remove={removeFact} /> : <Table
         size="small"
         rowKey="key"
         pagination={false}
@@ -563,17 +643,10 @@ export function PrivateAgentPanel({ userId }: { userId: string }): React.JSX.Ele
           { title: "更新", dataIndex: "updatedAt", render: formatTime },
           {
             title: "",
-            render: (_, row) => (
-              <Popconfirm
-                title={`删除「${row.label}」？`}
-                onConfirm={() => run(`${base}/memories?key=${encodeURIComponent(row.key)}`, { method: "DELETE" }, "已删除")}
-              >
-                <Button type="link" danger size="small">删除</Button>
-              </Popconfirm>
-            ),
+            render: (_, row) => removeFact(row),
           },
         ]}
-      />
-    </Card>
-  </Space>;
+      />}
+    </InsightSection>
+  </div>;
 }

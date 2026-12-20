@@ -158,6 +158,16 @@ def test_collect_signals_counts_at_reply_followup_and_exchanges() -> None:
     assert signals[(BOT, 3)].member_to_bot == 1
 
 
+def test_bond_evidence_needs_the_speakers_own_exchange_with_one_bot() -> None:
+    signals = {
+        (BOT, 1): bond_mod.BondSignal(member_evidence=[1], bot_evidence=[2]),
+        (BOT + 1, 1): bond_mod.BondSignal(member_evidence=[3]),
+    }
+    assert bond_mod._bond_evidence(1, [2, 4], signals) is None
+    assert bond_mod._bond_evidence(1, [1, 2, 3], signals) is None
+    assert bond_mod._bond_evidence(1, [1, 1, 2, 4], signals) == (BOT, [1], [2])
+
+
 def test_collect_signals_skips_opted_out_and_stale_followups() -> None:
     rows = [
         _msg(1, 1, "在吗", at=BOT, minutes=0),
@@ -283,6 +293,25 @@ def test_apply_model_candidate_respects_locks_and_confidence() -> None:
     assert 0 < bond.affinity <= bond_mod.AFFINITY_STEP * 0.5 + 1e-9
     assert changed["moment"] == "一起熬夜打完了活动"
     assert bond.positive_count == 1
+
+
+def test_bond_observation_is_bounded_and_affects_the_next_response() -> None:
+    bond = _bond()
+    assert not bond_mod.apply_model_candidate(
+        bond, {"warmth": 1, "confidence": 0, "label": "熟人"}, single_evidence=True
+    )
+    bond_mod.apply_model_candidate(
+        bond, {"warmth": 1, "trust": 1, "confidence": 1}, single_evidence=True
+    )
+    view = bond_mod.prompt_bond_view(bond, name=None, moments=[], now=NOW, full=True)
+    assert view["feeling"] == "有些好感" and "称呼" in view["interaction"]
+    assert "trust" not in view and bond.trust <= 0.34
+    bond_mod.apply_model_candidate(
+        bond, {"trust": 1, "confidence": 1}, single_evidence=False
+    )
+    view = bond_mod.prompt_bond_view(bond, name=None, moments=[], now=NOW, full=True)
+    assert "托付" in view["interaction"]
+    assert bond_mod.bounded_step(-0.8, 1, 0.12, low=-1, high=1) == -0.68
 
 
 def test_prompt_view_hides_numbers_and_empty_fields() -> None:
@@ -470,6 +499,37 @@ async def test_low_signal_batch_still_counts_interactions(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_short_directed_conversation_reaches_semantic_memory(monkeypatch) -> None:
+    engine, factory = await _session_factory()
+
+    async def summary(payload, **kwargs):
+        assert kwargs["group_id"] == GROUP
+        assert payload[0]["addressed_to"] == [BOT]
+        return {
+            "summary": "交流偏好",
+            "bot_bonds": [
+                {"user_id": 1, "tone": "偏好先看例子", "warmth": 1, "confidence": 1, "evidence_message_ids": [1, 1]},
+                {"user_id": 1, "warmth": 1, "confidence": 1, "evidence_message_ids": [1]},
+            ],
+        }
+
+    monkeypatch.setattr(memory, "_model_summary", summary)
+    async with factory() as session:
+        session.add_all([
+            config_models.GroupAgentConfig(group_id=GROUP),
+            user_group_models.UserGroup(group_id=GROUP, user_id=1),
+            _msg(1, 1, "下次先给个例子吧", reply_to=BOT),
+            _msg(2, BOT, "好", role="bot", at=1, minutes=1),
+        ])
+        await session.commit()
+        assert await memory.compact_group_memory(session, GROUP, now=NOW) == 2
+        bond = await session.scalar(select(bond_models.AgentBotBond))
+        assert bond.tone == "偏好先看例子"
+        assert bond.affinity == bond_mod.AFFINITY_STEP / 2
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_compaction_without_bond_table_degrades(monkeypatch) -> None:
     engine, factory = await _session_factory(with_bond_table=False)
 
@@ -517,11 +577,17 @@ async def test_mention_of_bot_is_not_a_member_relation(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_member_delete_and_rebuild_handle_bonds() -> None:
+    store = importlib.import_module("src.plugins.yawn_core.affinity_store")
+    here = {"channel": "group", "group_id": GROUP, "reason": "陪我复习"}
+    elsewhere = {"channel": "group", "group_id": GROUP + 1, "reason": "聊起远足"}
+    store.save(1, {"moments": [here, elsewhere]})
+    store.save(2, {"moments": [here, elsewhere]})
     engine, factory = await _session_factory()
     async with factory() as session:
         session.add_all(
             [
-                config_models.GroupAgentConfig(group_id=GROUP),
+                user_group_models.UserGroup(group_id=GROUP, user_id=2),
+                config_models.GroupAgentConfig(group_id=GROUP, emotion_state={"actor": 1}),
                 _bond(user_id=1, member_to_bot_count=5, active_days=3),
                 _bond(
                     user_id=2,
@@ -545,6 +611,9 @@ async def test_member_delete_and_rebuild_handle_bonds() -> None:
         )
         await session.commit()
         await memory.delete_member_memories(session, GROUP, 1)
+        assert store.load(1)["moments"] == [elsewhere]
+        assert store.load(2)["moments"] == [here, elsewhere]
+        assert not (await session.get(config_models.GroupAgentConfig, GROUP)).emotion_state
         remaining = {
             int(bond.user_id)
             for bond in (
@@ -570,6 +639,7 @@ async def test_member_delete_and_rebuild_handle_bonds() -> None:
             (int(row.user_id), row.label, row.member_to_bot_count) for row in rows
         ] == [(2, "管理员写的", 0)]
         await memory.delete_group_memories(session, GROUP)
+        assert store.load(2)["moments"] == [elsewhere]
         assert (
             await session.execute(select(bond_models.AgentBotBond))
         ).scalars().all() == []

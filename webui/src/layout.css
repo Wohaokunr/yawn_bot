@@ -70,8 +70,7 @@
   min-width: 0;
 }
 
-.agent-config-savebar,
-.persona-config-savebar {
+.agent-config-savebar {
   transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 

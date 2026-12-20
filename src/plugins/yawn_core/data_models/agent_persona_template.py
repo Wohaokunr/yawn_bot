@@ -14,7 +14,11 @@ class AgentPersonaTemplate(Model):
     之后两边互不影响；同一时刻最多一张 ``is_global=True``（由写入路径保证）。
     """
 
-    __table_args__ = (UniqueConstraint("name", name="uq_agent_persona_template_name"),)
+    # 私聊和撤销历史按 id 跟随模板。删除后不能把旧编号交给新角色。
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_agent_persona_template_name"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(32))

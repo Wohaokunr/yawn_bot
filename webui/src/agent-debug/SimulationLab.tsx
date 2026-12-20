@@ -21,6 +21,7 @@ import {
   Tooltip,
   Typography,
 } from "antd";
+import { AgentSheet, useAgentPhone } from "../agent-workspace/AgentSheet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -136,6 +137,8 @@ export function SimulationLab({
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedMessageId = searchParams.get("debug.messageId") ?? "";
+  const phone = useAgentPhone();
+  const [outputView, setOutputView] = useState<"" | "result" | "history">("");
   const [mode, setMode] = useState<AgentDebugMode>("dialogue");
   const [source, setSource] = useState<"history" | "simulation">(linkedMessageId ? "history" : "simulation");
   const [messageId, setMessageId] = useState(linkedMessageId);
@@ -259,6 +262,7 @@ export function SimulationLab({
     try {
       const result = await request(input, controller.signal);
       runs.add({ input, result, elapsedMs: performance.now() - began });
+      setOutputView("result");
       message.success(input.runModel ? "真实模型试跑完成，未执行任何动作" : "提示词快照已生成");
     } catch (caught) {
       if ((caught as Error).name === "AbortError") message.info("已取消本次运行");
@@ -293,6 +297,7 @@ export function SimulationLab({
         runs.add({ input, result, elapsedMs: performance.now() - stepStarted, batchId });
         done += 1;
       }
+      setOutputView("history");
       message.success("四个场景的快照都生成好了");
     } catch (caught) {
       if ((caught as Error).name === "AbortError") message.info(`已取消，完成了 ${done}/4 个场景`);
@@ -336,7 +341,7 @@ export function SimulationLab({
 
   // Ctrl/⌘ + Enter 在实验室任意位置运行。
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || (phone && outputView && runs.active)) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !running) {
         event.preventDefault();
@@ -352,10 +357,26 @@ export function SimulationLab({
   const activeRun = runs.active;
   const batchRuns = activeRun?.batchId ? runs.runs.filter((item) => item.batchId === activeRun.batchId) : [];
 
+  const selectRun = (id: string) => {
+    runs.setActive(id);
+    setOutputView("result");
+  };
+  const output = <div className="dbg-lab-output">
+      {(!phone || outputView === "history") && <>
+        <RunHistory runs={runs} select={selectRun} />
+        {batchRuns.length > 1 && <MatrixSummary runs={batchRuns} activeId={runs.activeId} onSelect={selectRun} />}
+      </>}
+      {phone && outputView === "history" ? null : activeRun
+        ? <section className="dbg-panel"><ResultView groupId={groupId} key={activeRun.id} run={activeRun} baseline={runs.baseline} onPickBaseline={() => runs.setBaseline(activeRun.id)} /></section>
+        : <section className="dbg-panel dbg-lab-empty">
+          <AdminEmpty description={<>还没有运行结果。<br />选好场景和消息，按 <Text keyboard>Ctrl</Text> + <Text keyboard>Enter</Text> 生成一次 dry-run 快照。</>} />
+        </section>}
+    </div>;
   return <div className="dbg-lab">
     <section className="dbg-panel dbg-lab-input" aria-label="实验输入">
       <header className="dbg-panel-head">
         <div className="dbg-panel-title"><ExperimentOutlined /><span>实验输入</span></div>
+        {phone && activeRun && <Button onClick={() => setOutputView("result")}>查看结果</Button>}
         <Popover
           trigger="click"
           placement="bottomRight"
@@ -374,7 +395,8 @@ export function SimulationLab({
 
       <div className="dbg-field">
         <span className="dbg-field-label" id="dbg-mode-label">调试场景</span>
-        <div className="dbg-mode-grid" role="radiogroup" aria-labelledby="dbg-mode-label">
+        {phone ? <Select aria-label="调试场景" value={mode} options={AGENT_DEBUG_MODES} onChange={setMode} />
+        : <div className="dbg-mode-grid" role="radiogroup" aria-labelledby="dbg-mode-label">
           {AGENT_DEBUG_MODES.map((item) => <button
             key={item.value}
             type="button"
@@ -386,7 +408,7 @@ export function SimulationLab({
             <strong>{item.label}</strong>
             <span>{MODE_HINTS[item.value]}</span>
           </button>)}
-        </div>
+        </div>}
       </div>
       <div className="dbg-field">
         <span className="dbg-field-label">消息来源</span>
@@ -422,10 +444,12 @@ export function SimulationLab({
         </div>
         <div className="dbg-field">
           <span className="dbg-field-label">消息正文</span>
-          <Input.TextArea value={text} onChange={(event) => setText(event.target.value)} autoSize={{ minRows: 3, maxRows: 8 }} maxLength={4000} showCount placeholder="输入要模拟的当前群消息" aria-label="消息正文" />
-          <div className="dbg-templates" aria-label="消息模板">
+          <Input.TextArea value={text} onChange={(event) => setText(event.target.value)} autoSize={{ minRows: 3, maxRows: 8 }} maxLength={4000} showCount={!phone || text.length > 3500} placeholder="输入要模拟的当前群消息" aria-label="消息正文" />
+          {phone ? <Select placeholder="从模板填入" value={null} aria-label="消息模板"
+            options={MESSAGE_TEMPLATES.map((item) => ({ value: item.text, label: item.label }))} onChange={(value: string) => setText(value)} />
+          : <div className="dbg-templates" aria-label="消息模板">
             {MESSAGE_TEMPLATES.map((template) => <button key={template.label} type="button" className="dbg-chip" onClick={() => setText(template.text)}>{template.label}</button>)}
-          </div>
+          </div>}
         </div>
       </>}
 
@@ -460,15 +484,11 @@ export function SimulationLab({
       {messagesQuery.error && !messagesQuery.data && source === "history" && <QueryErrorAlert error={messagesQuery.error} onRetry={messagesQuery.reload} />}
     </section>
 
-    <div className="dbg-lab-output">
-      <RunHistory runs={runs} />
-      {batchRuns.length > 1 && <MatrixSummary runs={batchRuns} activeId={runs.activeId} onSelect={runs.setActive} />}
-      {activeRun
-        ? <section className="dbg-panel"><ResultView key={activeRun.id} run={activeRun} baseline={runs.baseline} onPickBaseline={() => runs.setBaseline(activeRun.id)} /></section>
-        : <section className="dbg-panel dbg-lab-empty">
-          <AdminEmpty description={<>还没有运行结果。<br />选好场景和消息，按 <Text keyboard>Ctrl</Text> + <Text keyboard>Enter</Text> 生成一次 dry-run 快照。</>} />
-        </section>}
-    </div>
+    {phone ? <AgentSheet open={active && !!outputView && !!activeRun} onClose={() => setOutputView("")}
+      title={outputView === "history" ? "运行历史" : "模拟结果"}
+      extra={<Button type="text" onClick={() => setOutputView(outputView === "history" ? "result" : "history")}>
+        {outputView === "history" ? "返回结果" : `历史 ${runs.runs.length}`}
+      </Button>}><div className="dbg">{output}</div></AgentSheet> : output}
   </div>;
 }
 
@@ -477,7 +497,7 @@ function runTitle(run: DebugRun): string {
   return (run.input.text ?? "").trim().slice(0, 28) || "模拟消息";
 }
 
-function RunHistory({ runs }: { runs: DebugRunsState }): React.JSX.Element | null {
+function RunHistory({ runs, select }: { runs: DebugRunsState; select: (id: string) => void }): React.JSX.Element | null {
   if (runs.runs.length === 0) return null;
   return <section className="dbg-panel dbg-history" aria-label="运行历史">
     <header className="dbg-panel-head">
@@ -498,8 +518,8 @@ function RunHistory({ runs }: { runs: DebugRunsState }): React.JSX.Element | nul
           tabIndex={0}
           aria-selected={selected}
           className={`dbg-run-card${selected ? " is-selected" : ""}${isBaseline ? " is-baseline" : ""}`}
-          onClick={() => runs.setActive(run.id)}
-          onKeyDown={(event) => { if (event.key === "Enter") runs.setActive(run.id); }}
+          onClick={() => select(run.id)}
+          onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) select(run.id); }}
         >
           <div className="dbg-run-card-top">
             {isBaseline && <span className="dbg-compare-side is-a">A</span>}

@@ -18,9 +18,11 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("./api", () => ({ api: state.api }));
 
+let phone = false;
 beforeEach(() => {
-  vi.stubGlobal("matchMedia", vi.fn(() => ({
-    matches: false,
+  phone = false;
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: phone && query === "(max-width: 767px)",
     addListener: vi.fn(),
     removeListener: vi.fn(),
     addEventListener: vi.fn(),
@@ -137,6 +139,21 @@ describe("纯函数", () => {
 });
 
 describe("PrivateAgentPanel", () => {
+  it("手机只打开选中的内容，任务进度不会在原页累积展开", async () => {
+    phone = true;
+    state.api.mockResolvedValue({ data: privateAgent({
+      tasks: [{ id: "t2", title: "整理资料", state: "running", status: "进行中", toolsets: [],
+        progress: [{ note: "已分类" }], files: [], reported: false, held: false }],
+    }), meta: {} });
+    render(<AntApp><PrivateAgentPanel userId="42" /></AntApp>);
+    const tasks = await screen.findByRole("button", { name: /后台小助手/ });
+    expect(screen.queryByText(/已分类/)).toBeNull();
+    fireEvent.click(tasks);
+    expect(await screen.findByText(/已分类/)).toBeVisible();
+    expect(screen.queryByText("爬山")).toBeNull();
+    expect(screen.queryByRole("button", { name: "展开行" })).toBeNull();
+  });
+
   beforeEach(() => {
     state.api.mockReset();
   });

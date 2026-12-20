@@ -9,16 +9,20 @@ validation and delivery. It deliberately contains no raw CQ/OneBot payload;
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .speech_rhythm import (
     BREAK_SEGMENT_TYPE,
     RHYTHM_AUTO,
+    declared_emotion,
     normalize_rhythm,
     parse_rhythm_markup,
     split_segment_markup,
 )
 from .sticker_markup import expand_sticker_segments, has_sticker_markup
+
+if TYPE_CHECKING:
+    from .emotion import EmotionLabel
 
 SPEECH_SCENE_DIRECT_REPLY = "direct_reply"
 SPEECH_SCENE_REPLY_THREAD = "reply_thread"
@@ -132,6 +136,7 @@ class SpeechPlan:
     # 和模型声明的发送节奏（auto/block/split/burst/pop），由 speech_rhythm 解析。
     parts: tuple[str, ...] = ()
     rhythm: str = RHYTHM_AUTO
+    emotion: EmotionLabel | None = None
 
     @property
     def should_speak(self) -> bool:
@@ -186,6 +191,7 @@ class SpeechPlan:
                 if item.get("type") != BREAK_SEGMENT_TYPE
             ],
             "rhythm": self.rhythm,
+            "emotion": self.emotion,
             "parts": self.part_count,
             "style": self.style.as_dict(),
             "act": self.act,
@@ -243,6 +249,7 @@ def speech_plan_from_text(
         scene=normalize_speech_scene(scene),
         text=markup.text if markup.marked or markup.rhythm != RHYTHM_AUTO else str(text or ""),
         parts=markup.parts,
+        emotion=declared_emotion(text),
         rhythm=declared if declared != RHYTHM_AUTO else markup.rhythm,
         style=style or SpeechStyle(),
         target=target or SpeechTarget(),
@@ -281,6 +288,7 @@ def speech_plan_from_segments(
     return SpeechPlan(
         scene=normalize_speech_scene(scene),
         segments=safe_segments,
+        emotion=declared_emotion(next((s.get("text") for s in segments if s.get("type") == "text"), "")),
         rhythm=declared if declared != RHYTHM_AUTO else tagged,
         style=style or SpeechStyle(),
         target=target or SpeechTarget(),

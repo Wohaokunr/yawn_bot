@@ -121,7 +121,7 @@ async def _memory_payload(user_id: int) -> dict[str, Any]:
                         "expiresAt": iso(row.expires_at),
                     }
                 )
-    recap = store.load(user_id).get("recap") or {}
+    recap = private_memory.active_recap(store.load(user_id), now)
     settings = detail.get("settings") or {}
     return {
         "available": available,
@@ -252,10 +252,7 @@ async def forget_everything(session: UserWriteSession) -> dict[str, Any]:
         result = await private_memory.forget(db, user_id)
         await db.commit()
 
-    def clear(record: dict[str, Any]) -> None:
-        record["recap"] = {}
-
-    store.update(user_id, clear)
+    memory_link.clear_for_purge(user_id, now=now_beijing())
     await _changed(user_id)
     return ok({**(await _memory_payload(user_id)), "result": result})
 
@@ -264,10 +261,8 @@ async def forget_everything(session: UserWriteSession) -> dict[str, Any]:
 async def clear_my_recap(session: UserWriteSession) -> dict[str, Any]:
     user_id = _uid(session)
 
-    def clear(record: dict[str, Any]) -> None:
-        record["recap"] = {}
-
-    store.update(user_id, clear)
+    async with get_session() as db:
+        await private_memory.reset_consolidation(db, user_id)
     await _changed(user_id)
     return ok(await _memory_payload(user_id))
 

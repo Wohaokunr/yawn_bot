@@ -85,7 +85,7 @@ describe("OffersTab", () => {
 
   it("edits and saves the site policy", async () => {
     renderAt("/private-agent?pa.tab=offers");
-    fireEvent.click(await screen.findByText("策略"));
+    fireEvent.click(await screen.findByRole("button", { name: "提议策略" }));
     const interval = await screen.findByLabelText("每隔几小时问一次");
     fireEvent.change(interval, { target: { value: "4" } });
     fireEvent.blur(interval);

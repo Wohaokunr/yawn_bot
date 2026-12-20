@@ -1,6 +1,8 @@
 import { App as AntApp, type InputRef } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { AgentSheet, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { hasWorkspaceOverlay } from "../agent-workspace/shortcuts";
 import type { AgentExecutionTrace } from "../types";
 import { DebugHeader, DEBUG_VIEWS, type DebugView, ShortcutHelp } from "./DebugHeader";
 import { normalizeMode, type LabReplayRequest, SimulationLab } from "./SimulationLab";
@@ -18,7 +20,9 @@ function isTyping(target: EventTarget | null): boolean {
 export function AgentDebugger({ groupId, simulation = true }: { groupId: string; simulation?: boolean }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
-  const traces = useExecutionTraces(groupId);
+  const phone = useAgentPhone();
+  const active = searchParams.get("tab") === "debug";
+  const traces = useExecutionTraces(groupId, active && !phone);
   const runs = useDebugRuns();
   const [replay, setReplay] = useState<LabReplayRequest | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -35,11 +39,15 @@ export function AgentDebugger({ groupId, simulation = true }: { groupId: string;
     if (!simulation && next === "lab") return;
     const params = new URLSearchParams(searchParams);
     params.set("debug.view", next);
+    if (phone && next !== "trace") {
+      params.delete("debug.trace");
+      params.delete("debug.event");
+    }
     for (const [key, value] of Object.entries(extra)) {
       if (value) params.set(key, value); else params.delete(key);
     }
     setSearchParams(params, { replace: true });
-  }, [searchParams, setSearchParams, simulation]);
+  }, [phone, searchParams, setSearchParams, simulation]);
 
   const replayTrace = (trace: AgentExecutionTrace): void => {
     const intake = trace.events.find((event) => event.phase === "intake" && typeof event.output?.text_preview === "string");
@@ -76,7 +84,7 @@ export function AgentDebugger({ groupId, simulation = true }: { groupId: string;
     const onKey = (event: KeyboardEvent): void => {
       if (event.altKey || event.ctrlKey || event.metaKey || isTyping(event.target)) return;
       const root = rootRef.current;
-      if (!root || root.closest("[hidden]")) return;
+      if (!root || root.closest("[hidden]") || hasWorkspaceOverlay()) return;
       const key = event.key;
       if (key === "?") {
         event.preventDefault();
@@ -115,6 +123,7 @@ export function AgentDebugger({ groupId, simulation = true }: { groupId: string;
     return () => window.removeEventListener("keydown", onKey);
   }, [setView, traces, view]);
 
+  const inspector = <TraceInspector groupId={groupId} traces={traces} stats={traces.stats} onReplay={simulation ? replayTrace : undefined} onCompare={compareTrace} />;
   return <div className="dbg agent-debug-page" ref={rootRef}>
     <DebugHeader
       simulation={simulation}
@@ -129,11 +138,14 @@ export function AgentDebugger({ groupId, simulation = true }: { groupId: string;
     <div className="dbg-view" hidden={view !== "trace"}>
       <div className="dbg-trace-layout agent-debug-workbench">
         <TraceNavigator ref={searchRef} traces={traces} onOpenLab={simulation ? () => setView("lab") : undefined} />
-        <TraceInspector groupId={groupId} traces={traces} stats={traces.stats} onReplay={simulation ? replayTrace : undefined} onCompare={compareTrace} />
+        {phone ? <AgentSheet title="执行详情" open={active && view === "trace" && !!traces.selectedTraceId}
+          onClose={() => traces.setSelectedTraceId("")}>
+          <div className="dbg">{inspector}</div>
+        </AgentSheet> : inspector}
       </div>
     </div>
     {simulation && <div className="dbg-view" hidden={view !== "lab"}>
-      <SimulationLab groupId={groupId} runs={runs} replay={replay} active={view === "lab"} />
+      <SimulationLab groupId={groupId} runs={runs} replay={replay} active={active && view === "lab"} />
     </div>}
     <div className="dbg-view" hidden={view !== "compare"}>
       {view === "compare" && <TraceCompare groupId={groupId} summaries={traces.summaries} />}

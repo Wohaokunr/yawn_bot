@@ -106,7 +106,7 @@ def empty_record() -> dict[str, Any]:
         # ── 3.0 羁绊（affinity_bond） ──
         # 认识第一天、每日涨幅、连续来往、心动瞬间计数、心情糖、回礼、纪念日、统计
         "bond": {},
-        # 心动瞬间 [{kind: up/down, reason, at, channel, changed}]
+        # 心动瞬间 [{kind: up/down, reason, at, channel, group_id, changed}]
         "moments": [],
         # Bot 来信 [{level, at, sent, text, sent_at}]
         "letters": [],

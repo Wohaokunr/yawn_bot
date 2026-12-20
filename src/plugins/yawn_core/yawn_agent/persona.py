@@ -853,7 +853,7 @@ def _compile_card(card: PersonaCard) -> dict[str, Any]:
     if card.catchphrases:
         usage.append("口癖偶尔用，别每句都带")
     if card.examples:
-        usage.append("examples 只示范语气，不要照抄")
+        usage.append("examples 只示范节奏和用词，不要照抄，不当成发生过的事")
     if card.self_name or card.user_title:
         usage.append("自称/称呼保持一致，正式场合（公告、管理操作说明）用正常书面语")
     if usage:
@@ -861,48 +861,64 @@ def _compile_card(card: PersonaCard) -> dict[str, Any]:
     return compiled
 
 
-def _fit_prompt_budget(compiled: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """超出 token 上限时按优先级裁剪：示例 → 喜好 → 口癖 → 长文本尾部。"""
+def _fit_prompt_budget(compiled: dict[str, Any]) -> list[str]:
+    """按固定优先级裁剪，记录实际受影响的字段供编辑器提示。"""
 
-    trimmed = False
+    trimmed: list[str] = []
+    for key, label in (
+        ("examples", "示例台词"), ("likes", "喜欢的话题"), ("avoid_topics", "避开的话题"),
+        ("catchphrases", "口癖"), ("personality", "性格"), ("speaking_style", "说话方式"),
+        ("identity", "身份"),
+    ):
+        while key in compiled and estimate_tokens(compiled) > PERSONA_PROMPT_TOKEN_LIMIT:
+            value = compiled[key]
+            if isinstance(value, list):
+                value.pop()
+                if not value:
+                    del compiled[key]
+            elif len(value) > 20:  # noqa: PLR2004
+                compiled[key] = value[:max(20, len(value) - 40)]
+            else:
+                break
+            if label not in trimmed:
+                trimmed.append(label)
+    return trimmed
 
-    def size() -> int:
-        return estimate_tokens(compiled)
 
-    for key in ("examples", "likes", "avoid_topics", "catchphrases"):
-        while size() > PERSONA_PROMPT_TOKEN_LIMIT and compiled.get(key):
-            compiled[key] = compiled[key][:-1]
-            trimmed = True
-            if not compiled[key]:
-                compiled.pop(key)
-    for key in ("personality", "speaking_style", "identity"):
-        while size() > PERSONA_PROMPT_TOKEN_LIMIT and len(str(compiled.get(key) or "")) > 20:  # noqa: PLR2004
-            compiled[key] = str(compiled[key])[: max(20, len(compiled[key]) - 40)]
-            trimmed = True
-    return compiled, trimmed
+def compile_persona_card(card: PersonaCard, *, source: str) -> dict[str, Any]:
+    """群聊、私聊、模板预览使用相同的编译与预算。"""
 
-
-def _resolved_from_card(card: PersonaCard, resolved: ResolvedPersona | None) -> dict[str, Any]:
-    compiled, trimmed = _fit_prompt_budget(_compile_card(card))
+    compiled = _compile_card(card)
+    trimmed = _fit_prompt_budget(compiled)
     return {
         "profile_v3": "structured",
-        "source": resolved.source if resolved is not None else PERSONA_SOURCE_DRAFT,
+        "source": source,
         "compiled": compiled,
-        "trimmed": trimmed,
+        "trimmed": bool(trimmed),
+        "trimmed_fields": trimmed,
         "levels": {key: int(getattr(card, key)) for key in PERSONA_TRAIT_FIELDS},
         "name": card.name,
     }
 
 
-def compile_persona_card(card: PersonaCard, *, source: str) -> dict[str, Any]:
-    """把一张卡编译成提示词用的人设（与 :func:`resolve_persona` 同形状）；私聊每用户人设用。"""
+def persona_preview(card: PersonaCard) -> dict[str, Any]:
+    """只编译草稿，预览不依赖发言人、模型或聊天记录。"""
 
-    return _resolved_from_card(card, ResolvedPersona(card, source))
+    compiled = compile_persona_card(card, source=PERSONA_SOURCE_DRAFT)
+    return {
+        "compiled": prompt_persona(compiled),
+        "promptTokens": persona_prompt_tokens(compiled),
+        "promptTokenLimit": PERSONA_PROMPT_TOKEN_LIMIT,
+        "trimmed": compiled["trimmed"],
+        "trimmedFields": compiled["trimmed_fields"],
+        "summary": persona_card_summary(card),
+        "unsafe": persona_override_reason(card),
+    }
 
 
 def resolve_persona(config: GroupAgentConfig | None) -> dict[str, Any]:
     resolved = resolve_persona_source(config)
-    result = _resolved_from_card(resolved.card, resolved)
+    result = compile_persona_card(resolved.card, source=resolved.source)
     dbg(
         f"Persona v3 resolved: group={getattr(config, 'group_id', None)} "
         f"source={resolved.source} version={getattr(config, 'persona_version', 1)}"
@@ -914,7 +930,7 @@ def resolve_persona_draft(
     config: GroupAgentConfig | None, draft: PersonaCard
 ) -> dict[str, Any]:
     del config
-    return _resolved_from_card(draft, None)
+    return compile_persona_card(draft, source=PERSONA_SOURCE_DRAFT)
 
 
 def prompt_persona(persona: dict[str, Any]) -> str:
@@ -960,6 +976,7 @@ __all__ = [
     "persona_card_summary",
     "persona_override_reason",
     "persona_preset_payloads",
+    "persona_preview",
     "persona_prompt_tokens",
     "persona_self_name",
     "persona_source_label",

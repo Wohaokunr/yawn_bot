@@ -9,6 +9,7 @@ import {
   groupListQuery,
   groupOverridesByMember,
   memberDisplayName,
+  memberFiltersToParams,
   memberListQuery,
   modeToOverride,
   parseGroupFilters,
@@ -40,6 +41,14 @@ describe("URL 状态解析", () => {
     expect(params).toEqual({ "groups.q": "", "groups.platform": null, "groups.agent": "on", "groups.overrides": null, "groups.active": null, "groups.sort": null, "groups.page": null });
     const query = new URLSearchParams(groupListQuery({ q: "猫", platform: "telegram", agent: "off", overrides: "any", active: "dormant", sort: "members", page: 2 }));
     expect(Object.fromEntries(query)).toEqual({ page: "2", pageSize: "20", sort: "members", search: "猫", platform: "telegram", agent: "off", overrides: "any", active: "dormant" });
+  });
+
+  it("成员列表切换屏幕宽度后仍包含原来的第一条记录", () => {
+    const params = updateParams(new URLSearchParams(), memberFiltersToParams({ page: 6, pageSize: 5, role: "admin" }));
+    expect(parseMemberFilters(params, 20)).toMatchObject({ page: 2, pageSize: 20, role: "admin" });
+    expect(parseMemberFilters(params, 5)).toMatchObject({ page: 6, pageSize: 5 });
+    expect(parseMemberFilters(new URLSearchParams("members.page=2"), 5).page).toBe(5);
+    expect(memberFiltersToParams({ page: 1, pageSize: 5 })["members.pageSize"]).toBeNull();
   });
 
   it("成员与用户筛选", () => {

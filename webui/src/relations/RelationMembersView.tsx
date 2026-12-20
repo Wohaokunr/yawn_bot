@@ -1,5 +1,7 @@
 // 成员视图：以人为中心的关系卡片墙，可搜索、排序、看社群归属与桥梁角色。
-import { Button, Empty, Input, Segmented, Switch, Tooltip, Typography } from "antd";
+import { PagedRows } from "../agent-workspace/PagedRows";
+import { AgentViews } from "../agent-workspace/AgentSheet";
+import { Empty, Input, Switch, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { relationTypeColor } from "../relation-meta";
 import type { AgentRelationGraph } from "../types";
@@ -11,13 +13,11 @@ import {
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
-const PAGE = 60;
 
 export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; graph: AgentRelationGraph }): React.JSX.Element {
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState<MemberSort>("degree");
   const [showIsolated, setShowIsolated] = useState(false);
-  const [limit, setLimit] = useState(PAGE);
   const filters = ctx.filters;
 
   const filteredGraph = useMemo<AgentRelationGraph>(() => ({
@@ -61,21 +61,10 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
           allowClear
           placeholder="在成员里找人"
           className="rel-subbar-search"
-          onChange={(event) => { setKeyword(event.target.value); setLimit(PAGE); }}
+          onChange={(event) => setKeyword(event.target.value)}
         />
-        <Segmented
-          size="small"
-          value={sort}
-          onChange={(value) => setSort(value as MemberSort)}
-          options={[
-            { value: "degree", label: "关系最多" },
-            { value: "incoming", label: "被提到最多" },
-            { value: "bridge", label: "桥梁" },
-            { value: "confidence", label: "最可信" },
-            { value: "recent", label: "最近活跃" },
-            { value: "name", label: "名字" },
-          ]}
-        />
+        <AgentViews label="成员排序" value={sort} onChange={(value) => setSort(value as MemberSort)}
+          views={[["degree", "关系最多"], ["incoming", "被提到最多"], ["bridge", "桥梁"], ["confidence", "最可信"], ["recent", "最近活跃"], ["name", "名字"]]} />
         {!ctx.readOnly && (
           <label className="rel-inline-switch">
             <Switch size="small" checked={showIsolated} onChange={setShowIsolated} />含无关系成员
@@ -87,8 +76,8 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
       {visible.length === 0 ? (
         <Empty description={keyword || filters.search ? "没有找到这位成员" : "暂无有关系记录的成员"} />
       ) : (
-        <div className="rel-member-grid">
-          {visible.slice(0, limit).map((profile) => {
+        <PagedRows rows={visible} phoneSize={4} desktopSize={60} key={keyword + ":" + sort}>{(rows) => <div className="rel-member-grid">
+          {rows.map((profile) => {
             const color = communityColor(profile.community);
             const isBridge = profile.bridge >= bridgeThreshold && profile.bridge > 0;
             return (
@@ -137,10 +126,7 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
               </button>
             );
           })}
-        </div>
-      )}
-      {visible.length > limit && (
-        <div className="rel-center"><Button onClick={() => setLimit((value) => value + PAGE)}>再显示 {Math.min(PAGE, visible.length - limit)} 人</Button></div>
+        </div>}</PagedRows>
       )}
     </div>
   );

@@ -51,9 +51,11 @@ async def test_deleted_message_and_session_stay_out_of_agent_reads(maker):
         await session.commit()
         history = await pagent._recent_history(session, USER)
         assert [row["content"] for row in history] == ["visible"]
-        assert await pmem._recent_user_lines(session, USER) == ["user: visible"]
-        assert await pmem.user_message_count(session, USER) == 1
-        recalled = (await session.execute(services._private_messages(USER))).scalars().all()
+        ids = await pmem.pending_user_ids(session, USER)
+        assert len(ids) == 1
+        lines, evidence = await pmem._batch_lines(session, USER, ids, NOW)
+        assert len(lines) == 1 and "visible" in lines[0] and evidence == set(ids)
+        recalled = (await session.execute(services.private_messages_query(USER))).scalars().all()
         assert [row.content for row in recalled] == ["visible"]
 
 

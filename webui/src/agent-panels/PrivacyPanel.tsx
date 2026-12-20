@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { App as AntApp, Button, Empty, Input, Pagination, Popconfirm, Skeleton, Tag } from "antd";
+import { useAgentPage } from "../agent-workspace/PagedRows";
 import { api } from "../api";
 import { isEntityId } from "../entity-id";
 import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
@@ -8,14 +9,14 @@ import "./memories.css";
 
 export function PrivacyPanel({ groupId }: { groupId: string }): React.JSX.Element {
   const { message } = AntApp.useApp();
-  const [page, setPage] = useState(1);
+  const { phone, page, pageSize, setPage } = useAgentPage();
   const [userId, setUserId] = useState("");
   const [saving, setSaving] = useState("");
   const query = useApiQuery({
-    queryKey: ["agent-privacy", groupId, page, userId],
+    queryKey: ["agent-privacy", groupId, page, pageSize, userId],
     keepPreviousData: false,
     fetcher: (signal) => api<PrivacyItem[]>(
-      `/agent/groups/${groupId}/privacy?page=${page}&pageSize=20` + (userId ? "&userId=" + userId : ""), { signal },
+      `/agent/groups/${groupId}/privacy?page=${page}&pageSize=${pageSize}` + (userId ? "&userId=" + userId : ""), { signal },
     ),
     invalidation: { resources: ["agent_member_data", "agent_group_data"], scope: { groupId } },
   });
@@ -62,6 +63,6 @@ export function PrivacyPanel({ groupId }: { groupId: string }): React.JSX.Elemen
           </footer>
         </article>)}
       </div> : <Empty description="暂无成员隐私记录" />}
-    <Pagination current={page} pageSize={20} total={total} hideOnSinglePage showSizeChanger={false} onChange={setPage} />
+    <Pagination current={page} pageSize={pageSize} simple={phone} total={total} hideOnSinglePage showSizeChanger={false} onChange={setPage} />
   </section>;
 }

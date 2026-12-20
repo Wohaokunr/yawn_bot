@@ -1,4 +1,4 @@
-// Agent 工作台的二级导航表：页面左侧栏、移动端横向条与深链 ?tab= 共用。
+// Agent 工作台的二级导航表：横向导航、键盘快捷键与深链 ?tab= 共用。
 export type AgentSectionKey = "runtime" | "knowledge" | "debug" | "governance";
 
 export interface AgentNavItem {

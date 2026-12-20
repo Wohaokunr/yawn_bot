@@ -1,14 +1,16 @@
 import { CommentOutlined, HeartOutlined, LockOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons";
-import { Alert, App as AntApp, Button, Drawer, Empty, Grid, Progress, Skeleton, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Skeleton, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { useState } from "react";
+import { AgentSheet, AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { Link, useSearchParams } from "react-router-dom";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import type { FeatureState } from "../types";
 import TelegramPrivateAccess from "../telegram-private-access";
 import { platformName } from "../workspace";
 import { AffinityPanel, PrivateAgentPanel } from "../user-insights";
-import { groupDisplayName, parseProfileTab, updateParams } from "./directory-meta";
-import type { ProfileTab } from "./directory-meta";
+import { groupDisplayName, parseProfileTab, roleMeta, updateParams } from "./directory-meta";
 import { directoryApi } from "./directory-api";
 import { CopyId, FeatureTable, RelativeTime, RoleTag } from "./components";
 import type { Membership, UserProfile } from "./types";
@@ -32,57 +34,32 @@ export function UserProfileDrawer({
   onChanged?: () => void;
   onClose: () => void;
 }): React.JSX.Element {
-  const screens = Grid.useBreakpoint();
-  return (
-    <Drawer
-      open={!!userId}
-      width={screens.md ? 760 : "100%"}
-      onClose={onClose}
-      destroyOnHidden
-      title={null}
-      closable={false}
-      styles={{ body: { padding: 0 } }}
-    >
-      {userId && <ProfileBody key={userId} userId={userId} groupId={groupId} onChanged={onChanged} onClose={onClose} />}
-    </Drawer>
-  );
-}
-
-function ProfileBody({
-  userId,
-  groupId,
-  onChanged,
-  onClose,
-}: {
-  userId: string;
-  groupId?: string;
-  onChanged?: () => void;
-  onClose: () => void;
-}): React.JSX.Element {
+  const phone = useAgentPhone();
   const [params, setParams] = useSearchParams();
-  const tab = parseProfileTab(params.get("user.tab"), Boolean(groupId));
   const query = useApiQuery<UserProfile>({
     queryKey: ["user-profile", userId],
-    fetcher: (signal) => directoryApi.user(userId, signal),
+    enabled: !!userId,
+    keepPreviousData: false,
+    fetcher: (signal) => directoryApi.user(userId!, signal),
     invalidation: { resources: ["user_feature", "global_user_feature", "user_affinity"] },
   });
-  const setTab = (next: ProfileTab) => setParams(updateParams(params, { "user.tab": next }), { replace: true });
+  const profile = query.data?.userId === userId ? query.data : null;
+  const membership = groupId ? profile?.memberships.find((item) => item.groupId === groupId) : undefined;
+  const name = membership?.groupNickname || profile?.nickname || (profile ? platformName(profile.platform) + " " + userId : "用户档案");
   const changed = () => {
     query.reload();
     onChanged?.();
   };
+  const setTab = (next: string) => setParams(updateParams(params, { "user.tab": next }), { replace: true });
 
-  if (query.error && !query.data) {
-    return <div className="dir-profile-pad"><QueryErrorAlert error={query.error} onRetry={query.reload} /></div>;
-  }
-  const profile = query.data;
-  if (!profile) return <div className="dir-profile-pad"><Skeleton active avatar /></div>;
-  const membership = groupId ? profile.memberships.find((item) => item.groupId === groupId) : undefined;
-  const qq = profile.platform === "qq";
-  const name = membership?.groupNickname || profile.nickname || platformName(profile.platform) + " " + profile.userId;
-
-  return (
-    <div className="dir-profile">
+  const body = () => {
+    if (!profile || !userId) return <div className="dir-profile-pad">
+      {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} /> : <Skeleton active avatar />}
+    </div>;
+    const qq = profile.platform === "qq";
+    const tab = parseProfileTab(params.get("user.tab"), !!groupId);
+    const active = !qq && tab === "agent" ? "private" : tab;
+    const info = <>
       <header className="dir-profile-head">
         <div className="dir-avatar" aria-hidden="true">{name.slice(0, 1)}</div>
         <div className="dir-profile-title">
@@ -98,7 +75,7 @@ function ProfileBody({
             <Text type="secondary">最近互动 <RelativeTime value={profile.lastInteractionAt} /></Text>
           </Space>
         </div>
-        <Button type="text" onClick={onClose} aria-label="关闭档案">✕</Button>
+        {!phone && <Button type="text" onClick={onClose} aria-label="关闭档案">✕</Button>}
       </header>
       <div className="dir-profile-stats">
         <div>
@@ -126,34 +103,48 @@ function ProfileBody({
           <strong><RelativeTime value={profile.firstInteractionAt} empty="—" /></strong>
         </div>
       </div>
-      <Tabs
-        className="dir-profile-tabs"
-        activeKey={!qq && tab === "agent" ? "private" : tab}
-        onChange={(key) => setTab(key as ProfileTab)}
-        destroyOnHidden
-        items={[
-          ...(groupId ? [{
-            key: "group",
-            label: <span><TeamOutlined /> 本群</span>,
-            children: membership
-              ? <GroupMemberFeatures groupId={groupId} userId={userId} membership={membership} onChanged={changed} />
-              : <Empty description="这位用户不在本群的成员记录里" />,
-          }] : []),
-          {
-            key: "groups",
-            label: <span><UserOutlined /> 所在群 {profile.groupCount}</span>,
-            children: <MembershipTable userId={userId} memberships={profile.memberships} onChanged={changed} />,
-          },
-          { key: "private", label: <span><LockOutlined /> 私聊功能</span>, children: <>
-            {profile.platform === "telegram" && <TelegramPrivateAccess directoryId={userId} />}
-            <PrivateFeatures userId={userId} onChanged={changed} />
-          </> },
-          { key: "affinity", label: <span><HeartOutlined /> 好感与签到</span>, children: <AffinityPanel key={userId} userId={userId} /> },
-          ...(qq ? [{ key: "agent", label: <span><CommentOutlined /> 私聊 Agent</span>, children: <PrivateAgentPanel userId={userId} /> }] : []),
-        ]}
-      />
-    </div>
-  );
+    </>;
+    const tabs = [
+      ...(groupId ? [{
+        key: "group",
+        label: <span><TeamOutlined /> 本群</span>,
+        children: membership
+          ? <GroupMemberFeatures groupId={groupId} userId={userId} membership={membership} onChanged={changed} />
+          : <Empty description="这位用户不在本群的成员记录里" />,
+      }] : []),
+      {
+        key: "groups",
+        label: <span><UserOutlined /> 所在群 {profile.groupCount}</span>,
+        children: <MembershipTable userId={userId} memberships={profile.memberships} onChanged={changed} />,
+      },
+      { key: "private", label: <span><LockOutlined /> 私聊功能</span>, children: <>
+        {profile.platform === "telegram" && <TelegramPrivateAccess directoryId={userId} />}
+        <PrivateFeatures userId={userId} onChanged={changed} />
+      </> },
+      { key: "affinity", label: <span><HeartOutlined /> 好感与签到</span>, children: <AffinityPanel key={userId} userId={userId} /> },
+      ...(qq ? [{ key: "agent", label: <span><CommentOutlined /> 私聊 Agent</span>, children: <PrivateAgentPanel userId={userId} /> }] : []),
+    ];
+    if (phone) {
+      const titles: Record<string, string> = { group: "本群权限", groups: "所在群", private: "私聊功能", affinity: "好感与签到", agent: "私聊 Agent" };
+      const view = params.get("user.tab") === "about" ? "about" : active;
+      return <>
+        <AgentViews label="档案内容" views={[["about", "基本资料"], ...tabs.map(({ key }) => [key, titles[key]])]}
+          value={view} onChange={setTab} />
+        {view === "about" ? info : tabs.find((item) => item.key === view)?.children}
+      </>;
+    }
+    return <div className="dir-profile">
+      {info}
+      <Tabs className="dir-profile-tabs" activeKey={active} onChange={setTab} destroyOnHidden items={tabs} />
+    </div>;
+  };
+
+  if (phone) return <AgentSheet open={!!userId} title={name} onClose={onClose} className="dir-profile-sheet">
+    {body()}
+  </AgentSheet>;
+  return <Drawer open={!!userId} size={760} onClose={onClose} destroyOnHidden closable={!profile} styles={{ body: { padding: 0 } }}>
+    {body()}
+  </Drawer>;
 }
 
 function GroupMemberFeatures({
@@ -177,7 +168,7 @@ function GroupMemberFeatures({
   if (query.error && !query.data) return <QueryErrorAlert error={query.error} onRetry={query.reload} />;
   if (!query.data) return <Skeleton active />;
   return (
-    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <div className="dir-membership-facts">
         <span>入群 <RelativeTime value={membership.firstSeenAt} empty="—" /></span>
         <span>最近出现 <RelativeTime value={membership.lastSeenAt} /></span>
@@ -208,9 +199,28 @@ function GroupMemberFeatures({
 }
 
 function MembershipTable({ userId, memberships, onChanged }: { userId: string; memberships: Membership[]; onChanged: () => void }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [selected, setSelected] = useState("");
+  const current = memberships.find((row) => row.groupId === selected);
   if (memberships.length === 0) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没在任何群里出现过，可能只私聊过" />;
   }
+  if (phone) return <>
+    <PagedRows rows={memberships}>{(rows) => <ul className="dir-feature-list">
+      {rows.map((row) => <li key={row.groupId}>
+        <button type="button" className="dir-member-item" onClick={() => setSelected(row.groupId)}>
+          <strong>{groupDisplayName(row)}</strong>
+          <span>{roleMeta(row.role).label} · {row.overrideCount} 项例外{!row.agentEnabled && " · Agent 关闭"}</span>
+        </button>
+      </li>)}
+    </ul>}</PagedRows>
+    <AgentSheet open={!!current} title={current && groupDisplayName(current)} onClose={() => setSelected("")}>
+      {current && <>
+        <GroupMemberFeatures membership={current} groupId={current.groupId} userId={userId} onChanged={onChanged} />
+        <Link className="dir-group-link" to={`/groups/${current.groupId}?group.tab=members&user=${userId}`}>前往群成员列表</Link>
+      </>}
+    </AgentSheet>
+  </>;
   const columns: ColumnsType<Membership> = [
     {
       title: "群",
@@ -265,12 +275,12 @@ function PrivateFeatures({ userId, onChanged }: { userId: string; onChanged: () 
   if (query.error && !query.data) return <QueryErrorAlert error={query.error} onRetry={query.reload} />;
   if (!query.data) return <Skeleton active />;
   return (
-    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <Alert
         type="info"
         showIcon
-        message="这里的开关只在私聊里生效"
-        description="想在某个群里限制这位用户，到“所在群”展开那个群单独设置，或去群的成员列表。"
+        title="这里的开关只在私聊里生效"
+        description="群内权限请在「所在群」中选择对应群组设置。"
       />
       <FeatureTable
         compact

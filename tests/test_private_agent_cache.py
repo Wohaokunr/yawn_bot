@@ -496,12 +496,12 @@ def test_parse_recap_cleans_and_limits():
         },
         ensure_ascii=False,
     )
-    recap = pmem.parse_recap(raw)
+    recap = pmem.clean_recap(json.loads(raw)["recap"])
     assert recap is not None and recap["summary"] == "最近在准备面试，有点焦虑"
     assert recap["open_threads"][:2] == ["周五面试", "等快递"]
     assert len(recap["open_threads"]) <= 3
-    assert pmem.parse_recap('{"facts":[]}') is None
-    assert pmem.parse_recap("不是 JSON") is None
+    assert pmem.clean_recap({}) is None
+    assert not pmem.active_recap({"recap": {**recap, "updated_at": "2020-01-01 00:00"}}, NOW)
 
 
 @pytest.mark.asyncio
@@ -529,7 +529,7 @@ async def test_consolidate_writes_recap_into_turn_context(maker, monkeypatch) ->
             )
         )
         await session.commit()
-        await pmem.consolidate(session, USER, now=NOW)
+        await pmem.consolidate(session, USER, now=NOW, ids=await pmem.pending_user_ids(session, USER))
         context = await pctx.build_private_context(
             session, USER, bot_id=BOT, nickname="小明", now=NOW
         )
@@ -559,7 +559,7 @@ async def test_recap_off_keeps_old_memory_prompt(maker, monkeypatch) -> None:
             ChatMessage(session_id=chat.id, role="user", content="嗨", created_at=NOW)
         )
         await session.commit()
-        await pmem.consolidate(session, USER, now=NOW)
+        await pmem.consolidate(session, USER, now=NOW, ids=await pmem.pending_user_ids(session, USER))
     assert [m["role"] for m in seen[0]] == ["system", "user"]
 
 

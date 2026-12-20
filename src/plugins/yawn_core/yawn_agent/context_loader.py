@@ -468,6 +468,7 @@ async def load_context(
         emotion_state=emotion_context_state(
             config.emotion_state if isinstance(config.emotion_state, dict) else {},
             now=context_now,
+            actor=speaker_id if speaker_id not in opted_out else None,
             # 跟随全局时要用全局人设的表现力，而不是本群暂存的草稿。
             expressiveness=effective_persona_card(config).expressiveness,
         ),

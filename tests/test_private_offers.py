@@ -44,6 +44,8 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("PRIVATE_AGENT_STATE_PATH", str(tmp_path / "state.json"))
     monkeypatch.setenv("PRIVATE_AGENT_OFFER_DIR", str(tmp_path / "offers"))
     monkeypatch.setenv("AGENT_BRIDGE_DATA_DIR", str(tmp_path / "bridge"))
+    # 调度场景的用户已解锁主动提议，避免测试读取本机数据库或依赖上一用例的余额。
+    importlib.import_module(f"{_PKG}.affinity_perks").remember_points(USER, 160)
     policy.reset_settings_cache()
     private_bridge.reset_state_for_tests()
     yield
@@ -526,6 +528,13 @@ def _setup_user(monkeypatch, *, last_user=AT - timedelta(hours=5)):
 
     agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
     monkeypatch.setattr(agent_bridge, "is_friend", friend)
+
+
+def test_offer_requires_affinity_before_selecting_candidates(monkeypatch) -> None:
+    _setup_user(monkeypatch)
+    importlib.import_module(f"{_PKG}.affinity_perks").remember_points(USER, 0)
+    result = asyncio.run(turn.offer_once(None, USER, AT, runner=None))
+    assert result["reason"] == "affinity_level"
 
 
 def test_tick_runs_offer_records_and_respects_cheap_skips(monkeypatch) -> None:

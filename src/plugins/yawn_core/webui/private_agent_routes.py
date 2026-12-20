@@ -27,24 +27,22 @@ from ..yawn_agent import (
 from ..yawn_agent.persona import (
     PERSONA_PROMPT_TOKEN_LIMIT,
     PersonaCard,
-    compile_persona_card,
     effective_persona_card,
-    persona_card_summary,
     persona_override_reason,
     persona_preset_payloads,
-    persona_prompt_tokens,
-    prompt_persona,
+    persona_preview,
 )
 from ..yawn_agent.persona_library import (
     PersonaLibraryError,
     create_template,
-    refresh_private_library,
+    refresh_global_persona,
     serialize_template,
 )
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
 from .private_agent_models import (
+    PersonaRevision,
     PrivateCaptureSettingsBody,
     PrivatePersonaBatchBody,
     PrivatePersonaCardBody,
@@ -705,10 +703,12 @@ async def reset_private_persona_user(
 
 @router.post("/persona/users/{user_id}/undo")
 async def undo_private_persona_user(
-    user_id: int, session: AdminWriteSession
+    user_id: int, session: AdminWriteSession, revision: PersonaRevision = None,
 ) -> dict[str, Any]:
     try:
-        result = private_persona.undo(user_id, actor=session.actor_fingerprint)
+        result = private_persona.undo(
+            user_id, actor=session.actor_fingerprint, expected_revision=revision,
+        )
     except private_persona.PersonaEditError as exc:
         raise _edit_error(exc) from exc
     return await _after_write(user_id, result)
@@ -716,24 +716,34 @@ async def undo_private_persona_user(
 
 @router.put("/persona/users/{user_id}/lock")
 async def lock_private_persona_user(
-    user_id: int, body: PrivatePersonaLockBody, session: AdminWriteSession
+    user_id: int, body: PrivatePersonaLockBody, session: AdminWriteSession,
+    revision: PersonaRevision = None,
 ) -> dict[str, Any]:
     """锁定后本人不能再用 my_persona 改；管理员仍可改。"""
 
     await _check_user(user_id)
-    result = private_persona.set_locked(
-        user_id, body.locked, actor=session.actor_fingerprint
-    )
+    try:
+        result = private_persona.set_locked(
+            user_id,
+            body.locked,
+            actor=session.actor_fingerprint,
+            expected_revision=revision,
+        )
+    except private_persona.PersonaEditError as exc:
+        raise _edit_error(exc) from exc
     return await _after_write(user_id, result)
 
 
 @router.delete("/persona/users/{user_id}")
 async def clear_private_persona_user(
-    user_id: int, _session: AdminWriteSession
+    user_id: int, _session: AdminWriteSession, revision: PersonaRevision = None,
 ) -> dict[str, Any]:
     """彻底删掉这位用户的私聊人设（含历史，不可撤销）。"""
 
-    deleted = private_persona.clear(user_id)
+    try:
+        deleted = private_persona.clear(user_id, expected_revision=revision)
+    except private_persona.PersonaEditError as exc:
+        raise _edit_error(exc) from exc
     await _persona_changed(user_id)
     return ok({"deleted": deleted, "state": private_persona.state_payload(user_id)})
 
@@ -766,13 +776,19 @@ async def import_private_persona_user(
 
 @router.post("/persona/users/{user_id}/save-as-template")
 async def save_private_persona_as_template(
-    user_id: int, body: PrivatePersonaSaveTemplateBody, session: AdminWriteSession
+    user_id: int, body: PrivatePersonaSaveTemplateBody, session: AdminWriteSession,
+    revision: PersonaRevision = None,
 ) -> dict[str, Any]:
     """把这位用户当前生效的人设存进人设库（可选让他改为跟随这张模板）。"""
 
-    card = private_persona.resolve_user_persona(user_id).card
-    _require_safe_card(card)
     async with optimistic_write_lock, get_session() as db:
+        try:
+            card = private_persona.resolve_user_persona(
+                user_id, expected_revision=revision
+            ).card
+        except private_persona.PersonaEditError as exc:
+            raise _edit_error(exc) from exc
+        _require_safe_card(card)
         try:
             row = await create_template(db, name=body.name, card=card, is_global=False)
         except PersonaLibraryError as exc:
@@ -784,14 +800,17 @@ async def save_private_persona_as_template(
         await db.commit()
         await db.refresh(row)
         template = serialize_template(row)
-        await refresh_private_library(db)
+        await refresh_global_persona(db)
     await hub.notify_change("agent_persona_library", None)
     result: dict[str, Any] = {"template": template}
     if body.switch_user:
         try:
             result.update(
                 private_persona.use_template(
-                    user_id, int(row.id), actor=session.actor_fingerprint
+                    user_id,
+                    int(row.id),
+                    actor=session.actor_fingerprint,
+                    expected_revision=revision,
                 )
             )
         except private_persona.PersonaEditError as exc:
@@ -854,15 +873,4 @@ async def preview_private_persona(
 ) -> dict[str, Any]:
     """人设草稿编译成提示词里的样子，以及 Token 用量。"""
 
-    reason = persona_override_reason(body.card)
-    compiled = compile_persona_card(body.card, source="draft")
-    return ok(
-        {
-            "compiled": prompt_persona(compiled),
-            "promptTokens": persona_prompt_tokens(compiled),
-            "promptTokenLimit": PERSONA_PROMPT_TOKEN_LIMIT,
-            "trimmed": bool(compiled.get("trimmed")),
-            "summary": persona_card_summary(body.card),
-            "unsafe": reason,
-        }
-    )
+    return ok(persona_preview(body.card))

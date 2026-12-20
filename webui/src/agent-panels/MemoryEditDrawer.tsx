@@ -35,7 +35,7 @@ export function MemoryEditDrawer({
     }
   }, [form, memory]);
 
-  return <Drawer open={!!memory} width={520} title={`编辑记忆 · ${memory?.key ?? ""}`} onClose={onClose}>
+  return <Drawer open={!!memory} size="min(520px, 100vw)" rootClassName="agent-sheet" title={`编辑记忆 · ${memory?.key ?? ""}`} onClose={onClose}>
     <Form
       form={form}
       layout="vertical"

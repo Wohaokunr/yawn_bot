@@ -291,12 +291,39 @@ def _annotate(
                 "title": section.title if section is not None else section_id,
                 "category": section.category if section is not None else None,
                 "safety": bool(section.safety) if section is not None else False,
+                "editable": bool(section and section.editable),
                 "mode": resolved.override.mode
                 if resolved.override is not None
                 else "default",
                 "scope": resolved.scope,
             }
         )
+    return output
+
+
+def _snapshot_manifest(
+    raw_messages: list[Any], messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """清单按原文字符计数。脱敏和截断后只标注仍可准确定位的段落。"""
+
+    output = []
+    offsets: dict[int, int] = {}
+    texts: dict[int, tuple[str, str]] = {}
+    for span in manifest_for(raw_messages) or ():
+        index = int(span["message"])
+        if not 0 <= index < len(messages) or not isinstance(raw_messages[index], Mapping):
+            continue
+        if index not in texts:
+            texts[index] = (message_text(raw_messages[index]), message_text(messages[index]))
+        raw, text = texts[index]
+        if raw == text:
+            output.append(span)
+            continue
+        part = _Redactor().text(raw[span["start"]:span["end"]])
+        start = text.find(part, offsets.get(index, 0))
+        if start >= 0 and part:
+            offsets[index] = start + len(part)
+            output.append({**span, "start": start, "end": offsets[index]})
     return output
 
 
@@ -312,7 +339,7 @@ def build_snapshot(
     tools = _jsonable(list(record.get("tools") or []), redactor)
     tools_json = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
     omitted, truncated = _shrink(messages, len(tools_json))
-    spans = locate_sections(messages, known=manifest_for(raw_messages))
+    spans = locate_sections(messages, known=_snapshot_manifest(raw_messages, messages), group_id=group_id)
     params = _jsonable(dict(record.get("params") or {}), redactor)
     tool_names = [
         str(item.get("name") or item.get("function", {}).get("name") or "")

@@ -33,23 +33,19 @@
 
 .app-content .ant-card .ant-card,
 .agent-config-note-card,
-.persona-note-card,
-.agent-config-toggle-card,
-.persona-trait-card {
+.agent-config-toggle-card {
   border: 1px solid var(--surface-border-soft);
   border-radius: var(--surface-radius-small);
   background-color: var(--surface-2-bg);
   box-shadow: none;
 }
 
-.agent-config-savebar,
-.persona-config-savebar {
+.agent-config-savebar {
   border-color: var(--surface-border);
   background-color: var(--surface-elevated-bg);
   box-shadow: var(--surface-shadow-2);
 }
 
-.persona-preset-card,
 .app-content .ant-card.ant-card-hoverable,
 .app-content .ant-card[role="button"] {
   background-color: var(--surface-interactive-bg);
@@ -58,11 +54,6 @@
     border-color var(--dur-fast) var(--ease-soft),
     box-shadow var(--dur-fast) var(--ease-soft),
     background-color var(--dur-fast) var(--ease-soft);
-}
-
-.persona-preset-card:hover {
-  transform: translateY(-1px);
-  box-shadow: var(--surface-shadow-interactive);
 }
 
 /* 只有明确可点击的卡片才响应悬停位移。 */
@@ -119,42 +110,35 @@
   box-shadow: none;
 }
 
-.agent-config-page,
-.persona-config-page {
+.agent-config-page {
   gap: var(--space-panel);
 }
 
-.agent-config-main,
-.persona-config-main {
+.agent-config-main {
   gap: var(--space-section);
 }
 
-.agent-config-section,
-.persona-config-section {
+.agent-config-section {
   padding: var(--space-card);
   border-radius: var(--surface-radius);
 }
 
-.agent-config-section-head,
-.persona-config-section-head {
+.agent-config-section-head {
   margin-bottom: var(--space-section);
 }
 
-.agent-config-section-head h3,
-.persona-config-section-head h3 {
+.agent-config-section-head h3 {
   font-size: 18px;
   line-height: 1.35;
 }
 
 /* Hero and sticky controls are intentionally elevated; ordinary sections are not. */
-.agent-config-hero,
-.persona-config-hero {
+.agent-config-hero {
   border-radius: 20px;
   box-shadow: var(--surface-shadow-2);
 }
 
-.agent-config-savebar,
-.persona-config-savebar {
+.agent-config-savebar {
   z-index: var(--z-sticky-actions);
 }
 
@@ -263,19 +247,16 @@
     padding: 20px var(--space-page-desktop) 24px;
   }
 
-  .agent-config-page,
-  .persona-config-page {
+  .agent-config-page {
     gap: 14px;
   }
 
   .app-content .ant-card:not(.ant-card-small) > .ant-card-body,
-  .agent-config-section,
-  .persona-config-section {
+  .agent-config-section {
     padding: 18px;
   }
 
-  .agent-config-hero,
-  .persona-config-hero {
+  .agent-config-hero {
     gap: 14px;
     padding: 20px;
   }
@@ -285,8 +266,7 @@
     height: clamp(480px, calc(100dvh - 224px), 720px);
   }
 
-  .agent-config-metrics,
-  .persona-config-metrics {
+  .agent-config-metrics {
     margin-top: 18px;
   }
 }
@@ -344,8 +324,7 @@
   }
 
   .app-content .ant-card:not(.ant-card-small) > .ant-card-body,
-  .agent-config-section,
-  .persona-config-section {
+  .agent-config-section {
     padding: 16px;
   }
 
@@ -365,8 +344,7 @@
 @media (prefers-reduced-motion: reduce) {
   .app-content > *,
   .ant-row .ant-col > .ant-card,
-  .ant-drawer-body > *,
-  .persona-preset-card {
+  .ant-drawer-body > * {
     animation: none !important;
     transition-duration: 0.01ms !important;
   }

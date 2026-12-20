@@ -43,7 +43,7 @@ from .memory_hygiene import (
     normalize_list_fact,
     scrub_pii,
 )
-from .private_memory import PRIVATE_SCOPE, person_facts
+from .private_memory import PRIVATE_SCOPE, active_recap, person_facts
 from .social_memory import group_positions, private_view
 
 # 每一层上下文的字符上限（JSON）：长期资料一份、本轮资料一份。
@@ -770,35 +770,17 @@ async def last_chat(session: Any, user_id: int, now: datetime) -> dict[str, Any]
     return payload
 
 
-def _affinity_extras(user_id: int, points: int, now: datetime) -> dict[str, Any]:
-    """好感玩法字段：专属称呼、这一级能做到什么程度、刚升级、今天收到的礼物，
-    加上只随等级变的头衔/说话风格/主动性（只有词语，进长期资料）。"""
+def _affinity_context(
+    user_id: int, points: int, now: datetime, first_seen: datetime | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    from ..affinity_perks import STABLE_SPEAKER_KEYS, speaker_view
 
     try:
-        from ..affinity_bond import stable_view
-        from ..affinity_perks import speaker_view
-
-        view = speaker_view(user_id, points, now, channel="private", include_bond=False)
-        view.update(stable_view(points))
+        view = speaker_view(user_id, points, now, channel="private", first_seen=first_seen)
     except Exception:  # noqa: BLE001
-        return {}
-    return view
-
-
-def _affinity_today(user_id: int, points: int, now: datetime, first_seen: datetime | None) -> dict[str, Any]:
-    """每天都可能变的羁绊字段（心情、想念、连续来往、纪念日、缘分……）：放本轮资料，不进长期资料。"""
-
-    try:
-        from .. import affinity_store
-        from ..affinity_bond import backfill_first_day, volatile_view
-        from ..affinity_policy import load_policy
-
-        if first_seen is not None and affinity_store.exists(user_id):
-            affinity_store.update(user_id, lambda rec: backfill_first_day(rec, first_seen))
-        record = affinity_store.load(user_id) if affinity_store.exists(user_id) else affinity_store.empty_record()
-        return volatile_view(user_id, points, record, now, load_policy())
-    except Exception:  # noqa: BLE001
-        return {}
+        return {}, {}
+    stable = {key: value for key, value in view.items() if key in STABLE_SPEAKER_KEYS}
+    return stable, {key: value for key, value in view.items() if key not in STABLE_SPEAKER_KEYS}
 
 
 def _base_private_payload(nickname: str | None, now: datetime) -> dict[str, Any]:
@@ -893,14 +875,16 @@ async def build_private_context(
     profile, conflicts = merge_with_private(profile_all, private_facts)
 
     payload = _base_private_payload(nickname or (user.nickname if user else None), now)
+    extras, today_bond = _affinity_context(
+        user_id, snap.points, now, user.first_interaction_at if user is not None else None
+    )
     payload["relationship"] = {
         "level": snap.level.name,
         "how_to_treat": affinity.level_tone(snap.level.name),
-        **_affinity_extras(user_id, snap.points, now),
+        **extras,
     }
     if user is not None and user.first_interaction_at:
         payload["user"]["known_since"] = f"{user.first_interaction_at:%Y-%m-%d}"
-    today_bond = _affinity_today(user_id, snap.points, now, user.first_interaction_at if user is not None else None)
     if today_bond:
         payload["relationship_today"] = today_bond
     if statuses:
@@ -944,7 +928,16 @@ async def build_private_context(
     payload["time_of_day"] = time_of_day(now)
     if recent_lines:
         payload["recent_in_groups"] = recent_lines
-    recap = _recap(user_id)
+    from . import private_store
+    from .emotion import emotion_context_state
+    from .private_persona import resolve_from_record
+
+    record = private_store.load(user_id)
+    if record.get("emotion"):
+        payload["emotion_state"] = emotion_context_state(
+            record["emotion"], now=now, expressiveness=resolve_from_record(record).card.expressiveness
+        )
+    recap = _recap(active_recap(record, now))
     if recap:
         payload["earlier_chat"] = recap
     previous = await last_chat(session, user_id, now)
@@ -1051,15 +1044,9 @@ def _record_injected(profile: list[dict[str, Any]], now: datetime) -> None:
         record_access((uid for item in profile for uid in item["ids"]), now=now)
 
 
-def _recap(user_id: int) -> dict[str, Any]:
+def _recap(recap: dict[str, Any]) -> dict[str, Any]:
     """记忆整理时写下的“之前聊到哪”（历史窗口外的旧话题也接得上）。"""
 
-    from . import private_store
-
-    try:
-        recap = private_store.load(user_id).get("recap") or {}
-    except Exception:  # noqa: BLE001
-        return {}
     view: dict[str, Any] = {}
     if recap.get("summary"):
         view["summary"] = str(recap["summary"])

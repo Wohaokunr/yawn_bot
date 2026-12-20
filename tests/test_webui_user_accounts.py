@@ -574,6 +574,12 @@ def test_persona_self_service_follows_self_rules(env):
     )
     assert changed.status_code == 200
     assert changed.json()["data"]["state"]["effectiveCard"]["selfName"] == "本喵"
+    stale = {"If-Match": str(state["revision"])}
+    assert client.post(f"{API}/me/persona/undo", headers=stale).status_code == 409
+    assert client.patch(
+        f"{API}/me/persona", json={"fields": {"selfName": "旧稿"}}, headers=stale
+    ).status_code == 409
+    assert pp.state_payload(OWNER)["effectiveCard"]["selfName"] == "本喵"
     # 只改得到自己的：别人的人设没动
     assert pp.state_payload(MEMBER)["mode"] == "follow"
     injected = client.patch(

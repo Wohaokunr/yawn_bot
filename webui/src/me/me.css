@@ -198,24 +198,6 @@
   min-width: 0;
 }
 
-.me-quick-pick {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.me-fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.me-fieldset:disabled {
-  opacity: 0.75;
-}
-
 .me-actions {
   display: flex;
   flex-wrap: wrap;
@@ -231,14 +213,11 @@
   margin-bottom: 6px !important;
 }
 
+.me-undo { margin: 0 0 20px; }
 .me-compiled {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-secondary);
-}
-
-.me-compiled summary {
-  cursor: pointer;
 }
 
 .me-compiled pre {
@@ -251,7 +230,20 @@
   border-radius: 8px;
   background: var(--surface-muted);
   color: var(--ink);
-  font-size: 12px;
+  font: 15px/1.7 var(--font-sans);
+}
+
+@media (max-width: 767px) {
+  .me-persona .me-hint { font-size: 14px; }
+  .me-persona .me-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+    padding-block: 10px max(10px, env(safe-area-inset-bottom));
+    z-index: 2;
+  }
+  .me-persona .ant-btn { min-height: 44px; font-size: 16px; }
+  .me-persona .me-compiled pre { max-height: 50dvh; font-size: 16px; }
 }
 
 .me-history {

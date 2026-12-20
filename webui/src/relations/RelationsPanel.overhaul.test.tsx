@@ -21,6 +21,8 @@ vi.mock("../relation-graph", () => ({
 
 import { RelationsPanel } from "../agent-panels/RelationsPanel";
 
+let phone = false;
+
 beforeAll(() => {
   vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-24T10:00:00+08:00"));
   vi.stubGlobal("ResizeObserver", class {
@@ -29,7 +31,7 @@ beforeAll(() => {
     disconnect(): void {}
   });
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
-    matches: false,
+    matches: phone && query.startsWith("(max-width"),
     media: query,
     addListener: vi.fn(),
     removeListener: vi.fn(),
@@ -60,6 +62,7 @@ function envelope<T>(data: T, meta: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  phone = false;
   apiMock.mockReset();
   apiMock.mockImplementation((path: string, init?: RequestInit) => {
     if (path.includes("/relations?")) {
@@ -122,6 +125,33 @@ describe("RelationsPanel 2.0", () => {
     await screen.findByText("常聊天");
     fireEvent.click(screen.getAllByText("最后见到")[0]);
     await waitFor(() => expect(listCalls().some((path) => path.includes("sort=lastSeen") && path.includes("order=asc"))).toBe(true));
+  });
+
+  it("手机翻页时保留筛选面板选中的排序，转屏后仍能读到原记录", async () => {
+    phone = true;
+    const route = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path: string) => path.includes("/relations?")
+      ? envelope(edges, { total: 28 }) : route(path));
+    const panel = () => <AntApp><MemoryRouter><RelationsPanel groupId="100" /></MemoryRouter></AntApp>;
+    const { container, rerender } = render(panel());
+    await screen.findByText(/常聊天/);
+    fireEvent.click(screen.getByRole("button", { name: "筛选关系" }));
+    fireEvent.mouseDown(await screen.findByLabelText("按字段排序"));
+    fireEvent.click(await screen.findByText("最后见到"));
+    fireEvent.click(screen.getByText("升序"));
+    fireEvent.click(screen.getByRole("button", { name: /完\s*成/ }));
+    const last = () => new URLSearchParams(listCalls().at(-1)?.split("?")[1]);
+    for (let page = 2; page <= 6; page++) {
+      fireEvent.click(container.querySelector(".ant-pagination-next")!);
+      await waitFor(() => expect(last().get("page")).toBe(String(page)));
+    }
+    expect(Object.fromEntries(last())).toMatchObject({ order: "asc", sort: "lastSeen", pageSize: "5" });
+    phone = false;
+    rerender(panel());
+    await waitFor(() => expect(Object.fromEntries(last())).toMatchObject({ page: "2", pageSize: "20" }));
+    phone = true;
+    rerender(panel());
+    await waitFor(() => expect(Object.fromEntries(last())).toMatchObject({ page: "6", pageSize: "5" }));
   });
 
   it("勾选后批量删除走批量接口", async () => {

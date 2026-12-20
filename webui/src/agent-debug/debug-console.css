@@ -297,18 +297,6 @@
 .dbg-insight.is-success .dbg-insight-icon { color: var(--dbg-ok); }
 .dbg-insight-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; font-size: 13px; }
 .dbg-insight-copy > span { color: var(--ink-secondary); overflow-wrap: anywhere; }
-.dbg-tab-badge {
-  display: inline-block;
-  min-width: 18px;
-  margin-left: 6px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--dbg-warn);
-  color: #fff;
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-}
 .dbg-tabs .ant-tabs-nav { margin-bottom: 12px; }
 
 /* ---------- 工具条 ---------- */
@@ -650,21 +638,31 @@
 @media (max-width: 767px) {
   .dbg { --dbg-gap: 10px; }
   .dbg-panel { padding: 12px; }
-  .dbg-header-bar { flex-direction: column; align-items: stretch; }
-  .dbg-view-switch.ant-segmented { width: 100%; overflow-x: auto; }
-  .dbg-view-switch .ant-segmented-group { width: 100%; }
-  .dbg-view-switch .ant-segmented-item { flex: 1; }
-  .dbg-view-option > span { font-size: 13px; }
-  .dbg-header-actions { justify-content: space-between; }
-  .dbg-safety { display: none; }
-  /* 手机上指标条改成横向滑动，避免占掉一整屏。 */
-  .dbg-stats { display: flex; overflow-x: auto; scroll-snap-type: x proximity; }
-  .dbg-stat { flex: 0 0 132px; scroll-snap-align: start; border-top: 0 !important; border-left: 1px solid var(--border-soft) !important; }
-  .dbg-stat:first-child { border-left: 0 !important; }
-  .dbg-stat-value { font-size: 17px; }
-  .dbg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dbg-nav-filters { grid-template-columns: 1fr; }
+  .dbg > .agent-views { margin: 0; }
+  .dbg :is(.dbg-panel-title, .dbg-nav-preview, .dbg-nav-time, .dbg-chip, .dbg-field-label) { font-size: 16px; }
+  .dbg :is(.dbg-nav-meta, .dbg-kpi-hint, .dbg-kpi-label, .dbg-small, .dbg-insight-copy, .dbg-inline-switch) { font-size: 14px; }
+  .dbg :is(.dbg-star, .dbg-chip, .dbg-inline-switch, .ant-btn, .ant-select, .ant-segmented-item-label) { min-height: 44px; }
+  .dbg .ant-segmented-item-label { line-height: 44px; }
+  .dbg :is(.dbg-star, .ant-btn-icon-only) { min-width: 44px; }
+  .dbg :is(.ant-btn, .ant-select, input, textarea) { font-size: 16px; }
+  .dbg-nav-list { max-height: none; overflow: visible; }
+  .dbg-nav-preview { -webkit-line-clamp: 1; }
+  .dbg-nav-item-top { flex-wrap: wrap; }
+  .dbg-star { margin-block: -8px; }
+  .dbg-nav-controls .ant-input-affix-wrapper { padding: 0 2px 0 12px; }
+  .dbg-stats, .dbg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dbg-stat:nth-child(odd) { border-left: 0; }
+  .dbg-stat:nth-child(n+3) { border-top: 1px solid var(--border-soft); }
+  .dbg-stat-value { font-size: 18px; }
+  .dbg-nav-filters { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0; background: none; }
   .dbg-detail-actions .ant-btn { flex: 1 1 auto; }
+  .dbg-event-picker { width: 100%; margin-bottom: 12px; }
+  .dbg-events::before, .dbg-event-dot, .dbg-event-index { display: none; }
+  .dbg .dbg-event { padding: 0; }
+  .dbg .dbg-event-body { margin: 0; }
+  .dbg .dbg-waterfall, .dbg .dbg-insights { max-height: 62dvh; overflow: auto; }
+  .dbg-compare .dbg-panel-head { display: none; }
+  .dbg-diff-rows > div { padding-block: 10px; border-top: 1px solid var(--border-soft); }
   .dbg-event-timing { margin-left: 0; width: 100%; }
   .dbg-wf-row { grid-template-columns: minmax(96px, 38%) minmax(0, 1fr); gap: 6px; }
   .dbg-wf-label .ant-tag { display: none; }
@@ -672,8 +670,24 @@
   .dbg-compare-pickers { grid-template-columns: 1fr; }
   .dbg-compare-heads { grid-template-columns: 1fr; }
   .dbg-toolbar-search { max-width: none; flex-basis: 100%; }
-  .dbg-toolbar-select { flex: 1 1 140px; }
-  .dbg-run-actions { flex-direction: column; }
+  .dbg-toolbar-select { flex: 1 1 110px; min-width: 0; }
+  .dbg-lab-input .dbg-panel-head { flex-wrap: wrap; }
+  .dbg-lab-input .dbg-field { gap: 8px; }
+  .dbg-lab-input .ant-input-textarea-show-count { margin-bottom: 20px; }
+  .dbg .dbg-field .ant-input, .dbg .dbg-field input, .dbg .ant-input-affix-wrapper input { font-size: 16px; }
+  .dbg .dbg-field .ant-select, .dbg .dbg-field .ant-select-selector { min-height: 44px; }
+  .dbg-detail-meta { row-gap: 8px; }
+  .dbg .dbg-event-timing { width: auto; flex: 1; }
+  .dbg .dbg-event-head .ant-btn { margin-left: auto; }
+  .dbg-lab-input .dbg-run-actions { display: grid; grid-template-columns: 1fr auto; }
+  .dbg-lab-input .dbg-run-actions .ant-btn { padding-inline: 9px; }
+  .dbg-lab-output .dbg-panel:has(.agent-views) { border: 0; box-shadow: none; padding: 0; }
+  .dbg-lab-output .dbg-history { margin-bottom: 0; }
+  .dbg-lab-output .dbg-panel-title:has(.dbg-count-tag) { display: none; }
+  .dbg-lab-output .dbg-history-list { display: grid; grid-template-columns: minmax(0, 1fr); max-height: 58dvh; }
+  .dbg-lab-output .dbg-run-card { width: auto; min-width: 0; }
+  .dbg-lab-output .dbg-run-card-title { font-size: 16px; }
+  .dbg-lab-output .dbg-run-card-meta { font-size: 14px; }
   .dbg-run-card { flex-basis: 180px; }
 }
 

@@ -532,7 +532,7 @@ async def test_happenings_mark_when_he_was_there(maker) -> None:
 
 @pytest.mark.asyncio
 async def test_recall_reaches_recap_bridge_and_drops_forgotten(maker) -> None:
-    store.update(USER, lambda record: record.update(recap={"summary": "聊了考研复习计划", "open_threads": ["考研报名"]}))
+    store.update(USER, lambda record: record.update(recap={"summary": "聊了考研复习计划", "open_threads": ["考研报名"], "updated_at": NOW.isoformat()}))
     agent_bridge.create_handoff(USER, group_id=G_ON, group_name="开着的群", topic="考研资料整理", asked="私聊发我", now=NOW)
     async with maker() as session:
         ctx = await _tool_ctx(session)

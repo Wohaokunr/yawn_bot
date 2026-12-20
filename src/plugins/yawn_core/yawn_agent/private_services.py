@@ -27,6 +27,7 @@ from ..data_models.user_group import UserGroup
 from ..private_chat_bridge import (
     delete_private_memories,
     private_agent_config,
+    private_messages_query,
     turns_today,
 )
 from . import private_store as store
@@ -179,19 +180,6 @@ def toolbox(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
 # ── 私聊记录 ─────────────────────────────────────────────
 
 
-def _private_messages(user_id: int) -> Any:
-    return (
-        select(ChatMessage)
-        .join(ChatSession, ChatSession.id == ChatMessage.session_id)
-        .where(
-            ChatSession.user_id == user_id,
-            ChatSession.group_id.is_(None),
-            ChatSession.is_deleted.is_(False),
-            ChatMessage.is_deleted.is_(False),
-        )
-    )
-
-
 async def chat_history(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
     action = str(args.get("action") or "stats")
     if action == "search":
@@ -202,7 +190,7 @@ async def chat_history(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[st
         rows = (
             (
                 await ctx.session.execute(
-                    _private_messages(ctx.user_id)
+                    private_messages_query(ctx.user_id)
                     .where(ChatMessage.content.like(f"%{escaped}%", escape="\\"))
                     .order_by(ChatMessage.id.desc())
                     .limit(int(args.get("limit") or 6) + 1)
@@ -302,6 +290,9 @@ async def my_data(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, An
         kept_tombstones = memory_link.load(ctx.user_id, now=ctx.now).tombstones
         removed_store = store.delete_all(ctx.user_id)
         memory_link.restore_tombstones(ctx.user_id, kept_tombstones)
+        from .private_memory import reset_consolidation
+
+        await reset_consolidation(ctx.session, ctx.user_id, forget_moments=True)
         removed_memories = await delete_private_memories(ctx.session, ctx.user_id)
         from .private_cache import forget_user
 

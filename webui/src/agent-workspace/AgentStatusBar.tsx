@@ -33,7 +33,7 @@ function QuotaMeter({ label, used, limit, hint }: { label: string; used: number;
           showInfo={false}
           size="small"
           status={status}
-          strokeColor={ratio >= 0.8 && ratio < 1 ? "#d48806" : "#e4558a"}
+          strokeColor={ratio >= 0.8 && ratio < 1 ? "var(--warning)" : "var(--aqua)"}
           aria-label={`${label} ${used}/${limit}`}
         />
       </div>
@@ -108,9 +108,8 @@ export function AgentStatusBar({
       <div className="agent-status-main">
         <span className={`agent-status-dot is-${state.tone}`} aria-hidden="true" />
         <div className="agent-status-copy">
-          <strong>{state.label}</strong>
-          <button type="button" className="agent-status-detail" onClick={() => onNavigate("overview")}>
-            {state.detail}
+          <button type="button" className="agent-status-detail" title={state.detail} onClick={() => onNavigate("overview")}>
+            <strong>{state.label}</strong><span>{state.detail}</span>
           </button>
         </div>
         {effective.enabled

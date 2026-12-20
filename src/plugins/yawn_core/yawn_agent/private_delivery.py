@@ -258,6 +258,7 @@ def _native_reply_tokens(
 def plan_private_reply(
     text: str,
     *,
+    emotion: object = None,
     text_only: bool = False,
     native_artifacts: bool = False,
     native_stickers: bool = False,
@@ -289,6 +290,7 @@ def plan_private_reply(
             declared=markup.rhythm,
             scene="private",
             settings=private_rhythm_settings(),
+            emotion=emotion,
         )
     items: list[OutItem] = []
     for part, delay in zip(plan.parts, plan.delays, strict=False):
@@ -486,6 +488,7 @@ async def deliver(
     interrupt: InterruptWatch | None = None,
     pipeline: str = "turn",
     speak: bool = False,
+    emotion: object = None,
 ) -> Delivery:
     """规划并依次发送；某条发送失败就停（后面的不发），返回已送达的部分。
 
@@ -502,6 +505,7 @@ async def deliver(
         raise ValueError(msg)
     plan, items = plan_private_reply(
         text,
+        emotion=emotion,
         text_only=send_text is not None,
         native_artifacts=send_artifact is not None,
         native_stickers=send_sticker is not None,

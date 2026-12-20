@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
+from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..yawn_agent.persona import PersonaCard  # noqa: TC001
 from .route_models import PromptBulkChange, PromptOverrideMode  # noqa: TC001
 
 PrivateScope = Literal["global", "user"]
+PersonaRevision = Annotated[int | None, Header(alias="If-Match", ge=0)]
 
 
 class _ScopedBody(BaseModel):

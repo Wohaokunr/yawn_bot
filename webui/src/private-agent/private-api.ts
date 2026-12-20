@@ -1,6 +1,7 @@
 // 「私聊 Agent」页的接口与类型：私聊提示词（全局 / 本人）、每用户人设、最近请求。
 import { api } from "../api";
-import type { PromptHistoryEntry, PromptMode, PromptOverride, PromptSample, PromptSnapshot } from "../agent-prompts/prompt-meta";
+import { json } from "../request-json";
+import type { PromptHistoryEntry, PromptMode, PromptOverride, PromptSectionRow, PromptSnapshot } from "../agent-prompts/prompt-meta";
 import type { PersonaCard, PersonaPreset } from "../types";
 
 export type PrivateScope = "global" | "user";
@@ -253,31 +254,12 @@ export interface PrivatePipelineRef {
   condition: string;
 }
 
-export interface PrivateSectionRow {
-  id: string;
-  title: string;
+export interface PrivateSectionRow extends Omit<PromptSectionRow, "categoryLabel" | "groupOverride" | "tasks" | "effectiveScope"> {
   group: string;
   groupLabel: string;
-  category: string;
-  layer: string;
-  layerLabel: string;
-  kind: "static" | "generated" | "header" | "data";
-  description: string;
-  when: string;
-  safety: boolean;
-  protocol: boolean;
-  editable: boolean;
-  modes: PromptMode[];
-  defaultText: string | null;
-  defaultTokens: number;
-  sample: PromptSample | null;
-  globalOverride: PromptOverride | null;
   userOverride: PromptOverride | null;
   userOverrideCount: number;
   effectiveScope: "global" | "user" | "draft" | null;
-  effectiveMode: PromptMode | "default";
-  effectiveText: string | null;
-  effectiveTokens: number;
   pipelines: PrivatePipelineRef[];
 }
 
@@ -340,8 +322,6 @@ export interface PrivateOverrideUser {
 
 export interface PrivateSnapshot extends PromptSnapshot {
   userId?: string;
-  pipeline?: string | null;
-  persona?: { source: string; label: string; name: string | null; templateName: string | null } | null;
   flags?: { computer: boolean; tasks: boolean; allowSilence: boolean; history: number };
 }
 
@@ -448,7 +428,7 @@ export interface PersonaPolicy {
 
 export interface PersonaOptions {
   presets: PersonaPreset[];
-  library: Array<{ id: string; name: string; summary: string }>;
+  library: Array<{ id: string; name: string; summary: string; presetId?: string }>;
   fields: Record<string, string>;
   promptTokenLimit: number;
 }
@@ -516,25 +496,12 @@ export interface PersonaUserState {
   history: PersonaHistoryItem[];
 }
 
-export interface PersonaPreviewResult {
-  compiled: string;
-  promptTokens: number;
-  promptTokenLimit: number;
-  trimmed: boolean;
-  summary: string;
-  unsafe: string | null;
-}
-
 const BASE = "/private-agent";
 
 function scopeQuery(scope: PrivateScope, userId: string, extra: Record<string, string> = {}): string {
   const params = new URLSearchParams({ scope, ...extra });
   if (scope === "user") params.set("userId", userId);
   return params.toString();
-}
-
-function json(method: string, body?: unknown): RequestInit {
-  return body === undefined ? { method } : { method, body: JSON.stringify(body) };
 }
 
 async function data<T>(path: string, init?: RequestInit): Promise<T> {
@@ -628,18 +595,18 @@ export const privateApi = {
     data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/preset`, json("POST", { presetId, expectedRevision })),
   reset: (userId: string, expectedRevision: number) =>
     data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/reset`, json("POST", { expectedRevision })),
-  undo: (userId: string) => data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/undo`, json("POST")),
-  lock: (userId: string, locked: boolean) =>
-    data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/lock`, json("PUT", { locked })),
-  clear: (userId: string) => data<{ deleted: boolean }>(`${BASE}/persona/users/${encodeURIComponent(userId)}`, json("DELETE")),
+  undo: (userId: string, revision: number) => data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/undo`, json("POST", undefined, revision)),
+  lock: (userId: string, locked: boolean, revision: number) =>
+    data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/lock`, json("PUT", { locked }, revision)),
+  clear: (userId: string, revision: number) => data<{ deleted: boolean }>(`${BASE}/persona/users/${encodeURIComponent(userId)}`, json("DELETE", undefined, revision)),
   exportPersona: (userId: string) => data<Record<string, unknown>>(`${BASE}/persona/users/${encodeURIComponent(userId)}/export`),
   importPersona: (userId: string, payload: Record<string, unknown>, expectedRevision: number) =>
     data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/import`, json("POST", { ...payload, expectedRevision })),
-  saveAsTemplate: (userId: string, name: string, switchUser: boolean) =>
-    data<{ state: PersonaUserState; template: { id: string; name: string } }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/save-as-template`, json("POST", { name, switchUser })),
+  saveAsTemplate: (userId: string, name: string, switchUser: boolean, revision: number) =>
+    data<{ state: PersonaUserState; template: { id: string; name: string } }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/save-as-template`, json("POST", { name, switchUser }, revision)),
   copyGroup: (userId: string, groupId: string, expectedRevision: number) =>
     data<{ state: PersonaUserState }>(`${BASE}/persona/users/${encodeURIComponent(userId)}/copy-group`, json("POST", { groupId: Number(groupId), expectedRevision })),
   batch: (userIds: string[], action: "reset" | "lock" | "unlock" | "clear") =>
     data<{ done: string[]; failed: Array<{ userId: string; error: string }> }>(`${BASE}/persona/batch`, json("POST", { userIds: userIds.map(Number), action })),
-  previewPersona: (card: PersonaCard) => data<PersonaPreviewResult>(`${BASE}/persona/preview`, json("POST", { card })),
+
 };

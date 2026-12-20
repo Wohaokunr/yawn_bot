@@ -1,15 +1,19 @@
 import {
   DiffOutlined,
   DownloadOutlined,
+  EllipsisOutlined,
   FileMarkdownOutlined,
   LinkOutlined,
   PlayCircleOutlined,
   StarFilled,
   StarOutlined,
 } from "@ant-design/icons";
-import { App as AntApp, Button, Skeleton, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { App as AntApp, Button, Dropdown, Skeleton, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { AuditTable } from "../agent-audit-table";
+import { AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { api } from "../api";
 import { AdminEmpty, formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentAudit, AgentExecutionTrace, AgentExecutionTraceStats } from "../types";
@@ -18,7 +22,6 @@ import {
   copyText,
   DebugRawBlock,
   TRACE_STATUS_META,
-  toolDisplayName,
   traceOutcomeLabel,
   triggerSourceLabel,
 } from "./debug-utils";
@@ -28,7 +31,7 @@ import { TraceTimeline } from "./TraceTimeline";
 import { PhaseBreakdownView, TraceDiagnosis, TraceKpiRow, TraceWaterfall } from "./TraceVisuals";
 import type { ExecutionTracesState } from "./useExecutionTraces";
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 export function TraceInspector({
   groupId,
@@ -87,7 +90,8 @@ function TraceDetail({
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedEventId = searchParams.get("debug.event") ?? "";
-  const [tab, setTab] = useState("timeline");
+  const phone = useAgentPhone();
+  const [tab, setTab] = useState(phone && !selectedEventId ? "summary" : "timeline");
   const kpis = useMemo(() => traceKpis(trace), [trace]);
   const insights = useMemo(() => diagnoseTrace(trace), [trace]);
   const problems = insights.filter((item) => item.level === "error" || item.level === "warning").length;
@@ -115,7 +119,12 @@ function TraceDetail({
     if (ok) message.success("已复制 Markdown 诊断摘要"); else message.error("复制失败");
   };
 
-  return <section className="dbg-panel dbg-inspector" aria-busy={loading}>
+  const exportActions = [
+    { key: "url", label: "复制记录链接", icon: <LinkOutlined />, onClick: copyLink },
+    { key: "markdown", label: "复制诊断摘要", icon: <FileMarkdownOutlined />, onClick: copyMarkdown },
+    { key: "json", label: "下载 Trace JSON", icon: <DownloadOutlined />, onClick: () => downloadJson(`trace-${groupId}-${trace.traceId.slice(0, 12)}.json`, trace) },
+  ];
+  const summary = <>
     <header className="dbg-detail-head">
       <div className="dbg-detail-title">
         <div className="dbg-detail-tags">
@@ -142,29 +151,33 @@ function TraceDetail({
         <Tooltip title="和另一条 Trace 并排对比">
           <Button icon={<DiffOutlined />} onClick={onCompare}>对比</Button>
         </Tooltip>
-        <Tooltip title="复制深链"><Button aria-label="复制 Trace 链接" icon={<LinkOutlined />} onClick={copyLink} /></Tooltip>
-        <Tooltip title="复制 Markdown 诊断摘要"><Button aria-label="复制 Markdown 摘要" icon={<FileMarkdownOutlined />} onClick={copyMarkdown} /></Tooltip>
-        <Tooltip title="下载 Trace JSON"><Button aria-label="下载 Trace JSON" icon={<DownloadOutlined />} onClick={() => downloadJson(`trace-${groupId}-${trace.traceId.slice(0, 12)}.json`, trace)} /></Tooltip>
+        {phone ? <Dropdown trigger={["click"]} menu={{ items: exportActions }}>
+          <Button icon={<EllipsisOutlined />} aria-label="复制或下载" />
+        </Dropdown> : exportActions.map(({ key, label, icon, onClick }) =>
+          <Tooltip key={key} title={label}><Button aria-label={label} icon={icon} onClick={onClick} /></Tooltip>)}
       </div>
     </header>
 
     <TraceKpiRow kpis={kpis} />
-    <TraceDiagnosis insights={insights} onSelectEvent={selectEvent} compact />
-
-    <Tabs
-      className="dbg-tabs"
-      activeKey={tab}
-      onChange={setTab}
-      items={[
-        { key: "timeline", label: `时间线 ${trace.events.length}`, children: <TraceTimeline trace={trace} selectedEventId={selectedEventId} onSelectEvent={selectEvent} /> },
-        { key: "waterfall", label: "瀑布图", children: <TraceWaterfall trace={trace} onSelectEvent={selectEvent} /> },
-        { key: "phases", label: "阶段耗时", children: <PhaseBreakdownView trace={trace} stats={stats} /> },
-        { key: "diagnosis", label: <span>诊断{problems > 0 && <span className="dbg-tab-badge">{problems}</span>}</span>, children: <TraceDiagnosis insights={insights} onSelectEvent={selectEvent} /> },
-        { key: "prompts", label: `完整提示词${trace.promptCount ? ` ${trace.promptCount}` : ""}`, children: <TracePromptsPanel groupId={groupId} traceId={trace.traceId} /> },
-        { key: "audits", label: "关联审计", children: <TraceAudits groupId={groupId} traceId={trace.traceId} /> },
-        { key: "raw", label: "原始 JSON", children: <DebugRawBlock value={trace} /> },
-      ]}
-    />
+    {!phone && <TraceDiagnosis insights={insights} onSelectEvent={selectEvent} compact />}
+  </>;
+  const items = [
+    { key: "timeline", label: `时间线 ${trace.events.length}`, children: <TraceTimeline trace={trace} selectedEventId={selectedEventId} onSelectEvent={selectEvent} /> },
+    { key: "waterfall", label: "瀑布图", children: <TraceWaterfall trace={trace} onSelectEvent={selectEvent} /> },
+    { key: "phases", label: "阶段耗时", children: <PhaseBreakdownView trace={trace} stats={stats} /> },
+    { key: "diagnosis", label: problems ? `诊断 ${problems}` : "诊断", children: <TraceDiagnosis insights={insights} onSelectEvent={selectEvent} /> },
+    { key: "prompts", label: `完整提示词${trace.promptCount ? ` ${trace.promptCount}` : ""}`, children: <TracePromptsPanel simulation={!!onReplay} groupId={groupId} traceId={trace.traceId} /> },
+    { key: "audits", label: "关联审计", children: <TraceAudits groupId={groupId} traceId={trace.traceId} /> },
+    { key: "raw", label: "原始 JSON", children: <DebugRawBlock value={trace} /> },
+  ];
+  if (phone) return <>
+    <AgentViews label="记录内容" value={tab} onChange={setTab}
+      views={[["summary", "概览"], ...items.map(({ key, label }) => [key, label])]} />
+    {tab === "summary" ? summary : items.find((item) => item.key === tab)?.children}
+  </>;
+  return <section className="dbg-panel dbg-inspector" aria-busy={loading}>
+    {summary}
+    <Tabs className="dbg-tabs" activeKey={tab === "summary" ? "timeline" : tab} onChange={setTab} items={items} />
   </section>;
 }
 
@@ -180,19 +193,6 @@ function TraceAudits({ groupId, traceId }: { groupId: string; traceId: string })
   if (query.loading && !query.data) return <Skeleton active paragraph={{ rows: 3 }} />;
   const rows = query.data ?? [];
   if (rows.length === 0) return <AdminEmpty description="这条 Trace 没有产生特权工具审计。只读工具和普通发送不会写审计。" />;
-  return <Table
-    size="small"
-    rowKey="id"
-    pagination={false}
-    dataSource={rows}
-    scroll={{ x: 640 }}
-    expandable={{ expandedRowRender: (row) => <DebugRawBlock value={row.arguments} /> }}
-    columns={[
-      { title: "时间", dataIndex: "createdAt", width: 170, render: formatTime },
-      { title: "工具", dataIndex: "toolName", render: (value: string) => <><Text strong>{toolDisplayName(value)}</Text><br /><Text type="secondary" code>{value}</Text></> },
-      { title: "结果", dataIndex: "result", width: 110, render: (value: string) => <Tag color={value === "success" ? "green" : "red"}>{value}</Tag> },
-      { title: "调用者", dataIndex: "actorUserId", width: 120, render: (value: string | null) => value ?? "—" },
-      { title: "说明", dataIndex: "detail", render: (value: string | null) => value ? <Paragraph ellipsis={{ rows: 2, tooltip: value }} style={{ marginBottom: 0 }}>{value}</Paragraph> : "—" },
-    ]}
-  />;
+  return <PagedRows rows={rows}>{(page) => <AuditTable rows={page} />}</PagedRows>;
+
 }

@@ -8,16 +8,17 @@ import { useDebouncedValue } from "../directory/components";
 import { isEntityId } from "../entity-id";
 import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { MemorySubjectItem } from "../types";
+import { useAgentPage } from "../agent-workspace/PagedRows";
 import { MemoriesPanel } from "./MemoriesPanel";
 
 export function MemberProfilesPanel({ groupId, readOnly = false }: { groupId: string; readOnly?: boolean }): React.JSX.Element {
   const [params, setParams] = useSearchParams();
   const requested = params.get("profiles.userId") ?? "";
   const subject = isEntityId(requested) ? requested : "";
-  const [page, setPage] = useState(1);
+  const { phone, page, pageSize, setPage } = useAgentPage();
   const [search, setSearch] = useState("");
   const term = useDebouncedValue(search.trim());
-  const filter = subject ? "subjectUserId=" + subject : `page=${page}&search=${encodeURIComponent(term)}`;
+  const filter = subject ? "subjectUserId=" + subject : `page=${page}&search=${encodeURIComponent(term)}&pageSize=${pageSize}`;
   const query = useApiQuery({
     queryKey: ["agent-memory-subjects", groupId, filter, readOnly],
     keepPreviousData: false,
@@ -63,10 +64,10 @@ export function MemberProfilesPanel({ groupId, readOnly = false }: { groupId: st
       : rows.length ? <div className="memory-grid">
         {rows.map((row) => <button key={row.userId} type="button" onClick={() => show(row.userId)}>
           <strong>{memberDisplayName(row.groupNickname, row.nickname, row.userId)} <ArrowRightOutlined /></strong>
-          <span>{row.userId} · {formatTime(row.updatedAt)}</span>
+          <span>{row.userId} · {formatTime(row.updatedAt).slice(0, 10)}</span>
           <footer>画像 {row.counts.profile}　核心 {row.counts.core}　置顶 {row.counts.manual}</footer>
         </button>)}
       </div> : <Empty description={term ? "未找到符合条件的成员" : "暂无成员画像"} />}
-    {!subject && <Pagination current={page} total={query.data?.total} pageSize={20} hideOnSinglePage showSizeChanger={false} onChange={setPage} />}
+    {!subject && <Pagination current={page} total={query.data?.total} pageSize={pageSize} simple={phone} hideOnSinglePage showSizeChanger={false} onChange={setPage} />}
   </section>;
 }

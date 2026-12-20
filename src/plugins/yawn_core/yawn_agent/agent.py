@@ -27,7 +27,6 @@ from .context import now_beijing
 from .conversation import observe_member_message
 from .dialogue import process_group_message
 from .dialogue_support import contains_word
-from .emotion import update_emotion_state
 from .implicit_trigger import remember_engagement, resolve_implicit_trigger
 from .persona import persona_call_names
 from .log import dbg, dbg_exc
@@ -270,20 +269,6 @@ async def handle_group_agent_message(  # noqa: PLR0911
             dbg(f"群 {group_id} 隐式触发: source={implicit_source} user={actor_id}")
     normalized.trigger_source = trigger.source
     normalized.trigger_signals = trigger.signals
-    emotion_mutation = update_emotion_state(
-        config.emotion_state if isinstance(config.emotion_state, dict) else {},
-        text=normalized.intent_text(),
-        directed=trigger.respond,
-        now=now_beijing(),
-    )
-    if emotion_mutation.storage_changed:
-        config.emotion_state = emotion_mutation.state
-        signal = emotion_mutation.signal
-        dbg(
-            f"群 {event.group_id} 动态情绪更新: "
-            f"signal={signal.label if signal else 'decay'} "
-            f"directed={trigger.respond}"
-        )
     await _persist_message(bot, event, normalized, _session)
     if getattr(event, "reply", None) is not None:
         # 引用回复了某人私聊托我问的问题：记下来转给他，这条不再交给群聊回合。

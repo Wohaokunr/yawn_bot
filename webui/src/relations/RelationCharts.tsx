@@ -24,6 +24,7 @@ export function DistributionBar({
   height?: number;
   ariaLabel: string;
 }): React.JSX.Element {
+  const Segment = onSelect ? "button" : "span";
   const total = items.reduce((sum, item) => sum + item.count, 0);
   if (total === 0) return <div className="rel-dist-bar is-empty" style={{ height }} aria-label={`${ariaLabel}：暂无数据`} />;
   return (
@@ -34,14 +35,14 @@ export function DistributionBar({
         const dimmed = active && active !== item.key;
         return (
           <Tooltip key={item.key} title={`${item.label} · ${item.count} 条 · ${percent.toFixed(0)}%`}>
-            <button
-              type="button"
+            <Segment
+              type={onSelect ? "button" : undefined}
               role="listitem"
               className={`rel-dist-seg${dimmed ? " is-dimmed" : ""}${onSelect ? " is-clickable" : ""}`}
               style={{ width: `${percent}%`, background: color }}
               aria-label={`${item.label} ${item.count} 条`}
               onClick={onSelect ? () => onSelect(item.key) : undefined}
-              tabIndex={onSelect ? 0 : -1}
+              tabIndex={onSelect ? 0 : undefined}
             />
           </Tooltip>
         );

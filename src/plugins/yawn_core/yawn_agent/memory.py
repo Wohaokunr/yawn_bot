@@ -51,6 +51,8 @@ from .bot_bond import (
     MODEL_BOND_INSTRUCTION,
     delete_group_bonds,
     delete_member_bonds,
+    explicit_targets,
+    forget_group_moments,
     known_bonds_payload,
     parse_bond_candidates,
     prefetch_bonds,
@@ -203,11 +205,10 @@ CORE_FACT_KEYS = frozenset({"display_name", "preferred_address"})
 # 偏好这类稳定事实在数月无人复述后被 TTL 或时间衰减静默遗忘。
 _CORE_PROMOTE_CONFIDENCE = 0.85
 _CORE_PROMOTE_EVIDENCE = 3
-# 整批文本低于该字符数且最长一条不足 20 字时视为低信号闲聊（表情包/
-# 贴图刷屏），跳过模型调用只跑确定性提取，游标照常推进。只要有人写出
-# 成句内容就不跳过，避免误伤安静群的有效对话。
-_LOW_SIGNAL_BATCH_CHARS = 600
-_LOW_SIGNAL_MAX_MESSAGE_CHARS = 20
+# 短句也能承载相处分寸。区分有来回的短对话和重复刷屏，避免 Bot 自己的长回复触发整理。
+_LOW_SIGNAL_BATCH_CHARS = 100
+_LOW_SIGNAL_MAX_MESSAGE_CHARS = 14
+_DIRECT_TURN_CHARS = 6
 # 排序用的时间衰减半衰期按类型对齐保留期：摘要可存 30 天，21 天半衰
 # 会让它临期只剩三成；core 永不衰减。画像维持默认 21 天——稳定事实
 # 依赖晋升 core 抗遗忘，放宽画像半衰期会让旧热点挤掉新话题记忆。
@@ -679,6 +680,7 @@ async def _model_summary(
     known_facts: list[dict[str, Any]] | None = None,
     bot_user_ids: list[int] | None = None,
     known_bonds: list[dict[str, Any]] | None = None,
+    group_id: int | None = None,
 ) -> dict[str, Any] | None:
     # 轻量档位未单独配置时会回退 AI_MODEL；这里不得再额外要求显式配置，
     # 否则默认部署永远只会得到原文拼接伪摘要。
@@ -696,6 +698,10 @@ async def _model_summary(
                 "不得含姓名、昵称、QQ号、群号、直接引文或个人画像；不适合共享时返回空串。"
                 "known_facts 是已记住的画像，只用于识别重复与更正：与已知事实相同的"
                 "不必再输出；本人明确更正时输出新值并设 correction=true。"
+                "优先提取下次对话真正用得上的个人差异，比如本人反复展现的沟通偏好、"
+                "熟悉的领域和未完的事，不凭聊天风格推断心理、人格或身份。引述、起哄和调侃不能当作自述。"
+                "addressed_to 是这条消息明确回复或提及的对象，注意区分群友之间聊天和找你说话。"
+                "evidence_message_ids 只用本批消息 id，个人事实须有本人证据。"
                 "dislike 记录本人明确说过不喜欢/讨厌的东西；current_status 只记录"
                 "本人说的近期状态（如最近在备考、这周出差），会在两周后自动遗忘。"
                 "不要提取健康、宗教、政治立场、性取向、收入负债、住址、联系方式"
@@ -737,7 +743,7 @@ async def _model_summary(
         },
     ]
     # 整个 system 是一个提示词分段（memory.consolidation），WebUI 可改写或删除。
-    messages[0]["content"] = section_text("memory.consolidation", str(messages[0]["content"]))
+    messages[0]["content"] = section_text("memory.consolidation", str(messages[0]["content"]), group_id=group_id)
     messages = [item for item in messages if item["content"]]
     try:
         response = await complete(  # pyright: ignore[reportArgumentType]
@@ -756,7 +762,7 @@ async def _model_summary(
         return None
     parsed = parse_json_reply(response)
     if parsed is None:
-        dbg(f"记忆整理: LLM 返回无法解析为 JSON,保留游标 raw={response!r}")
+        dbg("记忆整理: LLM 返回无法解析为 JSON,保留游标")
         return None
     raw_summary = parsed.get("summary")
     if not isinstance(raw_summary, str) or not raw_summary.strip():
@@ -797,7 +803,7 @@ async def _model_summary(
     return result
 
 
-def _safe_evidence(raw: object, valid_ids: set[int]) -> list[int]:
+def safe_evidence(raw: object, valid_ids: set[int]) -> list[int]:
     if not isinstance(raw, list):
         return []
     return list(
@@ -909,7 +915,7 @@ def _store_model_facts(
         raw_content = str(item.get("content") or "")
         evidence = [
             evidence_id
-            for evidence_id in _safe_evidence(
+            for evidence_id in safe_evidence(
                 item.get("evidence_message_ids"), valid_ids
             )
             if evidence_user_by_id.get(evidence_id) == user_id
@@ -1042,7 +1048,7 @@ def _store_model_relations(
         note = sanitize_fact(str(item.get("note") or "")) or ""
         evidence = [
             evidence_id
-            for evidence_id in _safe_evidence(
+            for evidence_id in safe_evidence(
                 item.get("evidence_message_ids"), valid_ids
             )
             if evidence_user_by_id.get(evidence_id) == subject
@@ -1505,16 +1511,26 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
 
     generated: dict[str, Any] | None = None
     if fresh_rows:
-        # 低信号判定只看带文字的消息：一大串 [图片] 占位符不算内容。
-        text_lengths = [
-            len(str(row.normalized_text or "").strip())
-            for row in fresh_rows
+        batch_bots = sorted(
+            {int(row.user_id) for row in fresh_rows if row.role == "bot"}
+            | {int(row.bot_id) for row in fresh_rows if int(row.bot_id or 0)}
+        )
+        member_texts = {
+            str(row.normalized_text or "").strip()
+            for row in member_rows
             if not _is_placeholder_only(str(row.normalized_text or ""))
-        ]
-        signal_chars = sum(text_lengths)
-        longest_chars = max(text_lengths, default=0)
+        }
+        signal_chars = sum(map(len, member_texts))
+        longest_chars = max(map(len, member_texts), default=0)
+        directed = any(
+            len(str(row.normalized_text or "").strip()) >= _DIRECT_TURN_CHARS
+            and str(row.normalized_text or "").strip() in member_texts
+            and explicit_targets(row).intersection(batch_bots)
+            for row in member_rows
+        )
         if (
-            signal_chars < _LOW_SIGNAL_BATCH_CHARS
+            not directed
+            and signal_chars < _LOW_SIGNAL_BATCH_CHARS
             and longest_chars < _LOW_SIGNAL_MAX_MESSAGE_CHARS
         ):
             # 表情包/贴图刷屏这类低信号批次不值得一次模型调用；确定性
@@ -1524,23 +1540,21 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 f"最长 {longest_chars} 字,跳过模型调用仅跑确定性提取"
             )
         else:
-            payload = [
-                _message_payload(row)
-                for row in fresh_rows
-                if not _is_placeholder_only(str(row.normalized_text or ""))
-            ]
+            visible = {int(row.user_id) for row in fresh_rows}.union(batch_bots)
+            payload = []
+            for row in fresh_rows:
+                if _is_placeholder_only(str(row.normalized_text or "")):
+                    continue
+                message = _message_payload(row)
+                if targets := explicit_targets(row) & visible:
+                    message["addressed_to"] = sorted(targets)
+                if len(batch_bots) > 1:
+                    message["bot_id"] = row.bot_id
+                payload.append(message)
             known_facts = (
                 await _known_facts_for(session, group_id, {int(row.user_id) for row in member_rows})
                 if receiver is None else None
             )
-            batch_bots = sorted(
-                {int(row.user_id) for row in fresh_rows if row.role == "bot"}
-                | {int(row.bot_id) for row in fresh_rows if int(row.bot_id or 0)}
-            )
-            if len(batch_bots) > 1:
-                by_message = {row.id: row.bot_id for row in fresh_rows}
-                for message in payload:
-                    message["bot_id"] = by_message[message["id"]]
             known_bond_rows = (
                 await prefetch_bonds(
                     session, group_id, user_ids={int(row.user_id) for row in member_rows},
@@ -1560,6 +1574,7 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 known_facts=known_facts,
                 bot_user_ids=batch_bots,
                 known_bonds=known_bonds_payload(list((known_bond_rows or {}).values())),
+                group_id=group_id,
             )
             if receiver is not None and memory_bot is not None:
                 contributors = {row.user_id for row in member_rows}
@@ -2048,6 +2063,15 @@ async def _delete_group_memories_locked(session: Any, group_id: int) -> int:
             if row.remote_file_id
         )
     )
+    # 清理时包含已离群但仍留有消息或群档案的成员。
+    participants = await session.scalars(
+        select(UserGroup.user_id).where(UserGroup.group_id == group_id).union(
+            select(GroupAgentMessage.user_id).where(GroupAgentMessage.group_id == group_id)
+        )
+    )
+    moment_count = 0
+    for user_id in participants:
+        moment_count += await forget_group_moments(session, group_id, user_id)
     counts = []
     for model in (
         AgentMemory,
@@ -2086,7 +2110,7 @@ async def _delete_group_memories_locked(session: Any, group_id: int) -> int:
         f"message={counts[2]} audit={counts[3]} media_asset={counts[4]} "
         f"legacy_media={counts[5]} bot_bond={counts[6]} 远端文件={remote_removed} 磁盘文件={len(cache_paths)}"
     )
-    return sum(counts)
+    return sum(counts) + moment_count
 
 
 async def delete_group_memories(session: Any, group_id: int) -> int:
@@ -2129,6 +2153,7 @@ async def _delete_member_memories_locked(
             delete(AgentMemory).where(AgentMemory.id.in_(memory_delete_ids))
         )
     bond_removed = await delete_member_bonds(session, group_id, user_id)
+    bond_removed += await forget_group_moments(session, group_id, user_id)
     message_result = await session.execute(
         delete(GroupAgentMessage).where(
             GroupAgentMessage.group_id == group_id, GroupAgentMessage.user_id == user_id
@@ -2161,6 +2186,8 @@ async def _delete_member_memories_locked(
             )
     config = await session.get(GroupAgentConfig, group_id)
     if config is not None:
+        if isinstance(config.emotion_state, dict) and config.emotion_state.get("actor") == user_id:
+            config.emotion_state = {}
         config.last_compacted_message_id = None
         config.memory_rebuild_required = True
         config.memory_last_error = None

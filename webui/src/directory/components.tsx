@@ -12,6 +12,8 @@ import {
   Typography,
 } from "antd";
 import { useWorkspace } from "../workspace";
+import { useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { useEffect, useState } from "react";
 import { formatTime } from "../shared";
 import type { FeatureState } from "../types";
@@ -167,6 +169,7 @@ export function FeatureTable({
   emptyHint?: string;
 }): React.JSX.Element {
   const { message, modal } = AntApp.useApp();
+  const phone = useAgentPhone();
   const [saving, setSaving] = useState("");
   const [resetting, setResetting] = useState(false);
   const overrides = overrideCount(rows);
@@ -215,7 +218,22 @@ export function FeatureTable({
           </Popconfirm>
         )}
       </div>
-      <Table
+      {phone ? <PagedRows rows={rows} phoneSize={4}>{(page) =>
+        <ul className="dir-feature-list">
+          {page.map((row) => <li key={row.key}>
+            <div>
+              <strong>{row.name}</strong>
+              <span>{row.effective ? "开启" : "关闭"} · {sourceLabel(row.source)}</span>
+            </div>
+            <select aria-label={`${row.name} 的设置`} disabled={!!saving || resetting}
+              value={featureMode(row.override)} onChange={(event) => void change(row, event.target.value as FeatureMode)}>
+              <option value="inherit">继承 · {row.inherited ? "开" : "关"}</option>
+              <option value="on">开启</option>
+              <option value="off">关闭</option>
+            </select>
+          </li>)}
+        </ul>
+      }</PagedRows> : <Table
         rowKey="key"
         size={compact ? "small" : "middle"}
         pagination={false}
@@ -257,7 +275,7 @@ export function FeatureTable({
             ),
           },
         ]}
-      />
+      />}
     </div>
   );
 }

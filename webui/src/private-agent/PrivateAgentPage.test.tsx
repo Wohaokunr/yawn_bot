@@ -125,6 +125,7 @@ describe("PrivateAgentPage", () => {
 
   it("preserves a policy draft while refreshing the persona list", async () => {
     renderAt("/private-agent?pa.tab=persona");
+    fireEvent.click(await screen.findByText("私聊人设策略"));
     const input = await screen.findByRole("spinbutton", { name: "每天最多改几次" });
     fireEvent.change(input, { target: { value: "77" } });
     fireEvent.blur(input);
@@ -157,14 +158,17 @@ describe("PrivateAgentPage", () => {
     });
     renderAt("/private-agent");
     await screen.findByText("私聊提示词注册表");
+    fireEvent.click(screen.getByRole("button", { name: "版本与批量管理" }));
     fireEvent.click(screen.getByRole("button", { name: /导入/ }));
     const input = await screen.findByRole("textbox", { name: "导入 JSON" });
     const json = JSON.stringify({ overrides: { "private.rules": { mode: "append", text: "保留输入" } } });
     fireEvent.change(input, { target: { value: json } });
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^导\s*入$/ }));
+    const dialog = input.closest<HTMLElement>('[role="dialog"]')!;
+    expect(within(dialog).getByText("导入提示词覆盖")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^导\s*入$/ }));
     await screen.findByText("模拟导入失败");
     expect(input).toHaveValue(json);
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
   });
 
   it("shows the private prompt registry with pipelines and health issues", async () => {
@@ -172,7 +176,9 @@ describe("PrivateAgentPage", () => {
     expect(await screen.findByText("私聊提示词注册表")).toBeTruthy();
     expect(screen.getByText(/体检发现 1 个问题/)).toBeTruthy();
     expect(screen.getAllByText("私聊规则").length).toBeGreaterThan(0);
-    expect(screen.getByText("单独改过提示词的用户")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "版本与批量管理" }));
+    fireEvent.click(await screen.findByText("用户", { selector: ".ant-segmented-item-label" }));
+    expect(await screen.findByText("单独改过提示词的用户")).toBeTruthy();
   });
 
   it("loads the user scope from the URL and saves a per-user override", async () => {
@@ -191,7 +197,9 @@ describe("PrivateAgentPage", () => {
     expect(await screen.findByText("私聊人设策略")).toBeTruthy();
     expect(await screen.findByText("私聊人设 · 12345")).toBeTruthy();
     expect(await screen.findByText(/他在聊天偏好里设的/)).toBeTruthy();
-    expect(screen.getByText(/本人在私聊里改 · 按字段改/)).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "用户人设操作" }).closest(".ant-select")!);
+    fireEvent.click(await screen.findByText("修改历史", { selector: ".ant-select-item-option-content" }));
+    expect(await screen.findByText(/本人在私聊里改 · 按字段改/)).toBeTruthy();
   });
 
   it("lists captured private requests per user", async () => {
@@ -202,6 +210,7 @@ describe("PrivateAgentPage", () => {
 
   it("shows prefix cache hit rate per pipeline", async () => {
     renderAt("/private-agent?pa.tab=captures");
+    fireEvent.click(await screen.findByRole("button", { name: "缓存、工具与发送统计" }));
     expect(await screen.findByText("前缀缓存命中")).toBeTruthy();
     expect(screen.getByText("总命中率 90%")).toBeTruthy();
     expect(screen.getByText(/最近一次没命中是因为长期资料变了/)).toBeTruthy();
@@ -209,6 +218,7 @@ describe("PrivateAgentPage", () => {
 
   it("shows tool disclosure savings and usage", async () => {
     renderAt("/private-agent?pa.tab=captures");
+    fireEvent.click(await screen.findByRole("button", { name: "缓存、工具与发送统计" }));
     expect(await screen.findByText("工具渐进式披露")).toBeTruthy();
     expect(screen.getByText(/省 80%/)).toBeTruthy();
     expect(screen.getByText(/族内调用 3 次（notes×3）/)).toBeTruthy();
@@ -216,6 +226,7 @@ describe("PrivateAgentPage", () => {
 
   it("shows how many parts replies were sent in and interruptions", async () => {
     renderAt("/private-agent?pa.tab=captures&pa.user=12345");
+    fireEvent.click(await screen.findByRole("button", { name: "缓存、工具与发送统计" }));
     expect(await screen.findByText("分条发送")).toBeTruthy();
     expect(screen.getByText("可打断")).toBeTruthy();
     expect(screen.getByText(/1 条 · 5 次（50%）/)).toBeTruthy();

@@ -16,34 +16,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
-
 from ..data_models.agent_memory import AgentMemory
 from ..data_models.chat_message import ChatMessage
-from ..data_models.chat_session import ChatSession
 from ..private_chat_bridge import (
     PRIVATE_MEMORY_LABELS,
     PRIVATE_MEMORY_SCOPE,
     PRIVATE_MEMORY_TYPE,
     delete_private_memories,
     private_memory_query,
+    private_messages_query,
+    user_turn_lock,
 )
 from .group_memory_filters import load_filters, private_receiver, update_filter
 from .log import dbg, dbg_exc
-from .memory import active_fact_content
+from .memory import active_fact_content, parse_json_reply, safe_evidence
 from .memory_hygiene import (
     merge_list_items,
     normalize_list_fact,
     reject_reason,
     sanitize_fact,
+    scrub_pii,
 )
 from .memory_self import SELF_FACT_KEYS, SELF_LIST_KEYS, forget_fact_rows
 from .private_prompt import PRIVATE_MEMORY_RECAP, PRIVATE_MEMORY_SYSTEM
-from .prompt_sections import system_messages
+from .prompt_sections import system_messages, use_private_user
 
 PRIVATE_SCOPE = PRIVATE_MEMORY_SCOPE
 EXPLICIT_NOTE_KEY = "explicit_note"
@@ -313,6 +314,7 @@ async def remember(  # noqa: PLR0913
     now: datetime,
     source: str = "agent",
     memory_scope: str = PRIVATE_SCOPE,
+    evidence_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """写一条私聊事实；``auto`` 不覆盖 ``agent``/``manual``。不提交。"""
 
@@ -357,7 +359,7 @@ async def remember(  # noqa: PLR0913
                 memory_type=PRIVATE_MEMORY_TYPE,
                 memory_key=key,
                 content=content,
-                evidence_message_ids=[],
+                evidence_message_ids=evidence_ids or [],
                 source_kind=source,
                 related_user_ids=[user_id],
                 salience=0.7 if source == "agent" else 0.5,
@@ -371,11 +373,16 @@ async def remember(  # noqa: PLR0913
         await session.flush()
         return {"created": True, "key": key, "content": content}
     old = active_fact_content(row, now)
+    append = key in LIST_KEYS and source == row.source_kind
     merged = (
         merge_list_items(old, content, max_items=list_keep(user_id))
-        if key in LIST_KEYS and source == row.source_kind
+        if append
         else content
     )
+    prior = (row.evidence_message_ids or []) if old and append else []
+    row.evidence_message_ids = list(dict.fromkeys([*prior, *(evidence_ids or [])]))[
+        -20:
+    ]
     row.content = merged
     row.source_kind = source
     row.expires_at = expires_at
@@ -403,6 +410,15 @@ async def forget(  # noqa: PLR0913
         query = query.where(AgentMemory.id.in_(expected_ids))
     rows = (await session.execute(query)).scalars()
     result = await forget_fact_rows(session, rows, key=key, keyword=keyword)
+    if memory_scope == PRIVATE_SCOPE and (result["changed"] or expected_ids is None):
+        removed_moments = await reset_consolidation(
+            session,
+            user_id,
+            forget_moments=not key and expected_ids is None,
+            keyword=keyword,
+        )
+        if removed_moments:
+            result["changed"] = True
     if (receiver := private_receiver(memory_scope)) is not None and result["changed"]:
         from .context import now_beijing
 
@@ -425,29 +441,56 @@ async def purge_user(session: Any, user_id: int) -> int:
     from .memory_link import clear_for_purge
 
     clear_for_purge(user_id, now=now_beijing())
+    await reset_consolidation(session, user_id, forget_moments=True)
     return await delete_private_memories(session, user_id)
 
 
 # ── 自动整理 ────────────────────────────────────────────────
 
 
-async def user_message_count(session: Any, user_id: int) -> int:
-    """该用户私聊里未删除的 user 消息总数，用来决定什么时候整理。"""
+def _cursor(user_id: int) -> int:
+    from . import private_store
 
-    return int(
-        await session.scalar(
-            select(func.count())
-            .select_from(ChatMessage)
-            .join(ChatSession, ChatSession.id == ChatMessage.session_id)
-            .where(
-                ChatSession.user_id == user_id,
-                ChatSession.group_id.is_(None),
-                ChatSession.is_deleted.is_(False),
-                ChatMessage.role == "user",
-                ChatMessage.is_deleted.is_(False),
-            )
+    return int(private_store.load(user_id)["flags"].get("memory_cursor") or 0)
+
+
+def _user_ids(user_id: int) -> Any:
+    return (
+        private_messages_query(user_id)
+        .with_only_columns(ChatMessage.id)
+        .where(ChatMessage.role == "user")
+    )
+
+
+async def reset_consolidation(
+    session: Any,
+    user_id: int,
+    *,
+    forget_moments: bool = False,
+    keyword: str | None = None,
+) -> int:
+    """忘掉、清空时一并作废旧回顾和飞行中的整理，历史窗口不再重放。"""
+
+    from ..affinity_bond import forget_conversation_moments
+    from . import private_store
+
+    latest = await session.scalar(
+        _user_ids(user_id).order_by(ChatMessage.id.desc()).limit(1)
+    )
+
+    def clear(record: dict[str, Any]) -> None:
+        record["recap"] = {}
+        if forget_moments and not keyword:
+            record["emotion"] = {}
+        record["flags"]["memory_cursor"] = max(
+            int(latest or 0), int(record["flags"].get("memory_cursor") or 0)
         )
-        or 0
+
+    private_store.update(user_id, clear)
+    return (
+        forget_conversation_moments(user_id, None, keyword=keyword)
+        if forget_moments
+        else 0
     )
 
 
@@ -495,111 +538,177 @@ async def _consolidate_input(
     )
 
 
-def should_consolidate(count: int) -> bool:
-    return count > 0 and count % CONSOLIDATE_EVERY == 0
+async def pending_user_ids(session: Any, user_id: int) -> list[int]:
+    """仅取一个窗口的主键。初次从近期开始，之后按顺序追赶积压。"""
+
+    cursor = _cursor(user_id)
+    query = _user_ids(user_id).where(ChatMessage.id > cursor)
+    order = ChatMessage.id.asc() if cursor else ChatMessage.id.desc()
+    return sorted(
+        (
+            await session.scalars(query.order_by(order).limit(CONSOLIDATE_WINDOW // 2))
+        ).all()
+    )
 
 
-async def _recent_user_lines(session: Any, user_id: int) -> list[str]:
-    rows = (
-        await session.execute(
-            select(ChatMessage.role, ChatMessage.content)
-            .join(ChatSession, ChatSession.id == ChatMessage.session_id)
-            .where(
-                ChatSession.user_id == user_id,
-                ChatSession.group_id.is_(None),
-                ChatSession.is_deleted.is_(False),
-                ChatMessage.is_deleted.is_(False),
-            )
-            .order_by(ChatMessage.id.desc())
-            .limit(CONSOLIDATE_WINDOW)
+async def _batch_lines(
+    session: Any, user_id: int, ids: list[int], now: datetime
+) -> tuple[list[str], set[int]]:
+    from . import memory_link
+
+    query = (
+        private_messages_query(user_id)
+        .with_only_columns(ChatMessage.id, ChatMessage.role, ChatMessage.content)
+        .where(
+            ChatMessage.id.between(ids[0], ids[-1]),
+            ChatMessage.role.in_(("user", "assistant")),
         )
-    ).all()
-    lines = []
-    for role, content in reversed(rows):
-        speaker = "user" if role == "user" else "bot"
-        # 只从他说的话里整理事实；Bot 的话只用来看上下文和写回顾，截短一些省 token。
+        .order_by(ChatMessage.id)
+    )
+    link = memory_link.load(user_id, now=now)
+    lines: list[str] = []
+    evidence: set[int] = set()
+    for row_id, role, content in await session.execute(query):
+        text = str(content or "").strip()
+        if not text or memory_link.text_suppressed(user_id, text, now=now, state=link):
+            continue
+        if role == "user":
+            if row_id not in ids:
+                continue
+            # 引用的原话没有资格成为本人的画像证据。
+            text = text.rsplit("[用户当前消息]: ", 1)[-1]
+            evidence.add(row_id)
+        elif len(lines) >= CONSOLIDATE_WINDOW - len(ids) + len(evidence):
+            continue
         limit = 300 if role == "user" else _BOT_LINE_CHARS
-        lines.append(f"{speaker}: {str(content or '')[:limit]}")
-    return lines
+        lines.append(
+            json.dumps(
+                {"id": row_id, "role": role, "text": scrub_pii(text)[:limit]},
+                ensure_ascii=False,
+            )
+        )
+    return lines, evidence
 
 
-def parse_facts(raw: str | None) -> list[tuple[str, str]]:
-    """解析整理模型的 JSON；格式不对返回空。"""
+def parse_facts(
+    payload: dict[str, Any], valid_ids: set[int]
+) -> list[tuple[str, str, list[int]]]:
+    """只接受本批用户本人消息支持的事实。上下文、旧资料和助手的猜测都不是证据。"""
 
-    if not raw:
-        return []
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text.split("\n", 1)[1] if "\n" in text else text
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return []
-    try:
-        payload = json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return []
-    facts = payload.get("facts") if isinstance(payload, dict) else None
-    result: list[tuple[str, str]] = []
+    facts = payload.get("facts")
+    result: list[tuple[str, str, list[int]]] = []
     for item in facts if isinstance(facts, list) else []:
         if not isinstance(item, dict):
             continue
         key = str(item.get("key") or "").strip()
-        content = str(item.get("content") or "").strip()
-        if key in SELF_FACT_KEYS and content:
-            result.append((key, content[:_CONTENT_LIMIT]))
+        content = item.get("content")
+        evidence = safe_evidence(item.get("evidence_message_ids"), valid_ids)
+        if (
+            key in SELF_FACT_KEYS
+            and isinstance(content, str)
+            and content.strip()
+            and evidence
+        ):
+            result.append((key, content.strip(), evidence))
     return result[:MAX_FACTS]
 
 
-async def consolidate(session: Any, user_id: int, *, now: datetime) -> int:
-    """用记忆模型从最近私聊里整理事实，写成 ``auto``；返回写入条数。会提交。"""
-
+async def _extract_memory(
+    session: Any, user_id: int, lines: list[str], now: datetime, *, recap_on: bool
+) -> dict[str, Any] | None:
     from .. import llm
 
-    lines = await _recent_user_lines(session, user_id)
-    if not any(line.startswith("user:") for line in lines):
-        return 0
-    from .prompt_sections import use_private_user
-
-    recap_on = _recap_enabled()
     with use_private_user(user_id, pipeline="memory"):
-        messages = [
-            *system_messages("private.memory_system", PRIVATE_MEMORY_SYSTEM),
-            *(
+        messages = system_messages("private.memory_system", PRIVATE_MEMORY_SYSTEM)
+        if recap_on:
+            messages.extend(
                 system_messages("private.memory_recap", PRIVATE_MEMORY_RECAP)
-                if recap_on
-                else []
-            ),
-            {
-                "role": "user",
-                "content": await _consolidate_input(session, user_id, lines, now),
-            },
-        ]
-    raw = await llm.complete(
-        messages,  # pyright: ignore[reportArgumentType]
-        task="agent_memory",
-        max_tokens=llm.NO_OUTPUT_LIMIT,
-        timeout=40.0,
-        response_format={"type": "json_object"},
-    )
+            )
+        content = await _consolidate_input(session, user_id, lines, now)
+        messages.append({"role": "user", "content": content})
+        # 后台专用会话读完即释放连接，等待模型时不占用数据库事务。
+        await session.commit()
+        raw = await llm.complete(
+            messages,  # pyright: ignore[reportArgumentType]
+            task="agent_memory",
+            max_tokens=llm.NO_OUTPUT_LIMIT,
+            timeout=40.0,
+            response_format={"type": "json_object"},
+        )
+    parsed = parse_json_reply(raw or "")
+    if parsed is None or not isinstance(parsed.get("facts"), list):
+        dbg(f"私聊记忆整理: 用户 {user_id} 返回无效，下次重试")
+        return None
+    return parsed
+
+
+async def _write_facts(
+    session: Any, user_id: int, facts: list[tuple[str, str, list[int]]], now: datetime
+) -> int:
     written = 0
-    for key, content in parse_facts(raw):
+    for key, content, sources in facts:
         try:
             result = await remember(
-                session, user_id, key, content, now=now, source="auto"
+                session,
+                user_id,
+                key,
+                content,
+                now=now,
+                source="auto",
+                evidence_ids=sources,
             )
         except ValueError:
             continue
-        if result.get("suppressed"):
-            continue
         if result.get("created") or result.get("changed"):
             written += 1
-    await session.commit()
-    if recap_on:
-        recap = parse_recap(raw)
-        if recap is not None:
-            save_recap(user_id, recap, now=now)
-    dbg(f"私聊记忆整理: 用户 {user_id} 写入 {written} 条")
+    return written
+
+
+async def consolidate(
+    session: Any, user_id: int, *, now: datetime, ids: list[int]
+) -> int:
+    """每批只请求一次模型。写入前重查清除进度和消息可见性，失败不推进游标。"""
+
+    from . import private_store
+
+    cursor = _cursor(user_id)
+    if not ids or ids[0] <= cursor:
+        return 0
+    lines, evidence = await _batch_lines(session, user_id, ids, now)
+    recap_on = _recap_enabled()
+    payload: dict[str, Any] = {"facts": []}
+    if evidence:
+        parsed = await _extract_memory(session, user_id, lines, now, recap_on=recap_on)
+        if parsed is None:
+            return 0
+        payload = parsed
+
+    async with user_turn_lock(user_id):
+        visible = await session.scalars(
+            _user_ids(user_id).where(ChatMessage.id.in_(ids))
+        )
+        if sorted(visible.all()) != ids or _cursor(user_id) != cursor:
+            return 0
+        written = await _write_facts(
+            session, user_id, parse_facts(payload, evidence), now
+        )
+        if _cursor(user_id) != cursor:
+            await session.rollback()
+            return 0
+        await session.commit()
+
+        def advance(record: dict[str, Any]) -> None:
+            if int(record["flags"].get("memory_cursor") or 0) != cursor:
+                return
+            record["flags"]["memory_cursor"] = ids[-1]
+            if recap_on and isinstance(payload.get("recap"), dict):
+                recap = clean_recap(payload["recap"])
+                record["recap"] = (
+                    {**recap, "updated_at": f"{now:%Y-%m-%d %H:%M}"} if recap else {}
+                )
+
+        private_store.update(user_id, advance)
+    dbg(f"私聊记忆整理: 用户 {user_id} 处理 {len(ids)} 条消息，写入 {written} 条")
     return written
 
 
@@ -617,22 +726,8 @@ def _recap_enabled() -> bool:
         return True
 
 
-def parse_recap(raw: str | None) -> dict[str, Any] | None:  # noqa: C901
-    """解析整理结果里的 recap；每句都过记忆卫生（像指令、敏感、纯联系方式的丢掉）。"""
-
-    if not raw:
-        return None
-    text = raw.strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        payload = json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    recap = payload.get("recap") if isinstance(payload, dict) else None
-    if not isinstance(recap, dict):
-        return None
+def clean_recap(recap: dict[str, Any]) -> dict[str, Any] | None:
+    """每句都过记忆卫生，过滤指令和个人敏感信息。"""
 
     def clean(value: object, limit: int) -> str:
         value = str(value or "").strip()
@@ -654,34 +749,57 @@ def parse_recap(raw: str | None) -> dict[str, Any] | None:  # noqa: C901
     return {"summary": summary, "open_threads": threads}
 
 
-def save_recap(user_id: int, recap: dict[str, Any], *, now: datetime) -> None:
-    """写进个人数据的 ``recap`` 键（整体替换，只留最新一份）。"""
+def active_recap(record: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """关闭回顾或近期状态已过期时，不用它接话、检索或主动询问。"""
 
-    from . import private_store
+    if not _recap_enabled():
+        return {}
+    from .context import as_beijing
 
-    def apply(record: dict[str, Any]) -> None:
-        record["recap"] = {
-            "summary": recap.get("summary") or "",
-            "open_threads": list(recap.get("open_threads") or []),
-            "updated_at": f"{now:%Y-%m-%d %H:%M}",
-        }
-
+    recap = record.get("recap") or {}
     try:
-        private_store.update(user_id, apply)
+        updated = as_beijing(datetime.fromisoformat(str(recap.get("updated_at"))))
+    except ValueError:
+        return {}
+    age = as_beijing(now) - updated
+    return recap if timedelta(0) <= age < timedelta(days=STATUS_TTL_DAYS) else {}
+
+
+_running: dict[int, asyncio.Task[None]] = {}
+_slots = asyncio.Semaphore(2)
+
+
+async def schedule_consolidation(session: Any, user_id: int, now: datetime) -> None:
+    """回合结束只查有界的消息 ID。同一人已有任务时，由它接着处理积压。"""
+
+    if user_id in _running:
+        return
+    try:
+        ids = await pending_user_ids(session, user_id)
+        if len(ids) >= CONSOLIDATE_EVERY and user_id not in _running:
+            _running[user_id] = asyncio.create_task(
+                _consolidate_in_background(user_id, now, ids)
+            )
     except Exception:  # noqa: BLE001
-        dbg_exc(f"私聊对话回顾保存失败: 用户 {user_id}")
+        dbg_exc(f"私聊记忆整理排队失败: 用户 {user_id}")
 
 
-async def consolidate_in_background(user_id: int, now: datetime) -> None:
-    """独立会话里跑整理；任何失败只记日志。"""
-
+async def _consolidate_in_background(
+    user_id: int, now: datetime, ids: list[int]
+) -> None:
     from nonebot_plugin_orm import get_session
 
     try:
-        async with get_session() as session:
-            await consolidate(session, user_id, now=now)
+        while len(ids) >= CONSOLIDATE_EVERY:
+            async with _slots, get_session() as session:
+                await consolidate(session, user_id, now=now, ids=ids)
+                if _cursor(user_id) < ids[-1]:
+                    break
+                ids = await pending_user_ids(session, user_id)
     except Exception:  # noqa: BLE001
         dbg_exc(f"私聊记忆整理失败: 用户 {user_id}")
+    finally:
+        _running.pop(user_id, None)
 
 
 __all__ = [
@@ -689,16 +807,16 @@ __all__ = [
     "KEY_LABELS",
     "PRIVATE_MEMORY_TYPE",
     "PRIVATE_SCOPE",
+    "active_recap",
+    "clean_recap",
     "consolidate",
-    "consolidate_in_background",
     "fact_view",
     "forget",
     "list_facts",
     "parse_facts",
-    "parse_recap",
+    "pending_user_ids",
     "purge_user",
     "remember",
-    "save_recap",
-    "should_consolidate",
-    "user_message_count",
+    "reset_consolidation",
+    "schedule_consolidation",
 ]

@@ -4,6 +4,7 @@ import { Button, Dropdown, Empty, Popconfirm, Segmented, Space, Table, Tag, Tool
 import type { ColumnsType } from "antd/es/table";
 import type { SortOrder, SorterResult, TableRowSelection } from "antd/es/table/interface";
 import { useEffect, useState } from "react";
+import { useAgentPhone } from "../agent-workspace/AgentSheet";
 import { RELATION_SOURCE_META } from "../agent-meta";
 import { relationTypeColor } from "../relation-meta";
 import { QueryErrorAlert } from "../shared";
@@ -60,6 +61,8 @@ export function RelationTableView({
   hasFilters: boolean;
   onResetFilters: () => void;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [batch, setBatch] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [density, setDensity] = useState(readDensity);
   const writable = !ctx.readOnly;
@@ -80,7 +83,13 @@ export function RelationTableView({
   const selectedRows = rows.filter((row) => selected.includes(row.id));
   const reversible = selectedRows.filter((row) => !row.mutual);
 
-  const columns: ColumnsType<AgentRelationListItem> = [
+  const columns: ColumnsType<AgentRelationListItem> = phone ? [{
+    key: "relation",
+    render: (_, row) => <div className="rel-mobile-pair">
+      <strong>{row.subjectName || ctx.nameOf(row.subjectUserId)} {row.mutual ? "⇄" : "→"} {row.objectName || ctx.nameOf(row.objectUserId)}</strong>
+      <span>{row.type} · {Math.round(row.confidence * 100)}%{row.note && ` · ${row.note}`}</span>
+    </div>,
+  }] : [
     {
       title: "关系",
       key: "relation",
@@ -194,10 +203,12 @@ export function RelationTableView({
           </div>
         ) : (
           <Text type="secondary" className="rel-small">
-            共 {total} 条{hasFilters ? "（已筛选）" : ""} · 点击行查看详情，点击成员查看档案
+            共 {total} 条{hasFilters ? "（已筛选）" : ""}{!phone && " · 点击行查看详情，点击成员查看档案"}
           </Text>
         )}
-        <Segmented
+        {phone ? writable && <Button type="text" onClick={() => { setSelected([]); setBatch(!batch); }}>
+          {batch ? "退出批量" : "批量管理"}
+        </Button> : <Segmented
           size="small"
           value={density}
           onChange={(value) => {
@@ -207,7 +218,7 @@ export function RelationTableView({
           }}
           options={[{ value: "middle", label: "舒适" }, { value: "small", label: "紧凑" }]}
           aria-label="表格密度"
-        />
+        />}
       </div>
       <Table<AgentRelationListItem>
         className="rel-table"
@@ -215,9 +226,11 @@ export function RelationTableView({
         size={density}
         loading={loading}
         dataSource={rows}
-        rowSelection={selection}
+        rowSelection={!phone || batch ? selection : undefined}
+        showHeader={!phone || batch}
+        tableLayout={phone ? "fixed" : undefined}
         columns={columns}
-        scroll={{ x: 900 }}
+        scroll={phone ? undefined : { x: 900 }}
         rowClassName={(row) => [
           row.confidence < 0.4 ? "is-low" : "",
           selected.includes(row.id) ? "is-selected" : "",
@@ -228,7 +241,7 @@ export function RelationTableView({
           tabIndex: 0,
           className: "rel-row-clickable",
         })}
-        expandable={{
+        expandable={phone ? undefined : {
           expandedRowRender: (row) => (
             <div className="rel-expanded">
               <Text>{relationSentence(row.subjectName || ctx.nameOf(row.subjectUserId), row.type, row.objectName || ctx.nameOf(row.objectUserId))}{row.mutual ? "，而且是互相的。" : "。"}</Text>
@@ -247,12 +260,15 @@ export function RelationTableView({
           current: state.page,
           pageSize: state.pageSize,
           total,
-          showSizeChanger: true,
+          simple: phone,
+          hideOnSinglePage: phone,
+          showSizeChanger: !phone,
           pageSizeOptions: [20, 50, 100],
-          showTotal: (count, range) => `${range[0]}–${range[1]} / ${count}`,
-          onChange: (page, pageSize) => onStateChange({ page: pageSize !== state.pageSize ? 1 : page, pageSize }),
+          showTotal: phone ? undefined : (count, range) => `${range[0]}–${range[1]} / ${count}`,
+          onChange: (page, pageSize) => onStateChange(pageSize === state.pageSize ? { page } : { page: 1, pageSize }),
         }}
-        onChange={(_pagination, _filters, sorter) => {
+        onChange={(_pagination, _filters, sorter, { action }) => {
+          if (action !== "sort") return;
           const single = (Array.isArray(sorter) ? sorter[0] : sorter) as SorterResult<AgentRelationListItem>;
           const key = single?.columnKey as RelationSortKey | undefined;
           if (!single?.order || !key) {

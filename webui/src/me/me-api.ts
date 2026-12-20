@@ -1,6 +1,7 @@
 // QQ 个人账号自助接口（后端 self_service_routes.py，前缀 /me）。
 // “本人”只认会话里的 QQ，接口里没有可以指定别人的参数。
 import { api } from "../api";
+import { json } from "../request-json";
 import type { FeatureState, PersonaCard, PersonaPreset } from "../types";
 import type { PersonaHistoryItem, PersonaMode } from "../private-agent/private-api";
 import type { LoginRecord } from "../auth-session";
@@ -214,7 +215,7 @@ export interface MyPersonaState {
   editsLeftToday: number;
   options: {
     presets: PersonaPreset[];
-    library: Array<{ id: string; name: string; summary: string }>;
+    library: Array<{ id: string; name: string; summary: string; presetId?: string }>;
     /** 本人能改的字段：snake_case → 中文名 */
     fields: Record<string, string>;
   };
@@ -227,10 +228,6 @@ export interface PersonaWriteResult {
   state: MyPersonaState;
 }
 
-function json(method: string, body?: unknown): RequestInit {
-  return body === undefined ? { method } : { method, body: JSON.stringify(body) };
-}
-
 export const meApi = {
   profile: () => api<MyProfile>("/me").then((r) => r.data),
   groups: () => api<MyGroupRow[]>("/me/groups").then((r) => r.data),
@@ -238,11 +235,11 @@ export const meApi = {
   setFeature: (groupId: string, feature: string, override: boolean | null) =>
     api<FeatureState>(`/me/groups/${encodeURIComponent(groupId)}/features/${encodeURIComponent(feature)}`, json("PATCH", { override })).then((r) => r.data),
   persona: () => api<MyPersonaState>("/me/persona").then((r) => r.data),
-  patchPersona: (fields: Record<string, unknown>) => api<PersonaWriteResult>("/me/persona", json("PATCH", { fields })).then((r) => r.data),
-  usePreset: (id: string) => api<PersonaWriteResult>("/me/persona/preset", json("POST", { id })).then((r) => r.data),
-  useTemplate: (id: string) => api<PersonaWriteResult>("/me/persona/template", json("POST", { id })).then((r) => r.data),
-  resetPersona: () => api<PersonaWriteResult>("/me/persona/reset", json("POST")).then((r) => r.data),
-  undoPersona: () => api<PersonaWriteResult>("/me/persona/undo", json("POST")).then((r) => r.data),
+  patchPersona: (fields: Record<string, unknown>, revision: number) => api<PersonaWriteResult>("/me/persona", json("PATCH", { fields }, revision)).then((r) => r.data),
+  usePreset: (id: string, revision: number) => api<PersonaWriteResult>("/me/persona/preset", json("POST", { id }, revision)).then((r) => r.data),
+  useTemplate: (id: string, revision: number) => api<PersonaWriteResult>("/me/persona/template", json("POST", { id }, revision)).then((r) => r.data),
+  resetPersona: (revision: number) => api<PersonaWriteResult>("/me/persona/reset", json("POST", undefined, revision)).then((r) => r.data),
+  undoPersona: (revision: number) => api<PersonaWriteResult>("/me/persona/undo", json("POST", undefined, revision)).then((r) => r.data),
   changePassword: (currentPassword: string, newPassword: string) =>
     api<{ account: MyAccount; csrfToken: string; sessionKey: string; expiresAt: number }>("/me/password", json("POST", { currentPassword, newPassword })).then((r) => r.data),
   manage: (groupId: string) => api<ManageStatus>(`/me/groups/${encodeURIComponent(groupId)}/manage`).then((r) => r.data),

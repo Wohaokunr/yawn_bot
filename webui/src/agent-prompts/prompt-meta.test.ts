@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   categoryCounts,
   composeText,
+  draftText,
   curlCommand,
   filterSections,
   inheritedText,
@@ -99,10 +100,13 @@ describe("composeText", () => {
     expect(composeText("A", "default", "B")).toBe("A");
   });
 
-  it("previews group edits on top of the global override", () => {
+  it("applies global text only when no group draft overrides it", () => {
     const item = row({ globalOverride: override("append", "全局追加") });
     expect(inheritedText(item, "global")).toBe("你是群里的猫。");
     expect(inheritedText(item, "group")).toBe("你是群里的猫。\n全局追加");
+    expect(draftText(item, "group", "inherit", "")).toBe("你是群里的猫。\n全局追加");
+    expect(draftText(item, "group", "append", "本群追加")).toBe("你是群里的猫。\n本群追加");
+    expect(draftText(item, "user", "builtin", "")).toBe("你是群里的猫。");
   });
 });
 
@@ -190,6 +194,13 @@ describe("full prompt helpers", () => {
     const segments = segmentText(text, spansByMessage(shot.sections).get(0) ?? []);
     expect(segments.map((segment) => segment.sectionId)).toEqual(["core.role_intro", null, "safety.confidentiality"]);
     expect(segments.map((segment) => segment.text).join("")).toBe(text);
+  });
+
+  it("keeps Python span offsets aligned after non-BMP characters and detects tool-only changes", () => {
+    const segments = segmentText("🐈这里是例子", [{ message: 0, sectionId: "a", start: 1, end: 3 }]);
+    expect(segments.map((s) => s.text)).toEqual(["🐈", "这里", "是例子"]);
+    const tool = (name: string) => snapshot({ messages: [{ role: "assistant", tool_calls: [{ name }] }] });
+    expect([...newMessageIndexes(tool("a"), tool("b"))]).toEqual([0]);
   });
 
   it("clips overlapping and out-of-range spans", () => {

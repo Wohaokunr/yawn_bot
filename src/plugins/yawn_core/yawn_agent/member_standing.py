@@ -29,7 +29,11 @@ MIN_STREAK_TO_MENTION = 3
 
 
 def standing_view(
-    standing: Any, now: datetime, *, user_id: int | None = None
+    standing: Any,
+    now: datetime,
+    *,
+    user_id: int | None = None,
+    group_id: int | None = None,
 ) -> dict[str, Any]:
     """把 ``MemberStanding`` 投影成发言人层字段；没有值得说的返回空 dict。
 
@@ -48,7 +52,11 @@ def standing_view(
         try:
             from ..affinity_perks import speaker_view
 
-            view.update(speaker_view(int(user_id), points, now, channel="group"))
+            view.update(
+                speaker_view(
+                    int(user_id), points, now, channel="group", group_id=group_id
+                )
+            )
         except Exception:  # noqa: BLE001
             dbg_exc(f"成员 {user_id} 好感玩法字段读取失败(忽略)")
     streak = int(getattr(standing, "streak_days", 0) or 0)
@@ -64,9 +72,10 @@ def standing_view(
     return view
 
 
-def merge_speaker_standing(
+def merge_speaker_standing(  # noqa: PLR0913
     views: list[dict[str, Any]],
     *,
+    group_id: int | None = None,
     speaker_id: int | None,
     speaker_name: str | None,
     standing: Any,
@@ -76,7 +85,7 @@ def merge_speaker_standing(
 
     if speaker_id is None:
         return views
-    extra = standing_view(standing, now, user_id=speaker_id)
+    extra = standing_view(standing, now, user_id=speaker_id, group_id=group_id)
     if not extra:
         return views
     merged = [dict(item) for item in views]
@@ -105,6 +114,9 @@ async def reward_group_interaction(  # noqa: PLR0913
     actor_user_id: int | None,
     trigger_source: str | None,
     now: datetime,
+    config: Any = None,
+    emotion: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> bool:
     """群里成员找 Bot、Bot 也确实回了话：给这位成员一点全局好感。
 
@@ -125,6 +137,15 @@ async def reward_group_interaction(  # noqa: PLR0913
         )
         if opted_out:
             return False
+        # 同一份回执和隐私校验。情绪不参与计分，达到日上限也能延续语气。
+        if config is not None and emotion is not None:
+            config.emotion_state = emotion
+        from ..affinity_perks import acknowledge_levelup
+
+        for item in (context or {}).get("bot_bonds", []):
+            if item.get("user_id") == actor:
+                acknowledge_levelup(actor, "group", item.get("just_leveled_up"))
+                break
         change = await affinity.grant(
             session,
             actor,

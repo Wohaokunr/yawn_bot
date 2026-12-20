@@ -1,7 +1,8 @@
+import { useAgentPhone } from "../agent-workspace/AgentSheet";
 // 关系边编辑器：新增与编辑共用一个抽屉。
 // 新增：成员搜索选择、两端互换、类型色块快选、置信度滑杆与档位、一句话预览、重复检测、可选同时建立反向边。
 // 编辑：后端只允许改备注/置信度；改类型或反转方向时由前端“先建新边、再删旧边”完成，失败不会丢旧边。
-import { SwapOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, SwapOutlined } from "@ant-design/icons";
 import {
   Alert, App as AntApp, AutoComplete, Button, Checkbox, Drawer, Form, Input, InputNumber,
   Segmented, Slider, Space, Tag, Typography,
@@ -115,6 +116,7 @@ export function RelationEditorDrawer({
   onSaved: () => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
+  const phone = useAgentPhone();
   const [createForm] = Form.useForm<CreateValues>();
   const [editForm] = Form.useForm<EditValues>();
   const [saving, setSaving] = useState(false);
@@ -234,14 +236,16 @@ export function RelationEditorDrawer({
 
   return (
     <Drawer
+      rootClassName={phone ? "agent-sheet rel-edit" : undefined}
       className={`relations-editor-drawer ${mode === "create" ? "relations-create-drawer" : "relations-edit-drawer"}`}
       open={open}
-      size={520}
-      title={mode === "create" ? "新增关系边" : `编辑关系边 · ${editing?.type ?? ""}`}
+      size="min(520px, 100vw)"
+      closeIcon={phone ? <ArrowLeftOutlined /> : undefined}
+      title={mode === "create" ? "新增关系" : `编辑关系 · ${editing?.type ?? ""}`}
       onClose={onClose}
       destroyOnHidden={false}
       afterOpenChange={(visible) => {
-        if (!visible) return;
+        if (!visible || phone) return;
         window.requestAnimationFrame(() => {
           const selector = mode === "create" ? ".relations-create-drawer" : ".relations-edit-drawer";
           document.querySelector<HTMLElement>(`${selector} input, ${selector} textarea`)?.focus();
@@ -249,10 +253,10 @@ export function RelationEditorDrawer({
       }}
       footer={
         <div className="rel-drawer-footer">
-          <Text type="secondary" className="rel-small">Ctrl + Enter 保存</Text>
+          {!phone && <Text type="secondary" className="rel-small">Ctrl + Enter 保存</Text>}
           <Space>
             {mode === "create" && <Checkbox checked={keepOpen} onChange={(event) => setKeepOpen(event.target.checked)}>连续新增</Checkbox>}
-            <Button onClick={onClose}>取消</Button>
+            {!phone && <Button onClick={onClose}>取消</Button>}
             <Button
               type="primary"
               loading={saving}
@@ -267,24 +271,25 @@ export function RelationEditorDrawer({
       {mode === "create" ? (
         <Form form={createForm} layout="vertical" onFinish={submitCreate} onKeyDown={submitOnCtrlEnter} initialValues={{ confidence: 0.8, alsoReverse: false }}>
           <div className="rel-endpoint-row">
-            <Form.Item name="subjectUserId" label="主体" rules={[{ required: true, message: "请选择主体成员" }]}>
+            <Form.Item name="subjectUserId" label="谁" rules={[{ required: true, message: "请选择一位成员" }]}>
               <MemberPicker groupId={groupId} rosterOnly={rosterOnly} placeholder="昵称或成员编号" exclude={object} nameOf={nameOf} />
             </Form.Item>
             <Button
               className="rel-swap-btn"
               icon={<SwapOutlined />}
-              aria-label="互换主体与客体"
-              title="互换主体与客体"
+              aria-label="互换两人"
+              title="互换两人"
               onClick={() => createForm.setFieldsValue({ subjectUserId: object, objectUserId: subject })}
             />
-            <Form.Item name="objectUserId" label="客体" rules={[{ required: true, message: "请选择客体成员" }]}>
+            <Form.Item name="objectUserId" label="对谁" rules={[{ required: true, message: "请选择另一位成员" }]}>
               <MemberPicker groupId={groupId} rosterOnly={rosterOnly} placeholder="昵称或成员编号" exclude={subject} nameOf={nameOf} />
             </Form.Item>
           </div>
-          <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "请选择或输入类型" }]} extra={<TypeQuickPick value={type} onPick={(picked) => createForm.setFieldsValue({ type: picked, alsoReverse: SYMMETRIC_RELATION_TYPES.has(picked) })} />}>
+          <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "请选择或输入类型" }]} extra={!phone && <TypeQuickPick value={type} onPick={(picked) => createForm.setFieldsValue({ type: picked, alsoReverse: SYMMETRIC_RELATION_TYPES.has(picked) })} />}>
             <AutoComplete
               options={autoOptions}
-              placeholder="点下方色块，或输入自定义类型"
+              placeholder={phone ? "选择或输入关系" : "点下方色块，或输入自定义类型"}
+              onSelect={(value) => createForm.setFieldValue("alsoReverse", SYMMETRIC_RELATION_TYPES.has(value))}
               filterOption={(input, option) => String(option?.value ?? "").includes(input)}
               maxLength={32}
             />
@@ -295,19 +300,19 @@ export function RelationEditorDrawer({
           <Form.Item name="note" label="备注">
             <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} maxLength={200} showCount placeholder="一句话关系背景（可选），例如：大学室友 / 一起开黑" />
           </Form.Item>
-          <Form.Item name="alsoReverse" valuePropName="checked" extra="好友、同学等通常是双向的；勾选后会再建一条方向相反、内容相同的边。">
-            <Checkbox>同时建立反向关系（{previewObject} → {previewSubject}）</Checkbox>
+          <Form.Item name="alsoReverse" valuePropName="checked">
+            <Checkbox>同时记录对方的相同关系</Checkbox>
           </Form.Item>
-          <div className="rel-preview" aria-live="polite">
+          {(!phone || (subject && object && type)) && <div className="rel-preview" aria-live="polite">
             <span className="rel-preview-label">预览</span>
             <span className="rel-preview-text">{relationSentence(previewSubject, type?.trim() || "（类型）", previewObject)}</span>
-          </div>
+          </div>}
           {duplicate && (
             <Alert
               className="section-alert"
               type="warning"
               showIcon
-              message="这条关系已存在"
+              title="这条关系已存在"
               description={`现有记录置信度 ${Math.round(duplicate.confidence * 100)}%${duplicate.note ? `，备注“${duplicate.note}”` : ""}。如需调整请改用编辑。`}
             />
           )}
@@ -332,7 +337,7 @@ export function RelationEditorDrawer({
             />
           </Form.Item>
           {editIdentityChanged && (
-            <Alert className="section-alert" type="info" showIcon message="更改类型或方向后会标为手工关系，证据从 1 条开始计数。与已有关系冲突时保留原记录。" />
+            <Alert className="section-alert" type="info" showIcon title="更改类型或方向后会标为手工关系，证据从 1 条开始计数。与已有关系冲突时保留原记录。" />
           )}
           <Form.Item name="confidence" label="置信度" rules={[{ required: true }]}>
             <ConfidenceField />

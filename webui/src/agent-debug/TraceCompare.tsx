@@ -2,6 +2,8 @@ import { SwapOutlined } from "@ant-design/icons";
 import { Button, Select, Skeleton, Switch, Table, Tag, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { api } from "../api";
 import { AdminEmpty, formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentExecutionTrace, AgentExecutionTraceSummary } from "../types";
@@ -87,6 +89,8 @@ function CompareBody({
   diffOnly: boolean;
   onDiffOnlyChange: (value: boolean) => void;
 }): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [view, setView] = useState("summary");
   const rows = useMemo(() => alignTraces(left, right), [left, right]);
   const a = traceKpis(left);
   const b = traceKpis(right);
@@ -101,7 +105,8 @@ function CompareBody({
     { key: "completion", label: "输出 Token", a: a.completionTokens, b: b.completionTokens },
   ];
   return <>
-    <div className="dbg-compare-heads">
+    {phone && <AgentViews label="对比内容" value={view} onChange={setView} views={[["summary", "概览"], ["events", `事件差异 ${changed.length}`]]} />}
+    <div className="dbg-compare-heads" hidden={phone && view !== "summary"}>
       {[left, right].map((trace, index) => {
         const status = TRACE_STATUS_META[trace.status] ?? { label: trace.status, color: "default" };
         return <div key={trace.traceId} className="dbg-compare-head">
@@ -113,7 +118,7 @@ function CompareBody({
         </div>;
       })}
     </div>
-    <div className="dbg-compare-metrics">
+    <div className="dbg-compare-metrics" hidden={phone && view !== "summary"}>
       {metrics.map((metric) => {
         const format = metric.format ?? ((value: number | null) => (value == null ? "—" : String(value)));
         const delta = metric.a != null && metric.b != null ? metric.b - metric.a : null;
@@ -125,11 +130,20 @@ function CompareBody({
         </div>;
       })}
     </div>
+    {phone && view === "summary" ? null : <>
     <div className="dbg-toolbar">
       <Text type="secondary">共 {rows.length} 行，{changed.length} 行有差异（新增、缺失、状态变化或耗时差 ≥ 50 ms）</Text>
       <label className="dbg-inline-switch"><Switch size="small" checked={diffOnly} onChange={onDiffOnlyChange} /><span>只看差异</span></label>
     </div>
-    <Table<AlignedEventRow>
+    {phone ? <PagedRows key={String(diffOnly)} rows={diffOnly ? changed : rows} phoneSize={4}>{(page) =>
+      <div className="dbg-diff-rows">
+        {page.length === 0 && <Text type="secondary">没有符合条件的事件</Text>}
+        {page.map((row) => <div key={row.key}>
+          <strong>{phaseLabel(row.phase)} · {row.label}</strong>
+          <div>A <EventCell event={row.left} />　B <EventCell event={row.right} /></div>
+        </div>)}
+      </div>}
+    </PagedRows> : <Table<AlignedEventRow>
       size="small"
       rowKey="key"
       pagination={false}
@@ -151,7 +165,8 @@ function CompareBody({
               : <span className={row.deltaMs > 0 ? "dbg-delta is-worse" : "dbg-delta is-better"}>{row.deltaMs > 0 ? "+" : "-"}{formatDuration(Math.abs(row.deltaMs))}</span>,
         },
       ]}
-    />
+    />}
+    </>}
   </>;
 }
 

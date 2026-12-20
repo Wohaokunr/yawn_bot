@@ -1,0 +1,78 @@
+/* 同一套表单在工作台和独立编辑页里用同等清晰的边界和键盘焦点。 */
+:is(.agent-sheet, .agent-ws, .pa-page, .persona-workspace, .persona-editor, .persona-picker, .pst, .ps-view) {
+  --field-edge: color-mix(in srgb, var(--ink-tertiary) 88%, var(--surface));
+  --field-focus: var(--brand-active);
+}
+:is(.persona-stage, .persona-mixer) { --field-focus: var(--deck-reference); }
+:is(.agent-sheet, .agent-ws, .pa-page, .persona-workspace, .persona-editor, .persona-picker, .pst, .ps-view)
+  :is(.ant-input-outlined, .ant-select-outlined, .ant-input-number-outlined):not([class*="status-"], [class*="disabled"], :focus-within, :hover) {
+  border-color: var(--field-edge);
+}
+@media (pointer: fine) {
+  :is(.agent-sheet, .agent-ws, .pa-page, .persona-workspace, .persona-editor, .persona-picker, .pst, .ps-view) {
+    .ant-segmented:focus-visible,
+    :is(.ant-btn, .ant-segmented-item, .ant-input-outlined, .ant-select-outlined):is(:focus-visible, :has(input:focus-visible)) {
+      outline: 2px solid var(--field-focus) !important;
+      outline-offset: 2px;
+    }
+  }
+}
+:is(.pst, .ps-view) .ant-select .ant-select-placeholder { color: var(--ink-secondary); }
+.ant-drawer.agent-sheet .ant-drawer-header { padding: 10px 16px; }
+.agent-sheet .ant-drawer-header-title { min-width: 0; }
+.agent-sheet .ant-drawer-title { min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.agent-sheet .ant-drawer-body {
+  color: var(--ink);
+  padding: 16px 18px max(18px, env(safe-area-inset-bottom));
+  overscroll-behavior: contain;
+  scroll-padding-block: 72px 16px;
+  overflow-wrap: anywhere;
+  font: 16px/1.6 var(--font-sans);
+}
+.agent-sheet .ant-drawer-footer { padding: 10px 16px max(10px, env(safe-area-inset-bottom)); }
+.agent-sheet .ant-drawer-close { margin-inline: -10px 4px; min-width: 44px; height: 44px; }
+.agent-views { min-width: 0; margin-bottom: 14px; }
+.agent-views .ant-select { width: 100%; }
+.agent-views .ant-segmented-item-label { line-height: 42px; padding-inline: 5px; }
+.agent-sheet .ant-drawer-body > .agent-views:first-child {
+  position: sticky;
+  background: var(--ant-color-bg-elevated, var(--surface));
+  padding-block: 10px;
+  top: -16px;
+  z-index: 4;
+  margin: -10px 0 8px;
+}
+.agent-sheet [hidden] { display: none !important; }
+.agent-sheet .ant-drawer-body > :not(.agent-views, [hidden]) {
+  animation: agent-view-enter .2s var(--ease-soft);
+}
+@keyframes agent-view-enter { from { opacity: 0; transform: translateX(6px); } }
+@media (max-width: 767px), (pointer: coarse) {
+  .agent-views .ant-segmented-item-label { line-height: 44px; font-size: 16px; }
+  :is(.agent-views, .agent-sheet) :is(input, textarea, .ant-input, .ant-select, .ant-btn) { font-size: 16px; }
+  :is(.agent-views, .agent-sheet) :is(.ant-select, .ant-input:not(.ant-input-affix-wrapper input), .ant-input-affix-wrapper, .ant-btn) { min-height: 44px; }
+  .agent-sheet .ant-btn-icon-only { min-width: 44px; }
+  .agent-sheet .ant-typography-copy { min-width: 44px; min-height: 44px; margin-block: -6px; }
+  .agent-sheet :is(.ant-form-item-label > label, .ant-checkbox-wrapper) { font-size: 16px; }
+}
+
+.agent-pager { margin-top: 10px; justify-content: center; }
+@media (max-width: 767px) {
+  body:has(.mobile-page-title) .ant-message-top .ant-message-list-content { margin-top: 56px; }
+  body:has(.mobile-page-title, .agent-sheet) .ant-message-notice:not(:has(a, button, input)) { pointer-events: none; }
+  /* 弹出层挂在 body 下，和来处的表单使用相同的字号与触控尺寸。 */
+  body:has(.mobile-page-title, .agent-sheet, .agent-config-form, .persona-picker) {
+    :is(.ant-modal, .ant-popconfirm) :is(.ant-btn, .ant-input, .ant-select),
+    .ant-select-dropdown .ant-select-item-option,
+    .ant-dropdown .ant-dropdown-menu-item { min-height: 44px; font-size: 16px; align-items: center; }
+    .ant-modal .ant-modal-close { width: 44px; height: 44px; top: 6px; right: 6px; }
+    .ant-modal .ant-modal-title { padding-inline-end: 20px; }
+  }
+  :is(.agent-ws, .agent-sheet, .pa-page, .audit-card, .dir-group-view, .agent-pager) .ant-pagination-simple,
+  .agent-pager.ant-pagination { align-items: center; justify-content: center; gap: 8px; margin-block: 8px; }
+  :is(.agent-ws, .agent-sheet, .pa-page, .audit-card, .dir-group-view, .agent-pager) :is(.ant-pagination-prev, .ant-pagination-next, .ant-pagination-item-link) {
+    min-height: 44px; min-width: 44px; font-size: 16px;
+  }
+  :is(.agent-ws, .agent-sheet, .pa-page, .audit-card, .dir-group-view) .ant-pagination-simple .ant-pagination-simple-pager { height: auto; font-size: 16px; }
+  :is(.agent-ws, .agent-sheet, .pa-page, .audit-card, .dir-group-view) .ant-pagination-simple .ant-pagination-simple-pager input { min-height: 44px; font-size: 16px; }
+}

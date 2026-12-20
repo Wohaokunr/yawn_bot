@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App as AntApp } from "antd";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ api: vi.fn() }));
@@ -119,13 +119,15 @@ function LocationProbe() {
   return <div data-testid="location">{location.pathname}{location.search}</div>;
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, title?: HTMLElement) {
   return render(
     <AntApp>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/groups" element={<GroupsPage />} />
-          <Route path="/groups/:groupId" element={<GroupDetailPage />} />
+          <Route element={<Outlet context={title} />}>
+            <Route path="/groups/:groupId" element={<GroupDetailPage />} />
+          </Route>
           <Route path="/users" element={<UsersPage />} />
           <Route path="*" element={<div>other</div>} />
         </Routes>
@@ -139,7 +141,9 @@ function calls(prefix: string, method = "GET") {
   return state.api.mock.calls.filter(([path, init]) => String(path).startsWith(prefix) && (init?.method ?? "GET") === method);
 }
 
+let phone = false;
 beforeEach(() => {
+  phone = false;
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     unobserve() {}
@@ -147,8 +151,8 @@ beforeEach(() => {
   });
   state.api.mockReset();
   state.api.mockImplementation(route);
-  vi.stubGlobal("matchMedia", vi.fn(() => ({
-    matches: true,
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: query.startsWith("(max-width") ? phone : !phone,
     addListener: vi.fn(),
     removeListener: vi.fn(),
     addEventListener: vi.fn(),
@@ -220,6 +224,21 @@ describe("群组列表", () => {
 });
 
 describe("群详情", () => {
+  it("手机成员列表按五人分页，档案内修改权限不会展开表格行", async () => {
+    phone = true;
+    const title = document.createElement("div");
+    renderAt("/groups/100?group.tab=members", title);
+    const row = await screen.findByLabelText("打开 群主小明 的档案");
+    expect(calls("/groups/100/members?")[0][0]).toContain("pageSize=5");
+    expect(within(title).getByRole("button", { name: /猫猫群.*成员/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("按活跃筛选")).toBeNull();
+    fireEvent.click(row);
+    const setting = await screen.findByRole("combobox", { name: "签到 的设置" });
+    expect(screen.queryByRole("button", { name: "展开行" })).toBeNull();
+    fireEvent.change(setting, { target: { value: "off" } });
+    await waitFor(() => expect(calls("/groups/100/members/11/features/checkin", "PATCH")).toHaveLength(1));
+  });
+
   it("概览显示签到对比与覆盖入口，标签进 URL", async () => {
     renderAt("/groups/100");
     expect(await screen.findByText("比昨天多 1（昨天 1）")).toBeInTheDocument();

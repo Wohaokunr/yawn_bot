@@ -18,6 +18,14 @@
   --aqua: #007f82;
   --aqua-bg: #dcf7f4;
   --nav-active: #11243c;
+  --deck: #102139;
+  --deck-line: #3c526b;
+  --deck-muted: #bdd0e4;
+  --deck-paper: #f8fbff;
+  --deck-signal: #ff805a;
+  --deck-reference: #7eeee1;
+  --deck-shade: rgb(10 25 47 / .78);
+  --deck-crown: rgb(8 18 35 / .52);
   --air: url("./art/on-air.webp");
   --shadow-xs: 0 2px 3px #12223903;
   --shadow-sm: 0 3px 12px #1222390a;
@@ -224,7 +232,6 @@
   font-size: 13px;
 }
 
-
 /* ── 表格 ── */
 .app-content .ant-table {
   background: transparent;
@@ -242,18 +249,13 @@
 }
 
 .agent-config-hero,
-.persona-config-hero,
 .agent-studio-page .agent-studio-hero,
 .agent-studio-persona .agent-studio-hero,
 .agent-config-section,
-.persona-config-section,
 .agent-studio-page .agent-config-section,
-.agent-studio-page .persona-config-section,
 .agent-studio-runtime .agent-config-section:nth-child(2),
-.agent-studio-persona .persona-config-section:nth-child(2),
 .agent-studio-page .agent-config-floating,
-.agent-studio-page .agent-config-note-card,
-.agent-studio-page .persona-note-card {
+.agent-studio-page .agent-config-note-card {
   border: 1px solid var(--border);
   background: var(--surface);
   box-shadow: var(--shadow-xs);
@@ -269,11 +271,7 @@
 }
 
 .agent-master-card,
-.persona-master-card,
-.agent-studio-page .agent-master-card,
-.agent-studio-page .persona-master-card,
-.agent-studio-persona .persona-master-card,
-.agent-studio-page .persona-master-card.is-enabled {
+.agent-studio-page .agent-master-card {
   border: 1px solid var(--border);
   background: var(--surface-muted);
   box-shadow: none;
@@ -282,34 +280,25 @@
 }
 
 .agent-config-title-row h2,
-.persona-config-title-row h2,
-.agent-studio-page .persona-config-title-row h2,
 .agent-config-section-head h3,
-.persona-config-section-head h3,
 .agent-master-title,
-.persona-master-title,
-.agent-studio-page .agent-master-title,
-.agent-studio-page .persona-master-title {
+.agent-studio-page .agent-master-title {
   font-weight: 700;
 }
 
 .agent-config-metric,
-.persona-config-metric,
-.agent-studio-page .agent-config-metric,
-.agent-studio-page .persona-config-metric {
+.agent-studio-page .agent-config-metric {
   border: 1px solid var(--border-soft);
   border-radius: 10px;
   background: var(--surface-muted);
   box-shadow: none;
 }
 
-.agent-studio-page .agent-master-card .ant-switch,
-.agent-studio-page .persona-master-card .ant-switch {
+.agent-studio-page .agent-master-card .ant-switch {
   filter: none;
 }
 
-.agent-studio-page .agent-master-label,
-.agent-studio-page .persona-master-label {
+.agent-studio-page .agent-master-label {
   background: var(--brand-50);
   color: var(--brand-active);
 }
@@ -573,7 +562,6 @@
   margin-left: auto;
 }
 
-
 .app-sider.desktop-sider.is-collapsed .brand { padding: 0; justify-content: center; }
 .is-collapsed .station-wordmark { font-size: 0; gap: 0; }
 .is-collapsed .admin-menu .ant-menu-item-group-title { height: 12px; padding: 0; overflow: hidden; color: transparent; }
@@ -627,7 +615,7 @@
   }
 
   /* 窄屏表格横向滚动，而不是把每列挤成一字一行 */
-  .app-content .ant-table-content > table {
+  .app-content .ant-table-content > table:not(.pa-persona-users table, .rel-table table, .dir-group-view table) {
     min-width: 640px;
   }
 

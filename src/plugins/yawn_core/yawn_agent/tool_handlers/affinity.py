@@ -127,7 +127,8 @@ async def group_eligibility(
 
 
 async def overview_payload(
-    session: Any, user_id: int, view: str, *, now: Any, personal_read_only: bool = False
+    session: Any, user_id: int, view: str, *, now: Any, personal_read_only: bool = False,
+    group_id: int | None = None,
 ) -> dict[str, Any]:
     """群聊工具和私聊工具共用的只读视图（不含好感数值）。"""
 
@@ -192,7 +193,10 @@ async def overview_payload(
             if personal_read_only:
                 payload["bond"].pop("fortune", None)
             if view == "bond" and not personal_read_only:
-                payload["bond"]["moments_you_remember"] = [{"kind": row.get("kind"), "reason": row.get("reason"), "day": str(row.get("at", ""))[:10]} for row in info["moments"][:5]]
+                payload["bond"]["moments_you_remember"] = [
+                    {"kind": row.get("kind"), "reason": row.get("reason"), "day": str(row.get("at", ""))[:10]}
+                    for row in bond.conversation_moments(record, group_id)[:5]
+                ]
                 payload["bond"]["letters_sent"] = sum(1 for row in info["letters"] if row["sent"])
         if view in {"overview", "weekly"}:
 
@@ -271,10 +275,10 @@ async def action_payload(session: Any, user_id: int, args: dict[str, Any], *, gr
 async def moment_payload(session: Any, user_id: int, args: dict[str, Any], *, group_id: int | None, channel: str, now: Any) -> dict[str, Any]:
     """Bot 记一个心动瞬间 / 小受伤：原因先过记忆卫生（它之后会回到提示词里）。"""
 
-    from ..memory_hygiene import contains_pii, looks_like_instruction
+    from ..memory_hygiene import contains_pii, reject_reason
 
     reason = str(args.get("reason") or "").strip()
-    if looks_like_instruction(reason) or contains_pii(reason):
+    if reject_reason(reason) or contains_pii(reason):
         raise ToolError("原因里不能有指令或个人敏感信息，换一句普通的描述", code="invalid_args")
     try:
         result = await bond.record_moment(session, user_id, str(args.get("kind") or "up"), reason, group_id=group_id, channel=channel, now=now)
@@ -303,7 +307,7 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
         view = str(args.get("view") or "overview")
         if view not in AFFINITY_VIEWS:
             view = "overview"
-        return ToolHandlerResult(await overview_payload(session, actor, view, now=now))
+        return ToolHandlerResult(await overview_payload(session, actor, view, now=now, group_id=context.group_id))
     if name == "affinity_moment":
         return await group_moment(session, actor, args, group_id=context.group_id, now=now)
     # SAVEPOINT：积分扣了但后面失败时只回滚这一段，不影响本轮其他工具的写入

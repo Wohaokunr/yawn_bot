@@ -1,7 +1,9 @@
+import { AgentSheet, AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 // Bot 与某位成员的关系详情：互动统计、共同经历、证据，以及管理员修改/锁定/重置。
 import { DeleteOutlined, EditOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from "@ant-design/icons";
 import {
-  App as AntApp, Button, Descriptions, Drawer, Empty, Form, Input, Popconfirm, Select, Slider, Space, Spin, Tag,
+  App as AntApp, Button, Descriptions, Empty, Form, Input, Popconfirm, Select, Slider, Space, Spin, Tag,
   Timeline, Tooltip, Typography,
 } from "antd";
 import { useEffect, useState } from "react";
@@ -74,6 +76,9 @@ export function BondDetailDrawer({
   onOpenMember: (userId: string) => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
+  const phone = useAgentPhone();
+  const [view, setView] = useState("summary");
+  const [editView, setEditView] = useState("labels");
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [momentDraft, setMomentDraft] = useState("");
@@ -93,6 +98,7 @@ export function BondDetailDrawer({
   useEffect(() => {
     setEditing(false);
     setMomentDraft("");
+    setView("summary");
   }, [groupId, userId, botId]);
 
   const fail = (error: unknown) => message.error(error instanceof ApiError ? error.message : `操作失败：${(error as Error).message}`);
@@ -168,17 +174,16 @@ export function BondDetailDrawer({
   const ratio = bond ? initiativeRatio(bond) : null;
 
   return (
-    <Drawer
+    <AgentSheet className="rel-bond-sheet"
       open={userId !== null}
       onClose={onClose}
-      size={520}
-      destroyOnHidden
+      width={520}
       title={bond ? <span>Bot 和 {bond.name} 的关系</span> : "Bot 与成员的关系"}
       extra={bond && !readOnly && (
         <Space>
           {editing
             ? <><Button onClick={() => setEditing(false)}>取消</Button><Button type="primary" loading={saving} onClick={() => void save()}>保存</Button></>
-            : <Button icon={<EditOutlined />} onClick={() => { form.setFieldsValue(formFrom(bond)); setEditing(true); }}>修改</Button>}
+            : <Button icon={<EditOutlined />} onClick={() => { form.setFieldsValue(formFrom(bond)); setEditView("labels"); setEditing(true); }}>修改</Button>}
         </Space>
       )}
     >
@@ -186,40 +191,53 @@ export function BondDetailDrawer({
       {!bond && !detail.error ? <div className="rg-loading-wrap"><Spin /></div> : null}
       {bond && meta && (
         <div className="rel-bond-detail">
-          <div className="rel-bond-hero">
-            <span className="rel-bond-stage is-large" style={{ "--rel-type-color": meta.color } as React.CSSProperties}>{meta.label}</span>
-            <div className="rel-bond-hero-text">
-              <Text strong>{bond.label || "还没有关系标签"}</Text>
-              <Text type="secondary" className="rel-small">{meta.hint}</Text>
+          {phone && (!editing ? <>
+            {(bond.moments || bond.evidence || bond.memberToBotCount !== undefined) && <AgentViews label="相处记录"
+              views={[["summary", "关系"], ...(bond.memberToBotCount !== undefined ? [["stats", "互动"]] : []),
+                ...(bond.moments ? [["moments", "经历"]] : []), ...(bond.evidence ? [["evidence", "证据"]] : [])]}
+              value={view} onChange={setView} />}
+          </> : <AgentViews label="编辑关系" views={[["labels", "称呼与背景"], ["tone", "相处方式"]]}
+            value={editView} onChange={setEditView} />)}
+          {(!phone || (!editing && view === "summary")) && <>
+            <div className="rel-bond-hero">
+              <span className="rel-bond-stage is-large" style={{ "--rel-type-color": meta.color } as React.CSSProperties}>{meta.label}</span>
+              <div className="rel-bond-hero-text">
+                <Text strong>{bond.label || "还没有关系标签"}</Text>
+                <Text type="secondary" className="rel-small">{meta.hint}</Text>
+              </div>
+              <Tooltip title="在成员关系里查看他"><Button size="small" icon={<TeamOutlined />} onClick={() => onOpenMember(bond.userId)} /></Tooltip>
             </div>
-            <Tooltip title="在成员关系里查看他"><Button size="small" icon={<TeamOutlined />} onClick={() => onOpenMember(bond.userId)} /></Tooltip>
-          </div>
-          <div className="rel-bond-meters">
-            <div><Text className="rel-small">熟悉度 {Math.round(bond.familiarity * 100)}%</Text><Meter value={bond.familiarity} color={meta.color} label="熟悉度" /></div>
-            {bond.affinity !== undefined && (
-              <div><Text className="rel-small">好感 · {affinityWord(bond.affinity)} {lockIcon("affinity")}</Text><Meter value={(bond.affinity + 1) / 2} color="#f08a5d" label="好感" /></div>
-            )}
-            {bond.trust !== undefined && (
-              <div><Text className="rel-small">信任 · {trustWord(bond.trust)} {lockIcon("trust")}</Text><Meter value={bond.trust} color="#4f9dde" label="信任" /></div>
-            )}
-          </div>
+            <div className="rel-bond-meters">
+              <div><Text className="rel-small">熟悉度 {Math.round(bond.familiarity * 100)}%</Text><Meter value={bond.familiarity} color={meta.color} label="熟悉度" /></div>
+              {bond.affinity !== undefined && (
+                <div><Text className="rel-small">好感 · {affinityWord(bond.affinity)} {lockIcon("affinity")}</Text><Meter value={(bond.affinity + 1) / 2} color="#f08a5d" label="好感" /></div>
+              )}
+              {bond.trust !== undefined && (
+                <div><Text className="rel-small">信任 · {trustWord(bond.trust)} {lockIcon("trust")}</Text><Meter value={bond.trust} color="#4f9dde" label="信任" /></div>
+              )}
+            </div>
 
+          </>}
           {editing ? (
             <Form form={form} layout="vertical" className="rel-bond-form" requiredMark={false}>
-              <Form.Item name="label" label="关系标签" extra="一句话，16 字以内，例如“爱逗我的老朋友”"><Input maxLength={16} allowClear /></Form.Item>
-              <Space.Compact block>
-                <Form.Item name="memberCallsBot" label="他怎么叫 Bot" className="rel-grow"><Input maxLength={12} allowClear /></Form.Item>
-                <Form.Item name="botCallsMember" label="Bot 怎么叫他" className="rel-grow"><Input maxLength={12} allowClear /></Form.Item>
-              </Space.Compact>
-              <Form.Item name="tone" label="说话分寸" extra="第三人称描述，例如“可以互相吐槽”；像指令的内容会被拒绝"><Input maxLength={40} allowClear /></Form.Item>
-              <Form.Item name="note" label="背景"><Input.TextArea maxLength={120} autoSize={{ minRows: 2, maxRows: 4 }} /></Form.Item>
-              <Form.Item name="insideJokes" label="梗（最多 5 条）"><Select mode="tags" maxCount={5} tokenSeparators={["，", ","]} open={false} /></Form.Item>
-              <Form.Item name="boundaries" label="边界：他不希望 Bot 做的事（最多 5 条）"><Select mode="tags" maxCount={5} tokenSeparators={["，", ","]} open={false} /></Form.Item>
-              <Form.Item name="affinity" label="好感"><Slider min={-1} max={1} step={0.05} marks={{ [-1]: "反感", 0: "中性", 1: "亲近" }} /></Form.Item>
-              <Form.Item name="trust" label="信任"><Slider min={0} max={1} step={0.05} marks={{ 0: "戒备", 1: "很信任" }} /></Form.Item>
+              <div hidden={phone && editView !== "labels"}>
+                <Form.Item name="label" label="关系标签" extra="一句话，16 字以内，例如“爱逗我的老朋友”"><Input maxLength={16} allowClear={!phone} /></Form.Item>
+                <Space.Compact block>
+                  <Form.Item name="memberCallsBot" label="他怎么叫 Bot" className="rel-grow"><Input maxLength={12} allowClear={!phone} /></Form.Item>
+                  <Form.Item name="botCallsMember" label="Bot 怎么叫他" className="rel-grow"><Input maxLength={12} allowClear={!phone} /></Form.Item>
+                </Space.Compact>
+                <Form.Item name="tone" label="说话分寸" extra="第三人称描述，例如“可以互相吐槽”；像指令的内容会被拒绝"><Input maxLength={40} allowClear={!phone} /></Form.Item>
+                <Form.Item name="note" label="背景"><Input.TextArea maxLength={120} autoSize={{ minRows: 2, maxRows: 4 }} /></Form.Item>
+              </div>
+              <div hidden={phone && editView !== "tone"}>
+                <Form.Item name="insideJokes" label="梗（最多 5 条）"><Select mode="tags" maxCount={5} tokenSeparators={["，", ","]} open={false} /></Form.Item>
+                <Form.Item name="boundaries" label="边界：他不希望 Bot 做的事（最多 5 条）"><Select mode="tags" maxCount={5} tokenSeparators={["，", ","]} open={false} /></Form.Item>
+                <Form.Item name="affinity" label="好感"><Slider min={-1} max={1} step={0.05} marks={{ [-1]: "反感", 0: "中性", 1: "亲近" }} /></Form.Item>
+                <Form.Item name="trust" label="信任"><Slider min={0} max={1} step={0.05} marks={{ 0: "戒备", 1: "很信任" }} /></Form.Item>
+              </div>
               <Text type="secondary" className="rel-small">保存后改过的字段会锁定，自动整理只更新互动统计和没锁的字段。</Text>
             </Form>
-          ) : (
+          ) : (!phone || view === "summary") && (
             <Descriptions column={1} size="small" className="rel-bond-desc">
               <Descriptions.Item label={<>他怎么叫 Bot {lockIcon("memberCallsBot")}</>}>{bond.memberCallsBot || <Text type="secondary">—</Text>}</Descriptions.Item>
               <Descriptions.Item label={<>Bot 怎么叫他 {lockIcon("botCallsMember")}</>}>{bond.botCallsMember || <Text type="secondary">—</Text>}</Descriptions.Item>
@@ -234,7 +252,7 @@ export function BondDetailDrawer({
             </Descriptions>
           )}
 
-          {bond.memberToBotCount !== undefined && (
+          {(!phone || (!editing && view === "stats")) && bond.memberToBotCount !== undefined && (
             <section className="rel-bond-section">
               <Text strong>互动统计</Text>
               <div className="rel-member-card-stats rel-bond-stats">
@@ -252,18 +270,18 @@ export function BondDetailDrawer({
             </section>
           )}
 
-          {bond.moments !== undefined && (
+          {(!phone || (!editing && view === "moments")) && bond.moments !== undefined && (
             <section className="rel-bond-section">
               <Text strong>共同经历</Text>
               {bond.moments.length === 0
                 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有值得记住的事" />
                 : (
-                  <Timeline
+                  <PagedRows rows={bond.moments} phoneSize={3}>{(page) => <Timeline
                     className="rel-bond-timeline"
-                    items={bond.moments.map((moment) => ({
+                    items={page.map((moment) => ({
                       key: moment.id,
                       color: moment.sourceKind === "auto" ? "gray" : "pink",
-                      children: (
+                      content: (
                         <div>
                           <Paragraph className="rel-bond-moment">{moment.content}</Paragraph>
                           <Text type="secondary" className="rel-small">
@@ -273,7 +291,7 @@ export function BondDetailDrawer({
                         </div>
                       ),
                     }))}
-                  />
+                  />}</PagedRows>
                 )}
               {!readOnly && (
                 <Space.Compact block>
@@ -284,22 +302,22 @@ export function BondDetailDrawer({
             </section>
           )}
 
-          {bond.evidence !== undefined && (
+          {(!phone || (!editing && view === "evidence")) && bond.evidence !== undefined && (
             <section className="rel-bond-section">
               <Text strong>最近的互动证据</Text>
               {bond.evidence.length === 0
                 ? <Text type="secondary" className="rel-small">原始消息已过保留期</Text>
-                : bond.evidence.map((item) => (
+                : <PagedRows rows={bond.evidence}>{(page) => page.map((item) => (
                   <div key={item.id} className="rel-bond-evidence">
                     <Text type="secondary" className="rel-small">{formatTime(item.receivedAt)}</Text>
                     <span className="rel-ellipsis">{item.text}</span>
                   </div>
-                ))}
+                ))}</PagedRows>}
               {bond.evidenceMissing ? <Text type="secondary" className="rel-small">另有 {bond.evidenceMissing} 条原文已过保留期</Text> : null}
             </section>
           )}
 
-          {!readOnly && (
+          {!readOnly && !editing && (!phone || view === "summary") && (
             <section className="rel-bond-section rel-bond-danger">
               <Popconfirm
                 title="重置 Bot 和他的关系？"
@@ -317,6 +335,6 @@ export function BondDetailDrawer({
           )}
         </div>
       )}
-    </Drawer>
+    </AgentSheet>
   );
 }

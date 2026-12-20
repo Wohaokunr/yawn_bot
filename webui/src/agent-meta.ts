@@ -37,18 +37,13 @@ export type PersonaTraitKey =
   | "sociability"
   | "reactionTendency";
 
-export interface PersonaFormValues {
-  mode: "inherit" | "custom";
-  card: PersonaCard;
-}
-
 export const PERSONA_TRAIT_META: Record<PersonaTraitKey, { label: string; help: string; levels: string[] }> = {
   warmth: { label: "温度", help: "措辞是冷淡还是温暖，不改变事实与安全边界。", levels: ["偏冷淡", "较克制", "自然", "温和", "很温暖"] },
   humor: { label: "幽默", help: "玩梗与轻松表达的频率。", levels: ["不主动玩梗", "偶尔轻幽默", "适度幽默", "比较会接梗", "很会接梗"] },
   verbosity: { label: "详略", help: "平时回复的长短；复杂问题仍会按需说明白。", levels: ["极简短", "简洁", "适中", "较详细", "很详细"] },
   expressiveness: { label: "表现力", help: "语气、感叹和情绪表现有多明显。", levels: ["情绪表达很淡", "表达克制", "自然表达", "较有表现力", "表现力很强"] },
   sociability: { label: "活跃度", help: "愿不愿意主动参与和续聊；不会突破运行设置的主动发言上限。", levels: ["很少参与", "偏安静", "社交平衡", "比较主动", "很活跃"] },
-  reactionTendency: { label: "接梗", help: "对群友玩笑、表情和气氛变化的回应倾向。", levels: ["几乎不接反应", "少量反应", "自然反应", "较常接反应", "很爱接反应"] },
+  reactionTendency: { label: "接梗", help: "对群友玩笑、表情和气氛变化的回应倾向。", levels: ["很少接话", "偶尔回应", "自然回应", "常接话", "积极回应"] },
 };
 
 export const PERSONA_VOICE_TRAITS: PersonaTraitKey[] = ["warmth", "humor", "verbosity", "expressiveness"];

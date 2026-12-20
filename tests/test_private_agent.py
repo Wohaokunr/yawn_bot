@@ -319,6 +319,29 @@ def test_private_handler_registered_by_agent_plugin() -> None:
 
 
 @pytest.mark.asyncio
+async def test_forget_removes_only_matching_private_moments(maker) -> None:
+    store = importlib.import_module(f"{_PKG}.affinity_store")
+    private = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+    private.update(USER, lambda data: data.update(emotion={"actor": USER}))
+    group = {"channel": "group", "group_id": G_ON, "reason": "群里一起看星星"}
+    store.save(USER, {"moments": [
+        group, {"channel": "private", "reason": "说好陪我看星星"},
+        {"channel": "private", "reason": "教我做甜点"},
+    ], "bond": {"moment_today": {"up": 2}}})
+    async with maker() as session:
+        await pmem.reset_consolidation(session, USER)
+        await pmem.forget(session, USER, key="hobby")
+        assert len(store.load(USER)["moments"]) == 3
+        assert (await pmem.forget(session, USER, keyword="星星"))["changed"]
+        assert store.load(USER)["moments"] == [group, {"channel": "private", "reason": "教我做甜点"}]
+        assert private.load(USER)["emotion"]
+        await pmem.forget(session, USER)
+    assert not private.load(USER)["emotion"]
+    assert store.load(USER)["moments"] == [group]
+    assert store.load(USER)["bond"]["moment_today"] == {"up": 2}
+
+
+@pytest.mark.asyncio
 async def test_private_memory_remember_merge_and_forget(maker) -> None:
     async with maker() as session:
         await pmem.remember(session, USER, "hobby", "爬山", now=NOW)
@@ -363,12 +386,11 @@ async def test_private_memory_never_visible_to_group_queries(maker) -> None:
 
 
 def test_parse_facts_is_defensive() -> None:
-    assert pmem.parse_facts(None) == []
-    assert pmem.parse_facts("不是 JSON") == []
-    raw = '```json\n{"facts":[{"key":"hobby","content":"跑步"},{"key":"bad","content":"x"},"oops"]}\n```'
-    assert pmem.parse_facts(raw) == [("hobby", "跑步")]
-    assert pmem.should_consolidate(pmem.CONSOLIDATE_EVERY)
-    assert not pmem.should_consolidate(pmem.CONSOLIDATE_EVERY + 1)
+    assert pmem.parse_json_reply("不是 JSON") is None
+    raw = '```json\n{"facts":[{"key":"hobby","content":"跑步","evidence_message_ids":[1,2,1]}, {"key":"bad","content":"x"}, "oops"]}\n```'
+    payload = pmem.parse_json_reply(raw)
+    assert pmem.parse_facts(payload, {1}) == [("hobby", "跑步", [1])]
+    assert not pmem.parse_facts(payload, {3})
 
 
 @pytest.mark.asyncio
@@ -389,14 +411,88 @@ async def test_consolidate_writes_auto_facts(maker, monkeypatch) -> None:
 
         async def fake_complete(messages, **kwargs):
             assert kwargs["max_tokens"] == llm.NO_OUTPUT_LIMIT
-            assert "user: 我最近在学吉他" in messages[-1]["content"]
-            return '{"facts":[{"key":"current_status","content":"在学吉他"}]}'
+            sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+            assert sections.current_private_user() == USER
+            assert sections.current_private_pipeline() == "memory"
+            assert '"role": "user", "text": "我最近在学吉他"' in messages[-1]["content"]
+            return '{"facts":[{"key":"current_status","content":"在学吉他","evidence_message_ids":[1]}]}'
 
         monkeypatch.setattr(llm, "complete", fake_complete)
-        written = await pmem.consolidate(session, USER, now=NOW)
+        written = await pmem.consolidate(session, USER, now=NOW, ids=await pmem.pending_user_ids(session, USER))
         facts = await pmem.list_facts(session, USER, now=NOW)
     assert written == 1
     assert facts[0].source_kind == "auto" and facts[0].content == "在学吉他"
+    assert facts[0].evidence_message_ids == [1]
+
+
+@pytest.mark.asyncio
+async def test_background_memory_retries_and_coalesces_without_replaying_history(maker, monkeypatch) -> None:
+    import nonebot_plugin_orm
+
+    calls = []
+    monkeypatch.setattr(nonebot_plugin_orm, "get_session", maker)
+
+    async def model(messages, **_kwargs):
+        calls.append(messages[-1]["content"])
+        if len(calls) == 1:
+            return "无效结果"
+        return json.dumps({
+            "facts": [
+                {"key": "preference", "content": "喜欢先看例子", "evidence_message_ids": [1]},
+                {"key": "display_name", "content": "机器人编造", "evidence_message_ids": [2]},
+                {"key": "hobby", "content": "没有证据"},
+            ],
+            "recap": {"summary": "了解例题", "open_threads": ["数学作业"]},
+        })
+
+    monkeypatch.setattr(llm, "complete", model)
+    async with maker() as session:
+        chat = ChatSession(user_id=USER, group_id=None, created_at=NOW, updated_at=NOW)
+        session.add(chat)
+        await session.flush()
+        sid = chat.id
+        for index in range(7):
+            session.add(ChatMessage(session_id=sid, role="user", content=f"我喜欢先看例子{index}", created_at=NOW))
+            session.add(ChatMessage(session_id=sid, role="assistant", content="机器人编造", created_at=NOW))
+            await session.commit()
+            await pmem.schedule_consolidation(session, USER, NOW)
+            if index < 5:
+                assert USER not in pmem._running
+                continue
+            task = pmem._running[USER]
+            await pmem.schedule_consolidation(session, USER, NOW)
+            assert task is pmem._running[USER]
+            await task
+        assert len(calls) == 2 and "我喜欢先看例子0" in calls[-1]
+        assert "我喜欢先看例子6" in calls[-1]
+        facts = await pmem.list_facts(session, USER, now=NOW)
+        assert [(f.memory_key, f.content) for f in facts] == [("preference", "喜欢先看例子")]
+        assert not await pmem.pending_user_ids(session, USER)
+        assert USER not in pmem._running
+
+
+@pytest.mark.asyncio
+async def test_forget_while_memory_model_running_invalidates_batch_and_recap(maker, monkeypatch) -> None:
+    store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+    store.update(USER, lambda record: record.update(recap={"summary": "旧事", "updated_at": NOW.isoformat()}))
+    async with maker() as session:
+        chat = ChatSession(user_id=USER, group_id=None, created_at=NOW, updated_at=NOW)
+        session.add(chat)
+        await session.flush()
+        session.add(ChatMessage(session_id=chat.id, role="user", content="我喜欢爬山", created_at=NOW))
+        await session.commit()
+
+        async def model(_messages, **_kwargs):
+            async with maker() as cleaner:
+                await pmem.forget(cleaner, USER, now=NOW)
+                await cleaner.commit()
+            return '{"facts":[{"key":"hobby","content":"爬山","evidence_message_ids":[1]}],"recap":{"summary":"爬山"}}'
+
+        monkeypatch.setattr(llm, "complete", model)
+        assert not await pmem.consolidate(session, USER, now=NOW, ids=await pmem.pending_user_ids(session, USER))
+        assert not await pmem.list_facts(session, USER, now=NOW)
+        assert not await pmem.pending_user_ids(session, USER)
+        assert not store.load(USER)["recap"]
 
 
 # ── 上下文边界 ─────────────────────────────────────────────
@@ -711,6 +807,29 @@ async def test_turn_runs_tools_then_replies_in_parts(maker, monkeypatch) -> None
     assert {t["function"]["name"] for t in seen[0]["tools"]} >= {"open_tools", "use_tool"}
     tool_msg = seen[1]["messages"][-1]
     assert tool_msg["role"] == "tool" and json.loads(tool_msg["content"])["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_expression_follows_delivery_in_volatile_context_only(maker, monkeypatch) -> None:
+    from src.plugins.yawn_core.yawn_agent import private_store
+
+    seen: list[dict] = []
+    _script(monkeypatch, [
+        _message("【节奏:整段|关切】那几个小时确实很难熬"),
+        _message("【节奏:整段|平静】那就按你说的来"),
+    ], seen)
+    monkeypatch.setattr(pagent, "now_beijing", lambda: NOW)
+    async with maker() as session:
+        bot = _Bot()
+        first = await pagent.handle_private_turn(_request(session, bot, "我等了一下午"))
+        assert first == "那几个小时确实很难熬"
+        assert private_store.load(USER)["emotion"]["label"] == "concerned"
+        await pagent.handle_private_turn(_request(session, bot, "先换个话题吧"))
+    assert bot.sent == ["那几个小时确实很难熬", "那就按你说的来"]
+    second = seen[1]["messages"]
+    assert "emotion_state" not in second[1]["content"]
+    assert second[-1]["role"] == "system" and "concerned" in second[-1]["content"]
+    assert not private_store.load(USER)["emotion"]
 
 
 @pytest.mark.asyncio

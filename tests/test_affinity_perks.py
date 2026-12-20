@@ -384,6 +384,8 @@ async def test_levelup_records_history_gives_items_once_and_announces_once(maker
     )
     view = perks.speaker_view(USER, 25, DAY, channel="group")
     assert "面熟" in view["just_leveled_up"] and "数值" in view["just_leveled_up"]
+    assert perks.speaker_view(USER, 25, DAY, channel="group") == view
+    perks.acknowledge_levelup(USER, "group", view["just_leveled_up"])
     assert "just_leveled_up" not in perks.speaker_view(USER, 25, DAY, channel="group")
     assert "just_leveled_up" in perks.speaker_view(USER, 25, DAY, channel="private")
     # 掉回去再升回来不重复送

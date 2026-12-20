@@ -1361,7 +1361,7 @@ def _recall_recap(ctx: PrivateToolContext, query: str) -> list[str]:
     from . import private_store
 
     try:
-        recap = private_store.load(ctx.user_id).get("recap") or {}
+        recap = private_memory.active_recap(private_store.load(ctx.user_id), ctx.now)
     except Exception:  # noqa: BLE001
         return []
     terms = _terms(query)

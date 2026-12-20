@@ -1,5 +1,6 @@
 import { Button, Space, Typography } from "antd";
 import { useState } from "react";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { agentName, agentNodeId } from "../relation-meta";
@@ -21,7 +22,9 @@ export function GroupPerspective({ ctx, graph }: { ctx: RelationsContext; graph:
         <p>{background.text}</p>
       </div>}
       {!agents.length && <Text type="secondary">还没有足够的互动记录判断 Bot 在群里的位置。</Text>}
-      {agents.map(({ contacts, place }, index) => {
+      <PagedRows rows={agents} phoneSize={1}>{(items) => items.map((agent) => {
+        const { contacts, place } = agent;
+        const index = agents.indexOf(agent);
         const recent = contacts
           .filter((person) => !ctx.filters.member || person.userId === ctx.filters.member)
           .filter((person) => !term || person.name.toLowerCase().includes(term) || person.userId.includes(term))
@@ -43,7 +46,7 @@ export function GroupPerspective({ ctx, graph }: { ctx: RelationsContext; graph:
             </button>)}
           </div>
         </div>;
-      })}
+      })}</PagedRows>
     </section>
   );
 }

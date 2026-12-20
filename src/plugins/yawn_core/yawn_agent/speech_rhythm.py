@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .emotion import EXPRESSION_CODES, EXPRESSION_INSTRUCTION, EmotionLabel
+
 RHYTHM_AUTO = "auto"
 RHYTHM_BLOCK = "block"
 RHYTHM_SPLIT = "split"
@@ -84,7 +86,8 @@ LONG_REPLY_MIN_CHARS = 120
 # 标记：||| / 全角 ｜｜｜ / 【分条】 等，前后的空白一并吃掉。
 _MARKER_RE = re.compile(r"[ \t]*(?:\|{3,}|｜{3,}|【分条】|\[分条\]|<分条>)[ \t]*\n?")
 _TAG_RE = re.compile(
-    r"[【\[<〔（(]\s*(?:节奏|rhythm)\s*[:：=]\s*([A-Za-z一-鿿]{1,6})\s*[】\]>〕）)]\s*",
+    r"[【\[<〔（(]\s*(?:节奏|rhythm)\s*[:：=]\s*([A-Za-z一-鿿]{1,6})"
+    r"(?:\s*[|｜]\s*([^】\]>〕）)\r\n]{0,16}))?\s*[】\]>〕）)]\s*",
     re.IGNORECASE,
 )
 _CODE_FENCE = "```"
@@ -174,6 +177,15 @@ class RhythmMarkup:
     @property
     def marked(self) -> bool:
         return len(self.parts) >= 2
+
+
+def declared_emotion(text: object) -> EmotionLabel | None:
+    """只读回复开头的协议字段。正文里引用的标记不构成状态更新。"""
+
+    tag = _TAG_RE.match(str(text or "").lstrip())
+    if not tag or not tag[2] or normalize_rhythm(tag[1]) == RHYTHM_AUTO:
+        return None
+    return EXPRESSION_CODES.get(tag[2].strip())
 
 
 def _extract_tag(text: str) -> tuple[str, str]:
@@ -829,26 +841,24 @@ def rhythm_instruction(
             "情绪到了也可以【节奏:连发】两三个几个字的短句用 ||| 隔开。"
             "标签不会发出去。" + lean
         )
-    expressive = int(getattr(style, "expressiveness", 1) or 1) >= 3
+    expressive = int(getattr(style, "expressiveness", 1)) >= 3
     lines = [
-        "发送节奏（每次都要选）：回复最前面先写【节奏:整段/分条/连发/蹦字】，标签不会发出去；"
+        "发送节奏每次都要选。最前面写【节奏:整段/分条/连发/蹦字】，标签不会发出去。"
         "||| 隔开的每段是一条 QQ 消息，没写 ||| 就是一条。",
-        "条数跟着内容和心情走，不是固定格式：大多数回复一条就够——接一句话、回答一个问题、"
-        "给个反应、认真讨论讲道理，都用【节奏:整段】一条发完；有自然的停顿（先反应再说事、说完想补一句）才分两条；"
-        "三条及以上只在情绪真的上来（激动、震惊、连环吐槽）或者要一下下蹦字时用"
-        + ("，群里刷屏会打扰别人" if scene != "private" else "")
-        + "。别每次都分成同样的几条，上一条怎么发的这条不用照着来。",
-        "可以这样发（照抄格式，内容换成你的）：",
-        "一条：【节奏:整段】好耶 那我等你消息；",
-        "两条：【节奏:分条】刚看到|||笑死 这也太巧了；",
-        "说完补一句：【节奏:分条】这题我会|||略略略～；",
-        "连发（几个字一条，四五条也行）：【节奏:连发】不是吧|||真的假的|||你骗我|||我不信；",
-        "蹦字（8 字以内一句，会一个字一个字蹦出去）：【节奏:蹦字】你在干嘛呀；",
-        "长内容（讲步骤、认真讨论、一百多字以上）：【节奏:整段】写成一条，用空行分好段，会按段落分几条发；",
-        "表情包单独成一条，可以只发一个表情包，也可以放在文字前后，例如【节奏:分条】行吧|||[表情:名字]。",
-        f"分条最多 {resolved.max_parts} 条（连发、蹦字另算）；几个字又没想好怎么断就【节奏:整段】，系统不会替你硬拆。",
-        "节奏不是多说话的理由：分几条，加起来的字数也和发一条时一样，守住上面的字数目标；"
-        "连发和蹦字通常比一条更短。代码、列表、链接放同一条。",
+        EXPRESSION_INSTRUCTION,
+        "条数不是固定格式，大多数回复一条就够。先反应再补一句才分两条。"
+        "三条及以上留给真想连发的时刻，别每次都分成同样的几条。"
+        + ("群里刷屏会打扰别人。" if scene != "private" else ""),
+        "一条【节奏:整段|亲和】好呀 那我等你消息。",
+        "两条【节奏:分条|愉快】刚看到|||这也太巧了。",
+        "补一句【节奏:分条】这题我会|||略略略～。",
+        "连发【节奏:连发】不是吧|||真的假的|||你俩|||什么时候认识的。",
+        "蹦字【节奏:蹦字】你在干嘛呀。限 8 字以内，一字一条。",
+        "讲步骤或认真聊用【节奏:整段】。长内容空行分好段，代码、列表、链接放同一条。",
+        ("表情包、图片、文件各自单独成一条。" if scene == "private" else "表情包单独成一条。")
+        + "可以只发一个表情包，也可以放在文字前后，如【节奏:分条】行吧|||[表情:名字]。",
+        f"分条最多 {resolved.max_parts} 条（连发、蹦字另算），加起来的字数也和发一条时一样。"
+        "没想好怎么断就【节奏:整段】，系统不会替你硬拆。",
     ]
     if act in _NO_AUTO_ACTS:
         lines.append("本轮是短回应，整段一句或几个字的连发就够。")
@@ -912,6 +922,7 @@ __all__ = [
     "RhythmMarkup",
     "RhythmPlan",
     "RhythmSettings",
+    "declared_emotion",
     "emotion_pace_factor",
     "has_rhythm_markup",
     "is_structured_text",

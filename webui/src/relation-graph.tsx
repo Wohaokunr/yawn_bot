@@ -24,6 +24,7 @@ import {
   forceX,
   forceY,
 } from "d3-force";
+import { AgentSheet, useAgentPhone } from "./agent-workspace/AgentSheet";
 import type { Simulation } from "d3-force";
 import type { AgentRelationGraph, AgentRelationGraphNode, AgentRelationItem } from "./types";
 import { isAgentNode, isDashedRelationType, nodeDisplayName, relationTypeColor } from "./relation-meta";
@@ -539,6 +540,8 @@ export function RelationGraphView({
   onOpenMember,
   onCreateBetween,
 }: RelationGraphViewProps): React.JSX.Element {
+  const phone = useAgentPhone();
+  const [sheet, setSheet] = useState<"tools" | "member" | null>(null);
   const [showIsolated, setShowIsolated] = useState(false);
   const [transform, setTransform] = useState<ViewTransform>({ x: 0, y: 0, k: 1 });
   const [hoverNodeId, setHoverNodeId] = useState<string | null>(null);
@@ -657,9 +660,9 @@ export function RelationGraphView({
 
   const doFit = useCallback(() => {
     applyTransformAnimated(() =>
-      fitTransform([...positionsRef.current.values()], sizeRef.current.w, sizeRef.current.h),
+      fitTransform([...positionsRef.current.values()], sizeRef.current.w, sizeRef.current.h, phone ? 36 : 56),
     );
-  }, [applyTransformAnimated]);
+  }, [applyTransformAnimated, phone]);
 
   const centerOn = useCallback((userId: string) => {
     const pos = positionsRef.current.get(userId);
@@ -816,7 +819,31 @@ export function RelationGraphView({
     };
   };
 
+  // 双指以两指中点为缩放锚点。第二指放下后结束原来的拖动，不再移动或固定成员。
+  const pinch = useRef<{ cx: number; cy: number; distance: number; start: ViewTransform } | null>(null);
+  const handlePinch = (event: React.TouchEvent<SVGSVGElement>) => {
+    if (event.touches.length !== 2) { pinch.current = null; return; }
+    const [a, b] = Array.from(event.touches);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const cx = (a.clientX + b.clientX) / 2 - bounds.left;
+    const cy = (a.clientY + b.clientY) / 2 - bounds.top;
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const origin = pinch.current;
+    if (!origin) {
+      pinch.current = { cx, cy, distance: Math.max(distance, 1), start: transformRef.current };
+      panRef.current = null;
+      dragRef.current = null;
+      simRef.current?.alphaTarget(0);
+      setDragPos(null);
+      setSmoothTransform(false);
+      return;
+    }
+    const next = wheelZoom(origin.start, distance / origin.distance, origin.cx, origin.cy);
+    setTransform({ ...next, x: next.x + cx - origin.cx, y: next.y + cy - origin.cy });
+  };
+
   const handleBackgroundPointerDown = (event: React.PointerEvent) => {
+    if (event.pointerType === "touch" && !event.isPrimary) return;
     panRef.current = {
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -848,12 +875,12 @@ export function RelationGraphView({
     }
     const drag = dragRef.current;
     if (drag) {
-      if (
-        Math.abs(event.clientX - drag.startClientX) +
-          Math.abs(event.clientY - drag.startClientY) >
-        3
-      )
+      if (!drag.moved) {
+        const distance = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY);
+        if (distance < (event.pointerType === "touch" ? 7 : 3)) return;
         drag.moved = true;
+        if (liveSimEnabled) ensureSimulation()?.alpha(1).alphaTarget(0.28).restart();
+      }
       if (liveSimActive()) {
         // 实时模拟模式：被拖节点直接锚定到指针世界坐标，邻居由弹簧力牵动。
         const simNode = simNodesRef.current.get(drag.id);
@@ -894,7 +921,7 @@ export function RelationGraphView({
       setPathTarget(null);
     }
     const drag = dragRef.current;
-    if (drag && liveSimActive()) {
+    if (drag?.moved && liveSimActive()) {
       // 松手后系统冷却沉降，位置在模拟 "end" 事件里统一固化。
       simRef.current?.alphaTarget(0);
     } else if (drag && dragPos) {
@@ -908,6 +935,7 @@ export function RelationGraphView({
 
   const handleNodePointerDown = (event: React.PointerEvent, id: string) => {
     event.stopPropagation();
+    if (event.pointerType === "touch" && !event.isPrimary) return;
     const pos = positions.get(id);
     if (!pos) return;
     (event.currentTarget as Element).setPointerCapture(event.pointerId);
@@ -920,15 +948,6 @@ export function RelationGraphView({
       dragRef.current = null;
       clickWasDragRef.current = false;
       return;
-    }
-    if (liveSimEnabled) {
-      const simulation = ensureSimulation();
-      const simNode = simNodesRef.current.get(id);
-      if (simulation && simNode) {
-        simNode.fx = pos.x;
-        simNode.fy = pos.y;
-        simulation.alpha(1).alphaTarget(0.28).restart();
-      }
     }
     dragRef.current = {
       id,
@@ -1160,6 +1179,7 @@ export function RelationGraphView({
         role="button"
         aria-label={`${name}，${node.degree} 条关系`}
       >
+        {phone && <circle r={Math.min(32, 22 / transform.k)} fill="transparent" />}
         {selected && <circle className="rg-node-select-ring" r={radius + 6} fill="none" />}
         {pathNodes.has(node.userId) && !selected && <circle className="rg-node-path-ring" r={radius + 5} fill="none" />}
         <g className="rg-node-core">
@@ -1326,10 +1346,10 @@ export function RelationGraphView({
         <Segmented size="small" value={settings.labelMode} onChange={(value) => setSettings({ labelMode: value as LabelMode })}
           options={[{ value: "smart", label: "智能" }, { value: "all", label: "全部" }, { value: "none", label: "隐藏" }]} />
       </div>
-      <label className="rg-settings-row"><span>常显关系类型</span><Switch size="small" checked={settings.edgeLabels} onChange={(value) => setSettings({ edgeLabels: value })} /></label>
-      <label className="rg-settings-row"><span>淡化 60 天未见的关系</span><Switch size="small" checked={settings.fadeStale} onChange={(value) => setSettings({ fadeStale: value })} /></label>
-      <label className="rg-settings-row"><span>显示无关系成员</span><Switch size="small" checked={showIsolated} onChange={setShowIsolated} /></label>
-      <label className="rg-settings-row"><span>小地图</span><Switch size="small" checked={settings.minimap} onChange={(value) => setSettings({ minimap: value })} /></label>
+      <label className="rg-settings-row"><span>常显关系类型</span><Switch size={phone ? "medium" : "small"} checked={settings.edgeLabels} onChange={(value) => setSettings({ edgeLabels: value })} /></label>
+      <label className="rg-settings-row"><span>淡化 60 天未见的关系</span><Switch size={phone ? "medium" : "small"} checked={settings.fadeStale} onChange={(value) => setSettings({ fadeStale: value })} /></label>
+      <label className="rg-settings-row"><span>显示无关系成员</span><Switch size={phone ? "medium" : "small"} checked={showIsolated} onChange={setShowIsolated} /></label>
+      {!phone && <label className="rg-settings-row"><span>小地图</span><Switch size="small" checked={settings.minimap} onChange={(value) => setSettings({ minimap: value })} /></label>}
     </div>
   );
 
@@ -1342,6 +1362,71 @@ export function RelationGraphView({
       <li>滚轮缩放 · 拖动空白平移 · 小地图可点击跳转</li>
       <li>快捷键：F 适配全图，+ / − 缩放{readOnly ? "" : "，R 重新布局"}，Esc 逐级退出</li>
     </ul>
+  );
+
+  const clearNode = () => { setSelectedNodeId(null); setPathTarget(null); };
+  const memberCard = selectedNode && selectedStats && (
+    <div className="rg-card" role={phone ? undefined : "dialog"} aria-label={`${nameOf(selectedNode.userId)} 的信息卡`}>
+      <div className="rg-card-head">
+        <span className="rg-card-avatar" style={{ background: nodeFill(selectedNode) }}>{nameOf(selectedNode.userId).slice(0, 1)}</span>
+        <div className="rg-card-title">
+          <strong>{nameOf(selectedNode.userId)}</strong>
+          <Text type="secondary" className="rg-card-sub">{agent ? "群聊 Bot" : `${ROLE_LABEL[selectedNode.role] ?? "成员"} · ${selectedNode.userId}`}</Text>
+        </div>
+        {!phone && <button type="button" className="rg-card-close" aria-label="关闭信息卡" onClick={clearNode}>×</button>}
+      </div>
+      {agent?.place && <div className="rg-card-sub">{agent.place}</div>}
+      <div className="rg-card-stats">
+        <span><strong>{selectedStats.edges}</strong>关系</span>
+        <span><strong>{selectedStats.neighbors}</strong>认识</span>
+        {!agent && <span><strong>{selectedStats.out}</strong>主动</span>}
+        {settings.colorMode === "community" && communities.has(selectedNode.userId) && (
+          <span><strong style={{ color: communityColor(communities.get(selectedNode.userId)) }}>{(communities.get(selectedNode.userId) ?? 0) + 1}</strong>圈子</span>
+        )}
+      </div>
+      <div className="rg-card-row">
+        <span className="rg-card-label">邻域</span>
+        <Segmented size="small" value={egoHops} onChange={(value) => setEgoHops(Number(value))}
+          options={[{ value: 0, label: "全图" }, { value: 1, label: "1 跳" }, { value: 2, label: "2 跳" }]} />
+      </div>
+      <div className="rg-card-row">
+        <span className="rg-card-label">路径</span>
+        <AutoComplete
+          size="small"
+          className="rg-card-path"
+          value={pathText}
+          options={memberOptions(pathText, selectedNode.userId)}
+          onChange={setPathText}
+          onSelect={(value: string) => { setPathText(""); setPathTarget(value); }}
+          placeholder="到某人的最短关系链"
+        />
+      </div>
+      {pathTarget && (
+        <div className="rg-card-path-result" aria-live="polite">
+          {path ? (
+            <>
+              <Text type="secondary" className="rg-card-sub">{path.length - 1} 步关系链</Text>
+              <div className="rg-path-chain">
+                {path.map((id, index) => (
+                  <span key={id} className="rg-path-step">
+                    {index > 0 && <span className="rg-path-arrow">›</span>}
+                    <button type="button" onClick={() => { setSheet(null); centerOn(id); }}>{nameOf(id)}</button>
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : <Text type="secondary" className="rg-card-sub">{nameOf(selectedNode.userId)} 和 {nameOf(pathTarget)} 之间没有关系链</Text>}
+          <button type="button" className="rg-link-btn" onClick={() => setPathTarget(null)}>清除路径</button>
+        </div>
+      )}
+      <div className="rg-card-actions">
+        {!agent && onOpenMember && <Button size="small" onClick={() => { setSheet(null); onOpenMember(selectedNode.userId); }}>关系档案</Button>}
+        <Button size="small" onClick={() => { setSheet(null); centerOn(selectedNode.userId); }}>居中</Button>
+        {onCreateBetween && !readOnly && !agent && !isAgentNode(pathTarget) && (
+          <Button size="small" type="primary" onClick={() => { setSheet(null); onCreateBetween(selectedNode.userId, pathTarget ?? undefined); }}>新增关系</Button>
+        )}
+      </div>
+    </div>
   );
 
   return (
@@ -1364,8 +1449,13 @@ export function RelationGraphView({
         <svg
           ref={svgRef}
           className={`rg-svg${linking ? " is-linking" : ""}`}
+          style={{ "--rg-scale": transform.k } as React.CSSProperties}
           width={size.w || 900}
           height={size.h || 620}
+          onTouchStart={handlePinch}
+          onTouchMove={handlePinch}
+          onTouchEnd={handlePinch}
+          onTouchCancel={handlePinch}
           onPointerDown={handleBackgroundPointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -1411,41 +1501,46 @@ export function RelationGraphView({
             aria-label="在图谱中定位成员"
           />
           <Space size={2} className="rg-toolbar-buttons">
-            <Popover content={settingsContent} trigger="click" placement="bottomRight" title="显示设置">
-              <Tooltip title="显示设置"><Button size="small" type="text" icon={<SettingOutlined />} aria-label="显示设置" /></Tooltip>
-            </Popover>
-            {!readOnly && settings.layout !== "circle" && (
-              <Tooltip title="重新自动布局（清除手动固定，R）">
-                <Button size="small" type="text" icon={<ReloadOutlined />} aria-label="重新布局" onClick={relayout} />
+            {phone ? <>
+              <Button type="text" icon={<AimOutlined />} aria-label="适配全图" onClick={doFit} />
+              <Button type="text" icon={<SettingOutlined />} aria-label="图谱设置" onClick={() => setSheet("tools")} />
+            </> : <>
+              <Popover content={settingsContent} trigger="click" placement="bottomRight" title="显示设置">
+                <Tooltip title="显示设置"><Button size="small" type="text" icon={<SettingOutlined />} aria-label="显示设置" /></Tooltip>
+              </Popover>
+              {!readOnly && settings.layout !== "circle" && (
+                <Tooltip title="重新自动布局（清除手动固定，R）">
+                  <Button size="small" type="text" icon={<ReloadOutlined />} aria-label="重新布局" onClick={relayout} />
+                </Tooltip>
+              )}
+              <Tooltip title="适配全图（F）">
+                <Button size="small" type="text" icon={<AimOutlined />} aria-label="适配全图" onClick={doFit} />
               </Tooltip>
-            )}
-            <Tooltip title="适配全图（F）">
-              <Button size="small" type="text" icon={<AimOutlined />} aria-label="适配全图" onClick={doFit} />
-            </Tooltip>
-            <Tooltip title="缩小（−）">
-              <Button size="small" type="text" icon={<ZoomOutOutlined />} aria-label="缩小" onClick={() => zoomBy(1 / 1.25)} />
-            </Tooltip>
-            <Tooltip title="点击恢复 100%">
-              <button type="button" className="rg-zoom-label" onClick={() => applyTransformAnimated((t) => wheelZoom(t, 1 / t.k, size.w / 2, size.h / 2))}>
-                {Math.round(transform.k * 100)}%
-              </button>
-            </Tooltip>
-            <Tooltip title="放大（+）">
-              <Button size="small" type="text" icon={<ZoomInOutlined />} aria-label="放大" onClick={() => zoomBy(1.25)} />
-            </Tooltip>
-            <Dropdown
-              trigger={["click"]}
-              menu={{
-                items: [{ key: "png", label: "导出 PNG 图片" }, { key: "svg", label: "导出 SVG 矢量图" }],
-                onClick: ({ key }) => { void exportImage(key as "png" | "svg"); },
-              }}
-            >
-              <Tooltip title="导出图片"><Button size="small" type="text" icon={<DownloadOutlined />} aria-label="导出图片" /></Tooltip>
-            </Dropdown>
-            <Popover content={helpContent} trigger="click" placement="bottomRight" title="操作说明">
-              <Tooltip title="操作说明"><Button size="small" type="text" icon={<QuestionCircleOutlined />} aria-label="操作说明" /></Tooltip>
-            </Popover>
-            <Tooltip title={maximized ? "还原（Esc）" : "最大化查看"}>
+              <Tooltip title="缩小（−）">
+                <Button size="small" type="text" icon={<ZoomOutOutlined />} aria-label="缩小" onClick={() => zoomBy(1 / 1.25)} />
+              </Tooltip>
+              <Tooltip title="点击恢复 100%">
+                <button type="button" className="rg-zoom-label" onClick={() => applyTransformAnimated((t) => wheelZoom(t, 1 / t.k, size.w / 2, size.h / 2))}>
+                  {Math.round(transform.k * 100)}%
+                </button>
+              </Tooltip>
+              <Tooltip title="放大（+）">
+                <Button size="small" type="text" icon={<ZoomInOutlined />} aria-label="放大" onClick={() => zoomBy(1.25)} />
+              </Tooltip>
+              <Dropdown
+                trigger={["click"]}
+                menu={{
+                  items: [{ key: "png", label: "导出 PNG 图片" }, { key: "svg", label: "导出 SVG 矢量图" }],
+                  onClick: ({ key }) => { void exportImage(key as "png" | "svg"); },
+                }}
+              >
+                <Tooltip title="导出图片"><Button size="small" type="text" icon={<DownloadOutlined />} aria-label="导出图片" /></Tooltip>
+              </Dropdown>
+              <Popover content={helpContent} trigger="click" placement="bottomRight" title="操作说明">
+                <Tooltip title="操作说明"><Button size="small" type="text" icon={<QuestionCircleOutlined />} aria-label="操作说明" /></Tooltip>
+              </Popover>
+            </>}
+            <Tooltip title={phone ? null : maximized ? "还原（Esc）" : "最大化查看"}>
               <Button
                 size="small"
                 type="text"
@@ -1457,77 +1552,37 @@ export function RelationGraphView({
           </Space>
         </div>
 
-        {selectedNode && selectedStats && (
-          <div className="rg-card" role="dialog" aria-label={`${nameOf(selectedNode.userId)} 的信息卡`}>
-            <div className="rg-card-head">
-              <span className="rg-card-avatar" style={{ background: nodeFill(selectedNode) }}>{nameOf(selectedNode.userId).slice(0, 1)}</span>
-              <div className="rg-card-title">
-                <strong>{nameOf(selectedNode.userId)}</strong>
-                <Text type="secondary" className="rg-card-sub">{agent ? "群聊 Bot" : `${ROLE_LABEL[selectedNode.role] ?? "成员"} · ${selectedNode.userId}`}</Text>
+        {phone ? <>
+          {selectedNode && <div className="rg-selection">
+            <button type="button" onClick={() => setSheet("member")}>{nameOf(selectedNode.userId)} · 查看关系</button>
+            <button type="button" aria-label="取消选择" onClick={clearNode}>×</button>
+          </div>}
+          <AgentSheet title={sheet === "tools" ? "图谱设置" : "成员关系"} className="rg-sheet"
+            open={sheet === "tools" || (sheet === "member" && !!selectedNode)} onClose={() => setSheet(null)}>
+            {sheet === "member" ? memberCard : <>
+              {settingsContent}
+              <div className="rg-commands">
+                <Button aria-label="缩小" icon={<ZoomOutOutlined />} onClick={() => zoomBy(1 / 1.25)} />
+                <Button onClick={() => zoomBy(1 / transform.k)}>{Math.round(transform.k * 100)}%</Button>
+                <Button aria-label="放大" icon={<ZoomInOutlined />} onClick={() => zoomBy(1.25)} />
+                {!readOnly && settings.layout !== "circle" && <Button onClick={relayout}>重新布局</Button>}
               </div>
-              <button type="button" className="rg-card-close" aria-label="关闭信息卡" onClick={() => { setSelectedNodeId(null); setPathTarget(null); }}>×</button>
-            </div>
-            {agent?.place && <div className="rg-card-sub">{agent.place}</div>}
-            <div className="rg-card-stats">
-              <span><strong>{selectedStats.edges}</strong>关系</span>
-              <span><strong>{selectedStats.neighbors}</strong>认识</span>
-              {!agent && <span><strong>{selectedStats.out}</strong>主动</span>}
-              {settings.colorMode === "community" && communities.has(selectedNode.userId) && (
-                <span><strong style={{ color: communityColor(communities.get(selectedNode.userId)) }}>{(communities.get(selectedNode.userId) ?? 0) + 1}</strong>圈子</span>
-              )}
-            </div>
-            <div className="rg-card-row">
-              <span className="rg-card-label">邻域</span>
-              <Segmented size="small" value={egoHops} onChange={(value) => setEgoHops(Number(value))}
-                options={[{ value: 0, label: "全图" }, { value: 1, label: "1 跳" }, { value: 2, label: "2 跳" }]} />
-            </div>
-            <div className="rg-card-row">
-              <span className="rg-card-label">路径</span>
-              <AutoComplete
-                size="small"
-                className="rg-card-path"
-                value={pathText}
-                options={memberOptions(pathText, selectedNode.userId)}
-                onChange={setPathText}
-                onSelect={(value: string) => { setPathText(""); setPathTarget(value); }}
-                placeholder="到某人的最短关系链"
-              />
-            </div>
-            {pathTarget && (
-              <div className="rg-card-path-result" aria-live="polite">
-                {path ? (
-                  <>
-                    <Text type="secondary" className="rg-card-sub">{path.length - 1} 步关系链</Text>
-                    <div className="rg-path-chain">
-                      {path.map((id, index) => (
-                        <span key={id} className="rg-path-step">
-                          {index > 0 && <span className="rg-path-arrow">›</span>}
-                          <button type="button" onClick={() => centerOn(id)}>{nameOf(id)}</button>
-                        </span>
-                      ))}
-                    </div>
-                  </>
-                ) : <Text type="secondary" className="rg-card-sub">{nameOf(selectedNode.userId)} 和 {nameOf(pathTarget)} 之间没有关系链</Text>}
-                <button type="button" className="rg-link-btn" onClick={() => setPathTarget(null)}>清除路径</button>
+              <div className="rg-commands">
+                <Button onClick={() => void exportImage("png")}>导出 PNG</Button>
+                <Button onClick={() => void exportImage("svg")}>导出 SVG</Button>
               </div>
-            )}
-            <div className="rg-card-actions">
-              {!agent && onOpenMember && <Button size="small" onClick={() => onOpenMember(selectedNode.userId)}>关系档案</Button>}
-              <Button size="small" onClick={() => centerOn(selectedNode.userId)}>居中</Button>
-              {onCreateBetween && !readOnly && !agent && !isAgentNode(pathTarget) && (
-                <Button size="small" type="primary" onClick={() => onCreateBetween(selectedNode.userId, pathTarget ?? undefined)}>新增关系</Button>
-              )}
-            </div>
-          </div>
-        )}
+              <p>双指缩放图谱，拖动空白处平移。点成员查看关系，点连线查看详情。</p>
+            </>}
+          </AgentSheet>
+        </> : memberCard}
 
-        {hoverCard && size.w > 0 && (
+        {!phone && hoverCard && size.w > 0 && (
           <div className="rg-tip" style={{ left: Math.min(Math.max(hoverCard.x, 90), size.w - 90), top: Math.max(hoverCard.y, 8) }} role="tooltip">
             {hoverCard.content}
           </div>
         )}
 
-        <div className="rg-legend" aria-label="关系类型图例（点击开关）">
+        <div className="rg-legend" hidden={phone && !!selectedNode} aria-label="关系类型图例（点击开关）">
           {legendTypes.map(([type, count]) => {
             const color = relationTypeColor(type);
             const hidden = hiddenTypes.has(type);

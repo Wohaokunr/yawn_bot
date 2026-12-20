@@ -2,8 +2,10 @@
 import {
   AimOutlined, DeleteOutlined, EditOutlined, FilterOutlined, PlusOutlined, RetweetOutlined,
 } from "@ant-design/icons";
-import { Button, Descriptions, Drawer, Empty, Popconfirm, Segmented, Space, Spin, Tag, Tooltip, Typography } from "antd";
+import { Button, Descriptions, Empty, Popconfirm, Segmented, Space, Spin, Tag, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
+import { AgentSheet, AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
+import { PagedRows } from "../agent-workspace/PagedRows";
 import { RELATION_SOURCE_META } from "../agent-meta";
 import { relationTypeColor } from "../relation-meta";
 import { formatTime, QueryErrorAlert } from "../shared";
@@ -74,7 +76,7 @@ export function EdgeDetailDrawer({
   const writable = !ctx.readOnly && !ctx.locked;
 
   return (
-    <Drawer open={!!edge} size={460} title="关系边详情" onClose={onClose} className="rel-edge-drawer">
+    <AgentSheet open={!!edge} width={460} title="关系详情" onClose={onClose} className="rel-edge-drawer">
       {edge && (
         <div className="rel-drawer-stack">
           <div className="rel-edge-hero">
@@ -97,8 +99,8 @@ export function EdgeDetailDrawer({
           {siblings && siblings.length > 0 && (
             <section>
               <div className="rel-section-title">这两人之间的其它关系</div>
-              <div className="rel-mini-list">
-                {siblings.map((item) => (
+              <PagedRows key={edge.id} rows={siblings} phoneSize={3}>{(page) => <div className="rel-mini-list">
+                {page.map((item) => (
                   <button key={item.id} type="button" className="rel-mini-row" onClick={() => ctx.openEdge(item)}>
                     <Tag color={relationTypeColor(item.type)}>{item.type}</Tag>
                     <Text>{ctx.nameOf(item.subjectUserId)} → {ctx.nameOf(item.objectUserId)}</Text>
@@ -106,11 +108,11 @@ export function EdgeDetailDrawer({
                     <ConfidencePill value={item.confidence} />
                   </button>
                 ))}
-              </div>
+              </div>}</PagedRows>
             </section>
           )}
           <Space wrap>
-            <Button icon={<AimOutlined />} onClick={() => ctx.focusInGraph(edge.subjectUserId)}>在图谱中定位</Button>
+            <Button icon={<AimOutlined />} onClick={() => ctx.focusInGraph(edge.subjectUserId)}>定位</Button>
             {writable && <Button icon={<EditOutlined />} type="primary" onClick={() => ctx.openEdit(edge)}>编辑</Button>}
             {writable && !mutual && (
               <Tooltip title={`新建 ${objectName} → ${subjectName} 的同类型关系`}>
@@ -118,14 +120,14 @@ export function EdgeDetailDrawer({
               </Tooltip>
             )}
             {writable && (
-              <Popconfirm title="删除这条关系边？" okButtonProps={{ danger: true }} onConfirm={async () => { if (await ctx.removeEdges([edge.id])) onClose(); }}>
+              <Popconfirm title="删除这条关系？" okButtonProps={{ danger: true }} onConfirm={async () => { if (await ctx.removeEdges([edge.id])) onClose(); }}>
                 <Button danger icon={<DeleteOutlined />}>删除</Button>
               </Popconfirm>
             )}
           </Space>
         </div>
       )}
-    </Drawer>
+    </AgentSheet>
   );
 }
 
@@ -141,6 +143,8 @@ export function MemberDrawer({
   onClose: () => void;
 }): React.JSX.Element {
   const graph = ctx.graph.data;
+  const phone = useAgentPhone();
+  const [view, setView] = useState("overview");
   const [direction, setDirection] = useState<MemberEdgeFilter>("all");
   const profile = useMemo(() => {
     if (!userId || !graph) return null;
@@ -161,92 +165,104 @@ export function MemberDrawer({
       if (bucket) bucket.push(edge);
       else map.set(edge.type, [edge]);
     }
-    return [...map.entries()].sort((a, b) => b[1].length - a[1].length);
+    const ordered = [...map.values()].sort((a, b) => b.length - a.length).flat();
+    return { ordered, map };
   }, [edges]);
   const name = userId ? ctx.nameOf(userId) : "";
+  const hasPerspective = !ctx.readOnly || graph?.agents?.some((agent) => agent.contacts.some((person) => person.userId === userId));
+  const panes = [["overview", "概览"], ...(hasPerspective ? [["portrait", "印象"]] : []), ...(profile?.total ? [["edges", "关系"]] : [])];
+  const current = panes.some(([key]) => key === view) ? view : "overview";
+  const show = (key: string) => !phone || current === key;
 
   return (
-    <Drawer open={!!userId} size={480} title={userId ? `${name} · 关系档案` : ""} onClose={onClose} className="rel-member-drawer">
+    <AgentSheet open={!!userId} width={480} title={userId ? `${name} · 关系档案` : ""} onClose={onClose} className="rel-member-drawer">
       {userId && ctx.graph.error && <QueryErrorAlert error={ctx.graph.error} onRetry={ctx.graph.reload} />}
       {userId && !graph && !ctx.graph.error && <div className="rel-center"><Spin /></div>}
       {userId && graph && !ctx.graph.error && (
         <div className="rel-drawer-stack">
-          <div className="rel-member-hero">
+          {phone && panes.length > 1 && <AgentViews value={current} onChange={setView} label="关系档案" views={panes} />}
+          {show("overview") && <div className="rel-member-hero">
             <span className="rel-avatar is-lg" aria-hidden="true" data-initial={name.slice(0, 1)} />
             <div className="rel-member-hero-text">
               <Space size={6} wrap><Text strong className="rel-member-hero-name">{name}</Text>{roleTag(profile?.role)}</Space>
               <Text type="secondary" copyable className="rel-mono">{userId}</Text>
             </div>
-          </div>
-          <MemberPerspective key={userId} ctx={ctx} userId={userId} />
-          <Space wrap>
+          </div>}
+          {show("portrait") && <MemberPerspective key={userId} ctx={ctx} userId={userId} />}
+          {show("overview") && <Space wrap>
             {(profile?.total || graph.agents?.some((agent) => agent.contacts.some((person) => person.userId === userId))) ? (
               <Button size="small" icon={<AimOutlined />} onClick={() => ctx.focusInGraph(userId)}>图谱中聚焦</Button>
             ) : null}
             {!!profile?.total && <Button size="small" icon={<FilterOutlined />} onClick={() => { ctx.patchFilters({ member: userId }, "table"); onClose(); }}>列表只看 TA</Button>}
             {!ctx.readOnly && <Button size="small" icon={<PlusOutlined />} disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>新增与 TA 的关系</Button>}
-          </Space>
+          </Space>}
           {profile && profile.total > 0 ? (
             <>
-              <div className="rel-stat-grid">
-                <div><span>关系</span><strong>{profile.total}</strong></div>
-                <div><span>认识的人</span><strong>{profile.neighbors}</strong></div>
-                <div><span>主动 / 被动</span><strong>{profile.outgoing} / {profile.incoming}</strong></div>
-                <div><span>互相成立</span><strong>{profile.mutual}</strong></div>
-              </div>
-              <div>
-                <div className="rel-section-title">平均置信度 {Math.round(profile.avgConfidence * 100)}%</div>
-                <Meter value={profile.avgConfidence} label="平均置信度" />
-              </div>
-              {profile.strongest && (
-                <Text type="secondary" className="rel-small">
-                  最铁的关系：{ctx.nameOf(profile.strongest.otherId)}（{profile.strongest.edge.type} · {Math.round(profile.strongest.edge.confidence * 100)}%）· 最近一次 {relativeTime(profile.lastSeenAt)}
-                </Text>
-              )}
-              <div className="rel-member-edges-head">
-                <div className="rel-section-title">关系明细</div>
-                <Segmented
-                  size="small"
-                  value={direction}
-                  onChange={(value) => setDirection(value as MemberEdgeFilter)}
-                  options={[
-                    { value: "all", label: `全部 ${profile.total}` },
-                    { value: "out", label: `TA → 别人 ${profile.outgoing}` },
-                    { value: "in", label: `别人 → TA ${profile.incoming}` },
-                  ]}
-                />
-              </div>
-              {grouped.length === 0 ? <Empty description="这个方向暂无关系" /> : grouped.map(([type, list]) => (
-                <section key={type} className="rel-member-type-group">
-                  <div className="rel-member-type-head">
-                    <span className="rel-type-dot" style={{ background: relationTypeColor(type) }} />
-                    <Text strong>{type}</Text>
-                    <Text type="secondary">{list.length}</Text>
-                  </div>
-                  <div className="rel-mini-list">
-                    {list.map((edge) => {
-                      const outgoing = edge.subjectUserId === userId;
-                      const otherId = outgoing ? edge.objectUserId : edge.subjectUserId;
-                      return (
-                        <button key={edge.id} type="button" className="rel-mini-row" onClick={() => ctx.openEdge(edge)}>
-                          <span className="rel-dir" title={mutual.has(edge.id) ? "互相" : outgoing ? "TA → 对方" : "对方 → TA"}>{mutual.has(edge.id) ? "⇄" : outgoing ? "→" : "←"}</span>
-                          <span className="rel-avatar is-xs" aria-hidden="true" data-initial={ctx.nameOf(otherId).slice(0, 1)} />
-                          <Text ellipsis className="rel-mini-name">{ctx.nameOf(otherId)}</Text>
-                          {edge.note && <Text type="secondary" ellipsis className="rel-mini-note">{edge.note}</Text>}
-                          <span className="rel-grow" />
-                          <ConfidencePill value={edge.confidence} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              ))}
+              {show("overview") && <>
+                <div className="rel-stat-grid">
+                  <div><span>关系</span><strong>{profile.total}</strong></div>
+                  <div><span>认识的人</span><strong>{profile.neighbors}</strong></div>
+                  <div><span>主动 / 被动</span><strong>{profile.outgoing} / {profile.incoming}</strong></div>
+                  <div><span>互相成立</span><strong>{profile.mutual}</strong></div>
+                </div>
+                <div>
+                  <div className="rel-section-title">平均置信度 {Math.round(profile.avgConfidence * 100)}%</div>
+                  <Meter value={profile.avgConfidence} label="平均置信度" />
+                </div>
+                {profile.strongest && (
+                  <Text type="secondary" className="rel-small">
+                    最铁的关系：{ctx.nameOf(profile.strongest.otherId)}（{profile.strongest.edge.type} · {Math.round(profile.strongest.edge.confidence * 100)}%）· 最近一次 {relativeTime(profile.lastSeenAt)}
+                  </Text>
+                )}
+              </>}
+              {show("edges") && <>
+                <div className="rel-member-edges-head">
+                  {!phone && <div className="rel-section-title">关系明细</div>}
+                  <Segmented
+                    size="small"
+                    value={direction}
+                    onChange={(value) => setDirection(value as MemberEdgeFilter)}
+                    options={[
+                      { value: "all", label: `全部 ${profile.total}` },
+                      { value: "out", label: phone ? `发出 ${profile.outgoing}` : `TA → 别人 ${profile.outgoing}` },
+                      { value: "in", label: phone ? `收到 ${profile.incoming}` : `别人 → TA ${profile.incoming}` },
+                    ]}
+                  />
+                </div>
+                {grouped.ordered.length === 0 ? <Empty description="这个方向暂无关系" /> :
+                  <PagedRows key={userId + direction} rows={grouped.ordered} phoneSize={4}>{(page) =>
+                    [...new Set(page.map((edge) => edge.type))].map((type) => (
+                      <section key={type} className="rel-member-type-group">
+                        <div className="rel-member-type-head">
+                          <span className="rel-type-dot" style={{ background: relationTypeColor(type) }} />
+                          <Text strong>{type}</Text>
+                          <Text type="secondary">{grouped.map.get(type)?.length}</Text>
+                        </div>
+                        <div className="rel-mini-list">
+                          {page.filter((edge) => edge.type === type).map((edge) => {
+                            const outgoing = edge.subjectUserId === userId;
+                            const otherId = outgoing ? edge.objectUserId : edge.subjectUserId;
+                            return (
+                              <button key={edge.id} type="button" className="rel-mini-row" onClick={() => ctx.openEdge(edge)}>
+                                <span className="rel-dir" title={mutual.has(edge.id) ? "互相" : outgoing ? "TA → 对方" : "对方 → TA"}>{mutual.has(edge.id) ? "⇄" : outgoing ? "→" : "←"}</span>
+                                <span className="rel-avatar is-xs" aria-hidden="true" data-initial={ctx.nameOf(otherId).slice(0, 1)} />
+                                <Text ellipsis className="rel-mini-name">{ctx.nameOf(otherId)}</Text>
+                                {edge.note && <Text type="secondary" ellipsis className="rel-mini-note">{edge.note}</Text>}
+                                <span className="rel-grow" />
+                                <ConfidencePill value={edge.confidence} />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ))}</PagedRows>}
+              </>}
             </>
           ) : (
-            <Empty description="暂无与其他群友的关系记录" />
+            show("overview") && <Empty description="暂无与其他群友的关系记录" />
           )}
         </div>
       )}
-    </Drawer>
+    </AgentSheet>
   );
 }

@@ -521,7 +521,9 @@ def _countdown_candidates(record: dict[str, Any], now: datetime) -> list[Candida
 
 
 def _thread_candidates(record: dict[str, Any], now: datetime) -> list[Candidate]:
-    recap = record.get("recap") or {}
+    from .private_memory import active_recap
+
+    recap = active_recap(record, now)
     updated = parse(recap.get("updated_at"))
     if updated is None or now - updated > timedelta(days=THREAD_FRESH_DAYS):
         return []

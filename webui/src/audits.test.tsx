@@ -61,7 +61,7 @@ describe("群 Agent 审计平台筛选", () => {
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "按结果筛选" }));
     fireEvent.click(await screen.findByText("失败", { selector: ".ant-select-item-option-content" }));
     await waitFor(() => expect(auditQueries().at(-1)?.get("result")).toBe("failed"));
-    fireEvent.click(await screen.findByTitle("2"));
+    fireEvent.click(await screen.findByTitle(/^(下一页|Next Page)$/));
     await waitFor(() => expect(auditQueries().at(-1)?.get("page")).toBe("2"));
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "按群平台筛选" }));
     const choices = await screen.findAllByText("Telegram");

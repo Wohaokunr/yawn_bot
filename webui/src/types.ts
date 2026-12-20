@@ -355,6 +355,7 @@ export interface Persona {
   sourceLabel: string;
   globalCard: PersonaCard;
   globalLabel: string;
+  trimmedFields?: string[];
   globalSummary: string;
   presets: PersonaPreset[];
   summary: string;
@@ -394,7 +395,19 @@ export interface PersonaPreset {
   card: PersonaCard;
 }
 
+export interface PersonaPreviewResult {
+  compiled: string;
+  promptTokens: number;
+  promptTokenLimit: number;
+  trimmed: boolean;
+  trimmedFields?: string[];
+  summary: string;
+  unsafe: string | null;
+}
+
 export interface PersonaTemplate {
+  privateUsers?: number;
+  isPrivateDefault?: boolean;
   id: string;
   name: string;
   isGlobal: boolean;

@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { platformScope, useWorkspace } from "../workspace";
 import { PLATFORM_OPTIONS } from "../directory/directory-meta";
 import { AuditTable } from "../agent-audit-table";
+import { useAgentPage } from "../agent-workspace/PagedRows";
 import { api } from "../api";
 import { QueryErrorAlert, TablePagination, useApiQuery } from "../shared";
 import type { AgentAudit, WebAudit } from "../types";
@@ -17,7 +18,7 @@ const RESULT_OPTIONS = [
 ];
 
 export function AgentAuditsPanel({ groupId, web = false }: { groupId?: string; web?: boolean }): React.JSX.Element {
-  const [page, setPage] = useState(1);
+  const { page, pageSize, setPage } = useAgentPage();
   const [result, setResult] = useState("");
   const { platforms } = useWorkspace();
   const [search, setSearch] = useSearchParams();
@@ -27,7 +28,7 @@ export function AgentAuditsPanel({ groupId, web = false }: { groupId?: string; w
   const params = new URLSearchParams();
   if (groupId !== undefined) params.set("groupId", groupId);
   params.set("page", String(page));
-  params.set("pageSize", "20");
+  params.set("pageSize", String(pageSize));
   params.set("result", result);
   if (globalAgent && platform) params.set("platform", platform);
   const query = useApiQuery({
@@ -65,7 +66,7 @@ export function AgentAuditsPanel({ groupId, web = false }: { groupId?: string; w
       ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
       : <Spin spinning={query.loading}>
         {query.data && <AuditTable rows={query.data.rows} />}
-        <TablePagination current={page} total={query.data?.total ?? 0} onChange={setPage} />
+        <TablePagination current={page} pageSize={pageSize} total={query.data?.total ?? 0} onChange={setPage} />
       </Spin>
   }</Card>;
 }

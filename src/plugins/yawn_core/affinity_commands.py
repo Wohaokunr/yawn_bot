@@ -154,7 +154,9 @@ def format_bond_lines(user_id: int, points: int, record: dict[str, Any], now: da
     return lines
 
 
-def format_memories(user_id: int, points: int, record: dict[str, Any], now: datetime) -> str:
+def format_memories(
+    user_id: int, points: int, record: dict[str, Any], now: datetime, *, group_id: int | None = None,
+) -> str:
     """/好感回忆：认识多久、最长连续、心动瞬间、送礼最多的、升级历程、来信。"""
 
     pol = load_policy()
@@ -173,9 +175,10 @@ def format_memories(user_id: int, points: int, record: dict[str, Any], now: date
     ups = [row for row in record.get("levels") or [] if row.get("up")]
     if ups:
         lines.append("升级历程：" + " → ".join(f"{row['level']}({str(row.get('at', ''))[:10]})" for row in ups[-5:]))
-    if info["moments"]:
+    moments = bond.conversation_moments(record, group_id) if group_id is not None else info["moments"]
+    if moments:
         lines.append("我记得的瞬间：")
-        for row in info["moments"][:5]:
+        for row in moments[:5]:
             mark = "💓" if row.get("kind") == "up" else "💧"
             lines.append(f"  {mark} {str(row.get('at', ''))[:10]} {row.get('reason', '')}")
     sent = [row for row in info["letters"] if row["sent"]]
@@ -623,7 +626,7 @@ async def _with_first_day(session: Any, user_id: int) -> tuple[int, dict[str, An
 async def _memories(event: MessageEvent, session: async_scoped_session, _perm: None = require_feature("checkin")) -> None:  # pyright: ignore[reportArgumentType]
     user_id = int(event.user_id)
     points, record = await _with_first_day(session, user_id)
-    await _reply(memory_cmd, event, format_memories(user_id, points, record, _now()))
+    await _reply(memory_cmd, event, format_memories(user_id, points, record, _now(), group_id=_group_of(event)))
 
 
 @badge_cmd.handle()

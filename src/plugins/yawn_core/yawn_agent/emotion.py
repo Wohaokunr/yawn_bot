@@ -1,16 +1,15 @@
-"""Lightweight dynamic emotion state for the group-chat Agent.
+"""短时表达只来自模型的结构化发言计划，不分析消息字面，不记录原话。
 
-The state describes the Agent's temporary stance, not a claim about a member's
-mental state. It is updated deterministically from coarse interaction cues so
-it adds no LLM cost, decays lazily toward neutral, and never changes safety or
-permission policy.
+群里只保留最后一次表达的来源，对别的发言人不中转。私聊复用相同的衰减和投影。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Literal
+from datetime import datetime
+from typing import Any, Literal, cast
+
+from .context import as_beijing, now_beijing
 
 EMOTION_SCHEMA_VERSION = 1
 EMOTION_HALF_LIFE_MINUTES = 35.0
@@ -30,7 +29,7 @@ EmotionLabel = Literal[
     "irritated",
 ]
 
-_LABELS: dict[str, str] = {
+_LABELS: dict[EmotionLabel, str] = {
     "neutral": "平静",
     "warm": "亲和",
     "amused": "愉快",
@@ -41,76 +40,31 @@ _LABELS: dict[str, str] = {
 }
 
 _EXPRESSION_HINTS: dict[str, str] = {
-    "neutral": "保持 Persona 的基础气质即可。",
-    "warm": "可以稍微更亲近、积极，但不要突然过度热情。",
-    "amused": "可以带一点轻松或笑意；是否接梗仍受 Persona reaction 倾向约束。",
-    "curious": "可以表现出适度好奇，但不要为了续聊而连续追问。",
-    "concerned": "表达可以更耐心、关切，避免轻佻或拿对方困扰开玩笑。",
-    "guarded": "表达更谨慎、少下断言；仍保持礼貌和事实约束。",
-    "irritated": "可以略显克制的不耐，但不得攻击、羞辱、报复或升级冲突。",
+    "neutral": "保持原来的说话方式。",
+    "warm": "顺着他刚说的细节接一句，省掉客套的开场。",
+    "amused": "笑点还在就沿着梗接半句，气氛变了就收住。",
+    "curious": "对新提到的具体细节感兴趣，留白也可以，别连着追问。",
+    "concerned": "放慢一点，先接住他在意的那件事。没求建议时别急着开清单。",
+    "guarded": "留些距离，拿不准就说拿不准，别跟着起哄。",
+    "irritated": "可以简短说清分寸，到此为止，不得攻击、羞辱或报复。",
 }
 
-_HOSTILE = (
-    "滚",
-    "闭嘴",
-    "傻逼",
-    "煞笔",
-    "蠢货",
-    "废物",
-    "垃圾",
-    "有病",
-    "妈的",
-    "草泥马",
-    "fuck",
-    "stfu",
+# 这里只定义发言协议的枚举及其力度。绝不对成员的消息做匹配。
+EXPRESSION_CODES = {name: key for key, name in _LABELS.items()}
+_EMOTION_VALUES = {
+    "warm": (0.55, 0.35, 0.62),
+    "amused": (0.66, 0.68, 0.72),
+    "curious": (0.15, 0.50, 0.48),
+    "concerned": (-0.20, 0.36, 0.70),
+    "guarded": (-0.18, 0.45, 0.46),
+    "irritated": (-0.55, 0.68, 0.62),
+}
+EXPRESSION_INSTRUCTION = (
+    "结合整段来往和这句话实际指向，选你此刻的反应，写在节奏标签里，如【节奏:整段|关切】。"
+    "可选" + "、".join(EXPRESSION_CODES) + "。看不准就省略，事情已翻篇选平静。"
+    "只标自己的感受，别把引述、玩笑、对事情的抱怨当成针对你。"
+    "上轮情绪只作余韵，当前话题、对方明确的分寸优先，别解释这些标签。"
 )
-_DISTRESS = (
-    "难过",
-    "伤心",
-    "不开心",
-    "崩溃",
-    "想哭",
-    "害怕",
-    "焦虑",
-    "痛苦",
-    "好累",
-    "累死",
-)
-_LAUGHTER = (
-    "哈哈",
-    "笑死",
-    "绷不住",
-    "乐死",
-    "太好笑",
-    "hh",
-    "lol",
-    "233",
-)
-_POSITIVE = (
-    "谢谢",
-    "感谢",
-    "好耶",
-    "厉害",
-    "牛逼",
-    "牛啊",
-    "真棒",
-    "不错",
-    "可爱",
-    "喜欢",
-    "辛苦了",
-    "666",
-)
-_CHALLENGE = (
-    "瞎说",
-    "胡说",
-    "骗人",
-    "你错了",
-    "不对吧",
-    "真的假的",
-    "确定吗",
-    "靠谱吗",
-)
-_CURIOSITY = ("为什么", "怎么回事", "咋回事", "真的吗", "啥意思", "什么情况")
 
 
 def _clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:
@@ -125,13 +79,7 @@ def _parse_datetime(value: object) -> datetime | None:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return as_beijing(parsed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +99,7 @@ class EmotionSnapshot:
         return _LABELS[self.label]
 
     def storage_payload(self, *, updated_at: datetime | None = None) -> dict[str, Any]:
-        timestamp = updated_at or self.updated_at or _utc_now()
+        timestamp = updated_at or self.updated_at or now_beijing()
         return {
             "schema_version": EMOTION_SCHEMA_VERSION,
             "label": self.label,
@@ -163,22 +111,6 @@ class EmotionSnapshot:
             "reason": self.reason[:80],
             "event_count": min(max(int(self.event_count), 0), _MAX_EVENT_COUNT),
         }
-
-
-@dataclass(frozen=True, slots=True)
-class EmotionSignal:
-    label: EmotionLabel
-    valence: float
-    arousal: float
-    intensity: float
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class EmotionMutation:
-    state: dict[str, Any]
-    storage_changed: bool
-    signal: EmotionSignal | None
 
 
 def neutral_emotion() -> EmotionSnapshot:
@@ -202,15 +134,15 @@ def resolve_emotion_state(
 
     if not isinstance(raw, dict) or not raw:
         return neutral_emotion()
-    current = now or _utc_now()
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=timezone.utc)
+    current = as_beijing(now) if now else now_beijing()
     updated_at = _parse_datetime(raw.get("updated_at"))
     age_minutes = (
         max((current - updated_at).total_seconds() / 60.0, 0.0)
         if updated_at is not None
         else EMOTION_PRUNE_AFTER_MINUTES
     )
+    if age_minutes >= EMOTION_PRUNE_AFTER_MINUTES:
+        return neutral_emotion()
     decay = 0.5 ** (age_minutes / EMOTION_HALF_LIFE_MINUTES)
     try:
         raw_valence = float(raw.get("valence") or 0.0)
@@ -224,10 +156,10 @@ def resolve_emotion_state(
     intensity = _clamp(raw_intensity * decay, 0.0, 1.0)
     raw_label = str(raw.get("label") or "neutral").strip().lower()
     label: EmotionLabel = (
-        raw_label
+        cast("EmotionLabel", raw_label)
         if raw_label in _LABELS and intensity >= _NEUTRAL_LABEL_THRESHOLD
         else "neutral"
-    )  # type: ignore[assignment]
+    )
     return EmotionSnapshot(
         label=label,
         valence=valence,
@@ -241,86 +173,40 @@ def resolve_emotion_state(
     )
 
 
-def detect_emotion_signal(  # noqa: PLR0911
-    text: str, *, directed: bool
-) -> EmotionSignal | None:
-    """Detect coarse cues without inferring a user's private mental state."""
-
-    cleaned = " ".join(str(text or "").lower().split())[:800]
-    if not cleaned:
-        return None
-
-    if any(token in cleaned for token in _HOSTILE):
-        if directed:
-            return EmotionSignal("irritated", -0.65, 0.72, 0.72, "收到直接的敌意表达")
-        return EmotionSignal("guarded", -0.22, 0.42, 0.28, "群聊出现较强冲突语气")
-    if any(token in cleaned for token in _DISTRESS):
-        return EmotionSignal("concerned", -0.20, 0.36, 0.50, "对话出现需要关切的表达")
-    if any(token in cleaned for token in _LAUGHTER):
-        return EmotionSignal("amused", 0.66, 0.68, 0.62, "对话出现明显轻松或玩梗氛围")
-    if any(token in cleaned for token in _POSITIVE):
-        return EmotionSignal("warm", 0.55, 0.35, 0.52, "收到友好或积极反馈")
-    if any(token in cleaned for token in _CHALLENGE):
-        return EmotionSignal("guarded", -0.18, 0.45, 0.38, "对话出现质疑或纠错信号")
-    if directed and any(token in cleaned for token in _CURIOSITY):
-        return EmotionSignal("curious", 0.08, 0.42, 0.30, "收到直接的探索性提问")
-    return None
-
-
 def update_emotion_state(
     raw: object,
+    label: EmotionLabel | None,
     *,
-    text: str,
-    directed: bool,
-    now: datetime | None = None,
-) -> EmotionMutation:
-    """Apply one group-message event and return a sparse persisted mutation."""
+    now: datetime,
+    actor: int | None = None,
+) -> dict[str, Any]:
+    """仅确认送达后保存。平静主动收束，不声明则自然衰减，不重新计时。"""
 
-    current_time = now or _utc_now()
-    current = resolve_emotion_state(raw, now=current_time)
-    signal = detect_emotion_signal(text, directed=directed)
-    if signal is None:
-        should_prune = bool(raw) and (
-            current.age_minutes >= EMOTION_PRUNE_AFTER_MINUTES
-            or current.intensity < _PRUNE_INTENSITY_THRESHOLD
-        )
-        return (
-            EmotionMutation(state={}, storage_changed=True, signal=None)
-            if should_prune
-            else EmotionMutation(
-                state=dict(raw) if isinstance(raw, dict) else {},
-                storage_changed=False,
-                signal=None,
-            )
-        )
-
-    exposure = 1.0 if directed else 0.38
-    alpha = 0.38 + 0.34 * exposure
-    valence = _clamp(current.valence * (1.0 - alpha) + signal.valence * alpha)
-    arousal = _clamp(
-        current.arousal * (1.0 - alpha) + signal.arousal * alpha, 0.0, 1.0
-    )
-    intensity = _clamp(
-        current.intensity * 0.52 + signal.intensity * (0.48 * exposure + 0.22),
-        0.0,
-        1.0,
-    )
+    state = raw if isinstance(raw, dict) else {}
+    current = resolve_emotion_state(state, now=now)
+    if label == "neutral":
+        return {}
+    if label is None or label not in _EMOTION_VALUES:
+        return state if current.intensity >= _PRUNE_INTENSITY_THRESHOLD else {}
+    same_actor = actor == state.get("actor")
+    valence, arousal, strength = _EMOTION_VALUES[label]
+    # 同一情绪连贯时略微增强。转折时不把上一种情绪的强度加给新情绪。
+    previous = current.intensity if same_actor and current.label == label else 0.0
     snapshot = EmotionSnapshot(
-        label=signal.label,
+        label=label,
         valence=valence,
         arousal=arousal,
-        intensity=intensity,
-        updated_at=current_time,
-        source="direct" if directed else "ambient",
-        reason=signal.reason,
-        event_count=min(current.event_count + 1, _MAX_EVENT_COUNT),
+        intensity=strength + (1.0 - strength) * previous * 0.7,
+        updated_at=now,
+        source="dialogue",
+        reason=f"上次回复选择了{_LABELS[label]}的语气",
+        event_count=current.event_count + 1 if same_actor else 1,
         age_minutes=0.0,
     )
-    return EmotionMutation(
-        state=snapshot.storage_payload(updated_at=current_time),
-        storage_changed=True,
-        signal=signal,
-    )
+    payload = snapshot.storage_payload()
+    if actor is not None:
+        payload["actor"] = actor
+    return payload
 
 
 def emotion_public_state(
@@ -341,7 +227,7 @@ def emotion_public_state(
         snapshot.label != "neutral"
         and expression_intensity < _VISIBLE_EXPRESSION_THRESHOLD
     ):
-        hint = "情绪已较弱，只轻微影响措辞，整体仍以 Persona 基础气质为主。"
+        hint = "只剩一点余韵，按平常的语气接话。"
     return {
         "schemaVersion": EMOTION_SCHEMA_VERSION,
         "label": snapshot.label,
@@ -362,11 +248,14 @@ def emotion_public_state(
 def emotion_context_state(
     raw: object,
     *,
+    actor: int | None = None,
     now: datetime | None = None,
     expressiveness: int = 2,
 ) -> dict[str, Any]:
-    """Compact dynamic state injected into the volatile context layer."""
+    """只投影这位成员上一次收到的语气，不携带身份或原话。"""
 
+    if isinstance(raw, dict) and raw.get("actor") != actor:
+        return {}
     public = emotion_public_state(raw, now=now, expressiveness=expressiveness)
     if public["updatedAt"] is None or (
         public["label"] == "neutral"
@@ -387,10 +276,10 @@ def emotion_context_state(
 __all__ = [
     "EMOTION_HALF_LIFE_MINUTES",
     "EMOTION_SCHEMA_VERSION",
-    "EmotionMutation",
-    "EmotionSignal",
+    "EXPRESSION_CODES",
+    "EXPRESSION_INSTRUCTION",
+    "EmotionLabel",
     "EmotionSnapshot",
-    "detect_emotion_signal",
     "emotion_context_state",
     "emotion_public_state",
     "neutral_emotion",

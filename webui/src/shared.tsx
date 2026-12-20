@@ -454,6 +454,6 @@ export function useUnsavedChanges(dirty: boolean): void {
 }
 
 // 少于等于一页时完全隐藏分页；否则只渲染分页条（配合服务端分页表格）。
-export function TablePagination({ current, total, onChange }: { current: number; total: number; onChange: (page: number) => void }): React.JSX.Element {
-  return <Pagination align="end" current={current} total={total} pageSize={20} hideOnSinglePage showSizeChanger={false} onChange={onChange} />;
+export function TablePagination({ current, total, pageSize = 20, onChange }: { current: number; total: number; pageSize?: number; onChange: (page: number) => void }): React.JSX.Element {
+  return <Pagination align="end" current={current} total={total} pageSize={pageSize} simple={pageSize < 20} hideOnSinglePage showSizeChanger={false} onChange={onChange} />;
 }
