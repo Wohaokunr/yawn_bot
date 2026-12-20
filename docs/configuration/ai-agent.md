@@ -31,10 +31,15 @@ AGENT_ROUTER_DECISIONS=true
 AGENT_PROACTIVE_DECISIONS=true
 ```
 
-- [Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 使用 `store=false`。工具结果通过 `call_id` 续接，推理项只在当前回合内回放。推理等级映射到 `reasoning.effort`。兼容端点的 `thinking` 扩展只发给 Chat。
-- [Decisions](https://developers.openai.com/api/docs/guides/decisions) 默认关闭。工具路由只提供本条消息、结构信号和可选目录，一次判断请求、图片、工具包和消息段。达到 0.6 的工具包按概率取前三个，仍执行本地权限检查。决策不可用时保留按需发现工具。
-- 主动发言判断会向选择的决策提供商发送本轮群上下文。请确认该提供商可以处理这些数据。选择 `wait`、`close` 或请求失败都不会发送正文，只有 `speak` 继续调用生成模型。生成模型仍可选择沉默。两个开关可以独立使用。
-- 前缀缓存键取任务、模型和首条固定指令的摘要。命中量以服务商实际返回的 `cached_tokens` 为准。进程内工具路由缓存只保存解析后的判断，按生效提示词、协议、模型和目录区分，最多 256 项、10 分钟。
+- [Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 请求设置 `store=false`。工具调用用 `call_id` 接回结果，加密推理项只在当前回合的工具循环里回放。[流式回复](https://developers.openai.com/api/docs/guides/streaming-responses) 要收到 `response.completed` 才算成功。截断的工具调用不会执行。
+- [Decisions](https://developers.openai.com/api/docs/guides/decisions) 默认关闭。开启 `AGENT_ROUTER_DECISIONS` 后，工具路由用一个批次判断请求意图、图片、工具包和消息段。决策提供商只收到本条消息、结构信号、路由指令与可选目录。工具包按概率取达到 0.6 的前三个，执行前仍检查权限。决策不可用时保留按需发现工具。
+- `AGENT_PROACTIVE_DECISIONS` 独立控制主动发言判断，会将本轮群上下文交给决策提供商，请先确认数据授权。选中 `wait`、`close` 或请求失败都不发正文。只有 `speak` 继续交给生成模型，生成模型仍可选择沉默。
+
+### 提示词与缓存
+
+- 先放通用规则和人设，再组织群背景、当前成员与 Bot 的相处信息，话题、近期消息和本轮请求放在后面。内容过长时优先保留明确边界、称呼和本人资料。可在管理台的上下文检查器查看各部分占用。
+- Responses 和 Decisions 使用 `prompt_cache_key`。键由任务、模型、首条固定指令和实际使用的工具定义、输出格式、推理等级或决策题目生成摘要，不拼入用户消息、附件或工具结果。命中和写入量以服务商返回的 `cached_tokens` 和 `cache_write_tokens` 为准。没有单独请求付费写入，见 [OpenAI 提示词缓存](https://developers.openai.com/api/docs/guides/prompt-caching)。
+- 进程内的工具路由缓存按群、端点、模型、协议、实际指令、当前输入和可选能力区分。相同的并发请求共用一次判断，只缓存成功的解析结果，键为摘要。最多 256 条，10 分钟失效，按最近使用顺序淘汰。模型回复和私聊记忆不进入这个缓存。
 
 ## 模型档位
 
@@ -56,7 +61,9 @@ AI_LIGHT_REASONING_EFFORT=auto
 AI_VISION_REASONING_EFFORT=auto
 ```
 
-`*_THINKING` 可用 `auto / enabled / disabled`。`*_REASONING_EFFORT`（推理等级）可用 `auto / none / minimal / low / medium / high / xhigh`：`auto` 不发送参数，其余作为 `reasoning_effort` 发送给服务商，端点不认识该参数时请保持 `auto`。多模态可用 `auto / supported / unsupported`。light 模型留空时继承 default；vision 留空表示没有独立视觉降级档位（对话模型是 mimo-v2/2.5 的 pro/flash 时会自动用同一服务商的 `mimo-v2.5` 识图）。
+`*_THINKING` 可用 `auto / enabled / disabled`，只控制 Chat 端点的 `thinking` 扩展。`*_REASONING_EFFORT` 可用 `auto / none / minimal / low / medium / high / xhigh / max`。`auto` 省略参数，其他值在 Chat 中发为 `reasoning_effort`，在 Responses 中发为 `reasoning.effort`。实际支持等级取决于模型，见 [推理指南](https://developers.openai.com/api/docs/guides/reasoning)。Responses 只在显式选择 `none` 时转发调用方的 `temperature`。
+
+多模态可用 `auto / supported / unsupported`。light 模型留空时继承 default。vision 留空表示没有独立视觉降级档位。对话模型是 mimo-v2/2.5 的 pro/flash 时会自动用同一服务商的 `mimo-v2.5` 识图。
 
 已知只收文字的对话模型（deepseek-chat / deepseek-reasoner、mimo-v2/2.5 的 pro/flash）在 `AI_DEFAULT_MULTIMODAL=auto` 下不会直接收图片，群聊和私聊都先让识图模型转述再回答；如果你的端点其实支持图片，把 `AI_DEFAULT_MULTIMODAL` 设为 `supported`。
 
@@ -150,16 +157,33 @@ Profile 可用 `default / light / vision`；任务级 thinking 可用 `inherit /
 | `AGENT_REPLY_PACE` | `1.0` | 停顿倍率，`0` 为不停顿连发，最大 3 |
 | `AGENT_REPLY_MAX_SPREAD_SECONDS` | `10` | 一次分条里停顿总和上限（0–30 秒），超出就把剩下的合成一条 |
 
-## QQ 与 Telegram 的个人记忆
+## 群洞悉与个人记忆
 
-先执行仓库迁移（版本 `ab74c1629f83`），并打开 `MEMORY_LINK_ENABLED`。两端都需要私聊权限。Telegram 还需要已启用的私聊 Agent、精确的 `YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT` 和有效的 `YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT`。两个平台需由同一 Bot 进程处理验证，重启后请重新申请验证码。
+群洞悉把群背景、Bot 在群里的位置、常来往的成员和成员间关系放在一起。Bot 的位置来自本群直接互动、相互接话、活跃天数及近两周的往来。证据不足时不作推断。一个群有多个 Bot 时各算各的。关系图里的 Bot 连线用来查看相处情况，成员间关系仍可单独编辑和统计。
 
-1. 在任一端好友私聊发 `/绑定账号`。不要把回复转发给别人或发到群里。
-2. 五分钟内，在自己另一平台的私聊输入收到的 `/绑定账号 ybm_…`，核对发起账号尾号。
-3. 在最初的私聊输入第二端给出的 `/确认绑定 ybm_…`。只有这一步成功才开始共享。验证码一次有效，服务端只在进程中保留摘要。
-4. 两端均可发 `/绑定状态` 或 `/解除绑定`。解除后停止从对端召回，各自保留原记录。已发过的消息不会撤回。
+管理员可以从成员详情打开画像、相处方式和共同经历。只读访客看不到管理端的私密详情。私聊里同一个人的称呼、资料、相处边界按人归在一起，来自不同群的群名片、共同熟人、群近况和 Bot 的位置仍带着各自的群背景。遵循成员退出、群屏蔽、遗忘和资料可见范围，见[群聊与私聊记忆打通](#群聊记忆--私聊记忆打通)。
 
-每个平台只允许一个已验证账号，同号不会自动关联。绑定只影响本人明确让 Agent 记住的昵称、称呼、爱好、喜恶、技能、近况。列表合并去重，单值优先保留受保护的本地手工资料，其他以最近的本人更正为准。私聊请求忘记会删除匹配的可共享资料。Telegram 可先用 `/预览忘记 私聊 关键词` 核对范围。账号、聊天记录、管理员权限、群关系、便签、附件、授权原文、登录方式和资产都保持独立。共享值不会自动转发到群里。网页只管理当前账号的原记录。
+### QQ 与 Telegram 绑定
+
+源码部署先备份数据库，在仓库根目录更新依赖、迁移到最新版本，再重启服务。迁移 `ab74c1629f83` 新增平台账号关联表，不改写历史画像。Docker 的迁移步骤见[核心配置](core.md)。
+
+```bash
+uv sync --locked
+uv run nb orm upgrade heads
+```
+
+- 用 `YAWN_PLATFORMS=both` 让同一进程处理两端私聊，保持 `MEMORY_LINK_ENABLED=true`。两端都要有 `ai_chat` 权限，QQ 使用好友私聊。Telegram 用户需先向登记的 Bot 发送 `/start`。
+- 按[私聊试点](telegram-private-pilot.md)在进程环境设置 `YAWN_TELEGRAM_PRIVATE_PILOT=1`、精确的 `YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT` 和 `YAWN_TELEGRAM_PRIVATE_PILOT_MEMORY_ROOT`。目录必须已存在、使用绝对路径且仅服务可写。只绑定个人资料无需开启群转告或群记忆整理。
+
+1. 在任一端私聊发 `/绑定账号`。验证码只在本人的两个私聊中使用。
+2. 五分钟内，在另一平台的私聊输入收到的 `/绑定账号 ybm_…`，核对发起账号尾号。
+3. 回到最初的私聊，输入第二端给出的 `/确认绑定 ybm_…`。确认成功后才开始共享。验证码一次有效，进程只保留摘要，重启需要重新申请。
+4. 在一端说“记住我的爱好：素描”，在另一端问“你记得我的爱好吗”。Telegram 也可直接查 `/查我的记忆 私聊 全部`。
+5. 两端均可发 `/绑定状态` 或 `/解除绑定`。权限撤销会暂停读取，解除绑定后各自保留原记录。可用同一命令取消未完成的绑定。已发消息不会撤回。
+
+每个平台只能关联一个已验证账号。相同数字 ID 不会自动关联。只共享本人明确让 Agent 记住的昵称、称呼、爱好、喜好、讨厌的事、技能和近况。列表合并去重，单值优先保留受保护的本地手工资料，其他以最近的本人更正为准。共享资料按需读取，不复制到对方的记录中。网页仍只管理当前账号的原记录。
+
+**从任一端要求 Agent 忘记都会删除匹配的共享资料。** Telegram 可先用 `/预览忘记 私聊 关键词` 核对范围，回复 Bot 的预览发送 `/确认忘记` 或 `/取消忘记`。绑定不会共享聊天记录、管理员权限、群关系、命令便签、附件、授权原文、登录方式或资产，也不会自动把共享值带进群聊。
 
 ## Agent 媒体与文件
 
@@ -644,6 +668,11 @@ v2 时期的数据库迁移曾执行一次性清理（v3 沿用其结果，没�
 如需跟进群里前面说过的话，另设 `TELEGRAM_GROUP_AGENT_CONTEXT=1` 并重启。
 只读取同一 Bot、同一 Telegram 群的近期文字；已退出或失去权限成员的旧消息、
 转发、附件、其他群及 QQ 不会进入该上下文。开启时只保存 Telegram 确认已发送的文字回复。
+
+如需同时带入群记忆，先按[采集范围](core.md)配置 `TELEGRAM_GROUP_CAPTURE_TARGET`、启用群 Agent、群文本上下文及 `TELEGRAM_GROUP_MEMORY_COMPACTION=1`，再按需开启以下权限。
+
+- `TELEGRAM_GROUP_AGENT_READ_TOOLS=1` 允许使用当前 Bot 和本群范围内的摘要。
+- `TELEGRAM_GROUP_AGENT_PROFILE_TOOLS=1` 允许使用获准成员的画像、关系与 Bot 来往。带入前复核成员身份，退出、离群或无法核实的成员会被排除。转发和定时任务不会自动带入这份资料。
 
 群定时 Agent 默认只处理任务说明。若希望定时唤醒也参考同群近期文字，需同时开启
 `TELEGRAM_GROUP_AGENT_SCHEDULE_TOOLS=1`、`TELEGRAM_GROUP_AGENT_CONTEXT=1` 和
