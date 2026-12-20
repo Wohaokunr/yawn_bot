@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -137,9 +138,13 @@ async def test_binding_expiration_and_cancellation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from nonebot.exception import FinishedException, NoLogException
+    from test_private_agent import _private_event
+
     from src.plugins.yawn_core.data_models.memory_account import MemoryAccount
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
     from src.plugins.yawn_core.yawn_agent import account_binding as binding
+    from src.plugins.yawn_core.yawn_agent import commands
 
     await _db_tables(chat, MemoryAccount)
     monkeypatch.setattr(binding, "_pending", {})
@@ -168,13 +173,49 @@ async def test_binding_expiration_and_cancellation(
         monkeypatch.setattr(binding, "_TTL", 300)
         code = (await binding.handle_binding(db, peer, "/绑定账号")).split()[-1]
         command = f"/绑定账号 {code}"
-        second = (await binding.handle_binding(db, owner, command)).split()[-1]
+        finish = AsyncMock(side_effect=FinishedException)
+        monkeypatch.setattr(commands._binding, "finish", finish)
+
+        async def qq_command(text: str, sub_type: str = "friend") -> str:
+            event = _private_event(text, user_id=owner.user_id, sub_type=sub_type)
+            assert commands._binding_event(event)
+            with pytest.raises(NoLogException):
+                event.get_log_string()
+            with pytest.raises(FinishedException):
+                await commands.handle_account_binding(event, db)
+            return finish.await_args.args[0]
+
+        assert "好友私聊" in await qq_command(command, "group")
+        assert "请单独发送" in await qq_command(f"误发 {code}")
+        second = (await qq_command(command)).split()[-1]
         assert "已绑定" in await binding.handle_binding(db, peer, f"/确认绑定 {second}")
         assert [peer] == await binding.linked_owners(db, owner.user_id, owner.scope)
         db.add(chat.feature(user_id=owner.user_id, feature="ai_chat", enabled=False))
         await db.commit()
         assert not await binding.linked_owners(db, peer.user_id, peer.scope)
-        assert "已解除" in await binding.handle_binding(db, owner, "/解除绑定")
+        assert "已解除" in await qq_command("/解除绑定")
+        assert "没有绑定" in await qq_command("/绑定状态")
+
+
+def test_verification_codes_stay_out_of_quotes_groups_and_logs() -> None:
+    from test_private_agent import _private_event
+
+    from src.plugins.yawn_core.yawn_agent import commands
+    from src.yawn_telegram_adapter import (
+        _contains_web_code,
+        _private_command_description,
+    )
+
+    assert not commands._binding_event(_private_event("你好"))
+    text = "/绑定账号 ybm_" + "a" * 24
+    private = _update(text)
+    assert not _contains_web_code(private)
+    assert "ybm_" not in str(_private_command_description(private))
+    quote = _update("这是什么")
+    quote["message"]["reply_to_message"] = private["message"]
+    assert _contains_web_code(quote)
+    private["message"]["chat"]["type"] = "supergroup"
+    assert _contains_web_code(private)
 
 
 def test_migration_never_links_by_number_or_drops_an_active_binding() -> None:
