@@ -48,7 +48,7 @@ function MemberPortrait({ groupId, userId }: { groupId: string; userId: string }
   const portrait = useApiQuery({
     queryKey: ["relation-member-profile", groupId, userId],
     keepPreviousData: false,
-    fetcher: (signal) => api<MemoryItem[]>(`/agent/groups/${groupId}/memories?subjectUserId=${userId}&pageSize=10`, { signal })
+    fetcher: (signal) => api<MemoryItem[]>(`/agent/groups/${groupId}/memories?subjectUserId=${userId}&portraitOnly=true&pageSize=3`, { signal })
       .then(({ data }) => data.filter((item) => item.subjectUserId === userId && ["core", "profile", "manual"].includes(item.type)).slice(0, 3)),
     invalidation: { resources: ["agent_memory", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });

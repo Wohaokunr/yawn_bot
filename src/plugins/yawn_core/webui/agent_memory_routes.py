@@ -87,6 +87,8 @@ async def get_memories(
     search: str = Query(default="", max_length=120),
     memory_type: str = Query(default="", alias="type", max_length=24),
     subject_user_id: EntityId | None = Query(default=None, alias="subjectUserId"),
+    *,
+    portrait_only: Annotated[bool, Query(alias="portraitOnly")] = False,
     platform_filter: Annotated[
         Literal["qq", "telegram"] | None, Query(alias="platform")
     ] = None,
@@ -107,6 +109,8 @@ async def get_memories(
     if guest_view:
         # 访客的 Bot 关系限于阶段和标签，不能从通用记忆列表绕过详情权限。
         clauses.append(AgentMemory.memory_type != BOND_MEMORY_TYPE)
+    if portrait_only:
+        clauses.append(AgentMemory.memory_type.in_(_SUBJECT_MEMORY_TYPES))
     if memory_type:
         clauses.append(AgentMemory.memory_type == memory_type)
     if subject_user_id is not None:

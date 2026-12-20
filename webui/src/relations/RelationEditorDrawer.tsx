@@ -236,7 +236,7 @@ export function RelationEditorDrawer({
     <Drawer
       className={`relations-editor-drawer ${mode === "create" ? "relations-create-drawer" : "relations-edit-drawer"}`}
       open={open}
-      width={520}
+      size={520}
       title={mode === "create" ? "新增关系边" : `编辑关系边 · ${editing?.type ?? ""}`}
       onClose={onClose}
       destroyOnHidden={false}

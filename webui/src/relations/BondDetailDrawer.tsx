@@ -171,7 +171,7 @@ export function BondDetailDrawer({
     <Drawer
       open={userId !== null}
       onClose={onClose}
-      width={520}
+      size={520}
       destroyOnHidden
       title={bond ? <span>Bot 和 {bond.name} 的关系</span> : "Bot 与成员的关系"}
       extra={bond && !readOnly && (

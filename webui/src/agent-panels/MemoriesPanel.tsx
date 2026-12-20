@@ -48,7 +48,7 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
     keepPreviousData: false,
     fetcher: (signal) => api<MemoryItem[]>(
       `/agent/groups/${groupId}/memories?page=${page}&pageSize=20&search=${encodeURIComponent(term)}`
-      + (type ? `&type=${type}` : "") + (subject ? `&subjectUserId=${encodeURIComponent(subject)}` : ""),
+      + (type ? `&type=${type}` : "") + (subject ? `&subjectUserId=${encodeURIComponent(subject)}&portraitOnly=true` : ""),
       { signal },
     ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
     invalidation: {
@@ -215,7 +215,7 @@ export function MemoriesPanel({ groupId, readOnly = false, subject }: {
       <div className="memory-filters">
         <Input prefix={<SearchOutlined />} placeholder="搜索标题或内容" allowClear maxLength={120} aria-label="搜索记忆"
           value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-        <Select aria-label="记忆类型" value={type} options={[{ value: "", label: "全部类型" }, ...memoryTypes]}
+        <Select aria-label="记忆类型" value={type} options={[{ value: "", label: "全部类型" }, ...memoryTypes.filter(({ value }) => !subject || value !== "summary")]}
           onChange={(value) => { setType(value); setPage(1); }} />
       </div>
       {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} />

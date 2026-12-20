@@ -81,7 +81,7 @@ beforeEach(() => {
       }],
       background: { text: "周五有读书会", updatedAt: null },
     });
-    if (path.includes("/memories?subjectUserId=1&")) return envelope([
+    if (path.includes("/memories?subjectUserId=1&portraitOnly=true&pageSize=3")) return envelope([
       { id: "p", subjectUserId: "1", type: "profile", content: "喜欢科幻小说" },
       { id: "b", subjectUserId: "1", type: "bond", content: "经历原文仅在详情" },
     ]);

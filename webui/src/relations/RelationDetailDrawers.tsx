@@ -74,7 +74,7 @@ export function EdgeDetailDrawer({
   const writable = !ctx.readOnly && !ctx.locked;
 
   return (
-    <Drawer open={!!edge} width={460} title="关系边详情" onClose={onClose} className="rel-edge-drawer">
+    <Drawer open={!!edge} size={460} title="关系边详情" onClose={onClose} className="rel-edge-drawer">
       {edge && (
         <div className="rel-drawer-stack">
           <div className="rel-edge-hero">
@@ -166,7 +166,7 @@ export function MemberDrawer({
   const name = userId ? ctx.nameOf(userId) : "";
 
   return (
-    <Drawer open={!!userId} width={480} title={userId ? `${name} · 关系档案` : ""} onClose={onClose} className="rel-member-drawer">
+    <Drawer open={!!userId} size={480} title={userId ? `${name} · 关系档案` : ""} onClose={onClose} className="rel-member-drawer">
       {userId && !graph && <div className="rel-center"><Spin /></div>}
       {userId && graph && (
         <div className="rel-drawer-stack">

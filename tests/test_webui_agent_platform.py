@@ -296,6 +296,7 @@ async def test_memory_subjects_aggregate_before_limiting_members(
         # 隐藏条目比可见画像更新，过滤必须发生在截断前。
         for index, (user_id, kind) in enumerate(
             [
+                (111, "bond"),
                 (0, "summary"),
                 (_QQ_OPTED_OUT, "profile"),
                 (expired_member, "profile"),
@@ -304,7 +305,7 @@ async def test_memory_subjects_aggregate_before_limiting_members(
                 (333, "manual"),
                 (222, "profile"),
             ],
-            start=-3,
+            start=-4,
         ):
             db.add(
                 AgentMemory(
@@ -320,6 +321,11 @@ async def test_memory_subjects_aggregate_before_limiting_members(
                 )
             )
         await db.commit()
+    preview = (await web[0].get(
+        f"{_API}/{_QQ_GROUP}/memories",
+        params={"subjectUserId": 111, "portraitOnly": True, "pageSize": 1},
+    )).json()
+    assert [row["type"] for row in preview["data"]] == ["core"]
     url = f"{_API}/{_QQ_GROUP}/memories/subjects"
     first = (await guest.get(url, params={"pageSize": 2})).json()
     last = (await guest.get(url, params={"pageSize": 2, "page": 2})).json()
@@ -335,6 +341,7 @@ async def test_memory_subjects_aggregate_before_limiting_members(
     assert [entry["userId"] for entry in data] == ["111", "333", "222"]
     assert [entry["nickname"] for entry in data] == ["小明", "", "小红"]
     assert [entry["total"] for entry in data] == [2, 1, 1]
+    assert preview["meta"]["total"] == data[0]["total"]
     assert data[0]["counts"] == {"profile": 1, "core": 1, "manual": 0}
     assert data[0]["updatedAt"] == "2026-08-23T10:00:00+08:00"
     assert data[1]["counts"]["manual"] == 1

@@ -459,7 +459,7 @@ button.rel-member-chip:hover { border-color: var(--brand); background: color-mix
 .rel-rank-bar { height: 5px; border-radius: 999px; background: var(--border-soft); overflow: hidden; }
 .rel-rank-bar span { display: block; height: 100%; background: var(--brand); border-radius: 999px; }
 .rel-rank-value { font-size: 12px; color: var(--ink-secondary); text-align: right; font-variant-numeric: tabular-nums; }
-.rel-community-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.rel-community-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
 .rel-community { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border-soft); border-left: 3px solid var(--rel-community); background: color-mix(in srgb, var(--rel-community) 4%, var(--surface)); display: flex; flex-direction: column; gap: 8px; }
 .rel-community-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rel-community-swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--rel-community); }
@@ -685,8 +685,7 @@ label.rg-settings-row { cursor: pointer; }
   .rel-kbd-hint { display: none; }
   .rel-cell-relation { flex-wrap: wrap; }
   .rel-view-body { padding: 10px; }
-  .rel-insights-people,
-  .rel-insights-charts,
+  .rel-insights-charts { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
   .rel-health-factors,
   .rel-fact-grid { grid-template-columns: 1fr 1fr; }
   .rel-health-body { flex-direction: column; align-items: stretch; }
@@ -698,11 +697,18 @@ label.rg-settings-row { cursor: pointer; }
   .rel-queue-row { grid-template-columns: auto minmax(0, 1fr) 96px; }
   .rel-queue-row .rel-fresh { display: none; }
   .rel-member-grid { grid-template-columns: 1fr; }
-  .rg-wrap { height: 560px; }
+  .rg-wrap { height: auto; touch-action: auto; }
+  .rg-svg { height: clamp(340px, 50dvh, 480px); touch-action: none; }
+  .rg-wrap.rg-maximized { overflow-y: auto; }
+  .rg-maximized .rg-svg { height: 70dvh; }
   .rg-search { width: 110px; }
-  .rg-legend { max-width: calc(100% - 20px); bottom: 10px; }
   .rg-minimap, .rg-status { display: none; }
-  .rg-card { top: auto; bottom: 60px; width: calc(100% - 20px); }
+  .rg-card, .rg-legend { position: relative; inset: auto; margin: 10px; width: auto; max-width: none; }
+  .rg-legend { max-height: 120px; }
+}
+@media (max-width: 440px) {
+  .rel-queue-panel .ant-segmented { width: 100%; }
+  .rel-queue-panel .ant-segmented-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .rg-node-core, .rg-edge, .rg-card, .rel-kpi, .rel-member-card { animation: none !important; transition: none !important; }

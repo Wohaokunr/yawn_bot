@@ -560,7 +560,6 @@ export function RelationGraphView({
   const [smoothTransform, setSmoothTransform] = useState(false);
   // 实时模拟期间的位置覆盖层；null 表示未在模拟。
   const [simPositions, setSimPositions] = useState<Map<string, LayoutPosition> | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const smoothTimerRef = useRef(0);
   const simRef = useRef<Simulation<SimNode, SimLink> | null>(null);
@@ -669,7 +668,7 @@ export function RelationGraphView({
   }, [applyTransformAnimated]);
 
   useEffect(() => {
-    const element = containerRef.current;
+    const element = svgRef.current;
     if (!element) return;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
@@ -683,7 +682,7 @@ export function RelationGraphView({
     if (size.w > 0 && size.h > 0 && layout.size > 0) doFit();
   }, [layout, size.w, size.h, doFit]);
 
-  // 外部聚焦请求：必要时打开“无边成员”，选中并居中。
+  // 从洞悉查看 Bot 时保留全图和周围的联系人，普通成员则定位到本人。
   const pendingFocusRef = useRef<string | null>(null);
   useEffect(() => {
     if (!focusRequest) return;
@@ -692,7 +691,8 @@ export function RelationGraphView({
     if (!filtered.nodes.some((item) => item.userId === node.userId)) setShowIsolated(true);
     setSelectedNodeId(node.userId);
     setSelectedEdgeId(null);
-    pendingFocusRef.current = node.userId;
+    pendingFocusRef.current = isAgentNode(node.userId) ? null : node.userId;
+    if (isAgentNode(node.userId)) doFit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest?.nonce]);
   useEffect(() => {
@@ -1070,7 +1070,9 @@ export function RelationGraphView({
     const { opacity, active } = edgeOpacity(edge);
     const width = edgeWidth(edge.confidence);
     const dashed = isDashedRelationType(edge.type);
-    const showLabel = active || (settings.edgeLabels && opacity > 0.2);
+    const showLabel = isAgentNode(edge.subjectUserId)
+      ? focusEdge === edge.id
+      : active || (settings.edgeLabels && opacity > 0.2);
     return (
       <g
         key={edge.id}
@@ -1347,7 +1349,6 @@ export function RelationGraphView({
       {maximized && <div className="rg-maximize-backdrop" onClick={() => setMaximized(false)} />}
       <div
         className={maximized ? "rg-wrap rg-maximized" : "rg-wrap"}
-        ref={containerRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
         aria-label="人物关系图谱，可用 F 适配、加减号缩放"

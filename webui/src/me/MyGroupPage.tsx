@@ -148,7 +148,7 @@ export function MyGroupPage(): React.JSX.Element {
             <Text type="secondary" className="me-hint me-tab-hint">
               看看 Bot 在群里的位置、和谁有来往，以及群友之间的关系。这里仅展示概况，已退出记忆的成员不会出现。
             </Text>
-            <RelationsPanel groupId={groupId} readOnly />
+            <RelationsPanel key={groupId} groupId={groupId} readOnly />
           </>,
         },
         {
