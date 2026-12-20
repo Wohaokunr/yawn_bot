@@ -1412,7 +1412,8 @@ async def _recall_groups(
     for group in _visible(ctx, link):
         try:
             rows = await search_group_memories(
-                ctx.session, group.group_id, query, limit=_RECALL_PER_GROUP * 3, now=ctx.now
+                ctx.session, group.group_id, query, limit=_RECALL_PER_GROUP * 3, now=ctx.now,
+                bond_bot_id=ctx.bot_id,
             )
         except Exception:  # noqa: BLE001
             continue

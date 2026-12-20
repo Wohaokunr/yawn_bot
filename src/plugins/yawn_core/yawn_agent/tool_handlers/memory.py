@@ -8,7 +8,7 @@ from sqlalchemy import or_, select
 from ...data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
 from ...data_models.user_group import UserGroup
 from ..bot_bond import (
-    BOND_MEMORY_TYPE,
+    bond_moments,
     bond_summary,
     forget_member_bond,
     note_member_bond,
@@ -561,31 +561,9 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             result = {"user_id": subject_id, "known": False}
         else:
             summary = bond_summary(bond, now)
-            moment_rows = list(
-                (
-                    await session.execute(
-                        select(AgentMemory)
-                        .where(
-                            AgentMemory.group_id == group_id,
-                            AgentMemory.subject_user_id == subject_id,
-                            AgentMemory.memory_type == BOND_MEMORY_TYPE,
-                            *(
-                                (AgentMemory.scope == receiver.memory_scope,
-                                 AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
-                                 AgentMemory.related_user_ids == [subject_id])
-                                if receiver else ()
-                            ),
-                            (
-                                AgentMemory.expires_at.is_(None)
-                                | (AgentMemory.expires_at >= now)
-                            ),
-                        )
-                        .order_by(AgentMemory.updated_at.desc())
-                        .limit(_BOND_TOOL_MOMENTS)
-                    )
-                )
-                .scalars()
-                .all()
+            moment_rows = await bond_moments(
+                session, group_id, subject_id, bot_id, receiver=receiver,
+                now=now, limit=_BOND_TOOL_MOMENTS,
             )
             record_access((int(row.id or 0) for row in moment_rows), now=now)
             result = {
@@ -636,7 +614,7 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             raise PermissionError("记忆删除需要明确的调用者")
         forgotten = await forget_member_bond(
             session, group_id=group_id, user_id=int(context.actor_user_id),
-            receiver=receiver,
+            receiver=receiver, bot_id=int(getattr(context.bot, "self_id", 0) or 0),
         )
         result = {
             "removed": (

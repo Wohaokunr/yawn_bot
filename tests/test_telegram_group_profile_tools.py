@@ -215,6 +215,7 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
         )
     )
     await db.commit()
+    initial: list[str] = []
     proposals: list[tuple[str, dict[str, Any]]] = []
     results: list[dict[str, Any]] = []
 
@@ -228,6 +229,7 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
             results.extend(previous)
             response = ChatCompletionMessage(role="assistant", content="已处理")
         else:
+            initial.append(str(messages))
             assert {
                 "get_person_profile",
                 "get_my_relationship",
@@ -260,7 +262,12 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
             "result"
         ]
     ] == ["小竹"]
+    assert "一起读书" not in initial[-1]
+    monkeypatch.setenv("TELEGRAM_GROUP_AGENT_CONTEXT", "1")
     bond = (await ask("get_my_relationship", {}))["result"]
+    assert all(term in initial[-1] for term in ("小竹", "一起读书", "my_place"))
+    assert "hidden" not in initial[-1]
+    monkeypatch.delenv("TELEGRAM_GROUP_AGENT_CONTEXT")
     assert (
         bond["known"] and bond["user_id"] == TELEGRAM_ID and bond["interactions"] == 1
     )

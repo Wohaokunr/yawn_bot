@@ -236,6 +236,7 @@ class AgentContextRepository:
 
         base = [
             AgentMemory.group_id == group_id,
+            AgentMemory.memory_type != "bond",
             AgentMemory.visibility.in_(("group", "public")),
             (AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now)),
         ]
@@ -332,6 +333,7 @@ class AgentContextRepository:
         *,
         opted_out: set[int] | frozenset[int],
         participant_ids: set[int],
+        receiver_bot_id: int = 0,
     ) -> list[AgentRelation]:
         if not participant_ids:
             return []
@@ -341,6 +343,7 @@ class AgentContextRepository:
                     select(AgentRelation)
                     .where(
                         AgentRelation.group_id == group_id,
+                        AgentRelation.receiver_bot_id == receiver_bot_id,
                         AgentRelation.subject_user_id.not_in(opted_out),
                         AgentRelation.object_user_id.not_in(opted_out),
                         or_(

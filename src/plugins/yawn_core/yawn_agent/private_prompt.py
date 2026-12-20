@@ -114,6 +114,7 @@ PRIVATE_CONTEXT_GUIDE = (
     "别背资料、别说“我查到”“资料显示”；不拿群里别人的事当八卦转述。"
     "earlier_chat 是更早聊到的事，follow_up 是他提过还没下文的事，时机合适关心一句，别每轮都问。"
     "他问起群里的事、你记得他什么、以前聊过什么，用 recall 查到再说，查不到就直说不记得。"
+    "bonds_in_groups 里的 my_place 是你在那个群的来往情况，stage 和称呼只对应你和他。"
     "group_profile 里 he_told_you 是他在群里亲口说的，as_of 是记到哪天，旧近况别当成现在；"
     "memory_conflicts 是私聊和群里记的不一样，以私聊为准，合适时可以确认一句。"
     "memory_rules 是他定的规矩：no_group_talk 就别主动提群里的事，skip_groups 里的群别提，groups_also_know 是他允许群里也知道的类别；"

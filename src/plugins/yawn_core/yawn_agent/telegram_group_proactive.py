@@ -310,6 +310,8 @@ async def consider_active_interjection(  # noqa: C901, PLR0911 - independent nat
                     canonical_bot,
                     current,
                     model=resolve_llm_request("agent_proactive").model,
+                    bot=bot if not incoming.forwarded else None,
+                    native_chat_id=event.chat.id,
                 )
             if not context.get("messages") or not await allowed():
                 return

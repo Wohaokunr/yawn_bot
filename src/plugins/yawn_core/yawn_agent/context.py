@@ -317,6 +317,7 @@ def build_context(
                 "key",
                 "content",
                 "source_scope",
+                "self_told",
             )
             if item.get(key) not in (None, "", [], {})
         }

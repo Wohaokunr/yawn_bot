@@ -757,7 +757,7 @@ async def _model_summary(
                     "prior_summary": prior_summary[-1600:],
                     "prior_public_summary": prior_public_summary[-600:],
                     "known_facts": list(known_facts or [])[:_KNOWN_FACTS_LIMIT],
-                    "bot_user_id": (bot_user_ids or [None])[0],
+                    "bot_user_id": bot_user_ids[0] if bot_user_ids and len(bot_user_ids) == 1 else None,
                     "known_bonds": list(known_bonds or []),
                     "messages": payload,
                 },
@@ -1564,9 +1564,16 @@ async def _compact_group_memory_locked(  # noqa: PLR0911 - batch checkpoints
                 {int(row.user_id) for row in fresh_rows if row.role == "bot"}
                 | {int(row.bot_id) for row in fresh_rows if int(row.bot_id or 0)}
             )
+            if len(batch_bots) > 1:
+                by_message = {row.id: row.bot_id for row in fresh_rows}
+                for message in payload:
+                    message["bot_id"] = by_message[message["id"]]
             known_bond_rows = (
-                await prefetch_bonds(session, group_id, user_ids={int(row.user_id) for row in member_rows})
-                if receiver is None else None
+                await prefetch_bonds(
+                    session, group_id, user_ids={int(row.user_id) for row in member_rows},
+                    bot_id=batch_bots[0],
+                )
+                if receiver is None and len(batch_bots) == 1 else None
             )
             if receiver is not None and await telegram_group_compaction_receiver(session, group_id) != receiver:
                 await session.rollback()

@@ -190,6 +190,7 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
 
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
     tool_results: list[dict[str, Any]] = []
+    initial: list[str] = []
 
     async def complete(
         messages: Any, tools: Any, **_kwargs: Any
@@ -201,6 +202,7 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
             tool_results.extend(received)
             reply = ChatCompletionMessage(role="assistant", content="已查询")
         else:
+            initial.append(str(messages))
             names = {tool["function"]["name"] for tool in tools}
             assert {"get_recent_group_messages", "search_group_memory"} <= names
             assert (
@@ -223,6 +225,10 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
         await bot.handle_event(Event.parse_event(raw))
 
     await dispatch("查林场约定", 50)
+    assert "group_summary" in initial[0] and "北门" in initial[0]
+    assert all(
+        term not in initial[0] for term in ("林场旧记忆", "另一台 Bot", "已离开")
+    )
     assert len(tool_results[0]["result"]) == 1
     cursor_id = await db.scalar(
         select(memory_row.id).where(

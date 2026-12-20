@@ -9,11 +9,11 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from ..data_models.agent_bot_bond import AgentBotBond
@@ -26,7 +26,9 @@ from ..yawn_agent.bot_bond import (
     BOND_STAGE_LABELS,
     BOND_STAGES,
     BOND_TEXT_FIELDS,
+    bond_moments,
     bond_summary,
+    bond_table_missing,
     clean_bond_text,
     forget_member_bond,
     recompute,
@@ -62,11 +64,6 @@ _MOMENT_LIMIT = 30
 _TABLE_MISSING_HINT = "Bot 关系表尚未迁移，请先执行 nb orm upgrade"
 
 
-def _table_missing(error: Exception) -> bool:
-    text = str(error).lower()
-    return "no such table" in text or "does not exist" in text
-
-
 async def _bond_clauses(db: Any, group_id: int) -> list[Any]:
     clauses: list[Any] = [AgentBotBond.group_id == group_id]
     hidden = await opted_out_user_ids(db, group_id)
@@ -75,22 +72,31 @@ async def _bond_clauses(db: Any, group_id: int) -> list[Any]:
     return clauses
 
 
-async def _moment_counts(db: Any, group_id: int, user_ids: set[int]) -> dict[int, int]:
+async def _moment_counts(
+    db: Any, group_id: int, user_ids: set[int]
+) -> dict[tuple[int, int], int]:
     if not user_ids:
         return {}
-    now = now_beijing()
-    rows = (
-        await db.execute(
-            select(AgentMemory.subject_user_id, func.count(AgentMemory.id))
-            .where(
-                *active_group_memory_clauses(group_id, now),
-                AgentMemory.memory_type == BOND_MEMORY_TYPE,
-                AgentMemory.subject_user_id.in_(user_ids),
-            )
-            .group_by(AgentMemory.subject_user_id)
+    # 一次聚合整页，键中的 Bot 归属与 bond_moments 一致。
+    rows = await db.execute(
+        select(AgentBotBond.bot_id, AgentBotBond.user_id, func.count(AgentMemory.id))
+        .join(
+            AgentMemory,
+            (AgentMemory.subject_user_id == AgentBotBond.user_id)
+            & (AgentMemory.group_id == AgentBotBond.group_id)
+            & AgentMemory.memory_key.like(
+                "bond:" + cast(AgentBotBond.bot_id, String) + ":%"
+            ),
         )
-    ).all()
-    return {int(user_id): int(count) for user_id, count in rows}
+        .where(
+            *active_group_memory_clauses(group_id, now_beijing()),
+            AgentMemory.scope == "group",
+            AgentMemory.memory_type == BOND_MEMORY_TYPE,
+            AgentBotBond.user_id.in_(user_ids),
+        )
+        .group_by(AgentBotBond.bot_id, AgentBotBond.user_id)
+    )
+    return {(bot, uid): int(count) for bot, uid, count in rows}
 
 
 def serialize_bond(row: AgentBotBond, *, name: str, moments: int = 0) -> dict[str, Any]:
@@ -204,7 +210,7 @@ async def list_bonds(
                 or 0
             )
         except (OperationalError, ProgrammingError) as error:
-            if not _table_missing(error):
+            if not bond_table_missing(error):
                 raise
             return ok([], {**page_meta(page, page_size, 0), "tableReady": False})
         rows = list(
@@ -229,7 +235,7 @@ async def list_bonds(
         else serialize_bond(
             row,
             name=names.get(int(row.user_id), str(row.user_id)),
-            moments=moments.get(int(row.user_id), 0),
+            moments=moments.get((row.bot_id, row.user_id), 0),
         )
         for row in rows
     ]
@@ -249,7 +255,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
                 (await db.execute(select(AgentBotBond).where(*clauses))).scalars().all()
             )
         except (OperationalError, ProgrammingError) as error:
-            if not _table_missing(error):
+            if not bond_table_missing(error):
                 raise
             return ok({"tableReady": False, "total": 0, "stageCounts": []})
         summaries = [(row, bond_summary(row, now)) for row in rows]
@@ -332,7 +338,7 @@ async def _load_bond(
             (await db.execute(statement.order_by(AgentBotBond.id))).scalars().all()
         )
     except (OperationalError, ProgrammingError) as error:
-        if not _table_missing(error):
+        if not bond_table_missing(error):
             raise
         raise HTTPException(status.HTTP_409_CONFLICT, _TABLE_MISSING_HINT) from None
     if not rows:
@@ -346,7 +352,7 @@ async def get_bond(
     group_id: int,
     user_id: int,
     _session: RelationViewSession,
-    bot_id: int | None = Query(default=None, alias="botId", gt=0),
+    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
 ) -> dict[str, Any]:
     guest = is_guest_view(_session)
     async with get_session() as db:
@@ -357,21 +363,8 @@ async def get_bond(
         if guest:
             return ok(serialize_guest_bond(row, name=name))
         now = now_beijing()
-        moments = list(
-            (
-                await db.execute(
-                    select(AgentMemory)
-                    .where(
-                        *active_group_memory_clauses(group_id, now),
-                        AgentMemory.subject_user_id == user_id,
-                        AgentMemory.memory_type == BOND_MEMORY_TYPE,
-                    )
-                    .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
-                    .limit(_MOMENT_LIMIT)
-                )
-            )
-            .scalars()
-            .all()
+        moments = await bond_moments(
+            db, group_id, user_id, row.bot_id, now=now, limit=_MOMENT_LIMIT
         )
         evidence_ids = list(row.evidence_message_ids or [])[-_EVIDENCE_PREVIEW:]
         evidence_rows = (
@@ -381,6 +374,7 @@ async def get_bond(
                         select(GroupAgentMessage)
                         .where(
                             GroupAgentMessage.group_id == group_id,
+                            GroupAgentMessage.bot_id == row.bot_id,
                             GroupAgentMessage.id.in_(evidence_ids),
                         )
                         .order_by(GroupAgentMessage.id.desc())
@@ -424,7 +418,7 @@ async def patch_bond(
     user_id: int,
     body: BondPatchBody,
     _session: AdminWriteSession,
-    bot_id: int | None = Query(default=None, alias="botId", gt=0),
+    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
 ) -> dict[str, Any]:
     updates = body.model_dump(exclude_unset=True)
     if not updates:
@@ -485,7 +479,9 @@ async def patch_bond(
         names = await member_names(db, group_id, {user_id})
         moments = await _moment_counts(db, group_id, {user_id})
         result = serialize_bond(
-            row, name=names.get(user_id, str(user_id)), moments=moments.get(user_id, 0)
+            row,
+            name=names.get(user_id, str(user_id)),
+            moments=moments.get((row.bot_id, user_id), 0),
         )
     await hub.notify_change("agent_bond", str(user_id), group_id=group_id)
     return ok(result)
@@ -493,41 +489,21 @@ async def patch_bond(
 
 @router.delete("/agent/groups/{group_id}/bonds/{user_id}")
 async def reset_bond(
-    group_id: int, user_id: int, _session: AdminWriteSession
+    group_id: int,
+    user_id: int,
+    _session: AdminWriteSession,
+    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
 ) -> dict[str, Any]:
-    """重置 Bot 与该成员的关系：删除关系行与非手工的共同经历，之后重新积累。"""
+    """只重置选中的 Bot 和该成员的关系，保留手工经历。"""
 
     async with get_session() as db:
         await require_group(db, group_id)
-        try:
-            exists = await db.scalar(
-                select(func.count(AgentBotBond.id)).where(
-                    AgentBotBond.group_id == group_id, AgentBotBond.user_id == user_id
-                )
-            )
-        except (OperationalError, ProgrammingError) as error:
-            if not _table_missing(error):
-                raise
-            raise HTTPException(status.HTTP_409_CONFLICT, _TABLE_MISSING_HINT) from None
-        if not exists:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Bot 与该成员还没有关系记录")
-        # 管理员主动重置连手工内容一起清掉：先把 manual 改回 auto 再走统一删除。
-        rows = list(
-            (
-                await db.execute(
-                    select(AgentBotBond).where(
-                        AgentBotBond.group_id == group_id,
-                        AgentBotBond.user_id == user_id,
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for row in rows:
-            row.source_kind = "auto"
+        row = await _load_bond(db, group_id, user_id, bot_id)
+        row.source_kind = "auto"
         await db.flush()
-        result = await forget_member_bond(db, group_id=group_id, user_id=user_id)
+        result = await forget_member_bond(
+            db, group_id=group_id, user_id=user_id, bot_id=row.bot_id
+        )
         await db.commit()
     await hub.notify_change("agent_bond", str(user_id), group_id=group_id)
     return ok(result)
@@ -539,7 +515,7 @@ async def add_bond_moment(
     user_id: int,
     body: BondMomentBody,
     _session: AdminWriteSession,
-    bot_id: int | None = Query(default=None, alias="botId", gt=0),
+    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)

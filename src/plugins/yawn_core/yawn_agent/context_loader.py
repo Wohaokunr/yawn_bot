@@ -25,8 +25,6 @@ from .emotion import emotion_context_state
 from .log import dbg
 from .member_standing import merge_speaker_standing
 from .memory import (
-    dedupe_symmetric_relations,
-    effective_relation_confidence,
     rank_memories,
 )
 from .memory_access import record_access
@@ -34,6 +32,7 @@ from .memory_hygiene import contains_pii, looks_like_instruction
 from .memory_link import shared_facts_for_group
 from .persona import effective_persona_card
 from .schedule_wake import wake_prompt_payload
+from .social_memory import group_positions, relation_lines
 
 _MEMORY_CONTEXT_CHAR_BUDGET = 6_000
 _MEMORY_CONTEXT_LIMIT = 24
@@ -348,6 +347,7 @@ async def load_context(
             "type": "shared_by_member" if shared_fact else row.memory_type,
             "subject_user_id": subject_id or None,
             "subject_name": name_by_id.get(subject_id) if subject_id else None,
+            **({"self_told": True} if row.source_kind == "agent" else {}),
             "key": row.memory_key,
             "content": "",
             # 两位小数足够模型判断强弱，长浮点只是浪费 token 并让稳定层抖动。
@@ -392,40 +392,7 @@ async def load_context(
         participant_ids=participant_ids,
     )
 
-    def _relation_label(user_id: int) -> str:
-        # 只加载近期相关成员；解析不到名字时兜底 QQ 号，避免渲染成 null。
-        name = name_by_id.get(int(user_id))
-        return f"{name}({user_id})" if name else str(user_id)
-
-    # 生效置信度按"最后见到"分段降权：沉寂数月的老边让位给近期仍在互动的新边。
-    ranked_relations = sorted(
-        dedupe_symmetric_relations(
-            sorted(
-                relation_rows,
-                key=lambda row: (
-                    -effective_relation_confidence(
-                        float(row.confidence or 0.0), row.last_seen_at, context_now
-                    ),
-                    int(row.id or 0),
-                ),
-            )
-        ),
-        key=lambda row: (
-            -effective_relation_confidence(
-                float(row.confidence or 0.0), row.last_seen_at, context_now
-            ),
-            -int(row.evidence_count or 0),
-            int(row.id or 0),
-        ),
-    )[:20]
-    relations: list[str] = []
-    for row in ranked_relations:
-        line = (
-            f"{_relation_label(int(row.subject_user_id))} "
-            f"—{row.relation_type}→ {_relation_label(int(row.object_user_id))}"
-        )
-        note = str(row.note or "").strip()
-        relations.append(f"{line}：{note}" if note else line)
+    relations = relation_lines(relation_rows, name_by_id, now=context_now)
     context_bonds = await load_context_bonds(
         repo.session,
         group_id,
@@ -506,6 +473,10 @@ async def load_context(
         f"今日主动发言={activity.proactive_today} 最后消息={activity.last_message_at} "
         f"最后发言={activity.last_agent_at}"
     )
+    positions = {}
+    if bot_id is not None:
+        positions = await group_positions(session, {group_id}, bot_id=bot_id, now=context_now)
+        repo.query_count += 1
     (_record_db_queries or record_agent_context_db_queries)(repo.query_count)
     dbg(f"群 {group_id} 上下文组装完成: 群名={group.group_name if group else None!r}")
     context = build_context(
@@ -526,6 +497,8 @@ async def load_context(
         ),
         reference_at=context_now,
     )
+    if bot_id is not None and (place := positions.get((group_id, bot_id))):
+        context["my_place"] = place
     if wake := wake_prompt_payload(group_id):
         # 定时任务到点：任务事实放进实时状态层（易变），不进稳定前缀。
         context["scheduled_wake"] = wake

@@ -741,6 +741,101 @@ async def test_context_injects_speaker_bond_with_moments() -> None:
     await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_multi_bot_recall_and_reset_are_per_receiver(webui) -> None:
+    from src.plugins.yawn_core.yawn_agent.memory_retrieval import search_group_memories
+    from src.plugins.yawn_core.yawn_agent.social_memory import group_positions
+
+    other = BOT + 1
+    async with webui.factory() as db:
+        db.add(
+            _bond(
+                bot_id=other,
+                user_id=1,
+                exchange_count=5,
+                active_days=3,
+                last_interaction_at=NOW,
+                label="另一台",
+            )
+        )
+        for bot in (BOT, other):
+            await bond_mod.store_moment(
+                db,
+                group_id=GROUP,
+                bot_id=bot,
+                user_id=1,
+                content="一起去看海",
+                evidence=[],
+                now=NOW,
+            )
+            await db.flush()
+        await db.commit()
+        positions = await group_positions(db, {GROUP}, now=NOW)
+        assert "持续来往" in positions[GROUP, other]
+        assert "持续来往" not in positions[GROUP, BOT]
+        assert not await search_group_memories(db, GROUP, "看海", now=NOW, limit=3)
+        visible = await search_group_memories(
+            db, GROUP, "看海", now=NOW, limit=3, bond_bot_id=BOT
+        )
+        assert len(visible) == 1 and visible[0].memory_key.startswith(f"bond:{BOT}:")
+    counts = [
+        row["momentCount"]
+        for row in (await _list(webui))["data"]
+        if row["userId"] == "1"
+    ]
+    assert counts == [1, 1]
+    await webui.routes.reset_bond(GROUP, 1, ADMIN, bot_id=BOT)
+    async with webui.factory() as db:
+        assert not await bond_mod.bond_moments(db, GROUP, 1, BOT)
+        assert len(await bond_mod.bond_moments(db, GROUP, 1, other)) == 1
+        db.add(models.AgentPrivacy(group_id=GROUP, user_id=1, opted_out=True))
+        await db.flush()
+        assert (GROUP, other) not in await group_positions(db, {GROUP}, now=NOW)
+
+
+def test_speaker_unifies_portrait_and_bond_without_duplicate_names() -> None:
+    import json
+
+    context = {
+        "group_id": GROUP,
+        "group_name": "同好群",
+        "my_place": "和几位群友常有来往",
+        "members": [{"user_id": 1, "name": "阿眠"}],
+        "memories": [
+            {
+                "type": "summary",
+                "key": "daily:2026-11-03",
+                "content": "聊音乐",
+                "source_scope": "group_summary",
+            },
+            {
+                "type": "profile",
+                "key": "skill",
+                "content": "拉琴",
+                "subject_user_id": 1,
+                "subject_name": "阿眠",
+                "source_scope": "speaker",
+            },
+        ],
+        "bot_bonds": [
+            {"user_id": 1, "name": "阿眠", "stage": "朋友", "calls_you": "小白"}
+        ],
+        "relations": ["阿眠(1) —同学→ 小田(2)"],
+    }
+    messages, _ = prompt.build_messages(
+        persona={}, tools=[], context=context, user_prompt="hi"
+    )
+    stable, speaker = (messages[i]["content"] for i in (1, 2))
+    assert "聊音乐" in stable and "阿眠" not in stable and "my_place" not in stable
+    data = json.loads(speaker[speaker.index('{"'):])
+    (person,) = data["members"]
+    assert data["my_place"] == context["my_place"]
+    assert person["bot_bonds"]["calls_you"] == "小白"
+    assert person["speaker"] and person["facts"][0]["content"] == "拉琴"
+    assert "subject_name" not in speaker and data["relations"] == context["relations"]
+    assert "拉琴" not in messages[-2]["content"]
+
+
 def test_prompt_puts_bonds_in_speaker_layer_with_guidance() -> None:
     context = {
         "group_id": 1,
@@ -997,7 +1092,8 @@ async def test_webui_summary_and_detail(webui) -> None:
                     group_id=GROUP,
                     subject_user_id=1,
                     memory_type="bond",
-                    memory_key=visibility,
+                    memory_key=f"bond:{BOT}:2026-11-05:{visibility}",
+                    related_user_ids=[1],
                     content=visibility,
                     visibility=visibility,
                 )

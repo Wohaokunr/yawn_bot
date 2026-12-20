@@ -262,7 +262,9 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0911, PLR0912, PLR0915
             return {"group": {"name": "Telegram"}}
         async with get_session() as session:
             context = await telegram_group_text_context(
-                session, group, canonical_bot, current, model=model
+                session, group, canonical_bot, current, model=model,
+                bot=bot if not incoming.forwarded and _original(event) else None,
+                native_chat_id=event.chat.id,
             )
         if not adapter.allows_group_context(bot, event.chat.id):
             return {"group": {"name": "Telegram"}}

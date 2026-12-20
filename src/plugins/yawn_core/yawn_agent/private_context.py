@@ -34,6 +34,7 @@ from ..data_models.user_group import UserGroup
 from .bot_bond import bond_summary
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
 from .private_memory import PRIVATE_SCOPE, person_facts
+from .social_memory import group_positions
 
 # 每一层上下文的字符上限（JSON）：长期资料一份、本轮资料一份。
 CONTEXT_CHAR_BUDGET = 2400
@@ -329,6 +330,9 @@ async def group_bonds(
         )
     except Exception:  # noqa: BLE001 - 关系表未迁移时整段跳过
         return []
+    positions = await group_positions(
+        session, {int(bond.group_id) for bond in rows}, now=now, bot_id=bot_id
+    )
     views: list[tuple[float, dict[str, Any]]] = []
     for bond in rows:
         summary = bond_summary(bond, now)
@@ -336,6 +340,8 @@ async def group_bonds(
             "group": readable[int(bond.group_id)].name,
             "stage": summary["stage_label"],
         }
+        if place := positions.get((int(bond.group_id), bot_id)):
+            view["my_place"] = place
         for source, target in (
             ("label", "label"),
             ("member_calls_bot", "calls_you"),

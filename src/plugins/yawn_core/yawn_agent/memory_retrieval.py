@@ -120,6 +120,7 @@ async def search_group_memories(  # noqa: PLR0913 - exact receiver is optional o
     limit: int,
     now: datetime,
     receiver: TelegramMemoryReceiver | None = None,
+    bond_bot_id: int | None = None,
 ) -> list[AgentMemory]:
     """返回与查询最相关的可见记忆（已过滤隐私退出成员）。"""
 
@@ -139,11 +140,15 @@ async def search_group_memories(  # noqa: PLR0913 - exact receiver is optional o
             AgentMemory.expires_at >= now,
         )
     )
+    # 普通群记忆搜索不返回共同经历。私聊检索需指定本 Bot，调用者还会按本人过滤。
+    moment_filter = AgentMemory.memory_type != "bond"
+    if bond_bot_id is not None:
+        moment_filter |= AgentMemory.memory_key.startswith(f"bond:{bond_bot_id}:")
     rows = list(
         (
             await session.execute(
                 select(AgentMemory)
-                .where(*visible, or_(*matchers))
+                .where(*visible, moment_filter, or_(*matchers))
                 .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
                 .limit(SEARCH_CANDIDATE_LIMIT)
             )

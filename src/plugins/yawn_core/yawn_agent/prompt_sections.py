@@ -309,7 +309,7 @@ SECTIONS: tuple[PromptSection, ...] = (
         "context",
         "speaker",
         KIND_DATA,
-        "相关成员、画像记忆、关系与 Bot 关系（JSON）。",
+        "本群中的我、按成员归拢的画像与共同经历、群友之间的关系和话题记忆（JSON）。",
         when="有相关成员资料时",
         tasks=_DP,
     ),

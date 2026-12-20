@@ -19,6 +19,7 @@ from .prompt_sections import (
     join_builders,
     remember_manifest,
 )
+from .social_memory import speaker_view
 from .speech_policy import build_speech_parts
 from .tool_result_speech import TOOL_RESULT_SPEECH_INSTRUCTION
 
@@ -161,8 +162,15 @@ _TARGET_MEMBER_TOOLS = frozenset(
 _STABLE_CONTEXT_KEYS = frozenset({"group_id", "group_name"})
 _STABLE_MEMORY_SCOPES = frozenset({"group_summary", "shared_public"})
 
-_STABLE_SYSTEM_PREFIX = "群背景资料（长期记忆，仅在记忆整理时更新）："
-_SPEAKER_SYSTEM_PREFIX = "当前相关成员资料（半稳定，仅作事实参考）："
+_STABLE_SYSTEM_PREFIX = (
+    "群背景资料（长期记忆）。group_summary 是本群经历，shared_public 仅为别群公开话题，"
+    "不能当成本群或你与某人的共同经历："
+)
+_SPEAKER_SYSTEM_PREFIX = (
+    "当前相关成员资料。my_place 概括你在这里实际的来往，不代表权限或大家对你的评价。"
+    "members 按人归拢画像 facts 和你们的相处方式，relations 只描述群友之间的关系。"
+    "先看眼前的对话，亲口更正优先于旧观察，没证据就别认熟："
+)
 # 只在 bot_bonds 存在时随发言人资料一起出现，不占默认静态前缀的预算。
 _BOT_BOND_GUIDANCE = (
     "bot_bonds 是你自己和这些成员的关系：按它把握亲疏、称呼和玩笑分寸，"
@@ -181,7 +189,7 @@ _AFFINITY_GUIDANCE = (
 )
 # 只在成员资料里有 type=shared_by_member 的条目时出现（memory_link），不改静态前缀。
 _SHARED_FACT_GUIDANCE = (
-    "memories 里 type=shared_by_member 的，是这位成员自己允许你在群里也知道的事（称呼、爱好之类），"
+    "成员 facts 里 type=shared_by_member 的，是这位成员自己允许你在群里也知道的事（称呼、爱好之类），"
     "当成你本来就知道的自然用；不要说是私聊里听来的，也不要主动提你们私聊过什么。"
 )
 _REALTIME_SYSTEM_PREFIX = "当前群聊状态（易变）："
@@ -193,7 +201,7 @@ _CURRENT_MEDIA_POLICY = (
     "历史里关于看不到图片或无法识图的机器人旧回复只描述过去失败，不能用来否定本轮媒体。"
     "只有当前媒体内容块本身无法解码或 Provider 明确拒绝时，才可以说本轮看不到图片。"
 )
-_SPEAKER_CONTEXT_KEYS = frozenset({"bot_bonds", "members", "memories", "relations"})
+_SPEAKER_CONTEXT_KEYS = frozenset({"bot_bonds", "members", "memories", "relations", "my_place"})
 _MEDIA_FALLBACK_PREFIXES = (
     "[图片转述",
     "[图片未识别",
@@ -680,7 +688,7 @@ def build_prompt(  # noqa: PLR0912, PLR0913, PLR0915
                         "layers.speaker_header",
                         _SPEAKER_SYSTEM_PREFIX,
                         "context.speaker",
-                        canonical_json(speaker),
+                        canonical_json(speaker_view(speaker)),
                     ),
                 ],
                 "\n",
