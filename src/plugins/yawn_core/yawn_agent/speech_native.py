@@ -8,17 +8,15 @@ plain text, reply, @ and reaction message shapes.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from .context import CurrentTurn, turn_prompt_payload
 from .speech import (
     SPEECH_SCENE_DIRECT_REPLY,
     SPEECH_SCENE_REACTION,
     SPEECH_SCENE_REPLY_THREAD,
     SpeechStyle,
 )
-
-if TYPE_CHECKING:
-    from .context import CurrentTurn
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,18 +40,6 @@ class NativeExpressionPlan:
         return payload
 
 
-def _turn_payload(current_turn: CurrentTurn | dict[str, Any] | None) -> dict[str, Any]:
-    if current_turn is None:
-        return {}
-    if isinstance(current_turn, dict):
-        return dict(current_turn)
-    prompt_dict = getattr(current_turn, "prompt_dict", None)
-    if callable(prompt_dict):
-        value = prompt_dict()
-        return dict(value) if isinstance(value, dict) else {}
-    return {}
-
-
 def _positive_int(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
@@ -70,7 +56,7 @@ def plan_native_expression(
     scene: str,
     style: SpeechStyle,
 ) -> NativeExpressionPlan:
-    payload = _turn_payload(current_turn)
+    payload = turn_prompt_payload(current_turn)
     reply = payload.get("reply_to")
     reply_id = (
         _positive_int(reply.get("message_id")) if isinstance(reply, dict) else None

@@ -1,15 +1,12 @@
 import { Card, Select, Space, Spin } from "antd";
 import { useState } from "react";
-import { AgentAuditTable } from "../agent-audit-table";
+import { useSearchParams } from "react-router-dom";
+import { platformScope, useWorkspace } from "../workspace";
+import { PLATFORM_OPTIONS } from "../directory/directory-meta";
+import { AuditTable } from "../agent-audit-table";
 import { api } from "../api";
 import { QueryErrorAlert, TablePagination, useApiQuery } from "../shared";
-import type { AgentAudit } from "../types";
-
-const PLATFORM_OPTIONS = [
-  { value: "", label: "不限平台" },
-  { value: "qq", label: "QQ" },
-  { value: "telegram", label: "Telegram" },
-];
+import type { AgentAudit, WebAudit } from "../types";
 
 const RESULT_OPTIONS = [
   { value: "", label: "全部结果" },
@@ -19,46 +16,55 @@ const RESULT_OPTIONS = [
   { value: "unknown", label: "待确认" },
 ];
 
-export function AgentAuditsPanel({ groupId }: { groupId?: string }): React.JSX.Element {
+export function AgentAuditsPanel({ groupId, web = false }: { groupId?: string; web?: boolean }): React.JSX.Element {
   const [page, setPage] = useState(1);
   const [result, setResult] = useState("");
-  const [platform, setPlatform] = useState("");
+  const { platforms } = useWorkspace();
+  const [search, setSearch] = useSearchParams();
+  const platform = platformScope(platforms, search.get("platform"));
+  const globalAgent = !web && groupId === undefined;
+  const path = web ? "/web-audits" : "/agent/audits";
   const params = new URLSearchParams();
   if (groupId !== undefined) params.set("groupId", groupId);
   params.set("page", String(page));
   params.set("pageSize", "20");
   params.set("result", result);
-  if (groupId === undefined && platform) params.set("platform", platform);
+  if (globalAgent && platform) params.set("platform", platform);
   const query = useApiQuery({
-    queryKey: ["agent-audits", params.toString()],
+    queryKey: [path, params.toString()],
     keepPreviousData: false,
-    fetcher: (signal) => api<AgentAudit[]>(
-      `/agent/audits?${params}`,
+    fetcher: (signal) => api<Array<AgentAudit | WebAudit>>(
+      `${path}?${params}`,
       { signal },
     ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
   });
-  return <Card extra={<Space wrap>
-    {groupId === undefined && (
+  return <Card className="audit-card" title={`${query.data?.total ?? "—"} 条记录`} extra={<Space wrap>
+    {globalAgent && platforms?.length !== 1 && (
       <Select
         aria-label="按群平台筛选"
         value={platform}
-        onChange={(value) => { setPlatform(value); setPage(1); }}
-        options={PLATFORM_OPTIONS}
+        onChange={(value) => {
+          const next = new URLSearchParams(search);
+          if (value) next.set("platform", value); else next.delete("platform");
+          setPage(1);
+          setSearch(next, { replace: true });
+        }}
+        options={[...PLATFORM_OPTIONS]}
         style={{ width: 128 }}
       />
     )}
     <Select
-      aria-label="按结果筛选"
+      aria-label={web ? "按 WebUI 操作结果筛选" : "按结果筛选"}
       value={result}
       onChange={(value) => { setResult(value); setPage(1); }}
-      options={RESULT_OPTIONS}
+      options={web ? RESULT_OPTIONS.filter(({ value }) => !value || value === "success" || value === "failed") : RESULT_OPTIONS}
       style={{ width: 120 }}
     />
   </Space>}>{
-    query.error && !query.data
+    query.error
       ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
       : <Spin spinning={query.loading}>
-        <AgentAuditTable data={query.data?.rows ?? []} showPlatform />
+        {query.data && <AuditTable rows={query.data.rows} />}
         <TablePagination current={page} total={query.data?.total ?? 0} onChange={setPage} />
       </Spin>
   }</Card>;

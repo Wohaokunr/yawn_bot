@@ -17,6 +17,6 @@ it("loads the last server page instead of paginating only the first 100 records"
   });
   render(<AntApp><PrivacyPanel groupId="1" /></AntApp>);
   fireEvent.click(await screen.findByTitle("6"));
-  expect(await screen.findByText("101")).toBeInTheDocument();
+  expect(await screen.findByText("101", { selector: "article strong" })).toBeInTheDocument();
   expect(api).toHaveBeenLastCalledWith(expect.stringContaining("page=6&pageSize=20"), expect.anything());
 });

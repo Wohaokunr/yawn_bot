@@ -12,12 +12,15 @@ from typing import TYPE_CHECKING
 from nonebot_plugin_orm import get_session
 from sqlalchemy import func, select
 
+from ..data_models.bot_group import BotGroup
 from ..data_models.guest_access import GuestAccessConfig, GuestGroupAccess
 from ..data_models.timeutil import beijing_now
+from ..platform.runtime import active_platforms
 
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _CONFIG_ID = 1
@@ -76,10 +79,24 @@ async def get_or_create_config(db: AsyncSession) -> GuestAccessConfig:
     return row
 
 
+def guest_groups_query(*, manage: bool = False) -> Select[tuple[BotGroup, int]]:
+    """平台切换暂时隐藏原有授权，切回来后仍可按原策略访问。"""
+    return (
+        select(BotGroup, GuestGroupAccess.group_id)
+        .select_from(BotGroup)
+        .join(
+            GuestGroupAccess,
+            GuestGroupAccess.group_id == BotGroup.group_id,
+            isouter=manage,
+        )
+        .where(BotGroup.platform.in_(active_platforms()))
+    )
+
+
 async def policy_snapshot(db: AsyncSession) -> GuestPolicySnapshot:
     row = await get_config(db)
     count = int(
-        await db.scalar(select(func.count()).select_from(GuestGroupAccess)) or 0
+        await db.scalar(guest_groups_query().with_only_columns(func.count())) or 0
     )
     if row is None:
         return GuestPolicySnapshot(
@@ -107,16 +124,7 @@ async def authenticate_guest_credential(value: str) -> GuestPolicySnapshot | Non
             or not credential_matches(value, row.credential_hash)
         ):
             return None
-        count = int(
-            await db.scalar(select(func.count()).select_from(GuestGroupAccess)) or 0
-        )
-        return GuestPolicySnapshot(
-            enabled=True,
-            credential_configured=True,
-            credential_version=int(row.credential_version),
-            authorized_group_count=count,
-            updated_at=row.updated_at,
-        )
+        return await policy_snapshot(db)
 
 
 async def guest_session_is_current(credential_version: int | None) -> bool:
@@ -137,4 +145,5 @@ async def guest_group_is_allowed(group_id: int) -> bool:
         row = await get_config(db)
         if row is None or not row.enabled or not row.credential_hash:
             return False
-        return await db.get(GuestGroupAccess, group_id) is not None
+        query = guest_groups_query().where(BotGroup.group_id == group_id)
+        return await db.scalar(query.with_only_columns(BotGroup.group_id)) is not None

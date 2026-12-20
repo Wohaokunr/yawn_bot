@@ -47,14 +47,16 @@ afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => apiMock.mockReset());
 
 describe("AgentMessagesPanel query lifecycle", () => {
-  it("sets the platform on the current group request and shows a row label", async () => {
-    apiMock.mockImplementation((path?: string) => Promise.resolve({ data: path?.endsWith("&platform=qq") ? [] : [row(1)], meta: { total: 0, platform: "telegram" } }));
+  it("shows the group platform, profile and role filters without a QQ-only simulator", async () => {
+    apiMock.mockResolvedValue({ data: [row(1)], meta: { total: 1, platform: "telegram" } });
     render(<MemoryRouter><AgentMessagesPanel groupId="100" /></MemoryRouter>);
-    expect(await screen.findByRole("cell", { name: "Telegram" })).toBeVisible();
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "消息平台" }));
-    fireEvent.click(await screen.findByText("QQ"));
-    await waitFor(() => expect(screen.queryByText("第 1 页消息")).not.toBeInTheDocument());
-    expect(apiMock.mock.calls.some(([path]) => String(path).includes("/agent/groups/100/messages?page=1") && String(path).endsWith("&platform=qq"))).toBe(true);
+    expect(await screen.findByText("Telegram")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "调试" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "消息平台" })).toBeNull();
+    expect(screen.getByRole("link", { name: /成员 2001/ })).toHaveAttribute("href", "/users?user=2001&users.platform=telegram");
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "消息角色" }));
+    fireEvent.click(await screen.findByText("管理员"));
+    await waitFor(() => expect(apiMock.mock.calls.some(([path]) => String(path).endsWith("&role=admin"))).toBe(true));
   });
 
   it("keeps previous rows non-actionable while paging and aborts the obsolete slow page request", async () => {
@@ -64,7 +66,7 @@ describe("AgentMessagesPanel query lifecycle", () => {
     apiMock.mockImplementation((path?: string, init?: RequestInit) => {
       if (typeof path !== "string") return Promise.resolve({ data: [], meta: { total: 0 } });
       if (path.includes("page=1")) {
-        return Promise.resolve({ data: [row(1)], meta: { total: 60, platform: "telegram" } });
+        return Promise.resolve({ data: [row(1)], meta: { total: 60, platform: "qq" } });
       }
       if (path.includes("page=2")) {
         page2Started = true;
@@ -76,14 +78,14 @@ describe("AgentMessagesPanel query lifecycle", () => {
         });
       }
       if (path.includes("page=3")) {
-        return Promise.resolve({ data: [row(3)], meta: { total: 60 } });
+        return Promise.resolve({ data: [row(3)], meta: { total: 60, platform: "qq" } });
       }
       return Promise.resolve({ data: [], meta: { total: 0 } });
     });
 
     render(<MemoryRouter><AgentMessagesPanel groupId="100" /></MemoryRouter>);
     await screen.findByText("第 1 页消息");
-    expect(screen.getByRole("cell", { name: "Telegram" })).toBeVisible();
+    expect(screen.getByText("QQ")).toBeVisible();
     expect(screen.getByRole("button", { name: "调试" })).not.toBeDisabled();
 
     fireEvent.click(screen.getByTitle("2"));

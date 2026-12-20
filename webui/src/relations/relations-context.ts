@@ -21,15 +21,6 @@ export interface RelationFilters {
   maxConfidence: number | null;
 }
 
-export const EMPTY_FILTERS: RelationFilters = {
-  type: "",
-  source: "",
-  member: "",
-  search: "",
-  minConfidence: null,
-  maxConfidence: null,
-};
-
 export interface RelationCreatePrefill {
   subjectUserId?: string;
   objectUserId?: string;

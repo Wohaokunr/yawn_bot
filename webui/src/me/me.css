@@ -23,35 +23,6 @@
 }
 
 /* 概览卡片 */
-.me-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.me-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: var(--shadow-xs);
-  color: var(--ink);
-  min-width: 0;
-}
-
-.me-card-link {
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.me-card-link:hover,
-.me-card-link:focus-visible {
-  border-color: var(--brand-200);
-  box-shadow: var(--shadow-sm);
-  color: var(--ink);
-}
 
 .me-card-icon {
   flex: none;
@@ -71,11 +42,6 @@
   gap: 2px;
   min-width: 0;
   flex: 1;
-}
-
-.me-card-main {
-  font-weight: 600;
-  color: var(--ink);
 }
 
 .me-card-sub {
@@ -778,4 +744,47 @@ h3.me-account-heading:first-of-type {
   .me-login-list li {
     grid-template-columns: 1fr;
   }
+}
+
+.personal-cover {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  background: linear-gradient(90deg,#09152a 0%,#0b172d 23%,transparent 63%), url("/off-air.webp") right 52% / auto 140% no-repeat, #0b172d;
+  color: #fff;
+  padding: clamp(26px, 3vw, 46px);
+  min-height: clamp(236px, 20vw, 328px);
+  border-radius: var(--surface-radius);
+  position: relative;
+  overflow: hidden;
+}
+.personal-cover h1 { color: #fff; max-width: 58%; margin: 10px 0 0; font-size: clamp(28px, 3vw, 54px); line-height: 1.24; font-weight: 800; letter-spacing: -.04em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.personal-cover small { font: 600 11px var(--mono); color: #ffbd99; letter-spacing: .15em; }
+.personal-cover p { max-width: 55%; margin: 0; font-size: 14px; color: #c8d7e9; }
+.personal-cover p a { color: inherit; }
+.personal-cover p a:hover { color: white; text-decoration: underline; }
+.personal-cover > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.personal-cover > div > * {
+  cursor: pointer; display: inline-flex; align-items: center; gap: 8px; padding: 0 13px; height: 38px;
+  font-size: 14px; font-weight: 600; border-radius: 9px; color: #fff; border: 1px solid #ffffff47; background: #152841cb;
+  transition: transform .18s ease-out, background .2s;
+}
+.personal-cover > div > a { color: #14253e; background: white; }
+.personal-cover > div > *:hover { transform: translateY(-2px); background: #fa704a; color: #111d31; }
+@media (max-width: 800px) {
+  .personal-cover { background-size: cover, auto 110%; gap: 7px; padding: 22px; min-height: 220px; }
+}
+@media (max-width: 520px) {
+  .personal-cover {
+    min-height: 285px;
+    justify-content: flex-end;
+    padding: 18px;
+    background: linear-gradient(0deg,#09152a 11%,#09152aea 28%,#09152a00 72%),url("/off-air.webp") right top / auto 79% no-repeat, #09152a;
+  }
+  .personal-cover h1, .personal-cover p { max-width: 100%; text-shadow: 0 2px 9px #081126; }
+  .personal-cover small { display: none; }
+  .personal-cover > div { gap: 7px; margin-top: 7px; }
+  .personal-cover > div > * { font-size: 13px; padding: 0 10px; }
 }

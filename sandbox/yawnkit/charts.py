@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 ACCENT = "#e4558a"
-PALETTE = ["#e4558a", "#4c78a8", "#f2a541", "#54a24b", "#9d7fd1", "#7f7f7f", "#2fb5c6", "#d4a373"]
+PALETTE = [ACCENT, "#4c78a8", "#f2a541", "#54a24b", "#9d7fd1", "#7f7f7f", "#2fb5c6", "#d4a373"]
 INK = "#2d2a32"
 GRID = "#e6e1e8"
 

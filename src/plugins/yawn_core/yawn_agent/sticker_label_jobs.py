@@ -17,7 +17,7 @@ import contextlib
 import itertools
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from .sticker_labeler import label_image, merge_label
 from .sticker_library import (
@@ -35,8 +35,6 @@ from .sticker_policy import load_settings, note_labeled
 
 MAX_JOBS = 10
 MAX_IDS = 500
-CONCURRENCY = 2
-Mode = Literal["fill", "merge", "replace"]
 FIELDS = ("name", "tags", "description")
 MODE_LABELS = {"fill": "只补空的", "merge": "补空 + 合并标签", "replace": "全部换成 AI 的"}
 SCOPE_LABELS = {
@@ -297,7 +295,6 @@ def cancel_job(job_id: str) -> LabelJob:
 
 
 __all__ = [
-    "CONCURRENCY",
     "FIELDS",
     "MODE_LABELS",
     "SCOPE_LABELS",

@@ -18,7 +18,7 @@ from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
 from .route_helpers import require_group
-from .route_models import PromptBulkBody, PromptOverrideBody
+from .route_models import EntityId, PromptBulkBody, PromptOverrideBody
 
 router = APIRouter(prefix=API_PATH)
 _SECTION_ID_MAX = 96
@@ -92,7 +92,7 @@ async def get_prompt_status(_session: AdminReadSession) -> dict[str, Any]:
 @router.get("/agent/prompts/catalog")
 async def get_prompt_catalog(
     _session: AdminReadSession,
-    group_id: int | None = Query(default=None, alias="groupId", gt=0),
+    group_id: EntityId | None = Query(default=None, alias="groupId"),
 ) -> dict[str, Any]:
     """全部分段：默认值、全局/本群覆盖、生效文本、最近样例与 Token 估算。"""
 
@@ -131,7 +131,7 @@ async def delete_prompt_override(
     section_id: str,
     _session: AdminWriteSession,
     scope: str = Query(default="global", pattern="^(global|group)$"),
-    group_id: int | None = Query(default=None, alias="groupId", gt=0),
+    group_id: EntityId | None = Query(default=None, alias="groupId"),
     expected_revision: int | None = Query(default=None, alias="expectedRevision", ge=0),
 ) -> dict[str, Any]:
     """去掉这一层覆盖：本群回到继承全局，全局回到代码默认。"""
@@ -157,7 +157,7 @@ async def get_prompt_history(
     section_id: str,
     _session: AdminReadSession,
     scope: str = Query(default="global", pattern="^(global|group)$"),
-    group_id: int | None = Query(default=None, alias="groupId", gt=0),
+    group_id: EntityId | None = Query(default=None, alias="groupId"),
 ) -> dict[str, Any]:
     _require_section(section_id)
     target = _scope_group(scope, group_id)
@@ -193,7 +193,7 @@ async def bulk_prompt_overrides(
 async def export_prompt_overrides(
     _session: AdminReadSession,
     scope: str = Query(default="global", pattern="^(global|group)$"),
-    group_id: int | None = Query(default=None, alias="groupId", gt=0),
+    group_id: EntityId | None = Query(default=None, alias="groupId"),
 ) -> dict[str, Any]:
     target = _scope_group(scope, group_id)
     await _check_group(target)

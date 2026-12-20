@@ -26,6 +26,7 @@ _BOOLEAN_VALUES = {"true", "false"}
 
 # 有固定取值、说明里列举过的普通配置
 EXTRA_ENUM_OPTIONS: dict[str, list[str]] = {
+    "YAWN_PLATFORMS": ["auto", "qq", "telegram", "both"],
     "LOG_LEVEL": ["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"],
     "AGENT_RECEIVED_MEDIA_REUSE": ["deny", "same_group"],
     "AGENT_IMAGE_AUTO_CAPTION": ["off", "triggered", "all"],
@@ -35,7 +36,12 @@ EXTRA_ENUM_OPTIONS: dict[str, list[str]] = {
 # 只给候选、不限制取值
 SUGGESTIONS: dict[str, list[str]] = {
     "ENVIRONMENT": ["prod", "dev", "test"],
-    "DRIVER": ["~fastapi", "~fastapi+~websockets", "~fastapi+~httpx"],
+    "DRIVER": [
+        "~fastapi",
+        "~fastapi+~httpx",
+        "~fastapi+~websockets",
+        "~fastapi+~websockets+~httpx",
+    ],
     "AGENT_REMOTE_MEDIA_PROVIDER": ["auto"],
 }
 # 逗号分隔的列表

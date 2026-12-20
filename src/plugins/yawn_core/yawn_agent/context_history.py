@@ -85,18 +85,6 @@ class EffectiveTurn:
     trigger_only: bool = False
     used_history: bool = False
 
-    @property
-    def text(self) -> str:
-        """兼容旧调用；语义文本只返回 primary，不再拼接 support。"""
-
-        return self.primary
-
-    @property
-    def media_requested(self) -> bool:
-        """兼容旧调用；历史媒体是否可恢复由 media_binding 单一决定。"""
-
-        return self.media_binding
-
     def interaction_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "kind": self.interaction_kind,
@@ -119,18 +107,6 @@ class ContextSelection:
     effective_query: str = ""
     turn_message_ids: tuple[int, ...] = ()
     media_message_ids: tuple[int, ...] = ()
-
-
-def query_requests_media(query_text: str | None, *, media_hint: bool = False) -> bool:
-    """兼容旧调用：是否要把历史图片绑定进本轮。
-
-    不再按“图片/这张/截图”等字面猜意图（关键词永远列不全，“这是啥”“帮我看看”
-    都不含这些词）。是否绑定只看结构事实（见 :func:`actor_recent_media_ids`）和
-    工具路由模型给出的 ``media_hint``；这里只把后者原样传回。
-    """
-
-    del query_text
-    return bool(media_hint)
 
 
 def actor_recent_media_ids(
@@ -819,19 +795,6 @@ def select_context_messages(
     )
 
 
-def select_context_messages_only(
-    messages: list[dict[str, Any]],
-    *,
-    focus_user_ids: Sequence[int] | None = None,
-    query_text: str | None = None,
-) -> list[dict[str, Any]]:
-    """兼容旧调用：只返回 Prompt 历史。"""
-
-    return select_context_messages(
-        messages, focus_user_ids=focus_user_ids, query_text=query_text
-    ).messages
-
-
 __all__ = [
     "ContextSelection",
     "EffectiveTurn",
@@ -845,7 +808,5 @@ __all__ = [
     "effective_turn_query",
     "history_message_meta",
     "history_message_payload",
-    "query_requests_media",
     "select_context_messages",
-    "select_context_messages_only",
 ]

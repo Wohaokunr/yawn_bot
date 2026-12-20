@@ -44,12 +44,6 @@ def invalid_choice(*, valid: str, back: bool = False) -> str:
     return f"没有这个选项。请输入 {valid}{suffix}。"
 
 
-def retry_value(label: str, expected: str) -> str:
-    """Describe an invalid value while keeping the user in the same got step."""
-
-    return f"{label}不正确，请输入{expected}。"
-
-
 def validation_failed(problem: str, expected: str, *, back: bool = True) -> str:
     """说明校验失败原因并保留明确的会话导航。"""
 
@@ -62,7 +56,6 @@ __all__ = [
     "condition_unmet",
     "invalid_choice",
     "permission_required",
-    "retry_value",
     "scope_required",
     "temporary_failure",
     "validation_failed",

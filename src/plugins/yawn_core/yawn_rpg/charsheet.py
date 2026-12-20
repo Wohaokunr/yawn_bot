@@ -13,19 +13,6 @@ from typing import Optional
 
 # ── 属性 ──────────────────────────────────────────────────
 
-# 属性 key → 中文名
-ATTR_CN: dict[str, str] = {
-    "str": "力量",
-    "con": "体质",
-    "siz": "体型",
-    "dex": "敏捷",
-    "app": "外貌",
-    "int": "智力",
-    "pow": "意志",
-    "edu": "教育",
-    "luck": "幸运",
-}
-
 # 3d6×5 与 (2d6+6)×5 两组属性（CoC 7版）
 _3D6_ATTRS: tuple[str, ...] = ("str", "con", "dex", "app", "pow", "luck")
 _2D6P6_ATTRS: tuple[str, ...] = ("siz", "int", "edu")

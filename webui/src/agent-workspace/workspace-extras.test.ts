@@ -5,6 +5,7 @@ import { CONFIG_EXPORT_KIND, parseConfigImport, pickPortableConfig, serializeCon
 
 function diagnostics(partial: { enabled?: boolean; blockers?: AgentDiagnostics["blockers"]; failures?: number } = {}): AgentDiagnostics {
   return {
+    platform: "qq",
     groupId: "1",
     tools: { adminToday: 1, adminLimit: 10, criticalToday: 0, criticalLimit: 2, allowlist: [] },
     effective: {

@@ -12,31 +12,14 @@ import {
   isInboxPath,
   readSnippet,
   runStatusMeta,
+  sandboxNetwork,
   updateSearchParams,
   workspaceLabel,
 } from "./sandbox-meta";
 import type { SandboxFileListing, SandboxRunResult, SandboxStatus, SandboxWorkspace } from "./types";
 
-// 本机便利：记住上次写的代码（不同浏览器互不影响；存储不可用时静默降级）。
-const DRAFT_KEY = "yawnbot.sandbox.console";
-
-function loadDraft(): string {
-  try {
-    return window.localStorage.getItem(DRAFT_KEY) ?? CONSOLE_SNIPPETS[0].code;
-  } catch {
-    return CONSOLE_SNIPPETS[0].code;
-  }
-}
-
-function saveDraft(value: string): void {
-  try {
-    window.localStorage.setItem(DRAFT_KEY, value);
-  } catch {
-    // 隐私模式等场景下忽略。
-  }
-}
-
-export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Element {
+// 代码草稿仅在本页存活期间按工作区保存。
+export function ConsoleTab({ status, drafts }: { status: SandboxStatus; drafts: Map<string, string> }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   // 从文件页“在控制台打开”跳过来时，带着工作区和要读取的文件。
@@ -45,8 +28,10 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
     path: searchParams.get("sandbox.open"),
     kind: searchParams.get("sandbox.openKind") ?? "other",
   });
-  const [code, setCode] = useState(() => (opened.current.path ? readSnippet(opened.current.path, opened.current.kind) : loadDraft()));
   const [workspace, setWorkspace] = useState(() => opened.current.workspace ?? "admin");
+  const draft = (id: string) => drafts.get(id) ?? CONSOLE_SNIPPETS[0].code;
+  const [code, setCode] = useState(() => opened.current.path
+    ? readSnippet(opened.current.path, opened.current.kind) : draft(workspace));
   const editor = useRef<HTMLTextAreaElement | null>(null);
   const [timeout, setTimeoutSeconds] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
@@ -54,9 +39,15 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const timer = window.setTimeout(() => saveDraft(code), 400);
-    return () => window.clearTimeout(timer);
-  }, [code]);
+    drafts.set(workspace, code);
+  }, [code, drafts, workspace]);
+
+  function switchWorkspace(next: string) {
+    setWorkspace(next);
+    setCode(draft(next));
+    setResult(null);
+    setError("");
+  }
 
   useEffect(() => {
     if (!opened.current.path && !opened.current.workspace) return;
@@ -64,14 +55,15 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
   }, []);
 
   const filesQuery = useApiQuery<SandboxFileListing | null>({
-    queryKey: ["sandbox-console-files", workspace, status.online],
-    fetcher: (signal) => (status.online ? sandboxApi.files(workspace, "", signal) : Promise.resolve(null)),
+    queryKey: ["sandbox-console-files", workspace],
+    keepPreviousData: false,
+    fetcher: (signal) => sandboxApi.files(workspace, "", signal),
   });
   const pathOptions = (filesQuery.data?.items ?? [])
     .slice()
     .sort((a, b) => Number(isInboxPath(b.path)) - Number(isInboxPath(a.path)) || b.mtime - a.mtime)
     .slice(0, 200)
-    .map((item) => ({ value: item.path, label: `${isInboxPath(item.path) ? "💬 " : ""}${item.path}`, kind: item.kind }));
+    .map((item) => ({ value: item.path, label: `${isInboxPath(item.path) ? "附件 · " : ""}${item.path}`, kind: item.kind }));
 
   const insertAtCursor = (text: string) => {
     const target = editor.current;
@@ -88,8 +80,8 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
   };
 
   const workspacesQuery = useApiQuery<SandboxWorkspace[]>({
-    queryKey: ["sandbox-workspaces", status.online],
-    fetcher: (signal) => (status.online ? sandboxApi.workspaces(signal) : Promise.resolve([])),
+    queryKey: ["sandbox-workspaces"],
+    fetcher: (signal) => sandboxApi.workspaces(signal),
   });
   const options = [
     { value: "admin", label: "管理员控制台（独立工作区）" },
@@ -97,12 +89,13 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
       .filter((item) => item.id !== "admin")
       .map((item) => ({ value: item.id, label: workspaceLabel(item.id, item.groupName) })),
   ];
-  const maxTimeout = status.health?.ceilings.timeoutSeconds ?? 90;
-  const canRun = status.online && status.health?.acceptingRuns !== false && code.trim().length > 0;
+  const maxTimeout = Math.min(status.settings.timeoutSeconds, status.health?.ceilings.timeoutSeconds ?? 90);
+  const canRun = status.consoleAvailable && code.trim().length > 0;
 
   const run = async () => {
     if (!canRun || running) return;
     setRunning(true);
+    setResult(null);
     setError("");
     try {
       setResult(await sandboxApi.consoleRun({ code, workspace, timeoutSeconds: timeout }));
@@ -118,7 +111,7 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
     <div className="sbx-console">
       <div className="sbx-console-editor">
         <div className="sbx-toolbar">
-          <Select value={workspace} onChange={setWorkspace} options={options} style={{ minWidth: 240 }} showSearch optionFilterProp="label" />
+          <Select aria-label="控制台工作区" value={workspace} onChange={switchWorkspace} disabled={running} options={options} style={{ minWidth: 240 }} showSearch optionFilterProp="label" />
           <Tooltip title={`留空用策略里的默认时限（${status.settings.timeoutSeconds}s）`}>
             <InputNumber
               min={1}
@@ -141,7 +134,7 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
             options={CONSOLE_SNIPPETS.map((item) => ({ value: item.key, label: item.label }))}
             style={{ width: 130 }}
           />
-          <Tooltip title="把工作区里的文件路径插到光标处；💬 是群聊放进来的附件">
+          <Tooltip title="把工作区里的文件路径插到光标处；「附件」来自收件箱">
             <Select
               placeholder="插入文件路径"
               value={null}
@@ -165,8 +158,8 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
             type="warning"
             showIcon
             className="sbx-gap"
-            message="你正在群工作区里运行"
-            description="代码能读写这个群的全部沙箱文件；控制台执行不计入群配额。"
+            title={"当前工作区 · " + workspaceLabel(workspace)}
+            description="代码能读写这个工作区的文件。控制台执行不计入会话配额，草稿仅在本页按工作区保留。"
           />
         )}
         <Input.TextArea
@@ -195,12 +188,12 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
           autoSize={{ minRows: 14, maxRows: 32 }}
           aria-label="Python 代码"
         />
-        <p className="sbx-muted sbx-hint">Ctrl/⌘ + Enter 运行 · 最后一行表达式会自动显示 · plt.show() 会把图存成 PNG · 没有网络，不能 pip install · 群聊附件在 inbox/ 里</p>
+        <p className="sbx-muted sbx-hint">Ctrl/⌘ + Enter 运行 · {status.health && sandboxNetwork(status.health).consoleHint} · 群聊附件位于 inbox/ · plt.show() 自动保存 PNG</p>
       </div>
       <div className="sbx-console-result" aria-live="polite">
-        {error && <Alert type="error" showIcon message="执行失败" description={error} />}
+        {error && <Alert type="error" showIcon title="执行失败" description={error} />}
         {!result && !error && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={status.online ? "运行结果会显示在这里" : "沙箱离线，暂时不能运行"} />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="运行结果会显示在这里" />
         )}
         {result && meta && (
           <>
@@ -210,7 +203,7 @@ export function ConsoleTab({ status }: { status: SandboxStatus }): React.JSX.Ele
               <span className="sbx-muted">CPU {formatDuration(result.cpuMs)} · 内存峰值 {formatBytes(result.maxRssKb * 1024)}</span>
               {result.usage.bytes != null && <span className="sbx-muted">工作区 {formatBytes(result.usage.bytes)}</span>}
             </div>
-            {result.message && <Alert className="sbx-gap" type={result.status === "ok" ? "info" : "warning"} showIcon message={result.message} />}
+            {result.message && <Alert className="sbx-gap" type={result.status === "ok" ? "info" : "warning"} showIcon title={result.message} />}
             <OutputBlock label={`输出${result.stdoutTruncated ? "（已截断）" : ""}`} text={result.stdout} />
             <OutputBlock label={`错误${result.stderrTruncated ? "（已截断）" : ""}`} text={result.stderr} tone="error" />
             {!result.stdout && !result.stderr && !result.files.length && <p className="sbx-muted">没有输出。</p>}

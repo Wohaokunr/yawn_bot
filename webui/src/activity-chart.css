@@ -1,0 +1,38 @@
+.activity { display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; }
+.activity .members { color: var(--accent); }
+.activity .bot { color: var(--aqua); }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.chart-legend button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; border-radius: 6px; padding: 6px; font-size: 12px; cursor: pointer; color: var(--ink-secondary) !important; }
+.chart-legend button:hover { background: var(--surface-muted); }
+.chart-legend button[aria-pressed=false] { opacity: .58; }
+.chart-legend button i { width: 14px; height: 3px; background: var(--accent); border-radius: 2px; }
+.chart-legend button.bot i { background: var(--aqua); }
+.chart-legend button b { min-width: 2ch; font-family: var(--mono); color: var(--ink); }
+.chart-time { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--ink-secondary); font-size: 12px; }
+.chart-time time { font-family: var(--mono); }
+.chart-frame { position: relative; min-height: 152px; margin: 27px 16px 32px 0; font: 11px var(--mono); color: var(--ink-secondary); }
+.chart-frame > span { position: absolute; left: 0; transform: translateY(-50%); }
+.plot { position: absolute; inset: 0 0 0 40px; }
+.plot > svg, .plot input { position: absolute; width: 100%; height: 100%; inset: 0; overflow: visible; }
+.plot svg { animation: chart-arrive .85s var(--ease-soft); }
+.plot:focus-within { outline: 2px solid var(--brand-200); outline-offset: 6px; }
+.plot input { cursor: crosshair; opacity: 0; margin: 0; }
+.plot .chart-rule { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--ink-tertiary); }
+.plot b { position: absolute; width: 10px; height: 10px; border: 2px solid var(--surface); border-radius: 50%; background: currentColor; transform: translate(-50%,-50%); }
+.plot > small { position: absolute; white-space: nowrap; top: calc(100% + 16px); transform: translateX(-50%); font-size: 11px; }
+.plot-empty { position: absolute; top: 45%; width: 100%; font: 13px var(--font-sans); text-align: center; }
+@keyframes chart-arrive { from { clip-path: inset(-5% 100% -5% -5%); } to { clip-path: inset(-5%); } }
+.activity { container-type: inline-size; }
+.activity header, .activity footer, .message-hour { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 5px; }
+.agent-cockpit-card .activity { margin-top: 14px; }
+.activity footer { margin-top: 8px; }
+.activity footer button { padding: 6px 0; background: transparent; cursor: pointer; border: 0; color: var(--ink-secondary); font-size: 12px; }
+.activity footer button:last-child { color: var(--brand-active); font-weight: 650; }
+.activity footer button:disabled { color: var(--ink-tertiary); cursor: default; }
+.activity footer button:enabled:hover { text-decoration: underline; text-underline-offset: 4px; }
+.message-hour { background: var(--surface-muted); padding: 8px 12px; border-radius: 10px; font-size: 13px; }
+@container (max-width: 375px) {
+  .plot { left: 30px; }
+  .plot small:nth-of-type(even) { display: none; }
+  .chart-frame { min-height: 142px; }
+}

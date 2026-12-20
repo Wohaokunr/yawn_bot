@@ -8,16 +8,14 @@ existing dialogue/proactive control plane.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from .context import CurrentTurn, turn_prompt_payload
 from .speech import (
     SPEECH_SCENE_DIRECT_REPLY,
     SPEECH_SCENE_REPLY_THREAD,
     normalize_speech_scene,
 )
-
-if TYPE_CHECKING:
-    from .context import CurrentTurn
 
 TURN_PRESSURE_LOW = "low"
 TURN_PRESSURE_MEDIUM = "medium"
@@ -58,18 +56,6 @@ class TurnTakingPlan:
             "prefer_brief": self.prefer_brief,
             "avoid_followup_question": self.avoid_followup_question,
         }
-
-
-def _turn_payload(current_turn: CurrentTurn | dict[str, Any] | None) -> dict[str, Any]:
-    if current_turn is None:
-        return {}
-    if isinstance(current_turn, dict):
-        return dict(current_turn)
-    prompt_dict = getattr(current_turn, "prompt_dict", None)
-    if callable(prompt_dict):
-        value = prompt_dict()
-        return dict(value) if isinstance(value, dict) else {}
-    return {}
 
 
 def _recent_bot_turns(context: dict[str, Any]) -> int:
@@ -118,7 +104,7 @@ def plan_turn_taking(
     context: dict[str, Any] | None = None,
 ) -> TurnTakingPlan:
     normalized_scene = normalize_speech_scene(scene)
-    payload = _turn_payload(current_turn)
+    payload = turn_prompt_payload(current_turn)
     trigger = str(payload.get("trigger") or "").strip().lower()
     explicit_turn = (
         normalized_scene in {SPEECH_SCENE_DIRECT_REPLY, SPEECH_SCENE_REPLY_THREAD}

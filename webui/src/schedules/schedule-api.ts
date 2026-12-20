@@ -41,6 +41,7 @@ export interface PrivateFilters {
 }
 
 export interface TaskFilters {
+  platform?: string;
   group?: string;
   status?: string;
   mode?: string;
@@ -51,7 +52,7 @@ export interface TaskFilters {
 }
 
 export const scheduleApi = {
-  status: (signal?: AbortSignal) => api<ScheduleStatusData>(`${BASE}/status`, { signal }).then((r) => r.data),
+  status: (platform: string, signal?: AbortSignal) => api<ScheduleStatusData>(`${BASE}/status${query({ platform })}`, { signal }).then((r) => r.data),
   tasks: (filters: TaskFilters, signal?: AbortSignal) =>
     api<ScheduleTasksPage>(`${BASE}/tasks${query({ ...filters })}`, { signal }).then((r) => r.data),
   task: (id: number, signal?: AbortSignal) => api<ScheduleTaskDetail>(`${BASE}/tasks/${id}`, { signal }).then((r) => r.data),
@@ -61,7 +62,7 @@ export const scheduleApi = {
     api<PrivateReminderDetail>(`${BASE}/private/${userId}/${itemId}`, { signal }).then((r) => r.data),
   privateAction: (userId: string, itemId: number, action: PrivateAction) =>
     api<{ changed: boolean; item: PrivateReminderDetail | { removed: true } }>(`${BASE}/private/${userId}/${itemId}/${action}`, { method: "POST" }).then((r) => r.data),
-  runs: (filters: { group?: string; result?: string; channel?: string; limit?: number }, signal?: AbortSignal) =>
+  runs: (filters: { platform?: string; group?: string; result?: string; channel?: string; limit?: number }, signal?: AbortSignal) =>
     api<{ ready: boolean; items: ScheduleRunItem[] }>(`${BASE}/runs${query(filters)}`, { signal }).then((r) => r.data),
   preview: (schedule: ScheduleRule, maxRuns: number | null, mode: string, signal?: AbortSignal) =>
     api<SchedulePreview>(`${BASE}/preview`, { method: "POST", body: JSON.stringify({ schedule, maxRuns, mode }), signal }).then((r) => r.data),

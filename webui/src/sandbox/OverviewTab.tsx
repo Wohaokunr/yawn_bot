@@ -2,7 +2,7 @@ import { CheckCircleFilled, CloseCircleFilled, MinusCircleFilled, StopOutlined }
 import { App as AntApp, Button, Card, Empty, Input, Modal, Popconfirm, Progress, Skeleton, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useMemo, useState } from "react";
-import { useApiQuery } from "../shared";
+import { QueryErrorAlert, useApiQuery } from "../shared";
 import { sandboxApi } from "./sandbox-api";
 import {
   formatBytes,
@@ -12,6 +12,7 @@ import {
   INBOX_MODE_META,
   runSourceLabel,
   runStatusMeta,
+  sandboxNetwork,
   workspaceLabel,
 } from "./sandbox-meta";
 import type { SandboxActiveRun, SandboxPackages, SandboxStats, SandboxStatus } from "./types";
@@ -141,6 +142,7 @@ export function OverviewTab({
   const stats = statsQuery.data;
   const health = status.health;
   const isolation = health?.isolation;
+  const statsHint = statsQuery.error ? "统计暂不可用" : "统计加载中";
 
   const runs = stats?.runs;
   const failures = runs ? runs.total - (runs.byStatus.ok ?? 0) : 0;
@@ -151,9 +153,13 @@ export function OverviewTab({
 
   return (
     <div className="sbx-overview">
+      {statsQuery.error && <QueryErrorAlert
+        error={stats ? `${statsQuery.error}，当前显示上次统计` : statsQuery.error}
+        onRetry={statsQuery.reload}
+      />}
       <div className="sbx-metrics">
-        <Metric label="今日执行（北京时间）" value={status.usage.totalRuns} hint={`${status.usage.groups.length} 个群在用`} />
-        <Metric label="24 小时成功率" value={successRate == null ? "—" : `${successRate}%`} hint={runs ? `${runs.total} 次，${failures} 次未成功` : "沙箱离线"} />
+        <Metric label="今日执行（北京时间）" value={status.usage.groupRuns + status.usage.privateRuns} hint={status.usage.groups + " 个群 · " + status.usage.privateRuns + " 次私聊"} />
+        <Metric label="24 小时成功率" value={successRate == null ? "—" : `${successRate}%`} hint={runs ? `${runs.total} 次，${failures} 次未成功` : statsHint} />
         <Metric label="耗时 P50 / P95" value={runs ? `${formatDuration(runs.durationP50Ms)}` : "—"} hint={runs ? `P95 ${formatDuration(runs.durationP95Ms)}` : undefined} />
         <Metric label="工作区" value={stats ? stats.workspaces.count : "—"} hint={stats ? `${formatBytes(stats.workspaces.bytes)} · ${stats.workspaces.files} 个文件` : undefined} />
       </div>
@@ -175,27 +181,13 @@ export function OverviewTab({
                 })}
               </div>
             </>
-          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={status.online ? "最近 24 小时还没有执行记录" : "沙箱离线，暂无统计"} />}
+          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={stats ? "最近 24 小时还没有执行记录" : statsHint} />}
         </Card>
 
         <Card size="small" title="隔离自检">
           {isolation ? (
             <ul className="sbx-checks">
-              {isolation.checks.networkGuarded === undefined ? (
-                <CheckRow ok={isolation.checks.networkDisabled} label="无网络" detail={isolation.checks.networkDisabled ? "容器内没有网卡" : `发现网卡 ${isolation.networkInterfaces.join(", ")}`} />
-              ) : (
-                <CheckRow
-                  ok={isolation.checks.networkGuarded}
-                  label={isolation.checks.networkDisabled ? "无网络" : "出网受控"}
-                  detail={
-                    isolation.checks.networkDisabled
-                      ? "容器内没有网卡"
-                      : isolation.checks.networkGuarded
-                        ? "可以上外网；内网地址被防火墙挡住，按设置给每个工作区开关"
-                        : `有网卡 ${isolation.networkInterfaces.join(", ")} 但 runner 管不住防火墙${health?.network?.error ? `：${health.network.error}` : ""}`
-                  }
-                />
-              )}
+              <CheckRow {...sandboxNetwork(health)} />
               <CheckRow ok={isolation.checks.privilegeDrop} label="按群降权" detail="每个群一个独立 uid，文件互不可见" />
               <CheckRow ok={isolation.checks.readonlyRoot} label="只读根文件系统" detail="镜像文件不可被代码改写" />
               <CheckRow ok={isolation.checks.noNewPrivileges} label="no-new-privileges" detail="setuid 程序无法提权" />
@@ -230,7 +222,7 @@ export function OverviewTab({
                 <small>{formatUptime(stats.resources.uptimeSeconds)}{stats.lastPrune ? ` · 上次清理 ${formatEpoch(stats.lastPrune.at)}` : ""}</small>
               </div>
             </div>
-          ) : <Skeleton active paragraph={{ rows: 3 }} loading={statsQuery.initialLoading}><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="沙箱离线" /></Skeleton>}
+          ) : <Skeleton active paragraph={{ rows: 3 }} loading={statsQuery.initialLoading}><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={statsHint} /></Skeleton>}
         </Card>
 
         <Card
@@ -268,7 +260,7 @@ export function OverviewTab({
                 </li>
               ))}
             </ol>
-          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无数据" />}
+          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={stats ? "暂无数据" : statsHint} />}
         </Card>
 
         <Card
@@ -290,7 +282,7 @@ export function OverviewTab({
         <Card size="small" title="正在执行" className="sbx-card-wide">
           {stats?.active.length ? (
             <ActiveRunsTable runs={stats.active} onCancelled={statsQuery.reload} />
-          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有执行中的代码" />}
+          ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={stats ? "当前没有执行中的代码" : statsHint} />}
         </Card>
       </div>
       <PackagesModal open={packagesOpen} onClose={() => setPackagesOpen(false)} />

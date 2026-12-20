@@ -27,6 +27,7 @@ if (
 
 from src.plugins.yawn_core.yawn_agent import (
     capabilities,
+    context_history,
     dialogue,
     media,
     outbound,
@@ -421,7 +422,7 @@ def test_bot_message_meta_exposes_structure_without_paths() -> None:
         forward_tree=[{"source": "reference"}, {"source": "custom"}],
     )
 
-    meta = dialogue._bot_message_meta(row)  # pyright: ignore[reportArgumentType]
+    meta = context_history.bot_message_meta(row)  # pyright: ignore[reportArgumentType]
     assert meta == {
         "segment_types": ["reply", "at", "image"],
         "mentions": [300],
@@ -1076,15 +1077,16 @@ async def test_wait_notice_disabled_by_non_positive_delay(
     await asyncio.sleep(0.1)
 
     assert sends == []
-    assert dialogue._WAIT_NOTICE_TASK.get() is None
+    assert progress_notice.WAIT_NOTICE_TASK.get() is None
 
 
 def test_wait_notice_delay_falls_back_on_invalid_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    default_delay = progress_notice.WAIT_NOTICE_DEFAULT_DELAY
     monkeypatch.setenv("AGENT_AI_WAIT_NOTICE_DELAY", "abc")
-    assert dialogue._wait_notice_delay() == dialogue._WAIT_NOTICE_DEFAULT_DELAY
+    assert progress_notice.wait_notice_delay() == default_delay
     monkeypatch.delenv("AGENT_AI_WAIT_NOTICE_DELAY", raising=False)
-    assert dialogue._wait_notice_delay() == dialogue._WAIT_NOTICE_DEFAULT_DELAY
+    assert progress_notice.wait_notice_delay() == default_delay
     monkeypatch.setenv("AGENT_AI_WAIT_NOTICE_DELAY", "2.5")
-    assert dialogue._wait_notice_delay() == 2.5
+    assert progress_notice.wait_notice_delay() == 2.5

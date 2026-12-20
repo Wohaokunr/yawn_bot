@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {
     status: number;
     fields: Record<string, string>;
@@ -97,9 +96,9 @@ function renderStudio(search = "?tab=prompts"): void {
   );
 }
 
-function mockApi(onWrite?: (path: string, init?: RequestInit) => unknown): void {
+function mockApi(onWrite?: (path: string, init?: RequestInit) => unknown, sections = catalog.sections): void {
   state.api.mockImplementation((path: string, init?: RequestInit) => {
-    if (path.startsWith("/agent/prompts/catalog")) return Promise.resolve({ data: catalog, meta: {} });
+    if (path.startsWith("/agent/prompts/catalog")) return Promise.resolve({ data: { ...catalog, sections }, meta: {} });
     if (path === "/agent/prompts/status") return Promise.resolve({ data: status, meta: {} });
     if (path === "/agent/prompts/background") return Promise.resolve({ data: { captureEnabled: true, prompts: [] }, meta: {} });
     if (onWrite && init?.method) return Promise.resolve({ data: onWrite(path, init), meta: {} });
@@ -131,6 +130,16 @@ describe("PromptStudio", () => {
     expect(await screen.findByText("角色开场")).toBeTruthy();
     expect(screen.getByText("诚实")).toBeTruthy();
     expect(screen.getAllByText("不要编造。").length).toBeGreaterThan(0);
+  });
+
+  it("locates long catalogs by page and resets to page one for a new category", async () => {
+    mockApi(undefined, [...catalog.sections, ...Array.from({ length: 4 }, (_, i) => row({ id: "extra." + i, title: "第 " + (i + 4) + " 项" }))]);
+    renderStudio("?tab=prompts&prompts.page=2");
+    expect(await screen.findByText("第 7 项")).toBeInTheDocument();
+    expect(screen.queryByText("角色开场")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /安全\s*2/ }));
+    expect(await screen.findByText("诚实")).toBeInTheDocument();
+    expect(screen.getByLabelText("location")).not.toHaveTextContent("prompts.page");
   });
 
   it("removes all safety sections in one confirmed bulk write", async () => {

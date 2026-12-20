@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .context import now_beijing
+from .policy_files import write_policy_json
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 _CLOCK_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d$"
@@ -167,13 +168,6 @@ class _Store:
     def usage_path() -> Path:
         return state_dir() / "usage.json"
 
-    @staticmethod
-    def _write(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
     def settings(self) -> OfferSettings:
         path = self.settings_path()
         try:
@@ -194,7 +188,7 @@ class _Store:
     def save(self, settings: OfferSettings) -> OfferSettings:
         path = self.settings_path()
         with self._lock:
-            self._write(path, settings.model_dump())
+            write_policy_json(path, settings.model_dump())
             self._settings = settings
             with contextlib.suppress(OSError):
                 self._key = (str(path), path.stat().st_mtime)
@@ -229,7 +223,7 @@ class _Store:
             for kind in kinds:
                 data["kinds"][kind] = int(data["kinds"].get(kind, 0)) + 1
             with contextlib.suppress(OSError):
-                self._write(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
 
 
 _store = _Store()

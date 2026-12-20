@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .log import dbg_exc
+from .private_turn_taking import arrivals as _arrivals
 from .speech_rhythm import (
     MAX_SPLIT_PARTS,
     RHYTHM_BLOCK,
@@ -273,15 +274,6 @@ def mix_note(user_id: int, history: list[dict[str, Any]] | None = None) -> dict[
 
 
 # ── 打断 ───────────────────────────────────────────────────────────────────
-
-
-def _arrivals(user_id: int) -> int:
-    try:
-        from ..chat_state import arrival_count
-
-        return arrival_count(user_id)
-    except Exception:  # noqa: BLE001
-        return 0
 
 
 Sleep = Callable[[float], Awaitable[Any]]

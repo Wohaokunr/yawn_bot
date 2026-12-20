@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const designCss = readFileSync("src/design-system.css", "utf8");
+const debugCss = readFileSync("src/agent-debug/debug-console.css", "utf8");
+const relationsCss = readFileSync("src/relations/relations.css", "utf8");
 
 const VIEWPORTS = [
   { width: 1920, height: 1080, mode: "wide", desktopSider: true, debuggerInternalScroll: true, mobileTabSelect: false },
@@ -28,7 +30,7 @@ describe("WebUI design-system contract", () => {
     expect(designCss).toContain(".app-content .ant-card:hover");
     expect(designCss).toContain("transform: none !important");
     expect(designCss).toContain(".persona-preset-card:hover");
-    expect(designCss).toContain(".agent-trace-list-item:hover");
+    expect(debugCss).toContain(".dbg-nav-item:hover");
   });
 
   it("uses one canonical responsive ladder", () => {
@@ -45,7 +47,7 @@ describe("WebUI design-system contract", () => {
   it("locks the target panels to the responsive contract", () => {
     expect(designCss).toContain(".agent-config-hero");
     expect(designCss).toContain(".persona-config-hero");
-    expect(designCss).toContain(".relations-toolbar");
+    expect(relationsCss).toContain(".rel .rel-toolbar");
     expect(designCss).toContain(".agent-debug-workbench");
     expect(designCss).toContain("height: clamp(480px, calc(100dvh - 224px), 720px)");
     expect(designCss).toContain("overflow-wrap: anywhere");

@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0912,PLR0913,PLR0915,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,DTZ005,PLR2004,PERF203
+# ruff: noqa: E501, I001, TID252, PLR0912, PLR0913, PLR0915, PLR0917, C901, PLR2004, PERF203
 """群聊 Agent 记忆整理、增量提取与隐私清理。"""
 
 from __future__ import annotations
@@ -66,7 +66,6 @@ from .memory_hygiene import (
     reject_reason,
     sanitize_fact,
     sanitize_summary,
-    scrub_pii,
 )
 from .message_parser import redact_opted_out_media_refs, redact_opted_out_reply_chain
 from .prompt_sections import section_text
@@ -360,15 +359,6 @@ def _bounded_float(value: object, default: float) -> float:
     if not math.isfinite(parsed):
         return default
     return max(0.0, min(parsed, 1.0))
-
-
-def build_summary(messages: list[dict[str, Any]], *, max_chars: int = 1000) -> str:
-    lines: list[str] = []
-    for item in messages[-20:]:
-        text = str(item.get("text") or "").strip()
-        if text:
-            lines.append(f"{item.get('name') or item.get('user_id')}: {text}")
-    return "\n".join(lines)[-max_chars:]
 
 
 def parse_json_reply(text: str) -> dict[str, Any] | None:
@@ -1925,13 +1915,11 @@ async def compact_group_memory_backlog(
 async def compact_group_memory(
     session: Any,
     group_id: int,
-    min_new_messages: int = 1,
     *,
     now: datetime | None = None,
 ) -> int:
-    """处理一个连续批次；保留 min_new_messages 参数供旧调用兼容。"""
+    """处理一个连续批次。"""
 
-    _ = min_new_messages
     telegram_group = await is_telegram_raw_only_group(session, group_id)
     async with _compaction_lock(group_id), _COMPACTION_CONCURRENCY:
         if telegram_group:
@@ -2372,7 +2360,6 @@ __all__ = [
     "RELATION_MENTION_TYPE",
     "RELATION_TYPE_CHOICES",
     "SYMMETRIC_RELATION_TYPES",
-    "build_summary",
     "compact_group_memory",
     "compact_group_memory_backlog",
     "compacting_group_count",

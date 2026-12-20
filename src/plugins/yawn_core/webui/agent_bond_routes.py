@@ -17,10 +17,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from ..data_models.agent_bot_bond import AgentBotBond
-from ..data_models.agent_memory import AgentMemory, AgentPrivacy
-from ..data_models.bot_user import BotUser
+from ..data_models.agent_memory import AgentMemory
 from ..data_models.group_agent_message import GroupAgentMessage
-from ..data_models.user_group import UserGroup
 from ..yawn_agent.bot_bond import (
     BOND_LIST_FIELDS,
     BOND_LOCKABLE_FIELDS,
@@ -35,7 +33,11 @@ from ..yawn_agent.bot_bond import (
     store_moment,
 )
 from ..yawn_agent.context import now_beijing
-from .agent_route_helpers import is_guest_view as _is_guest_view
+from ..yawn_agent.memory_retrieval import (
+    active_group_memory_clauses,
+    opted_out_user_ids,
+)
+from .agent_route_helpers import is_guest_view, matching_member_ids, member_names
 from .config import API_PATH
 from .deps import AdminWriteSession, RelationViewSession, ok, page_params
 from .hub import hub
@@ -65,62 +67,12 @@ def _table_missing(error: Exception) -> bool:
     return "no such table" in text or "does not exist" in text
 
 
-async def _opted_out(db: Any, group_id: int) -> set[int]:
-    return set(
-        (
-            await db.execute(
-                select(AgentPrivacy.user_id).where(
-                    AgentPrivacy.group_id == group_id,
-                    AgentPrivacy.opted_out.is_(True),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-
-
 async def _bond_clauses(db: Any, group_id: int) -> list[Any]:
     clauses: list[Any] = [AgentBotBond.group_id == group_id]
-    hidden = await _opted_out(db, group_id)
+    hidden = await opted_out_user_ids(db, group_id)
     if hidden:
         clauses.append(AgentBotBond.user_id.not_in(hidden))
     return clauses
-
-
-async def _member_names(db: Any, group_id: int, user_ids: set[int]) -> dict[int, str]:
-    if not user_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(UserGroup.user_id, UserGroup.group_nickname, BotUser.nickname)
-            .outerjoin(BotUser, BotUser.user_id == UserGroup.user_id)
-            .where(UserGroup.group_id == group_id, UserGroup.user_id.in_(user_ids))
-        )
-    ).all()
-    return {
-        int(user_id): str(group_nickname or nickname or user_id)
-        for user_id, group_nickname, nickname in rows
-    }
-
-
-async def _name_matches(db: Any, group_id: int, keyword: str) -> list[int]:
-    pattern = f"%{keyword}%"
-    rows = (
-        await db.execute(
-            select(UserGroup.user_id)
-            .outerjoin(BotUser, BotUser.user_id == UserGroup.user_id)
-            .where(
-                UserGroup.group_id == group_id,
-                or_(
-                    BotUser.nickname.ilike(pattern),
-                    UserGroup.group_nickname.ilike(pattern),
-                ),
-            )
-            .limit(200)
-        )
-    ).scalars()
-    return [int(user_id) for user_id in rows]
 
 
 async def _moment_counts(db: Any, group_id: int, user_ids: set[int]) -> dict[int, int]:
@@ -131,10 +83,9 @@ async def _moment_counts(db: Any, group_id: int, user_ids: set[int]) -> dict[int
         await db.execute(
             select(AgentMemory.subject_user_id, func.count(AgentMemory.id))
             .where(
-                AgentMemory.group_id == group_id,
+                *active_group_memory_clauses(group_id, now),
                 AgentMemory.memory_type == BOND_MEMORY_TYPE,
                 AgentMemory.subject_user_id.in_(user_ids),
-                (AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now)),
             )
             .group_by(AgentMemory.subject_user_id)
         )
@@ -220,7 +171,7 @@ async def list_bonds(
     order: str = Query(default="desc", max_length=4),
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
-    guest = _is_guest_view(_session)
+    guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
         clauses = await _bond_clauses(db, group_id)
@@ -232,7 +183,7 @@ async def list_bonds(
         if keyword.isdigit():
             clauses.append(AgentBotBond.user_id == int(keyword))
         elif keyword:
-            matched = await _name_matches(db, group_id, keyword)
+            matched = await matching_member_ids(db, group_id, keyword)
             label_hit = AgentBotBond.label.ilike(f"%{keyword}%")
             clauses.append(
                 or_(AgentBotBond.user_id.in_(matched), label_hit)
@@ -270,7 +221,7 @@ async def list_bonds(
             .all()
         )
         user_ids = {int(row.user_id) for row in rows}
-        names = await _member_names(db, group_id, user_ids)
+        names = await member_names(db, group_id, user_ids)
         moments = {} if guest else await _moment_counts(db, group_id, user_ids)
     data = [
         serialize_guest_bond(row, name=names.get(int(row.user_id), str(row.user_id)))
@@ -306,7 +257,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
             summaries,
             key=lambda item: (-item[1]["familiarity"], -item[1]["affinity"]),
         )[:5]
-        names = await _member_names(db, group_id, {int(row.user_id) for row, _ in top})
+        names = await member_names(db, group_id, {int(row.user_id) for row, _ in top})
     stage_counts = dict.fromkeys(BOND_STAGES, 0)
     for _row, summary in summaries:
         stage_counts[summary["stage"]] = stage_counts.get(summary["stage"], 0) + 1
@@ -351,7 +302,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
             for row, summary in top
         ],
     }
-    if not _is_guest_view(_session):
+    if not is_guest_view(_session):
         result["strainedCount"] = stage_counts.get("strained", 0)
         result["lockedCount"] = sum(1 for row in rows if row.locked_fields)
         result["sourceCounts"] = [
@@ -369,7 +320,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
 async def _load_bond(
     db: Any, group_id: int, user_id: int, bot_id: int | None
 ) -> AgentBotBond:
-    if user_id in await _opted_out(db, group_id):
+    if user_id in await opted_out_user_ids(db, group_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "该成员已退出 Agent 记忆")
     statement = select(AgentBotBond).where(
         AgentBotBond.group_id == group_id, AgentBotBond.user_id == user_id
@@ -397,11 +348,11 @@ async def get_bond(
     _session: RelationViewSession,
     bot_id: int | None = Query(default=None, alias="botId", gt=0),
 ) -> dict[str, Any]:
-    guest = _is_guest_view(_session)
+    guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
         row = await _load_bond(db, group_id, user_id, bot_id)
-        names = await _member_names(db, group_id, {user_id})
+        names = await member_names(db, group_id, {user_id})
         name = names.get(user_id, str(user_id))
         if guest:
             return ok(serialize_guest_bond(row, name=name))
@@ -411,13 +362,9 @@ async def get_bond(
                 await db.execute(
                     select(AgentMemory)
                     .where(
-                        AgentMemory.group_id == group_id,
+                        *active_group_memory_clauses(group_id, now),
                         AgentMemory.subject_user_id == user_id,
                         AgentMemory.memory_type == BOND_MEMORY_TYPE,
-                        (
-                            AgentMemory.expires_at.is_(None)
-                            | (AgentMemory.expires_at >= now)
-                        ),
                     )
                     .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
                     .limit(_MOMENT_LIMIT)
@@ -535,7 +482,7 @@ async def patch_bond(
         recompute(row, now=now_beijing())
         await db.commit()
         await db.refresh(row)
-        names = await _member_names(db, group_id, {user_id})
+        names = await member_names(db, group_id, {user_id})
         moments = await _moment_counts(db, group_id, {user_id})
         result = serialize_bond(
             row, name=names.get(user_id, str(user_id)), moments=moments.get(user_id, 0)

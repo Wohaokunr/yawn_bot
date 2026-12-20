@@ -17,7 +17,7 @@ export function formatDuration(ms: number | null | undefined): string {
 }
 
 // 相对时间与驾驶舱共用同一套口径。
-export { relativeTime } from "../agent-workspace/polling";
+export { relativeTime } from "../time";
 
 /** Token 等大数字的紧凑写法：12600 → 12.6k。 */
 export function formatCompact(value: number | null | undefined): string {

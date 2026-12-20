@@ -1,5 +1,6 @@
 import { Select, Space, Tag, Typography } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isEntityId } from "../entity-id";
 import { api } from "../api";
 import type { Member } from "../types";
 
@@ -16,7 +17,7 @@ export function roleTag(role: string | undefined): React.JSX.Element | null {
   return meta ? <Tag color={meta.color} className="rel-role-tag">{meta.label}</Tag> : null;
 }
 
-// 成员选择器：按群昵称/QQ 昵称/QQ 号远程搜索，也接受直接输入的纯数字 QQ。
+// 成员选择器：按群昵称、昵称或编号远程搜索。QQ 可直接指定编号，其他平台只接受本群成员。
 export function MemberPicker({
   groupId,
   value,
@@ -76,7 +77,7 @@ export function MemberPicker({
         };
       });
     const raw = keyword.trim();
-    if (!rosterOnly && /^\d{5,12}$/.test(raw) && !list.some((option) => option.value === raw) && raw !== exclude) {
+    if (!rosterOnly && isEntityId(raw) && !raw.startsWith("-") && !list.some((option) => option.value === raw) && raw !== exclude) {
       list.unshift({ value: raw, title: raw, label: <Space size={6}><Text>使用 QQ</Text><Text strong className="rel-mono">{raw}</Text></Space> });
     }
     if (value && !list.some((option) => option.value === value)) {

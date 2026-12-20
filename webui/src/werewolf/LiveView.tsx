@@ -18,8 +18,8 @@ export function LiveView({ games, reveal, meta, now, stopping, onOpen, onStop }:
   meta: WwMeta | null;
   now: number;
   stopping: number;
-  onOpen: (groupId: number) => void;
-  onStop: (groupId: number) => void;
+  onOpen: (game: WwGame) => void;
+  onStop: (game: WwGame) => void;
 }): React.JSX.Element {
   // 有故障的局排最前，其次按进行阶段（报名中的放后面）
   const sorted = useMemo(() => [...games].sort((left, right) => {
@@ -41,8 +41,8 @@ export function LiveView({ games, reveal, meta, now, stopping, onOpen, onStop }:
   return (
     <div className="ww2-live-grid">
       {sorted.map((game) => (
-        <LiveCard key={game.groupId} game={game} reveal={reveal} meta={meta} now={now}
-          stopping={stopping === game.groupId} onOpen={() => onOpen(game.groupId)} onStop={() => onStop(game.groupId)} />
+        <LiveCard key={game.eventLogId ?? game.groupId} game={game} reveal={reveal} meta={meta} now={now}
+          stopping={stopping === game.groupId} onOpen={() => onOpen(game)} onStop={() => onStop(game)} />
       ))}
     </div>
   );
@@ -61,7 +61,6 @@ function LiveCard({ game, reveal, meta, now, stopping, onOpen, onStop }: {
   const alerts = liveAlerts(game, { now, timeouts: meta?.phaseTimeouts });
   const signup = info.stage === "signup" && game.players.length === 0;
   const minPlayers = Number(meta?.config.ww_min_players ?? 0) || null;
-  const showRole = reveal || game.phase === "ENDED";
   return (
     <article className={`ww2-card${info.stage === "night" ? " is-night" : ""}${game.workerAlive ? "" : " is-broken"}`}>
       <header className="ww2-card-head">
@@ -89,11 +88,11 @@ function LiveCard({ game, reveal, meta, now, stopping, onOpen, onStop }: {
                 "ww2-mini-seat",
                 player.alive ? "" : "is-dead",
                 player.seat === game.currentSpeaker ? "is-speaking" : "",
-                showRole ? `is-${role.faction}` : "",
+                reveal ? `is-${role.faction}` : "",
               ].filter(Boolean).join(" ");
               return (
-                <Tooltip key={player.userId} title={`${player.seat}号 ${player.name}${player.isAi ? "（AI）" : ""}${showRole ? ` · ${role.role}` : ""}${player.alive ? "" : " · 已出局"}`}>
-                  <span className={cls}>{showRole ? role.icon : player.seat}</span>
+                <Tooltip key={player.userId} title={`${player.seat}号 ${player.name}${player.isAi ? "（AI）" : ""}${reveal ? ` · ${role.role}` : ""}${player.alive ? "" : " · 已出局"}`}>
+                  <span className={cls}>{reveal ? role.mark : player.seat}</span>
                 </Tooltip>
               );
             })}
@@ -121,7 +120,7 @@ function LiveCard({ game, reveal, meta, now, stopping, onOpen, onStop }: {
           okButtonProps={{ danger: true }}
           onConfirm={onStop}
         >
-          <Button size="small" danger icon={<StopOutlined />} loading={stopping}>结束</Button>
+          <Button size="small" danger icon={<StopOutlined />} loading={stopping} disabled={!game.eventLogId}>结束</Button>
         </Popconfirm>
         <Button size="small" type="primary" icon={<EyeOutlined />} onClick={onOpen}>观战</Button>
       </footer>

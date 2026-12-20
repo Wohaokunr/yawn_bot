@@ -9,7 +9,7 @@ type GroupOption = Pick<GroupSummary, "groupId" | "groupName">;
 
 // 默认从管理台群列表搜；群管理员（个人账号）只能从自己管理的群里选。
 function adminGroups(search: string, signal: AbortSignal): Promise<GroupOption[]> {
-  return api<GroupSummary[]>(`/groups?page=1&pageSize=20&search=${encodeURIComponent(search)}`, { signal }).then((response) => response.data);
+  return api<GroupSummary[]>(`/groups?platform=qq&pageSize=20&search=${encodeURIComponent(search)}`, { signal }).then((response) => response.data);
 }
 
 // 运行配置的导出 / 导入 / 从其它群复制：都只填进表单草稿，管理员确认后再保存。
@@ -37,14 +37,18 @@ export function ConfigTransferBar({
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       loadGroups(search, controller.signal)
-        .then((rows) => setGroups(rows.filter((row) => row.groupId !== groupId)))
-        .catch(() => undefined);
+        .then((rows) => {
+          if (!controller.signal.aborted) setGroups(rows.filter((row) => row.groupId !== groupId));
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) message.error((error as Error).message);
+        });
     }, 200);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [copyOpen, groupId, search, loadGroups]);
+  }, [copyOpen, groupId, search, loadGroups, message]);
 
   const exportConfig = () => {
     downloadText(`agent-config-${groupId}.json`, serializeConfigExport(groupId, getValues()));
@@ -80,7 +84,7 @@ export function ConfigTransferBar({
       <Space wrap size={6} className="agent-config-transfer">
         <Button size="small" icon={<DownloadOutlined />} onClick={exportConfig}>导出</Button>
         <Button size="small" icon={<UploadOutlined />} onClick={() => fileRef.current?.click()}>导入</Button>
-        <Button size="small" icon={<CopyOutlined />} onClick={() => setCopyOpen(true)}>从其它群复制</Button>
+        <Button size="small" icon={<CopyOutlined />} onClick={() => { setSearch(""); setSelected(undefined); setGroups([]); setCopyOpen(true); }}>从其它群复制</Button>
         <input
           ref={fileRef}
           type="file"
@@ -99,7 +103,7 @@ export function ConfigTransferBar({
         onCancel={() => setCopyOpen(false)}
         destroyOnHidden
       >
-        <p className="agent-config-transfer-help">复制触发方式、主动参与、记忆边界与工具权限；总开关保持不变，填入后需要点“保存配置”才会生效。</p>
+        <p className="agent-config-transfer-help">从其他 QQ 群复制触发方式、主动参与、记忆边界和工具权限。总开关保持不变，保存后生效。</p>
         <Select
           showSearch
           style={{ width: "100%" }}

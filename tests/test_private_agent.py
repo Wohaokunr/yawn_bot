@@ -822,7 +822,9 @@ def test_split_reply_and_history_trim() -> None:
         {"role": "user", "content": "y" * 5000},
         {"role": "user", "content": "now"},
     ]
-    trimmed = pagent._trim_history(long)
+    from src.plugins.yawn_core.yawn_agent.private_cache import private_agent_history
+
+    trimmed = private_agent_history(long).messages
     assert trimmed[0]["role"] == "user" and trimmed[-1]["content"] == "now"
 
 

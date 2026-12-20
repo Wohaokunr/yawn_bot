@@ -116,11 +116,7 @@ if TYPE_CHECKING:
 # 私聊里分条的标记，与群聊一致。
 SPLIT_MARK = "|||"
 MAX_PARTS = 4
-# 分条之间的停顿（秒），像真人打字。
-PART_PAUSE_SECONDS = 0.8
-# 历史最多带多少条（ai_chat 已经按 20 条截断，这里再按字符兜底）。
 COMPLETION_TIMEOUT = 60.0
-# 模型没给回复时（超时/空回复/上游报错）同一轮重试一次前等多久。
 # 和上一条回复的相似度超过这个就算“复读”（只看 12 字以上的回复）。
 REPEAT_SIMILARITY = 0.88
 REPEAT_MIN_CHARS = 12
@@ -178,18 +174,6 @@ PRIVATE_CHAT_AFFINITY = 1
 _background: set[asyncio.Task[Any]] = set()
 
 
-def _trim_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
-    """不记锚点的历史裁剪（按字符预算从新往旧装，保证以 user 开头）。"""
-
-    return _history_window(None, history).messages
-
-
-def _history_window(user_id: int | None, history: list[dict[str, str]]) -> Any:
-    from .private_cache import private_agent_history
-
-    return private_agent_history(history, anchor_user_id=user_id)
-
-
 @dataclass(slots=True)
 class PrivatePromptInput:
     """A transcript supplied by a platform adapter, without a Bot or database."""
@@ -238,7 +222,7 @@ def build_messages(
     用来诊断缓存为什么没命中。
     """
 
-    from .private_cache import layer_digest
+    from .private_cache import layer_digest, private_agent_history
 
     section = partial(apply_section, scoped_only=True) if scope else apply_section
     core = ContentBuilder()
@@ -340,7 +324,10 @@ def build_messages(
         )
     turn_text, turn_spans = _stripped(turn)
 
-    window = _history_window(_anchor_user(request) if anchor and scope is None else None, request.history)
+    window = private_agent_history(
+        request.history,
+        anchor_user_id=_anchor_user(request) if anchor and scope is None else None,
+    )
     history = list(window.messages)
     if not history or history[-1].get("role") != "user":
         history.append({"role": "user", "content": request.user_input})
@@ -631,10 +618,6 @@ def tool_content(payload: dict[str, Any], limit: int | None = None) -> str:
     )
 
 
-# 兼容旧引用。
-_tool_content = tool_content
-
-
 def _assistant_with_calls(message: Any) -> dict[str, Any]:
     calls = []
     for call in getattr(message, "tool_calls", None) or []:
@@ -736,10 +719,6 @@ async def _run_tools(
         # 写操作立刻落库：后面模型失败、退回纯对话时签到/记忆不能跟着丢。
         await ctx.session.commit()
         ctx.mutated = False
-
-
-# 兼容旧引用：文字已登记为 private.files_hint。
-FILES_HINT = PRIVATE_FILES_HINT
 
 
 def rhythm_style(persona: dict[str, Any] | None = None) -> str:

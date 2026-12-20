@@ -6,7 +6,7 @@
 - ``GET /affinity/stats``：等级分布、近 30 天来源、排行、送礼/道具统计；
 - ``POST /affinity/decay/run``：立刻结算一次衰减；
 - ``GET /users/{id}/affinity/perks``、``POST /users/{id}/affinity/items``、
-  ``DELETE /users/{id}/affinity/nickname``：看某人的权益/背包/任务，发道具，清称呼。
+  ``DELETE /users/{id}/affinity/nickname``：查看背包、发道具、清称呼。
 
 个人（``/me``）：
 - ``GET /me/affinity/perks``：我的权益、下一级解锁、钱包、背包、任务、礼物与商店；
@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, status
 from nonebot_plugin_orm import get_session
@@ -45,6 +45,8 @@ from ..affinity_policy import (
 from ..checkin_service import CHECKIN_TIMEZONE
 from ..data_models.affinity_event import AffinityEvent
 from ..data_models.bot_user import BotUser
+from ..platform.identity import Platform
+from ..platform.runtime import selected_platforms
 from .config import API_PATH
 from .deps import (
     AdminReadSession,
@@ -55,6 +57,9 @@ from .deps import (
 )
 from .hub import hub
 from .route_helpers import require_user
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 router = APIRouter(prefix=API_PATH)
 me_router = APIRouter(prefix=f"{API_PATH}/me")
@@ -97,8 +102,8 @@ def policy_meta() -> dict[str, Any]:
     }
 
 
-async def perks_payload(db: Any, user_id: int, *, now: datetime, admin: bool = False) -> dict[str, Any]:
-    """一个人的好感玩法全貌（个人页与管理台用户详情共用）。"""
+async def perks_payload(db: Any, user_id: int, *, now: datetime) -> dict[str, Any]:
+    """个人页展示的好感玩法，进入时初始化本人的日常任务。"""
 
     pol = load_policy()
     points = await perks.load_points(db, user_id)
@@ -168,12 +173,12 @@ async def perks_payload(db: Any, user_id: int, *, now: datetime, admin: bool = F
             for word, key in perks.INTERACT_COMMANDS.items()
         ],
         "levelHistory": list(reversed(record.get("levels") or []))[:20],
-        "itemLog": list(reversed(record.get("item_log") or []))[:20],
+        "itemLog": [
+            {**row, "name": pol.item_name(row["key"])}
+            for row in (record.get("item_log") or [])[-20:][::-1]
+        ],
         "bond": _camel_bond(bond.bond_payload(user_id, points, record, now, pol)),
     }
-    if admin:
-        payload["points"] = points
-        payload["lastPrivate"] = record.get("last_private") or None
     return payload
 
 
@@ -235,15 +240,20 @@ STATS_STORE_SCAN = 3000
 
 
 @router.get("/affinity/stats")
-async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901, PLR0912, PLR0915
+async def get_stats(_session: AdminReadSession, platform: Platform | None = None) -> dict[str, Any]:  # noqa: C901, PLR0912, PLR0915
     now = _now()
     since = now.date() - timedelta(days=29)
+    platforms = selected_platforms(platform)
+    scope = BotUser.platform.in_(platforms)
     async with get_session() as db:
-        rows = (await db.execute(select(BotUser.user_id, BotUser.nickname, BotUser.affinity))).all()
+        rows = (await db.execute(
+            select(BotUser.user_id, BotUser.nickname, BotUser.affinity, BotUser.platform, BotUser.platform_id)
+            .where(scope)
+            .order_by(BotUser.affinity.desc(), BotUser.user_id)
+        )).all()
         distribution = {name: 0 for _floor, name in affinity.LEVELS}
-        for _uid, _nick, points in rows:
-            distribution[affinity.level_for(points).name] += 1
-        top = sorted(rows, key=lambda row: -int(row[2] or 0))[:10]
+        for row in rows:
+            distribution[affinity.level_for(row.affinity).name] += 1
         sources: dict[str, int] = {}
         daily: list[dict[str, Any]] = []
         available = not affinity.ledger_known_missing()
@@ -254,7 +264,8 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
                     for source, total in (
                         await db.execute(
                             select(AffinityEvent.source, func.sum(AffinityEvent.delta))
-                            .where(AffinityEvent.day >= since)
+                            .join(BotUser, BotUser.user_id == AffinityEvent.user_id)
+                            .where(scope, AffinityEvent.day >= since)
                             .group_by(AffinityEvent.source)
                         )
                     ).all()
@@ -262,7 +273,8 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
                 per_day = (
                     await db.execute(
                         select(AffinityEvent.day, func.sum(AffinityEvent.delta), func.count(func.distinct(AffinityEvent.user_id)))
-                        .where(AffinityEvent.day >= since, AffinityEvent.delta > 0)
+                        .join(BotUser, BotUser.user_id == AffinityEvent.user_id)
+                        .where(scope, AffinityEvent.day >= since, AffinityEvent.delta > 0)
                         .group_by(AffinityEvent.day)
                         .order_by(AffinityEvent.day)
                     )
@@ -278,13 +290,21 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
     today = now.date().isoformat()
     badge_counts: dict[str, int] = {}
     moments_up = moments_down = 0
-    streaks: list[tuple[int, int]] = []
+    streaks: list[tuple[Any, int]] = []
     fortunes_today = 0
     letters_sent = 0
     week = bond.week_key(now.date())
     weekly_done = 0
-    for uid in store.known_user_ids()[:STATS_STORE_SCAN]:
-        record = store.load(uid)
+    known = {key: {str(uid) for uid in store.known_user_ids(Platform(key))} for key in platforms}
+    stored = [row for row in rows if row.platform_id in known[row.platform]]
+    scanned = 0
+    for user in stored[:STATS_STORE_SCAN]:
+        try:
+            with store.account_files(user):
+                record = store.load(user.user_id)
+        except store.ProjectionPendingError:
+            continue
+        scanned += 1
         for key in (record.get("badges") or {}):
             badge_counts[key] = badge_counts.get(key, 0) + 1
         for row in record.get("moments") or []:
@@ -295,7 +315,7 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
                     moments_down += 1
         live = bond.live_streak(record, now.date())
         if live >= 2:  # noqa: PLR2004
-            streaks.append((uid, live))
+            streaks.append((user, live))
         if (record.get("fortune") or {}).get("day") == today:
             fortunes_today += 1
         letters_sent += sum(1 for row in record.get("letters") or [] if row.get("sent"))
@@ -313,13 +333,18 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
         if str(record.get("shield_until") or "") >= today:
             shields += 1
     pol = load_policy()
-    names = {int(uid): nick for uid, nick, _points in rows}
+
+    def profile(row: Any) -> dict[str, Any]:
+        return {"userId": str(row.user_id), "nickname": row.nickname, "platform": row.platform}
+
     return ok(
         {
             "available": available,
             "enabled": pol.enabled,
             "users": len(rows),
-            "withAffinity": sum(1 for row in rows if int(row[2] or 0) > 0),
+            "withAffinity": sum(row.affinity > 0 for row in rows),
+            "recordsScanned": scanned,
+            "recordsTotal": len(stored),
             "distribution": [{"level": name, "count": distribution[name]} for _floor, name in affinity.LEVELS],
             "sources30d": [
                 {"source": key, "label": affinity.SOURCE_RULES[key].label if key in affinity.SOURCE_RULES else key, "total": total}
@@ -327,9 +352,9 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
             ],
             "daily": daily,
             "top": [
-                {"userId": str(uid), "nickname": nick, "level": affinity.level_for(points).name, "points": int(points or 0)}
-                for uid, nick, points in top
-                if int(points or 0) > 0
+                {**profile(row), "level": affinity.level_for(row.affinity).name, "points": row.affinity}
+                for row in rows[:10]
+                if row.affinity > 0
             ],
             "gifts": [
                 {"key": key, "name": _gift_name(pol, key), "count": count}
@@ -347,7 +372,7 @@ async def get_stats(_session: AdminReadSession) -> dict[str, Any]:  # noqa: C901
                     for b in bond.BADGES
                 ],
                 "moments30d": {"up": moments_up, "down": moments_down},
-                "streakTop": [{"userId": str(uid), "nickname": names.get(uid), "days": days} for uid, days in sorted(streaks, key=lambda kv: -kv[1])[:10]],
+                "streakTop": [{**profile(user), "days": days} for user, days in sorted(streaks, key=lambda kv: -kv[1])[:10]],
                 "fortunesToday": fortunes_today,
                 "lettersSent": letters_sent,
                 "weeklyDoneThisWeek": weekly_done,
@@ -362,9 +387,9 @@ def _gift_name(pol: AffinityPolicy, key: str) -> str:
 
 
 @router.post("/affinity/decay/run")
-async def post_decay_run(_session: AdminWriteSession) -> dict[str, Any]:
+async def post_decay_run(_session: AdminWriteSession, platform: Platform | None = None) -> dict[str, Any]:
     async with get_session() as db:
-        result = await perks.run_decay(db, now=_now())
+        result = await perks.run_decay(db, now=_now(), platforms=selected_platforms(platform))
         await db.commit()
     for uid in result:
         await hub.notify_change("user_affinity", str(uid))
@@ -380,12 +405,32 @@ class GrantItemBody(_Body):
     note: str = Field(default="", max_length=60)
 
 
+def _inventory(user: BotUser, change: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+    """只投影管理台需要的道具和称呼，查看时不初始化或改写个人进度。"""
+    def apply(record: dict[str, Any]) -> dict[str, Any]:
+        if change is not None:
+            change(record)
+        return record
+
+    try:
+        with store.account_files(user):
+            record = store.load(user.user_id) if change is None else store.update(user.user_id, apply)
+    except store.ProjectionPendingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "道具变更正在同步，请稍后重试") from exc
+    pol = load_policy()
+    return {
+        "level": affinity.level_for(user.affinity).name,
+        "points": user.affinity,
+        "nickname": record.get("nickname") or "",
+        "bag": economy.inventory_view(record, pol, today=_now().date()),
+        "grantable": [{"key": key, "name": pol.item_name(key)} for key in ITEM_EFFECTS],
+    }
+
+
 @router.get("/users/{user_id}/affinity/perks")
 async def get_user_perks(user_id: int, _session: AdminReadSession) -> dict[str, Any]:
     async with get_session() as db:
-        await require_user(db, user_id)
-        payload = await perks_payload(db, user_id, now=_now(), admin=True)
-    return ok(payload)
+        return ok(_inventory(await require_user(db, user_id)))
 
 
 @router.post("/users/{user_id}/affinity/items")
@@ -397,14 +442,13 @@ async def post_user_items(user_id: int, body: GrantItemBody, _session: AdminWrit
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这种道具")
     now = _now()
     async with get_session() as db:
-        await require_user(db, user_id)
+        user = await require_user(db, user_id)
 
         def give(rec: dict[str, Any]) -> None:
             store.add_items(rec, {key: body.count})
             store.push_limited(rec, "item_log", {"key": key, "action": "admin", "count": body.count, "at": now.isoformat(timespec="seconds"), "note": body.note}, store.HISTORY_LIMIT)
 
-        store.update(user_id, give)
-        payload = await perks_payload(db, user_id, now=now, admin=True)
+        payload = _inventory(user, give)
     await hub.notify_change("user_affinity", str(user_id))
     return ok(payload)
 
@@ -412,9 +456,7 @@ async def post_user_items(user_id: int, body: GrantItemBody, _session: AdminWrit
 @router.delete("/users/{user_id}/affinity/nickname")
 async def delete_user_nickname(user_id: int, _session: AdminWriteSession) -> dict[str, Any]:
     async with get_session() as db:
-        await require_user(db, user_id)
-        store.update(user_id, lambda rec: rec.__setitem__("nickname", ""))
-        payload = await perks_payload(db, user_id, now=_now(), admin=True)
+        payload = _inventory(await require_user(db, user_id), lambda rec: rec.update(nickname=""))
     await hub.notify_change("user_affinity", str(user_id))
     return ok(payload)
 

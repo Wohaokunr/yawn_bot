@@ -1,30 +1,17 @@
-import { Alert, Card, Flex, Spin, Tag, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { ApiOutlined, QqOutlined, SendOutlined, SettingOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, Flex, Spin, Tag, Typography } from "antd";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "./api";
-import { AdminEmpty, PageHeader } from "./shared";
+import { PlatformMode } from "./deployment";
+import { AdminEmpty, PageHeader, useApiQuery } from "./shared";
 import TelegramPrivateAccess from "./telegram-private-access";
 import TelegramSettings from "./telegram-settings";
 import TelegramCapabilities from "./telegram-capabilities";
+import type { PlatformStatus, PlatformBot } from "./types";
+import { platformName, platformScope, scopeLink, useWorkspace } from "./workspace";
+import "./platform-status.css";
 
-const platformNames = { qq: "QQ", telegram: "Telegram" };
 const modeNames = { reverse_ws: "反向 WebSocket", polling: "长轮询", webhook: "Webhook", unknown: "未知" };
-
-interface PlatformBot {
-  account: string;
-  mode: keyof typeof modeNames;
-  privacyMode?: string;
-  groupAdmin?: string;
-}
-
-interface PlatformStatus {
-  platform: keyof typeof platformNames;
-  enabled: boolean;
-  online: boolean;
-  bots: PlatformBot[];
-  lastError: string | null;
-}
-
-type Status = { kind: "loading" | "error" } | { kind: "ready"; platforms: PlatformStatus[] };
 
 function accountLabel(platform: PlatformStatus["platform"], account: string): string {
   // Accept only a public account identifier, never an adapter URL or token.
@@ -71,58 +58,80 @@ function StartupCheck({ bot }: { bot: PlatformBot }): React.JSX.Element | null {
   </div>;
 }
 
-function PlatformCard({ row }: { row: PlatformStatus }): React.JSX.Element {
-  return (
-    <Card title={platformNames[row.platform]} extra={<Tag color={row.online ? "success" : "default"}>{row.online ? "在线" : "离线"}</Tag>}>
-      <Flex vertical gap="small">
-        <Typography.Text>平台配置：{row.enabled ? "已启用" : "未启用"}</Typography.Text>
-        {row.bots.length ? (
-          <ul>
-            {row.bots.map((bot, i) => (
-              <li key={`${bot.account}:${i}`}>
-                {row.platform === "qq" ? "QQ 号" : "Telegram 用户名"}：{accountLabel(row.platform, bot.account)} · 连接方式：{modeNames[bot.mode] ?? "未知"}
-                {row.platform === "telegram" && <StartupCheck bot={bot} />}
-              </li>
-            ))}
-          </ul>
-        ) : <Typography.Text type="secondary">当前没有已连接的 Bot。</Typography.Text>}
-        {Boolean(row.lastError) && (row.platform === "telegram"
-          ? <Alert type="warning" title={`最近一次连接异常：${telegramErrorLabel(row.lastError)}`}
-            description="这是本次启动以来最近一次记录的异常，不代表连接现在仍有故障。" />
-          : <Alert type="warning" title="最近连接出现异常，请检查平台运行状态。" />)}
-      </Flex>
-    </Card>
-  );
+
+function PlatformCard({ row }: { row: PlatformStatus }) {
+  const qq = row.platform === "qq";
+  const telegram = row.platform === "telegram";
+  return <section className="connection-card">
+    <header>
+      <span className="connection-symbol">{qq ? <QqOutlined /> : telegram ? <SendOutlined /> : <ApiOutlined />}</span>
+      <div><h2>{platformName(row.platform)}</h2><small>平台配置：{row.enabled ? "已启用" : "未启用"}</small></div>
+      <Tag color={row.online ? "success" : "default"}>{row.online ? "在线" : "离线"}</Tag>
+    </header>
+    {row.bots.length ? (
+      <ul>
+        {row.bots.map((bot, i) => (
+          <li key={i}>
+            {qq || telegram ? <>
+              {qq ? "QQ 号" : "Telegram 用户名"}：{accountLabel(row.platform, bot.account)} · 连接方式：{modeNames[bot.mode] ?? "未知"}
+              {telegram && <StartupCheck bot={bot} />}
+            </> : "已连接的 Bot " + (i + 1)}
+          </li>
+        ))}
+      </ul>
+    ) : <p>当前没有已连接的 Bot。</p>}
+    {row.lastError && (telegram
+      ? <Alert type="warning" title={"最近一次连接异常：" + telegramErrorLabel(row.lastError)}
+        description="这是本次启动以来最近一次记录的异常，不代表连接现在仍有故障。" />
+      : <Alert type="warning" title="最近连接出现异常，请检查平台运行状态。" />)}
+    {(qq || telegram) && <footer>
+      <Link to={scopeLink("/groups", row.platform)}>群组管理 ↗</Link>
+      <Link to={scopeLink("/users", row.platform)}>用户目录 ↗</Link>
+      <Link to={scopeLink("/overview", row.platform)}>查看活动 ↗</Link>
+      {qq && <Link to="/environment?env.q=ONEBOT_V11">连接参数 ↗</Link>}
+    </footer>}
+  </section>;
 }
 
-export default function PlatformStatusPage(): React.JSX.Element {
-  const [revision, setRevision] = useState(0);
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
-  useEffect(() => {
-    const controller = new AbortController();
-    setStatus({ kind: "loading" });
-    api<{ platforms: PlatformStatus[] }>("/platform-status", { signal: controller.signal })
-      .then(({ data }) => {
-        if (!controller.signal.aborted) setStatus({ kind: "ready", platforms: data.platforms });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus({ kind: "error" });
-      });
-    return () => controller.abort();
-  }, [revision]);
-
-  return (
-    <Flex vertical gap="middle">
-      <PageHeader title="平台连接" subtitle="查看当前进程中的平台和 Bot 连接。刷新可重新读取状态，不会触发重连。"
-        onRefresh={() => setRevision((n) => n + 1)} refreshing={status.kind === "loading"} />
-      {status.kind === "loading" && <Flex align="center" gap="small" role="status"><Spin size="small" />正在读取平台状态…</Flex>}
-      {status.kind === "error" && <Alert showIcon type="error" title="未能读取平台状态，请刷新重试。" />}
-      {status.kind === "ready" && (status.platforms.length
-        ? status.platforms.map((row) => <PlatformCard key={row.platform} row={row} />)
-        : <AdminEmpty description="暂无平台状态" />)}
+export default function PlatformStatusPage() {
+  const [params, setParams] = useSearchParams();
+  const { platforms } = useWorkspace();
+  const manage = params.get("manage") === "1";
+  const scope = platformScope(platforms, params.get("platform"));
+  const query = useApiQuery({
+    queryKey: ["platform-status"],
+    fetcher: (signal) => api<{ platforms: PlatformStatus[] }>("/platform-status", { signal }).then((r) => r.data.platforms),
+  });
+  const rows = query.data?.filter(({ platform }) => {
+    if (platform === "qq" || platform === "telegram") return !scope || platform === scope;
+    return !scope || platforms?.length === 1;
+  });
+  function select(field: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(field, value);
+    else next.delete(field);
+    setParams(next);
+  }
+  return <div className="connections">
+    <PageHeader title="平台连接" subtitle="查看账号、检查连接，或切换下次启动时使用的平台。"
+      onRefresh={query.reload} refreshing={query.loading || query.refreshing}
+      extra={<Button icon={<SettingOutlined aria-hidden />} aria-expanded={manage} onClick={() => select("manage", manage ? "" : "1")}>
+        {manage ? "收起接入设置" : "管理平台接入"}
+      </Button>} />
+    {manage && <Card title="接入模式"><PlatformMode /></Card>}
+    {platforms && platforms.length > 1 && <div className="connection-filter" aria-label="按平台筛选">
+      {["", ...platforms].map((value) => <button key={value} type="button" aria-pressed={scope === value}
+        onClick={() => select("platform", value)}>{platformName(value) || "全部平台"}</button>)}
+    </div>}
+    {query.loading && <Flex align="center" gap="small" role="status"><Spin size="small" />正在读取平台状态…</Flex>}
+    {query.error && <Alert showIcon type="error" title="未能读取平台状态，请刷新重试。" />}
+    {rows && (rows.length ? <div className="connection-grid">
+      {rows.map((row) => <PlatformCard key={row.platform} row={row} />)}
+    </div> : <AdminEmpty description="暂无平台状态" />)}
+    {rows && <div className="connection-tools" hidden={!manage && !rows.some((row) => row.platform === "telegram")}>
       <TelegramSettings />
       <TelegramCapabilities />
       <TelegramPrivateAccess />
-    </Flex>
-  );
+    </div>}
+  </div>;
 }

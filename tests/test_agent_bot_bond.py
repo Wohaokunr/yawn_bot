@@ -990,6 +990,20 @@ async def test_webui_list_filters_privacy_and_trims_guest(webui) -> None:
 
 @pytest.mark.asyncio
 async def test_webui_summary_and_detail(webui) -> None:
+    async with webui.factory() as db:
+        for visibility in ("group", "telegram_group"):
+            db.add(
+                models.AgentMemory(
+                    group_id=GROUP,
+                    subject_user_id=1,
+                    memory_type="bond",
+                    memory_key=visibility,
+                    content=visibility,
+                    visibility=visibility,
+                )
+            )
+        await db.commit()
+    assert (await _list(webui))["data"][0]["momentCount"] == 1
     summary = (await webui.routes.bond_overview(GROUP, ADMIN))["data"]
     assert summary["total"] == 2
     assert summary["top"][0]["userId"] == "1"
@@ -997,6 +1011,7 @@ async def test_webui_summary_and_detail(webui) -> None:
     guest_summary = (await webui.routes.bond_overview(GROUP, GUEST))["data"]
     assert "sourceCounts" not in guest_summary
     detail = (await webui.routes.get_bond(GROUP, 1, ADMIN, bot_id=None))["data"]
+    assert [item["content"] for item in detail["moments"]] == ["group"]
     assert detail["evidence"][0]["text"] == "喵喵在吗"
     assert detail["evidenceMissing"] == 1
     with pytest.raises(HTTPException) as hidden:
@@ -1075,6 +1090,7 @@ def test_migration_creates_bond_table_on_agent_branch() -> None:
     )
     assert migration.down_revision == "b8d0f2a4c6e9"
     columns = set(bond_models.AgentBotBond.__table__.columns.keys())
+    assert migration.__file__ is not None
     source = Path(migration.__file__).read_text(encoding="utf-8")
     for column in columns:
         assert f'"{column}"' in source, column

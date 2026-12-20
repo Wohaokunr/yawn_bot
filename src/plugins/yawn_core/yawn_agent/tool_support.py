@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 import re
 import unicodedata
@@ -39,7 +38,6 @@ _ALLOWED_FILE_HOSTS = frozenset(
 )
 
 _CST = timezone(timedelta(hours=8))
-_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 # QQ 群文件/文件夹名里不允许的字符；同时拦截路径穿越。
 _FILE_NAME_FORBIDDEN = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 # 不允许机器人上传到群文件的可执行/脚本类扩展名。
@@ -89,10 +87,6 @@ def readable_size(value: Any) -> str | None:
     if size < 1024 * 1024 * 1024:
         return f"{size / 1024 / 1024:.1f}MB"
     return f"{size / 1024 / 1024 / 1024:.2f}GB"
-
-
-def weekday_label(moment: datetime) -> str:
-    return _WEEKDAYS[moment.weekday()]
 
 
 def clean_single_line(value: Any, *, limit: int) -> str:
@@ -467,14 +461,6 @@ def _check_downloaded_path(path: Path) -> Path:
     path = path.expanduser().resolve()
     if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         raise ValueError("下载文件不存在或超过大小限制")
-    return path
-
-
-def _validate_image_path(path: Path) -> Path:
-    path = _check_local_path(path)
-    mime = mimetypes.guess_type(path.name)[0] or ""
-    if not mime.startswith("image/"):
-        raise ValueError("文件不是受支持的图片类型")
     return path
 
 

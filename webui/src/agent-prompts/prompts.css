@@ -134,10 +134,13 @@
 .pst-cat-count { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .pst-cat-count em { font-style: normal; padding: 0 6px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; line-height: 17px; }
 
-.pst-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pst-pages { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.pst-filter-options { max-width: 100%; overflow-x: auto; }
+.pst-filter-options .ant-segmented-group { min-width: max-content; }
+.pst-main { scroll-margin-block-start: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .pst-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 12px; }
 .pst-search { width: 280px; max-width: 100%; }
-.pst-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; }
+.pst-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
 
 .pst-card {
   display: flex;
@@ -155,7 +158,7 @@
 .pst-card.is-disabled .pst-card-title { opacity: 0.7; }
 .pst-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .pst-card-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.pst-card-title .ant-typography code { font-size: 11.5px; }
+.pst-card-title .ant-typography code { font-size: 11.5px; overflow-wrap: anywhere; }
 .pst-card-meta { display: flex; flex-direction: column; gap: 4px; }
 .pst-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .pst-badges .ant-tag { margin: 0; }
@@ -203,6 +206,7 @@
   .pst-top-row .ant-segmented { width: 100%; }
   .pst-actions .ant-btn { flex: 1 1 auto; }
   .pst-search { width: 100%; }
+  .pst-card-head { flex-wrap: wrap; }
   .ps-head { align-items: flex-start; }
   .ps-round { min-width: 130px; }
   .pst-card-head { flex-direction: column; }

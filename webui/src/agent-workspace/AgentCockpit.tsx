@@ -12,11 +12,11 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { triggerSourceLabel } from "../agent-debug/debug-utils";
 import { api } from "../api";
-import { AdminEmpty, type ApiQuery, QueryErrorAlert, useApiQuery } from "../shared";
+import { AdminEmpty, type ApiQuery, formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentActivity, AgentCapabilities, AgentDiagnostics, AgentExecutionTraceSummary } from "../types";
-import { ActivityChart } from "./ActivityChart";
+import { ActivityChart } from "../activity-chart";
 import { diagnosticsReport, healthScore, healthTone, MemoryHealthCard, PersonaMoodCard, ToolUsageCard } from "./CockpitExtras";
-import { formatDuration, relativeTime } from "./polling";
+import { formatDuration, relativeTime } from "../time";
 
 const { Text } = Typography;
 
@@ -38,12 +38,6 @@ function traceTone(trace: AgentExecutionTraceSummary): { color: string; label: s
   return { color: "green", label: "完成" };
 }
 
-function peakLabel(hour: string, span: number): string {
-  const date = new Date(hour);
-  const clock = `${String(date.getHours()).padStart(2, "0")}:00`;
-  return span > 24 ? `${date.getMonth() + 1}/${date.getDate()} ${clock}` : clock;
-}
-
 function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
@@ -53,14 +47,11 @@ function ActivityCard({ groupId, onNavigate }: { groupId: string; onNavigate: Na
   const query = useApiQuery({
     queryKey: ["agent-activity", groupId, hours],
     fetcher: (signal) => api<AgentActivity>(`/agent/groups/${groupId}/activity?hours=${hours}`, { signal }).then((r) => r.data),
-    invalidation: { resources: ["agent_group_data"], scope: { groupId } },
+    invalidation: { resources: ["agent_group_data", "agent_member_data"], scope: { groupId } },
   });
   const data = query.data;
-  const replyShare = data && data.totals.members > 0 ? data.totals.bot / data.totals.members : null;
-  const peak = data?.buckets.reduce<AgentActivity["buckets"][number] | null>(
-    (best, bucket) => (bucket.members + bucket.bot > (best ? best.members + best.bot : 0) ? bucket : best),
-    null,
-  );
+  const total = data ? data.totals.members + data.totals.bot : 0;
+  const replyShare = data && total ? data.totals.bot / total : null;
   return (
     <Card
       className="agent-cockpit-card"
@@ -81,12 +72,8 @@ function ActivityCard({ groupId, onNavigate }: { groupId: string; onNavigate: Na
             <div><span>活跃成员</span><strong>{data.totals.activeMembers}</strong></div>
             <div><span>回复占比</span><strong>{replyShare === null ? "—" : percent(replyShare)}</strong></div>
           </div>
-          <ActivityChart activity={data} />
-          <div className="agent-activity-legend">
-            <span><i className="is-members" />成员消息</span>
-            <span><i className="is-bot" />Bot 回复</span>
-            {peak && <span className="agent-activity-peak">高峰 {peakLabel(peak.hour, hours)} · {peak.members + peak.bot} 条</span>}
-          </div>
+          <ActivityChart key={hours} data={data.buckets} group
+            openHour={(hour) => onNavigate("messages", { "messages.hour": hour })} />
           {data.topMembers.length > 0 && (
             <div className="agent-cockpit-top">
               <div className="agent-cockpit-subtitle">最活跃成员</div>
@@ -237,7 +224,9 @@ function HealthCard({
         >
           结束短会话
         </Button>
-        <Button icon={<BugOutlined />} onClick={() => onNavigate("debug")}>模拟一轮对话</Button>
+        {data.platform === "telegram"
+          ? <Link to="/platform-status?platform=telegram">检查 Telegram 授权 ↗</Link>
+          : <Button icon={<BugOutlined />} onClick={() => onNavigate("debug", { "debug.view": "lab" })}>模拟一轮对话</Button>}
         <Link to="/environment" className="agent-cockpit-link">检查 LLM Provider / 模型路由</Link>
       </div>
     </Card>
@@ -269,6 +258,7 @@ function warmupLines(
 function RhythmCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
   const effective = data.effective;
   const pipeline = data.pipeline;
+  const telegram = data.platform === "telegram";
   const stage = (title: string, enabled: boolean, lines: string[]) => (
     <div className={`agent-rhythm-stage${enabled ? "" : " is-off"}`}>
       <div className="agent-rhythm-title">
@@ -279,14 +269,14 @@ function RhythmCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
     </div>
   );
   const triggers = [
-    "@ 或回复 Bot 一定回应",
+    effective.replyTriggerEnabled ? "提及或回复 Bot 可触发" : "仅提及 Bot 可触发，回复触发已关",
     effective.explicitWakeupEnabled ? "叫名字 / 唤醒词也会回应" : "叫名字不触发",
   ];
   return (
     <Card className="agent-cockpit-card" title="对话节奏" extra={<Text type="secondary">一条消息从进来到 Bot 开口的路径</Text>}>
       <div className="agent-rhythm">
         {stage("触发", effective.enabled, triggers)}
-        {stage("合批", effective.enabled, pipeline
+        {!telegram && stage("合批", effective.enabled, pipeline
           ? [
             `只 @ 不说话时等 ${pipeline.callContinuationSeconds}s 补正文`,
             `同一人 ${pipeline.coalesceWindowSeconds}s 内连发合并，最多 ${pipeline.maxCoalescedMessages} 条`,
@@ -300,8 +290,8 @@ function RhythmCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
           ]
           : ["Bot 回复后在同一话题里继续接话"])}
         {stage("主动", effective.proactiveEnabled, [
-          `冷场 ${effective.idleThresholdMinutes ?? "—"} 分钟后以 ${percent(effective.proactiveProbability ?? 0)} 概率暖场`,
-          ...warmupLines(effective.warmup, pipeline),
+          ...telegram ? [] : [`冷场 ${effective.idleThresholdMinutes ?? "—"} 分钟后以 ${percent(effective.proactiveProbability ?? 0)} 概率暖场`,
+          ...warmupLines(effective.warmup, pipeline)],
           effective.proactiveActiveEnabled
             ? `热闹时 ${effective.proactiveActiveWindowMinutes ?? "—"} 分钟窗口内 ${percent(effective.proactiveActiveProbability ?? 0)} 概率插话`
             : "热闹插话关闭",
@@ -313,7 +303,7 @@ function RhythmCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
   );
 }
 
-function CapabilityCard({ groupId }: { groupId: string }): React.JSX.Element {
+function CapabilityCard({ groupId, platform }: { groupId: string; platform: string }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [refreshing, setRefreshing] = useState(false);
   const query = useApiQuery({
@@ -333,6 +323,23 @@ function CapabilityCard({ groupId }: { groupId: string }): React.JSX.Element {
       setRefreshing(false);
     }
   };
+  if (platform === "telegram" || capabilities?.platform === "telegram") {
+    const native = capabilities?.platform === "telegram" ? capabilities.native : null;
+    return <Card className="agent-cockpit-card" title="Telegram 接入检查"
+      extra={<Button size="small" icon={<ReloadOutlined />} onClick={query.reload} loading={query.refreshing}>重新检查</Button>}>
+      {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} /> : !native ? <Spin /> : <>
+        <div className="native-checks">{[
+          ["Bot 在线", native.online], ["本群对话授权", native.authorized],
+          ["账号映射", native.receivers > 0], ["上下文读取", native.context],
+          ["记忆整理", native.memory], ["自然续聊", native.shortConversation],
+          ["活跃时接话", native.interjection],
+        ].map(([label, ready]) => <div key={String(label)}><span>{label}</span>
+          <Tag color={ready ? "success" : "default"}>{ready ? "已就绪" : "未就绪"}</Tag></div>)}</div>
+        <p>展示当前进程的平台授权。实际回复还要满足群总开关、成员权限和触发条件。</p>
+        <Link to="/platform-status?platform=telegram">连接与能力开关 ↗</Link>
+      </>}
+    </Card>;
+  }
   return (
     <Card
       className="agent-cockpit-card"
@@ -445,7 +452,7 @@ export function AgentCockpit({
           <span>健康分</span>
         </div>
         <Text type="secondary" className="agent-cockpit-updated">
-          诊断更新于 {diagnosticsQuery.updatedAt ? new Date(diagnosticsQuery.updatedAt).toLocaleTimeString("zh-CN") : "—"}
+          诊断更新于 {diagnosticsQuery.updatedAt ? formatTime(diagnosticsQuery.updatedAt).slice(11) : "—"}
         </Text>
         <div className="agent-cockpit-toolbar-actions">
           <label className="agent-cockpit-auto">
@@ -457,6 +464,7 @@ export function AgentCockpit({
         </div>
       </div>
       <Row gutter={[16, 16]}>
+        {data.platform === "telegram" && <Col xs={24}><CapabilityCard groupId={groupId} platform={data.platform} /></Col>}
         <Col xs={24} xl={14}><ActivityCard groupId={groupId} onNavigate={onNavigate} /></Col>
         <Col xs={24} xl={10}><PulseCard groupId={groupId} onNavigate={onNavigate} /></Col>
         <Col xs={24} xl={10}>
@@ -466,8 +474,8 @@ export function AgentCockpit({
         <Col xs={24} lg={12} xl={8}><PersonaMoodCard groupId={groupId} onNavigate={onNavigate} /></Col>
         <Col xs={24} lg={12} xl={8}><MemoryHealthCard data={data} onNavigate={onNavigate} /></Col>
         <Col xs={24} xl={8}><ToolUsageCard groupId={groupId} onNavigate={onNavigate} /></Col>
-        <Col xs={24} xl={12}><CapabilityCard groupId={groupId} /></Col>
-        <Col xs={24} xl={12}><LlmRouteCard data={data} /></Col>
+        {data.platform !== "telegram" && <Col xs={24} xl={12}><CapabilityCard groupId={groupId} platform={data.platform} /></Col>}
+        <Col xs={24} xl={data.platform === "telegram" ? 24 : 12}><LlmRouteCard data={data} /></Col>
       </Row>
     </div>
   );

@@ -18,12 +18,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot import get_plugin_config, logger
+from nonebot import get_plugin_config
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from ..data_models.bot_group import BotGroup
 from ..data_models.bot_user import BotUser
+from ..game_registry import game_module
 from ..replay import load_replay
 from .config import API_PATH
 from .deps import AdminReadSession, ok
@@ -40,26 +41,18 @@ _REPLAY_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 def _ww_modules() -> tuple[Any, Any]:
     """返回 (roles, config 模块)；子插件不可用时 503。"""
-    try:
-        from ..yawn_werewolf import (
-            config as config_module,  # pyright: ignore[reportMissingImports]
-        )
-        from ..yawn_werewolf import roles  # pyright: ignore[reportMissingImports]
-    except Exception as exc:
-        logger.debug(f"狼人杀子插件不可用，管理台元数据降级：{exc}")
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载") from exc
-    return roles, config_module
+    roles = game_module("werewolf", "roles")
+    config = game_module("werewolf", "config")
+    if roles is None or config is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载")
+    return roles, config
 
 
 def _ww_models() -> tuple[Any, Any]:
-    try:
-        from ..yawn_werewolf.models import (  # pyright: ignore[reportMissingImports]
-            WerewolfGame,
-            WerewolfPlayer,
-        )
-    except Exception as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载") from exc
-    return WerewolfGame, WerewolfPlayer
+    models = game_module("werewolf", "models")
+    if models is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载")
+    return models.WerewolfGame, models.WerewolfPlayer
 
 
 def _enum_value(value: Any) -> str:
@@ -389,7 +382,6 @@ async def get_werewolf_stats(
     group_id: int | None = Query(default=None, alias="groupId"),
 ) -> dict[str, Any]:
     """战绩统计；days=0 表示全部时间。"""
-    _ww_modules()
     WerewolfGame, WerewolfPlayer = _ww_models()
     stmt = select(WerewolfGame).order_by(WerewolfGame.started_at.desc(), WerewolfGame.id.desc())
     if days:
@@ -422,7 +414,6 @@ async def get_werewolf_stats(
 @router.get("/games/werewolf/history/{row_id}")
 async def get_werewolf_history_game(row_id: int, _session: AdminReadSession) -> dict[str, Any]:
     """单局赛后详情：带玩家昵称与按轮出局顺序。"""
-    _ww_modules()
     WerewolfGame, WerewolfPlayer = _ww_models()
     async with get_session() as db:
         row = await db.get(WerewolfGame, row_id)
@@ -473,5 +464,6 @@ async def get_werewolf_replay(replay_id: str, _session: AdminReadSession) -> dic
     replay_id = replay_id.strip().lower()
     if _REPLAY_ID_RE.fullmatch(replay_id) is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "回放编号应为 32 位十六进制字符串")
+    _ww_modules()
     projection = load_replay(replay_id, game_kind="werewolf", view="public")
     return ok(projection.as_dict())

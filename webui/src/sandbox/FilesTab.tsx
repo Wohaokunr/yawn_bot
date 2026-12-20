@@ -1,3 +1,4 @@
+import { fileKindMeta } from "./file-kind";
 import {
   AppstoreOutlined,
   BarsOutlined,
@@ -26,13 +27,14 @@ import {
   Radio,
   Segmented,
   Select,
+  Skeleton,
   Table,
   Tag,
   Tooltip,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { DangerActionButton, QueryErrorAlert, useApiQuery } from "../shared";
 import { FilePreviewDrawer } from "./FilePreview";
 import { sandboxApi, sandboxFileUrl, UploadConflictError, uploadSandboxFile } from "./sandbox-api";
@@ -41,7 +43,6 @@ import {
   breadcrumbs,
   childDirs,
   dirName,
-  fileKindMeta,
   filesInDir,
   formatBytes,
   formatEpoch,
@@ -114,7 +115,7 @@ function WorkspaceList({
   return (
     <aside className="sbx-ws-list" aria-label="工作区">
       <div className="sbx-ws-tools">
-        <Input.Search allowClear size="small" placeholder="找群名或群号" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        <Input.Search allowClear size="small" placeholder="搜索工作区或群聊" value={filter} onChange={(event) => setFilter(event.target.value)} />
         <Select
           size="small"
           value={sort}
@@ -128,6 +129,7 @@ function WorkspaceList({
         />
       </div>
       {rows.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filter ? "没有匹配的工作区" : "还没有工作区"} />}
+      <div className="sbx-ws-options">
       {rows.map((item) => {
         const percent = Math.min(100, Math.round((item.bytes / (quotaMb * 1024 * 1024)) * 100));
         return (
@@ -141,6 +143,7 @@ function WorkspaceList({
           </button>
         );
       })}
+      </div>
     </aside>
   );
 }
@@ -251,7 +254,7 @@ function FileGrid({
             <Checkbox className="sbx-grid-check" checked={checked} onChange={(event) => onToggle(file.path, event.target.checked)} aria-label={`选择 ${file.path}`} />
             <button type="button" onClick={() => onOpen(file)} title={file.path}>
               <span className="sbx-grid-thumb">
-                {thumb ? <img src={sandboxFileUrl(workspace, file.path)} alt="" loading="lazy" /> : <span aria-hidden="true">{fileKindMeta(file.kind).emoji}</span>}
+                {thumb ? <img src={sandboxFileUrl(workspace, file.path)} alt="" loading="lazy" /> : <span aria-hidden="true">{fileKindMeta(file.kind).icon}</span>}
               </span>
               <span className="sbx-grid-name">{baseName(file.path)}</span>
               <small>{formatBytes(file.size)} · {relativeEpoch(file.mtime)}</small>
@@ -265,6 +268,38 @@ function FileGrid({
 }
 
 export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Element {
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("sandbox.ws");
+  const workspaces = useApiQuery({
+    queryKey: ["sandbox-workspaces"],
+    fetcher: (signal) => sandboxApi.workspaces(signal),
+    invalidation: { resources: ["sandbox"] },
+  });
+
+  // 固定首次选中的工作区。其他群上传文件只改变排序，不能顺带切换操作目标。
+  const choose = (id: string) => setParams(updateSearchParams(params, {
+    "sandbox.ws": id, "sandbox.dir": null, "sandbox.file": null,
+  }), { replace: true });
+  useEffect(() => {
+    if (!selected && workspaces.data) choose(workspaces.data[0]?.id ?? "admin");
+  }, [selected, workspaces.data]);
+
+  return <div className="sbx-files">
+    {workspaces.error && <QueryErrorAlert error={workspaces.error} onRetry={workspaces.reload} />}
+    {selected ? <div className="sbx-files-layout">
+      <WorkspaceList workspaces={workspaces.data ?? []} selected={selected} quotaMb={status.settings.diskQuotaMb} onSelect={choose} />
+      <WorkspaceFiles key={selected} status={status} selected={selected}
+        current={workspaces.data?.find((item) => item.id === selected)} reloadWorkspaces={workspaces.reload} />
+    </div> : !workspaces.error && <Skeleton active />}
+  </div>;
+}
+
+function WorkspaceFiles({ status, selected, current, reloadWorkspaces }: {
+  status: SandboxStatus;
+  selected: string;
+  current?: SandboxWorkspace;
+  reloadWorkspaces: () => void;
+}) {
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [previewing, setPreviewing] = useState<SandboxFileEntry | null>(null);
@@ -279,23 +314,15 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
   const [view, setView] = useState<"list" | "grid">(() => readPref(VIEW_KEY, ["list", "grid"] as const, "list"));
   const conflictResolver = useRef<((choice: ConflictChoice | null) => void) | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const online = status.online;
   const features = status.health?.features;
   const canRename = supportsFeature(features, "rename");
   const canMkdir = supportsFeature(features, "mkdir");
   const guardedUpload = supportsFeature(features, "upload_guard");
 
-  const workspacesQuery = useApiQuery<SandboxWorkspace[]>({
-    queryKey: ["sandbox-workspaces", online],
-    fetcher: (signal) => (online ? sandboxApi.workspaces(signal) : Promise.resolve([])),
-    invalidation: { resources: ["sandbox"] },
-  });
-  const workspaces = workspacesQuery.data ?? [];
-  const selected = searchParams.get("sandbox.ws") ?? workspaces[0]?.id ?? "admin";
   const dir = searchParams.get("sandbox.dir") ?? "";
   const filesQuery = useApiQuery<SandboxFileListing | null>({
-    queryKey: ["sandbox-files", selected, online],
-    fetcher: (signal) => (online ? sandboxApi.files(selected, "", signal) : Promise.resolve(null)),
+    queryKey: ["sandbox-files", selected],
+    fetcher: (signal) => sandboxApi.files(selected, "", signal),
     invalidation: { resources: ["sandbox"] },
   });
   const allFiles = useMemo(() => filesQuery.data?.items ?? [], [filesQuery.data]);
@@ -327,14 +354,13 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
     setSelectedKeys([]);
     setSearchParams(updateSearchParams(searchParams, patch), { replace: true });
   };
-  const selectWorkspace = (id: string) => navigate({ "sandbox.ws": id, "sandbox.dir": null });
   const openDir = (path: string) => {
     setKindFilter("");
     navigate({ "sandbox.dir": path || null });
   };
   const refresh = () => {
     filesQuery.reload();
-    workspacesQuery.reload();
+    reloadWorkspaces();
   };
   const openInConsole = useCallback((file: SandboxFileEntry) => {
     setSearchParams(
@@ -458,21 +484,23 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
     {
       title: "文件",
       dataIndex: "path",
+      className: "sbx-col-name",
       ellipsis: true,
       render: (value: string, row) => (
         <span className="sbx-file-cell">
           <button type="button" className="sbx-file-name" onClick={() => setPreviewing(row)} title={value}>
-            <span aria-hidden="true">{fileKindMeta(row.kind).emoji}</span> {searching ? value : baseName(value)}
+            <span aria-hidden="true">{fileKindMeta(row.kind).icon}</span> {searching ? value : baseName(value)}
           </button>
           {isInboxPath(value) && <Tag color="magenta">来自群聊</Tag>}
         </span>
       ),
     },
-    { title: "类型", dataIndex: "kind", width: 90, responsive: ["md"], render: (value: string) => <Tag>{fileKindMeta(value).label}</Tag> },
-    { title: "大小", dataIndex: "size", width: 100, sorter: (a, b) => a.size - b.size, render: (value: number) => formatBytes(value) },
+    { title: "类型", className: "sbx-col-kind", dataIndex: "kind", width: 90, responsive: ["md"], render: (value: string) => <Tag>{fileKindMeta(value).label}</Tag> },
+    { title: "大小", className: "sbx-col-size", dataIndex: "size", width: 100, sorter: (a, b) => a.size - b.size, render: (value: number) => formatBytes(value) },
     {
       title: "修改时间",
       dataIndex: "mtime",
+      className: "sbx-col-date",
       width: 120,
       responsive: ["sm"],
       sorter: (a, b) => a.mtime - b.mtime,
@@ -480,6 +508,7 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
     },
     {
       title: "",
+      className: "sbx-col-actions",
       width: 150,
       render: (_, row) => (
         <span className="sbx-row-actions">
@@ -496,182 +525,177 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
     },
   ];
 
-  if (!online) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="沙箱离线，工作区文件暂时看不到" />;
-  }
-
   const usage = filesQuery.data?.usage;
   const quotaMb = status.settings.diskQuotaMb;
   const usagePercent = usage ? Math.min(100, Math.round((usage.bytes / (quotaMb * 1024 * 1024)) * 100)) : 0;
   const crumbs = breadcrumbs(dir);
   return (
-    <div className="sbx-files">
-      {workspacesQuery.error && <QueryErrorAlert error={workspacesQuery.error} onRetry={workspacesQuery.reload} />}
-      <div className="sbx-files-layout">
-        <WorkspaceList workspaces={workspaces} selected={selected} quotaMb={quotaMb} onSelect={selectWorkspace} />
-        <section
-          className={`sbx-files-main ${dragging ? "is-dragging" : ""}`}
-          onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes("Files")) return;
-            event.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            void uploadFiles(Array.from(event.dataTransfer.files));
-          }}
-        >
-          <div className="sbx-toolbar">
-            <strong className="sbx-files-title">{workspaceLabel(selected, workspaces.find((item) => item.id === selected)?.groupName)}</strong>
-            {usage && (
-              <Tooltip title={`${formatBytes(usage.bytes)} / ${quotaMb}MB · ${usage.files} 个文件`}>
-                <span className="sbx-quota">
-                  <Progress percent={usagePercent} size="small" showInfo={false} status={usagePercent > 90 ? "exception" : "normal"} />
-                  <small>{formatBytes(usage.bytes)} / {quotaMb}MB</small>
-                </span>
-              </Tooltip>
-            )}
-            <span className="sbx-toolbar-spacer" />
-            <Input.Search allowClear size="small" placeholder="搜索整个工作区" value={filter} onChange={(event) => setFilter(event.target.value)} style={{ width: 150 }} aria-label="搜索文件" />
-            <Segmented
-              size="small"
-              value={view}
-              onChange={(value) => {
-                setView(value as "list" | "grid");
-                writePref(VIEW_KEY, String(value));
-              }}
-              options={[{ value: "list", icon: <BarsOutlined />, title: "列表" }, { value: "grid", icon: <AppstoreOutlined />, title: "网格" }]}
-              aria-label="视图"
-            />
-            <input ref={fileInput} type="file" multiple hidden onChange={(event) => void uploadFiles(Array.from(event.target.files ?? []))} />
-            <Tooltip title={`上传到 ${targetDir}/，也可以直接把文件拖进来`}>
-              <Button size="small" icon={<UploadOutlined />} loading={!!upload} onClick={() => fileInput.current?.click()}>上传</Button>
+    <>
+      <section
+        className={`sbx-files-main ${dragging ? "is-dragging" : ""}`}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          void uploadFiles(Array.from(event.dataTransfer.files));
+        }}
+      >
+        <div className="sbx-toolbar">
+          <strong className="sbx-files-title">{workspaceLabel(selected, current?.groupName)}</strong>
+          <Link to={"/sandbox?sandbox.tab=runs&sandbox.ws=" + encodeURIComponent(selected)}>运行记录 ↗</Link>
+          {current?.groupId &&
+            <Link to={"/groups/" + current.groupId}>所属群聊 ↗</Link>}
+          {usage && (
+            <Tooltip title={`${formatBytes(usage.bytes)} / ${quotaMb}MB · ${usage.files} 个文件`}>
+              <span className="sbx-quota">
+                <Progress percent={usagePercent} size="small" showInfo={false} status={usagePercent > 90 ? "exception" : "normal"} />
+                <small>{formatBytes(usage.bytes)} / {quotaMb}MB</small>
+              </span>
             </Tooltip>
-            {canMkdir && <Button size="small" icon={<FolderAddOutlined />} onClick={createFolder}>新建文件夹</Button>}
-            <Popconfirm
-              title="清空这个工作区？"
-              description={(
-                <div className="sbx-reset-confirm">
-                  <p>删除全部文件（包括群聊放进来的附件）并终止正在执行的代码，不可撤销。</p>
-                  <Checkbox checked={forgetHistory} onChange={(event) => setForgetHistory(event.target.checked)}>同时删除它的运行历史</Checkbox>
-                </div>
-              )}
-              okButtonProps={{ danger: true }}
-              onConfirm={async () => {
-                try {
-                  const result = await sandboxApi.resetWorkspace(selected, forgetHistory);
-                  message.success(`已清空 ${result.removed} 项${result.historyRemoved ? `，删除 ${result.historyRemoved} 条历史` : ""}`);
-                  navigate({ "sandbox.dir": null });
-                  refresh();
-                } catch (error) {
-                  message.error(error instanceof Error ? error.message : "清空失败");
-                }
-              }}
-            >
-              <DangerActionButton size="small">清空工作区</DangerActionButton>
-            </Popconfirm>
-          </div>
-
-          <div className="sbx-files-nav">
-            <Breadcrumb
-              items={crumbs.map((crumb, index) => ({
-                key: crumb.path || "root",
-                title: index === crumbs.length - 1 && !searching
-                  ? <span aria-current="page">{crumb.label}</span>
-                  : <button type="button" className="sbx-link" onClick={() => { setFilter(""); openDir(crumb.path); }}>{crumb.label}</button>,
-              }))}
-            />
-            {searching && <span className="sbx-muted">在整个工作区里搜索「{filter.trim()}」</span>}
-            <span className="sbx-toolbar-spacer" />
-            {inboxCount > 0 && dir !== INBOX_DIR && (
-              <Button size="small" type="dashed" icon={<InboxOutlined />} onClick={() => { setFilter(""); openDir(INBOX_DIR); }}>
-                群聊附件 {inboxCount}
-              </Button>
+          )}
+          <span className="sbx-toolbar-spacer" />
+          <Input.Search allowClear size="small" placeholder="搜索整个工作区" value={filter} onChange={(event) => setFilter(event.target.value)} style={{ width: 150 }} aria-label="搜索文件" />
+          <Segmented
+            size="small"
+            value={view}
+            onChange={(value) => {
+              setView(value as "list" | "grid");
+              writePref(VIEW_KEY, String(value));
+            }}
+            options={[{ value: "list", icon: <BarsOutlined />, title: "列表" }, { value: "grid", icon: <AppstoreOutlined />, title: "网格" }]}
+            aria-label="视图"
+          />
+          <input ref={fileInput} type="file" multiple hidden onChange={(event) => void uploadFiles(Array.from(event.target.files ?? []))} />
+          <Tooltip title={`上传到 ${targetDir}/，也可以直接把文件拖进来`}>
+            <Button size="small" icon={<UploadOutlined />} loading={!!upload} onClick={() => fileInput.current?.click()}>上传</Button>
+          </Tooltip>
+          {canMkdir && <Button size="small" icon={<FolderAddOutlined />} onClick={createFolder}>新建文件夹</Button>}
+          <Popconfirm
+            title="清空这个工作区？"
+            description={(
+              <div className="sbx-reset-confirm">
+                <p>删除全部文件（包括群聊放进来的附件）并终止正在执行的代码，不可撤销。</p>
+                <Checkbox checked={forgetHistory} onChange={(event) => setForgetHistory(event.target.checked)}>同时删除它的运行历史</Checkbox>
+              </div>
             )}
+            okButtonProps={{ danger: true }}
+            onConfirm={async () => {
+              try {
+                const result = await sandboxApi.resetWorkspace(selected, forgetHistory);
+                message.success(`已清空 ${result.removed} 项${result.historyRemoved ? `，删除 ${result.historyRemoved} 条历史` : ""}`);
+                navigate({ "sandbox.dir": null });
+                refresh();
+              } catch (error) {
+                message.error(error instanceof Error ? error.message : "清空失败");
+              }
+            }}
+          >
+            <DangerActionButton size="small">清空工作区</DangerActionButton>
+          </Popconfirm>
+        </div>
+
+        <div className="sbx-files-nav">
+          <Breadcrumb
+            items={crumbs.map((crumb, index) => ({
+              key: crumb.path || "root",
+              title: index === crumbs.length - 1 && !searching
+                ? <span aria-current="page">{crumb.label}</span>
+                : <button type="button" className="sbx-link" onClick={() => { setFilter(""); openDir(crumb.path); }}>{crumb.label}</button>,
+            }))}
+          />
+          {searching && <span className="sbx-muted">在整个工作区里搜索「{filter.trim()}」</span>}
+          <span className="sbx-toolbar-spacer" />
+          {inboxCount > 0 && dir !== INBOX_DIR && (
+            <Button size="small" type="dashed" icon={<InboxOutlined />} onClick={() => { setFilter(""); openDir(INBOX_DIR); }}>
+              群聊附件 {inboxCount}
+            </Button>
+          )}
+        </div>
+
+        {upload && (
+          <div className="sbx-upload-progress" role="status">
+            <span>正在上传 {upload.name}（{upload.index}/{upload.total}）</span>
+            <Progress percent={upload.percent} size="small" />
           </div>
+        )}
+        {dragging && <div className="sbx-drop-hint" aria-hidden="true">松手上传到 {targetDir}/</div>}
 
-          {upload && (
-            <div className="sbx-upload-progress" role="status">
-              <span>正在上传 {upload.name}（{upload.index}/{upload.total}）</span>
-              <Progress percent={upload.percent} size="small" />
-            </div>
-          )}
-          {dragging && <div className="sbx-drop-hint" aria-hidden="true">松手上传到 {targetDir}/</div>}
+        {folders.length > 0 && (
+          <ul className="sbx-folders" aria-label="子文件夹">
+            {folders.map((folder) => (
+              <li key={folder.path}>
+                <button type="button" onClick={() => openDir(folder.path)}>
+                  {folder.path === INBOX_DIR ? <InboxOutlined /> : <FolderOutlined />}
+                  <span>{baseName(folder.path)}</span>
+                  <small>{folder.files} 个 · {formatBytes(folder.bytes)}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
 
-          {folders.length > 0 && (
-            <ul className="sbx-folders" aria-label="子文件夹">
-              {folders.map((folder) => (
-                <li key={folder.path}>
-                  <button type="button" onClick={() => openDir(folder.path)}>
-                    {folder.path === INBOX_DIR ? <InboxOutlined /> : <FolderOutlined />}
-                    <span>{baseName(folder.path)}</span>
-                    <small>{folder.files} 个 · {formatBytes(folder.bytes)}</small>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+        {kinds.length > 1 && (
+          <div className="sbx-kind-chips" role="group" aria-label="按类型筛选">
+            <Tag.CheckableTag checked={!kindFilter} onChange={() => setKindFilter("")}>全部 {scope.length}</Tag.CheckableTag>
+            {kinds.map((item) => (
+              <Tag.CheckableTag key={item.kind} checked={kindFilter === item.kind} onChange={(checked) => setKindFilter(checked ? item.kind : "")}>
+                {fileKindMeta(item.kind).icon} {fileKindMeta(item.kind).label} {item.count}
+              </Tag.CheckableTag>
+            ))}
+          </div>
+        )}
 
-          {kinds.length > 1 && (
-            <div className="sbx-kind-chips" role="group" aria-label="按类型筛选">
-              <Tag.CheckableTag checked={!kindFilter} onChange={() => setKindFilter("")}>全部 {scope.length}</Tag.CheckableTag>
-              {kinds.map((item) => (
-                <Tag.CheckableTag key={item.kind} checked={kindFilter === item.kind} onChange={(checked) => setKindFilter(checked ? item.kind : "")}>
-                  {fileKindMeta(item.kind).emoji} {fileKindMeta(item.kind).label} {item.count}
-                </Tag.CheckableTag>
-              ))}
-            </div>
-          )}
+        {selectedKeys.length > 0 && (
+          <div className="sbx-bulk-bar" role="region" aria-label="批量操作">
+            <strong>已选 {selectedKeys.length} 项</strong>
+            <Button size="small" onClick={() => copyText(selectedKeys.join("\n"), () => message.success("已复制路径"))} icon={<CopyOutlined />}>复制路径</Button>
+            <Popconfirm title={`删除选中的 ${selectedKeys.length} 个文件？`} okButtonProps={{ danger: true }} onConfirm={() => void removeMany(selectedKeys)}>
+              <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+            </Popconfirm>
+            <Button size="small" type="link" onClick={() => setSelectedKeys([])}>取消选择</Button>
+          </div>
+        )}
 
-          {selectedKeys.length > 0 && (
-            <div className="sbx-bulk-bar" role="region" aria-label="批量操作">
-              <strong>已选 {selectedKeys.length} 项</strong>
-              <Button size="small" onClick={() => copyText(selectedKeys.join("\n"), () => message.success("已复制路径"))} icon={<CopyOutlined />}>复制路径</Button>
-              <Popconfirm title={`删除选中的 ${selectedKeys.length} 个文件？`} okButtonProps={{ danger: true }} onConfirm={() => void removeMany(selectedKeys)}>
-                <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-              </Popconfirm>
-              <Button size="small" type="link" onClick={() => setSelectedKeys([])}>取消选择</Button>
-            </div>
-          )}
-
-          {filesQuery.error && <QueryErrorAlert error={filesQuery.error} onRetry={filesQuery.reload} />}
-          {view === "grid" ? (
-            <FileGrid
-              workspace={selected}
-              files={files}
-              selectedKeys={selectedKeys}
-              onToggle={(path, checked) => setSelectedKeys(checked ? [...selectedKeys, path] : selectedKeys.filter((key) => key !== path))}
-              onOpen={setPreviewing}
-            />
-          ) : (
-            <Table
-              size="small"
-              rowKey="path"
-              loading={filesQuery.loading}
-              columns={columns}
-              dataSource={files}
-              rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys.map(String)) }}
-              scroll={{ x: 520 }}
-              pagination={{ pageSize: 30, showSizeChanger: false, hideOnSinglePage: true }}
-              locale={{
-                emptyText: (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={searching || kindFilter ? "没有符合条件的文件" : dir === INBOX_DIR ? "群聊里还没有附件放进来" : allFiles.length ? "这个文件夹里没有文件" : "工作区是空的，把文件拖进来试试"}
-                  />
-                ),
-              }}
-            />
-          )}
-          {filesQuery.data && filesQuery.data.total > filesQuery.data.items.length && (
-            <p className="sbx-muted">只列出了前 {filesQuery.data.items.length} 个文件（共 {filesQuery.data.total} 个）。</p>
-          )}
-        </section>
-      </div>
+        {filesQuery.error && <QueryErrorAlert error={filesQuery.error} onRetry={filesQuery.reload} />}
+        {view === "grid" ? (
+          <FileGrid
+            workspace={selected}
+            files={files}
+            selectedKeys={selectedKeys}
+            onToggle={(path, checked) => setSelectedKeys(checked ? [...selectedKeys, path] : selectedKeys.filter((key) => key !== path))}
+            onOpen={setPreviewing}
+          />
+        ) : (
+          <Table
+            size="small"
+            className="sbx-files-table"
+            rowKey="path"
+            loading={filesQuery.loading}
+            columns={columns}
+            dataSource={files}
+            rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys.map(String)) }}
+            pagination={{ pageSize: 30, showSizeChanger: false, hideOnSinglePage: true }}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={searching || kindFilter ? "没有符合条件的文件" : dir === INBOX_DIR ? "群聊里还没有附件放进来" : allFiles.length ? "这个文件夹里没有文件" : "工作区是空的，把文件拖进来试试"}
+                />
+              ),
+            }}
+          />
+        )}
+        {filesQuery.data && filesQuery.data.total > filesQuery.data.items.length && (
+          <p className="sbx-muted">只列出了前 {filesQuery.data.items.length} 个文件（共 {filesQuery.data.total} 个）。</p>
+        )}
+      </section>
       <FilePreviewDrawer
         workspace={selected}
         file={previewing}
@@ -704,6 +728,6 @@ export function FilesTab({ status }: { status: SandboxStatus }): React.JSX.Eleme
           conflictResolver.current = null;
         }}
       />
-    </div>
+    </>
   );
 }

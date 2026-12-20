@@ -1,6 +1,6 @@
+import { platformName, platformScope, useWorkspace } from "../workspace";
 import { HistoryOutlined, MessageOutlined, ReloadOutlined, SafetyCertificateOutlined, UnorderedListOutlined } from "@ant-design/icons";
-import { Alert, Button, Skeleton, Tabs, Tag, Tooltip } from "antd";
-import { useEffect } from "react";
+import { Alert, Button, Segmented, Skeleton, Tabs, Tag, Tooltip } from "antd";
 import { useSearchParams } from "react-router-dom";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import { updateSearchParams } from "../sandbox/sandbox-meta";
@@ -15,7 +15,7 @@ import type { ScheduleSettings, ScheduleStatusData } from "./types";
 
 const STATUS_POLL_MS = 30_000;
 
-export function ScheduleStatusBar({ status, refreshing, onRefresh }: { status: ScheduleStatusData; refreshing: boolean; onRefresh: () => void }): React.JSX.Element {
+function ScheduleStatusBar({ status, refreshing, onRefresh, onOpen }: { status: ScheduleStatusData; refreshing: boolean; onRefresh: () => void; onOpen: (id: number) => void }): React.JSX.Element {
   const tone = !status.ready ? "error" : status.enabled ? "ok" : "warn";
   const next = status.upcoming[0];
   const failedToday = Object.entries(status.today.results).filter(([key]) => resultTone(key) === "error").reduce((sum, [, value]) => sum + value, 0);
@@ -31,7 +31,9 @@ export function ScheduleStatusBar({ status, refreshing, onRefresh }: { status: S
         <span className={`sbx-dot is-${tone}`} aria-hidden="true" />
         <div className="sbx-status-copy">
           <strong>定时任务 · {label}</strong>
-          <span title={detail}>{detail}</span>
+          {next && status.ready
+            ? <button className="sch-link sch-upcoming" type="button" title={detail} onClick={() => onOpen(next.id)}>{detail}</button>
+            : <span>{detail}</span>}
         </div>
       </div>
       <div className="sbx-status-chips">
@@ -40,12 +42,12 @@ export function ScheduleStatusBar({ status, refreshing, onRefresh }: { status: S
         <Tooltip title="有进行中任务的群">
           <Tag>{status.groups} 个群</Tag>
         </Tooltip>
-        <Tooltip title={`北京时间 ${status.today.day ?? "今天"} 起计；跳过/推迟不计入`}>
-          <Tag color={status.today.runs ? "processing" : undefined}>今日执行 {status.today.runs}</Tag>
+        <Tooltip title={`按北京时间统计 ${status.today.day ?? "今天"}，跳过或推迟的任务不计入`}>
+          <Tag color={status.today.runs ? "processing" : undefined}>全平台今日执行 {status.today.runs}</Tag>
         </Tooltip>
-        {failedToday > 0 && <Tag color="red">今日失败 {failedToday}</Tag>}
+        {failedToday > 0 && <Tag color="red">全平台今日失败 {failedToday}</Tag>}
         {status.private && (
-          <Tooltip title={`${status.private.users} 人的私聊提醒；其中 ${status.private.fromGroups} 条是在群里设的`}>
+          <Tooltip title={`${status.private.users} 人的私聊提醒，其中 ${status.private.fromGroups} 条是在群里设的`}>
             <Tag color={status.private.active ? "blue" : undefined}>私聊提醒 {status.private.active + status.private.paused}</Tag>
           </Tooltip>
         )}
@@ -59,10 +61,16 @@ export function ScheduleStatusBar({ status, refreshing, onRefresh }: { status: S
 
 export function SchedulesPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = parseScheduleTab(searchParams.get("schedules.tab"));
+  const { platforms } = useWorkspace();
+  const platform = platformScope(platforms, searchParams.get("platform"));
+  const qq = platform !== "telegram";
+  const requested = parseScheduleTab(searchParams.get("schedules.tab"));
+  const tab = requested === "private" && !qq ? "tasks" : requested;
   const statusQuery = useApiQuery<ScheduleStatusData>({
-    queryKey: ["schedule-status"],
-    fetcher: (signal) => scheduleApi.status(signal),
+    queryKey: ["schedule-status", platform],
+    fetcher: (signal) => scheduleApi.status(platform, signal),
+    pollMs: STATUS_POLL_MS,
+    keepPreviousData: false,
     invalidation: { resources: ["schedules"] },
   });
   // 策略决定新建表单能不能选“唤醒 Agent”；页面级取一次，保存策略后经 hub 刷新。
@@ -73,22 +81,27 @@ export function SchedulesPage(): React.JSX.Element {
   });
   const { reload } = statusQuery;
 
-  // “下一个”是相对时间，轻量轮询让它别过期；后台标签页不刷新。
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") reload();
-    }, STATUS_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [reload]);
+  const selectPlatform = (value: string) => {
+    setSearchParams(updateSearchParams(searchParams, {
+      platform: value,
+      "schedules.group": null,
+      "schedules.runGroup": null,
+      "schedules.page": null,
+      "schedules.task": null,
+      "schedules.channel": null,
+      "schedules.tab": requested === "tasks" || (requested === "private" && value === "telegram") ? null : requested,
+    }), { replace: true });
+  };
 
   const setTab = (next: ScheduleTab, extra: Record<string, string | null> = {}) => {
     setSearchParams(updateSearchParams(searchParams, { "schedules.tab": next === "tasks" ? null : next, ...extra }), { replace: true });
   };
 
+  const openTask = (id: number) => setTab("tasks", { "schedules.task": String(id) });
   const status = statusQuery.data;
   if (!status) {
     return (
-      <div className="sbx-page">
+      <div className="sbx-page sch-page">
         <h2 className="sbx-title">定时任务</h2>
         {statusQuery.error ? <QueryErrorAlert error={statusQuery.error} onRetry={reload} /> : <Skeleton active />}
       </div>
@@ -96,12 +109,18 @@ export function SchedulesPage(): React.JSX.Element {
   }
 
   return (
-    <div className="sbx-page">
+    <div className="sbx-page sch-page">
       <div className="sbx-heading">
-        <h2 className="sbx-title">定时任务</h2>
-        <p>群里和私聊里设的提醒与定时工作，一处查看：到点直接提醒，或唤醒 Agent 去查资料、跑代码再回复；私聊里也能给群设任务</p>
+        <div className="sch-heading">
+          <h2 className="sbx-title">定时任务</h2>
+          {platforms && platforms.length > 1 && tab !== "policy" && (
+            <Segmented aria-label="任务平台" value={platform} onChange={(value) => selectPlatform(String(value))}
+              options={[{ label: "全部", value: "" }, ...platforms.map((key) => ({ value: key, label: platformName(key) }))]} />
+          )}
+        </div>
+        <p>{tab === "policy" ? "策略与限额对所有已接入平台生效。" : qq ? "跟踪群任务和私聊提醒，按执行记录追溯每一次唤醒。" : "查看 Telegram 群内确认的任务与执行记录。新建和修改请在对应群内确认。"}</p>
       </div>
-      <ScheduleStatusBar status={status} refreshing={statusQuery.refreshing} onRefresh={reload} />
+      <ScheduleStatusBar status={status} refreshing={statusQuery.refreshing} onRefresh={reload} onOpen={openTask} />
       {!status.ready && (
         <Alert
           className="section-alert"
@@ -120,21 +139,22 @@ export function SchedulesPage(): React.JSX.Element {
             key: "tasks",
             label: <span><UnorderedListOutlined /> 任务</span>,
             children: <TasksTab
+                key={platform} platform={platform}
                 status={status}
                 agentModeAllowed={settingsQuery.data?.settings.allowAgentMode ?? true}
                 mentionAllWho={settingsQuery.data?.settings.mentionAllWho}
                 maxMentionMembers={settingsQuery.data?.settings.maxMentionMembers}
               />,
           },
-          {
+          ...(qq ? [{
             key: "private",
             label: <span><MessageOutlined /> 私聊提醒</span>,
             children: <PrivateTab now={status.now} />,
-          },
+          }] : []),
           {
             key: "runs",
             label: <span><HistoryOutlined /> 运行记录</span>,
-            children: <RunsTab onOpenTask={(taskId) => setTab("tasks", { "schedules.task": String(taskId) })} />,
+            children: <RunsTab key={platform} platform={platform} onOpenTask={openTask} />,
           },
           { key: "policy", label: <span><SafetyCertificateOutlined /> 策略与限额</span>, children: <PolicyTab /> },
         ]}

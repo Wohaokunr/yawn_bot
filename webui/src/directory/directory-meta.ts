@@ -149,6 +149,16 @@ export function groupFiltersToParams(filters: Partial<GroupFilters>): Record<str
   };
 }
 
+// 目录、群详情和工作台只共享列表筛选。成员、轨迹和编辑器参数留在当前页面。
+export function groupDirectoryLink(path: string, params: URLSearchParams): string {
+  const [base, query] = path.split("?");
+  const filters = parseGroupFilters(params);
+  const { q, page } = filters;
+  const fields = groupFiltersToParams(base.startsWith("/guest") ? { q, page } : filters);
+  const search = updateParams(new URLSearchParams(query), fields).toString();
+  return search ? base + "?" + search : base;
+}
+
 export function groupListQuery(filters: GroupFilters, pageSize = 20): string {
   const query = new URLSearchParams({ page: String(filters.page), pageSize: String(pageSize), sort: filters.sort });
   if (filters.q) query.set("search", filters.q);
@@ -317,8 +327,8 @@ export function groupDisplayName(group: { groupName?: string | null; groupId: st
   return group.groupName?.trim() || `未命名群 ${group.groupId}`;
 }
 
-export function memberDisplayName(member: { groupNickname?: string | null; nickname?: string | null; userId: string }): string {
-  return member.groupNickname?.trim() || member.nickname?.trim() || `QQ ${member.userId}`;
+export function memberDisplayName(member: { groupNickname?: string | null; nickname?: string | null; userId: string }, platform = "qq"): string {
+  return member.groupNickname?.trim() || member.nickname?.trim() || (platform === "qq" ? `QQ ${member.userId}` : "成员 " + member.userId);
 }
 
 // ── 功能覆盖 ──────────────────────────────────────────────────
@@ -331,17 +341,6 @@ export function featureMode(override: boolean | null): FeatureMode {
 
 export function modeToOverride(mode: FeatureMode): boolean | null {
   return mode === "inherit" ? null : mode === "on";
-}
-
-/**
- * “继承”最终会落到开还是关。
- * - 群功能：继承 = 默认开启。
- * - 成员功能：继承 = 跟随群设置（群里关了就是关）。
- * - 私聊功能：继承 = 默认开启。
- */
-export function inheritedValue(featureKey: string, parent?: Pick<FeatureState, "key" | "effective">[]): boolean {
-  if (!parent) return true;
-  return parent.find((row) => row.key === featureKey)?.effective ?? true;
 }
 
 export function overrideCount(rows: Pick<FeatureState, "override">[]): number {

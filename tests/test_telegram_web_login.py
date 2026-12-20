@@ -129,6 +129,27 @@ async def web(
 
 
 @pytest.mark.asyncio
+async def test_login_options_require_active_platform_and_private_enrollment(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core.webui import auth_routes, deps
+
+    client, *_ = web
+    monkeypatch.setattr(auth_routes, "get_session", chat.factory)
+    monkeypatch.setattr(auth_routes, "active_platforms", lambda: ["telegram"])
+    monkeypatch.setattr(deps, "active_platforms", lambda: ["telegram"])
+    url = "/webui/api/v1/auth/options"
+    options = (await client.get(url)).json()["data"]
+    assert set(options) == {"user", "guest", "telegram", "rememberDays"}
+    assert options["telegram"] and not options["user"]
+    monkeypatch.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT")
+    assert not (await client.get(url)).json()["data"]["telegram"]
+    assert (await client.get(_PATH)).status_code == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.asyncio
 async def test_private_bot_code_unlocks_only_own_telegram_session(
     web: tuple[AsyncClient, Any, list[Request], Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -178,6 +199,7 @@ async def test_private_bot_code_unlocks_only_own_telegram_session(
     assert (
         str(TELEGRAM_ID) not in page.text
         and page.headers["cache-control"] == "no-store"
+        and page.headers["referrer-policy"] == "same-origin"
     )
     reused = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
     assert reused.status_code == HTTPStatus.UNAUTHORIZED and code not in reused.text
@@ -313,7 +335,7 @@ def test_codes_expire_rotate_and_are_single_use(platform: Any) -> None:  # noqa:
     assert codes.redeem(expired) is None
 
 
-async def _login_sticker_page(client: AsyncClient) -> str:
+async def _login_space(client: AsyncClient) -> str:
     from src.plugins.yawn_core.yawn_agent import telegram_web_login
 
     code = telegram_web_login.logins.issue(_scope())
@@ -321,6 +343,107 @@ async def _login_sticker_page(client: AsyncClient) -> str:
     login = await client.post(_PATH, data={"code": code}, headers=_HEADERS)
     assert login.status_code == HTTPStatus.SEE_OTHER
     return (await client.get(_PATH)).text
+
+
+@pytest.mark.asyncio
+async def test_task_buttons_use_the_signed_in_private_agenda_and_exact_state(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core.data_models.timeutil import beijing_now
+    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as tasks
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+
+    now = 0
+    monkeypatch.setattr(
+        telegram_web_login,
+        "logins",
+        telegram_web_login.TelegramWebLogins(clock=lambda: now),
+    )
+    client, _, _, complete = web
+    page = await _login_space(client)
+    refs = r'name="task" value="([0-9a-f]{64})"'
+    (reference,) = re.findall(refs, page)
+    endpoint = f"{_PATH}/tasks/status"
+    request = {"task": reference}
+    other = _scope(TELEGRAM_ID + 1, _STORAGE_ID - 1)
+    before = tasks.load_telegram_private_agenda(tmp_path, other)
+    original = tasks.load_telegram_private_agenda(tmp_path, _scope())
+    assert original and before
+    assert (
+        await client.post(endpoint, data=request)
+    ).status_code == HTTPStatus.FORBIDDEN
+    opaque = await client.post(endpoint, data=request, headers={"Origin": "null"})
+    assert opaque.status_code == HTTPStatus.FORBIDDEN
+    posted = await client.post(endpoint, data=request, headers=_HEADERS)
+    assert posted.status_code == HTTPStatus.SEE_OTHER
+    after = (await client.get(_PATH)).text
+    assert "已完成 · 1" in after and "自己的待办 &lt;示例&gt;" in after
+    assert "其他账号的待办" not in after and "恢复" in after
+    stale = await client.post(endpoint, data=request, headers=_HEADERS)
+    assert stale.status_code == HTTPStatus.CONFLICT
+    with pytest.raises(ToolError, match="待办已变化"):
+        tasks.change_telegram_todo_status(
+            tmp_path, _scope(), beijing_now(), original[0]
+        )
+    (restore,) = re.findall(refs, after)
+    result = await client.post(endpoint, data={"task": restore}, headers=_HEADERS)
+    assert result.status_code == HTTPStatus.SEE_OTHER
+    assert tasks.load_telegram_private_agenda(tmp_path, _scope()) == original
+    assert tasks.load_telegram_private_agenda(tmp_path, other) == before
+    now += telegram_web_login.CODE_SECONDS
+    await _login_space(client)
+    assert (
+        await client.post(endpoint, data=request, headers=_HEADERS)
+    ).status_code == HTTPStatus.CONFLICT
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reenabling_a_private_chat_cannot_revive_a_code_or_cookie(
+    web: tuple[AsyncClient, Any, list[Request], Any],
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core import telegram_private_access as access
+    from src.plugins.yawn_core.webui import telegram_private_access as admin
+    from src.plugins.yawn_core.webui.auth import Session
+    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+
+    monkeypatch.setattr(admin, "get_session", chat.factory)
+    monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_REQUIRE_START", "1")
+    client, *_ = web
+    bot_id = _scope().bot_id
+    async with chat.factory() as db:
+        await db.run_sync(
+            lambda session: access.TelegramPrivateAccess.__table__.create(
+                session.connection(), checkfirst=True
+            )
+        )
+        await access.record_telegram_private_start(db, bot_id, TELEGRAM_ID, 5)
+    assert "自己的待办" in await _login_space(client)
+    async with chat.factory() as db:
+        await access.record_telegram_private_block(db, bot_id, TELEGRAM_ID, 4)
+    assert "自己的待办" in (await client.get(_PATH)).text
+    operator = Session("test", "csrf", 0, 1, "admin")
+    for revoked in (True, False):
+        await admin.set_telegram_private_access(
+            bot_id,
+            TELEGRAM_ID,
+            admin.TelegramPrivateAccessPatch(revoked=revoked),
+            operator,
+        )
+    assert "自己的待办" not in (await client.get(_PATH)).text
+    codes = telegram_web_login.logins
+    other = _scope(TELEGRAM_ID + 1, _STORAGE_ID - 1)
+    own_code, other_code = codes.issue(_scope()), codes.issue(other)
+    assert own_code and other_code
+    async with chat.factory() as db:
+        await access.record_telegram_private_block(db, bot_id, TELEGRAM_ID, 6)
+        await access.record_telegram_private_start(db, bot_id, TELEGRAM_ID, 7)
+    assert codes.redeem(own_code) is None and codes.redeem(other_code) == other
 
 
 def _sticker_refs(text: str) -> list[str]:
@@ -372,7 +495,7 @@ async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
     untouched = foreign.read_bytes(), qq.read_bytes()
     image = (own.parent / "private-wave.png").read_bytes()
 
-    page = await _login_sticker_page(client)
+    page = await _login_space(client)
     wave_ref, other_ref = _sticker_refs(page)
     assert "挥手" in page and "另一张" in page
     # The synthetic session creates a hash with a coincidental match to the fixture ID.
@@ -431,7 +554,7 @@ async def test_sticker_write_refuses_revoked_or_redirected_scope(
     own = _index(_directory(tmp_path, _scope()))
     foreign = _index(tmp_path / "reactions")
     own_before, foreign_before = own.read_bytes(), foreign.read_bytes()
-    page = await _login_sticker_page(client)
+    page = await _login_space(client)
     (reference,) = _sticker_refs(page)
     headers = dict(_HEADERS)
     if revocation == "session":

@@ -55,6 +55,7 @@ from .capabilities import (
 from .context import now_beijing
 from .log import dbg, dbg_exc
 from .memory_hygiene import looks_like_instruction
+from .private_turn_taking import arrivals as _arrivals
 
 T = TypeVar("T")
 
@@ -114,7 +115,6 @@ ACTIONS: dict[str, ActionSpec] = {
     )
 }
 WRITE_ACTIONS = frozenset(key for key, spec in ACTIONS.items() if spec.write)
-READ_ACTIONS = frozenset(key for key, spec in ACTIONS.items() if not spec.write)
 # 网页上改本群 Agent 也记进同一份操作记录（不是代办动作，只用于审计显示）
 EXTRA_LABELS = {
     "agent_config": "改 Agent 运行配置",
@@ -807,15 +807,6 @@ class Pending:
 
 
 _pending: dict[str, Pending] = {}
-
-
-def _arrivals(user_id: int) -> int:
-    try:
-        from ..chat_state import arrival_count
-
-        return int(arrival_count(user_id))
-    except Exception:  # noqa: BLE001
-        return 0
 
 
 def _gc_pending() -> None:
@@ -1630,7 +1621,6 @@ __all__ = [
     "ACTIONS",
     "DEFAULT_ADMIN_ACTIONS",
     "DEFAULT_CONFIRM",
-    "READ_ACTIONS",
     "WRITE_ACTIONS",
     "Access",
     "ManageError",

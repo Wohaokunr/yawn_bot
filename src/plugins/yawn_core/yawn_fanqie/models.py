@@ -10,7 +10,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from nonebot_plugin_orm import Model
-from sqlalchemy import BigInteger, Boolean, ForeignKey, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    ColumnElement,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    case,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 _BJ_TZ = timezone(timedelta(hours=8))
@@ -37,6 +45,14 @@ class FanqieBook(Model):
 
 class FanqieJob(Model):
     """一次 TXT 生成任务。"""
+
+    @classmethod
+    def platform_scope(cls, platform: str = "all") -> ColumnElement[bool]:
+        """后台恢复、队列管理与统计都按真实投递目标分区。"""
+        from ..platform.runtime import selected_platforms  # noqa: TID252
+
+        scope = selected_platforms(platform)
+        return case((cls.telegram_bot_id.is_(None), "qq"), else_="telegram").in_(scope)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     book_record_id: Mapped[int] = mapped_column(

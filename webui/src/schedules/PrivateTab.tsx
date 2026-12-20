@@ -146,7 +146,7 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
   const columns: ColumnsType<PrivateReminder> = [
     {
       title: "提醒",
-      key: "content",
+      key: "content", className: "sch-col-content",
       render: (_, row) => (
         <div className="sch-task-cell">
           <span>{row.title ? <strong>{row.title}：</strong> : null}{row.content}</span>
@@ -156,13 +156,13 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
     },
     {
       title: "方式",
-      dataIndex: "mode",
+      dataIndex: "mode", className: "sch-col-mode",
       width: 120,
       render: (value: string) => <Tooltip title={value === "agent" ? MODE_META.agent.hint.replace("Agent", "私聊的 Bot") : "到点把提醒原文私聊发给他"}><Tag color={value === "agent" ? "purple" : undefined}>{privateModeLabel(value)}</Tag></Tooltip>,
     },
     {
       title: "来源",
-      key: "source",
+      key: "source", className: "sch-col-source",
       width: 140,
       render: (_, row) => (
         <div className="sch-task-cell">
@@ -173,7 +173,7 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
     },
     {
       title: "下次",
-      key: "next",
+      key: "next", className: "sch-col-next",
       width: 160,
       render: (_, row) => row.nextRunAt
         ? <span className="sch-next"><span>{formatLocal(row.nextRunAt)}</span><small>{relativeTo(row.nextRunAt, now)}</small></span>
@@ -181,7 +181,7 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
     },
     {
       title: "已提醒",
-      key: "runs",
+      key: "runs", className: "sch-col-runs",
       width: 110,
       render: (_, row) => (
         <div className="sch-task-cell">
@@ -190,7 +190,7 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
         </div>
       ),
     },
-    { title: "", key: "actions", width: 100, render: (_, row) => <PrivateActions item={row} onAction={(item, action) => void act(item, action)} /> },
+    { title: "", key: "actions", className: "sch-col-actions", width: 100, render: (_, row) => <PrivateActions item={row} onAction={(item, action) => void act(item, action)} /> },
   ];
 
   const counts = list.data?.counts;
@@ -230,7 +230,7 @@ export function PrivateTab({ now }: { now: string }): React.JSX.Element {
         />
       </div>
       {list.error && <QueryErrorAlert error={list.error} onRetry={list.reload} />}
-      <Table
+      <Table className="sch-records sch-private-table"
         size="small"
         rowKey="key"
         loading={list.loading}

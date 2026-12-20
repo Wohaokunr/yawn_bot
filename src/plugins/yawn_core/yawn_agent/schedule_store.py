@@ -18,7 +18,9 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from ..data_models.agent_scheduled_task import AgentScheduledTask
+from ..data_models.bot_group import BotGroup
 from ..data_models.user_group import UserGroup
+from ..platform import runtime
 from .persona import text_overrides_policy
 from .schedule_spec import (
     ScheduleError,
@@ -33,6 +35,8 @@ from .schedule_spec import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.sql.elements import ColumnElement
+
     from .schedule_policy import ScheduleSettings
 
 STATUS_ACTIVE = "active"
@@ -45,8 +49,6 @@ OPEN_STATUSES = frozenset({STATUS_ACTIVE, STATUS_PAUSED})
 MODES = ("agent", "notify")
 MAX_TITLE_CHARS = 40
 MAX_INSTRUCTION_CHARS = 600
-MAX_PREVIEW_CHARS = 300
-MAX_ERROR_CHARS = 240
 LEASE_SECONDS = 15 * 60
 MENTION_ALL = "all"
 _WHITESPACE_RE = re.compile(r"[ \t\r\f\v]+")
@@ -448,9 +450,24 @@ def preview_runs(task: AgentScheduledTask, *, count: int = 5) -> list[datetime]:
     return [*result, *fires][:count]
 
 
-async def get_task(session: Any, task_id: int, *, group_id: int | None = None) -> AgentScheduledTask | None:
+def task_platform_scope(platforms: list[str]) -> ColumnElement[bool]:
+    return AgentScheduledTask.group_id.in_(
+        select(BotGroup.group_id).where(BotGroup.platform.in_(platforms))
+    )
+
+
+async def get_task(
+    session: Any, task_id: int, *, group_id: int | None = None, platforms: list[str] | None = None
+) -> AgentScheduledTask | None:
     try:
-        task = await session.get(AgentScheduledTask, int(task_id))
+        if platforms is None:
+            task = await session.get(AgentScheduledTask, int(task_id))
+        else:
+            task = await session.scalar(
+                select(AgentScheduledTask).where(
+                    AgentScheduledTask.id == task_id, task_platform_scope(platforms)
+                )
+            )
     except (OperationalError, ProgrammingError) as exc:
         if is_missing_table(exc):
             raise ScheduleUnavailableError("定时任务表还没有迁移") from exc
@@ -464,6 +481,7 @@ async def list_tasks(
     session: Any,
     *,
     group_id: int | None = None,
+    platforms: list[str] | None = None,
     statuses: tuple[str, ...] | None = None,
     creator_user_id: int | None = None,
     query: str = "",
@@ -472,6 +490,8 @@ async def list_tasks(
     offset: int = 0,
 ) -> tuple[list[AgentScheduledTask], int]:
     conditions: list[Any] = []
+    if platforms is not None:
+        conditions.append(task_platform_scope(platforms))
     if group_id is not None:
         conditions.append(AgentScheduledTask.group_id == group_id)
     if statuses:
@@ -597,6 +617,7 @@ async def claim_due(session: Any, *, now: datetime, limit: int = 10) -> list[int
             await session.execute(
                 select(AgentScheduledTask.id, AgentScheduledTask.revision)
                 .where(
+                    task_platform_scope(runtime.active_platforms()),
                     AgentScheduledTask.status == STATUS_ACTIVE,
                     AgentScheduledTask.next_run_at.is_not(None),
                     AgentScheduledTask.next_run_at <= now,

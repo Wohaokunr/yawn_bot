@@ -5,6 +5,7 @@ import { coverThemeIndex, fanqieJobActions, fanqieRangeError, FANQIE_JOB_STATUS_
 function job(overrides: Partial<FanqieJob>): FanqieJob {
   return {
     id: 1,
+    platform: "qq",
     bookId: "7123456789012345678",
     title: "测试书",
     author: "作者",

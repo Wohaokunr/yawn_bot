@@ -1,8 +1,9 @@
+import { useWorkspace } from "../workspace";
+import { parseGroupIds } from "../entity-id";
 import { SaveOutlined, UndoOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Card, Input, InputNumber, Radio, Skeleton, Switch, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { QueryErrorAlert, SaveStatus, useApiQuery, useUnsavedChanges } from "../shared";
-import { parseGroupList } from "../sandbox/sandbox-meta";
 import { scheduleApi } from "./schedule-api";
 import { describeScheduleAccess, SETTING_RANGES, validateScheduleSettings } from "./schedule-meta";
 import type { ScheduleSettings } from "./types";
@@ -40,7 +41,7 @@ function GroupListField({ label, value, error, placeholder, onChange }: { label:
   const [text, setText] = useState(value.join("\n"));
   const [invalid, setInvalid] = useState<string[]>([]);
   useEffect(() => {
-    if (parseGroupList(text).ids.join(",") !== value.join(",")) setText(value.join("\n"));
+    if (parseGroupIds(text).ids.join(",") !== value.join(",")) setText(value.join("\n"));
   }, [value]);
   return (
     <label className="sbx-field">
@@ -52,7 +53,7 @@ function GroupListField({ label, value, error, placeholder, onChange }: { label:
         status={error || invalid.length ? "error" : undefined}
         onChange={(event) => {
           setText(event.target.value);
-          const parsed = parseGroupList(event.target.value);
+          const parsed = parseGroupIds(event.target.value);
           setInvalid(parsed.invalid);
           onChange(parsed.ids);
         }}
@@ -63,6 +64,7 @@ function GroupListField({ label, value, error, placeholder, onChange }: { label:
 }
 
 export function PolicyTab(): React.JSX.Element {
+  const qq = useWorkspace().platforms?.includes("qq") ?? true;
   const { message } = AntApp.useApp();
   const query = useApiQuery<{ settings: ScheduleSettings; defaults: ScheduleSettings }>({
     queryKey: ["schedule-settings"],
@@ -149,7 +151,7 @@ export function PolicyTab(): React.JSX.Element {
         </div>
       </Card>
 
-      <Card size="small" title="到点 @ 谁">
+      {qq && <Card size="small" title="到点 @ 谁">
         <p className="sbx-muted">成员设任务时可以让 Bot 到点 @ 群里的其他成员，或 @全体成员。@全体 需要 Bot 是群主/管理员，QQ 还限制每天的次数；发不出去时会自动去掉 @全体，提醒正文照常发。</p>
         <div className="sbx-field">
           <span className="sbx-field-label">谁能设“到点 @全体成员”{draft.mentionAllWho !== server.mentionAllWho && <Tag color="gold">已修改</Tag>}</span>
@@ -170,9 +172,9 @@ export function PolicyTab(): React.JSX.Element {
             );
           })}
         </div>
-      </Card>
+      </Card>}
 
-      <Card size="small" title="私聊与跨端">
+      {qq && <Card size="small" title="私聊与跨端">
         <p className="sbx-muted">私聊提醒和群定时任务共用同一套规则（每天/每周/每月/cron/时间窗/起止日期）；私聊提醒存在每人的个人数据里，私聊内容不会进任何群的提示词。</p>
         {CROSS_SWITCHES.map((item) => (
           <div className="sbx-switch-row" key={item.key}>
@@ -196,7 +198,7 @@ export function PolicyTab(): React.JSX.Element {
             );
           })}
         </div>
-      </Card>
+      </Card>}
 
       {SECTIONS.map((section) => (
         <Card key={section.title} size="small" title={section.title}>

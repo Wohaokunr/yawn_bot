@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Checkbox, Input, Select, Space, Typography } from "antd";
 import { useEffect, useState } from "react";
-import { api, getCsrfToken } from "../api";
+import { api, apiBlob } from "../api";
 import { useApiQuery } from "../shared";
 
 const BASE = "/deepseek";
@@ -196,16 +196,8 @@ function MediaTools(): React.JSX.Element {
     setAudio("");
     try {
       if (tool === "tts") {
-        const response = await fetch(`/webui/api/v1${BASE}/tts`, {
-          ...json({ text, voice }),
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json", "X-CSRF-Token": getCsrfToken() },
-        });
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(payload.error?.message || `语音合成失败 (${response.status})`);
-        }
-        setAudio(URL.createObjectURL(await response.blob()));
+        const { blob } = await apiBlob(BASE + "/tts", json({ text, voice }));
+        setAudio(URL.createObjectURL(blob));
       } else if (file) {
         const limit = tool === "ocr" ? FILE_LIMIT : AUDIO_LIMIT;
         if (file.size > limit) throw new Error(`文件最大 ${limit / (1024 * 1024)} MiB`);

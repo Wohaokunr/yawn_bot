@@ -1,200 +1,208 @@
-import { ApiOutlined, BugOutlined, SafetyOutlined, SearchOutlined, TeamOutlined } from "@ant-design/icons";
-import { Input, Modal, Spin, Typography } from "antd";
+import { ApiOutlined, SearchOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons";
+import { Input, Modal, Spin } from "antd";
 import type { InputRef } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import type { NavEntry } from "./nav-config";
-import type { GroupSummary } from "./types";
+import { platformName, scopeLink } from "./workspace";
 
-const { Text } = Typography;
-
-export interface PaletteItem {
+interface Hit {
+  id: string;
+  platform: string;
+  name: string | null;
+}
+interface Directory { groups: Hit[]; users: Hit[] }
+interface PaletteItem {
   id: string;
   to: string;
   title: string;
   hint: string;
   icon: React.ReactNode;
   section: string;
+  platform?: string;
+  shortcuts?: { label: string; to: string }[];
 }
 
-function matches(entry: NavEntry, query: string): boolean {
+function matches(entry: NavEntry, query: string) {
   const haystack = `${entry.label} ${entry.group} ${entry.description} ${entry.keywords ?? ""} ${entry.key}`.toLowerCase();
   return query.split(/\s+/).every((part) => haystack.includes(part));
 }
 
-// 群组结果：主动作进 Agent 工作台，另附直达成员与权限与调试台
-function groupItems(rows: GroupSummary[]): PaletteItem[] {
-  return rows.flatMap((row) => {
-    const name = row.groupName || "未命名群";
-    return [
-      { id: `agent-${row.groupId}`, to: `/agent/${row.groupId}`, title: name, hint: `${row.groupId} · Agent 工作台`, icon: <ApiOutlined />, section: "群组" },
-      { id: `access-${row.groupId}`, to: `/groups/${row.groupId}`, title: name, hint: `${row.groupId} · 成员与权限`, icon: <SafetyOutlined />, section: "群组" },
-      { id: `debug-${row.groupId}`, to: `/agent/${row.groupId}?tab=debug`, title: name, hint: `${row.groupId} · 调试台`, icon: <BugOutlined />, section: "群组" },
-      { id: `prompts-${row.groupId}`, to: `/agent/${row.groupId}?tab=prompts`, title: name, hint: `${row.groupId} · 提示词`, icon: <BugOutlined />, section: "群组" },
-    ];
-  });
+function groupItem({ id, name, platform }: Hit): PaletteItem {
+  const agent = "/agent/" + id;
+  return {
+    id: "g" + id, title: name || "未命名群", platform, section: "群组", icon: <ApiOutlined />,
+    to: agent, hint: `${id} · Agent 工作台`,
+    shortcuts: [
+      { label: "成员与权限", to: "/groups/" + id + "?group.tab=members" },
+      { label: "提示词", to: agent + "?tab=prompts" },
+      { label: platform === "qq" ? "调试台" : "执行记录", to: agent + "?tab=debug" },
+      { label: "定时任务", to: "/schedules?schedules.group=" + id },
+    ],
+  };
+}
+
+function userItem({ id, name, platform }: Hit): PaletteItem {
+  const profile = "/users?user=" + id;
+  return {
+    id: "u" + id, title: name || "未命名用户", platform, section: "用户", icon: <UserOutlined />,
+    to: profile, hint: `${id} · 用户档案`,
+    shortcuts: [
+      { label: "私聊功能", to: profile + "&user.tab=private" },
+      { label: "好感与签到", to: profile + "&user.tab=affinity" },
+      ...(platform === "qq" ? [{ label: "私聊 Agent", to: profile + "&user.tab=agent" }] : []),
+    ],
+  };
 }
 
 export function CommandPalette({
-  open,
-  entries,
-  searchGroups,
-  onClose,
-  onNavigate,
+  open, entries, searchDirectory, platforms = [], platform = "", onClose, onNavigate,
 }: {
   open: boolean;
   entries: NavEntry[];
-  searchGroups: boolean;
+  searchDirectory: boolean;
+  platforms?: string[];
+  platform?: string;
   onClose: () => void;
   onNavigate: (to: string) => void;
-}): React.JSX.Element {
+}) {
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState(platform);
   const [active, setActive] = useState(0);
-  const [groups, setGroups] = useState<GroupSummary[]>([]);
-  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [action, setAction] = useState(0);
+  const [result, setResult] = useState<{ key: string; data?: Directory } | null>(null);
   const inputRef = useRef<InputRef>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const normalized = query.trim().toLowerCase();
+  const search = query.trim();
+  const key = open && searchDirectory && search
+    ? "/directory/search?" + new URLSearchParams({ search, ...(scope && { platform: scope }) })
+    : "";
+  const loading = !!key && result?.key !== key;
+  const directory = key && result?.key === key ? result.data : undefined;
+  const failed = !!key && !loading && !directory;
+
+  const highlight = (index: number, shortcut = 0) => {
+    setActive(index);
+    setAction(shortcut);
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery("");
-    setActive(0);
-    setGroups([]);
-  }, [open]);
+    setScope(platform);
+    setResult(null);
+    highlight(0);
+  }, [open, platform]);
 
-  // 输入停顿 200ms 再查群，避免每个按键都打一次接口
   useEffect(() => {
-    if (!open || !searchGroups || !normalized) {
-      setGroups([]);
-      setLoadingGroups(false);
-      return undefined;
-    }
+    if (!key) return;
     const controller = new AbortController();
-    setLoadingGroups(true);
-    const timer = window.setTimeout(() => {
-      api<GroupSummary[]>(`/groups?page=1&pageSize=5&search=${encodeURIComponent(normalized)}`, { signal: controller.signal })
-        .then((response) => setGroups(response.data))
-        .catch(() => setGroups([]))
-        .finally(() => {
-          if (!controller.signal.aborted) setLoadingGroups(false);
-        });
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await api<Directory>(key, { signal: controller.signal });
+        if (!controller.signal.aborted) setResult({ key, data });
+      } catch {
+        if (!controller.signal.aborted) setResult({ key });
+      }
     }, 200);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [normalized, open, searchGroups]);
+  }, [key]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const pages = entries
-      .filter((entry) => !normalized || matches(entry, normalized))
+      .filter((entry) => !search || matches(entry, search.toLowerCase()))
       .map((entry) => ({
-        id: `page-${entry.key}`,
-        to: entry.key,
-        title: entry.label,
-        hint: entry.description,
-        icon: entry.icon,
-        section: "页面",
+        id: "page-" + entry.key, to: entry.key, title: entry.label,
+        hint: entry.description, icon: entry.icon, section: "页面",
       }));
-    return [...pages, ...groupItems(groups)];
-  }, [entries, groups, normalized]);
+    return directory
+      ? [...pages, ...directory.groups.map(groupItem), ...directory.users.map(userItem)]
+      : pages;
+  }, [entries, directory, search]);
 
+  const current = items[active];
   useEffect(() => {
-    setActive((current) => Math.min(current, Math.max(items.length - 1, 0)));
-  }, [items.length]);
-
-  useEffect(() => {
-    listRef.current
-      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
-      ?.scrollIntoView?.({ block: "nearest" });
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  const choose = (item: PaletteItem | undefined) => {
-    if (!item) return;
+  const choose = (item: PaletteItem, target: string) => {
     onClose();
-    onNavigate(item.to);
+    onNavigate(scopeLink(target, item.platform ?? scope));
   };
 
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === "ArrowDown") {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || !items.length) return;
+    const { key, currentTarget } = event;
+    const count = current?.shortcuts?.length ?? 0;
+    if (key === "ArrowUp" || key === "ArrowDown") {
       event.preventDefault();
-      setActive((current) => (items.length ? (current + 1) % items.length : 0));
-    } else if (event.key === "ArrowUp") {
+      highlight((active + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+    } else if (key === "Enter" && current) {
       event.preventDefault();
-      setActive((current) => (items.length ? (current - 1 + items.length) % items.length : 0));
-    } else if (event.key === "Enter") {
+      choose(current, current.shortcuts?.[action - 1]?.to ?? current.to);
+    } else if (count && !event.shiftKey && !event.ctrlKey && !event.metaKey &&
+      currentTarget.selectionStart === query.length && (key === "ArrowRight" || (key === "ArrowLeft" && action))) {
       event.preventDefault();
-      choose(items[active]);
+      setAction((action + (key === "ArrowRight" ? 1 : -1) + count + 1) % (count + 1));
     }
   };
 
-  let lastSection = "";
   return (
-    <Modal
-      open={open}
-      onCancel={onClose}
-      footer={null}
-      closable={false}
-      width={560}
-      className="command-palette"
-      afterOpenChange={(visible) => {
-        if (visible) inputRef.current?.focus();
-      }}
-      destroyOnHidden
-    >
+    <Modal open={open} onCancel={onClose} footer={null} closable={false} width={620}
+      className="command-palette" afterOpenChange={(visible) => { if (visible) inputRef.current?.focus(); }} destroyOnHidden>
       <Input
-        ref={inputRef}
-        size="large"
-        variant="borderless"
-        prefix={<SearchOutlined />}
-        suffix={loadingGroups ? <Spin size="small" /> : <kbd className="palette-kbd">Esc</kbd>}
-        placeholder={searchGroups ? "跳转到页面，或输入群名 / 群号" : "跳转到页面"}
-        aria-label="搜索页面或群组"
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setActive(0);
-        }}
-        onKeyDown={onKeyDown}
+        ref={inputRef} size="large" variant="borderless" maxLength={120}
+        prefix={<SearchOutlined />} suffix={loading ? <Spin size="small" /> : <kbd className="palette-kbd">Esc</kbd>}
+        placeholder={searchDirectory ? "输入页面、群名、昵称或完整平台 ID" : "跳转到页面"}
+        aria-label={searchDirectory ? "搜索页面、群组或用户" : "搜索页面"}
+        role="combobox" aria-expanded={open} aria-controls="palette-results" aria-autocomplete="list"
+        aria-activedescendant={current ? `jump-${active}-${action}` : undefined}
+        value={query} onChange={(event) => { setQuery(event.target.value); highlight(0); }} onKeyDown={onKeyDown}
       />
-      <div className="palette-list" ref={listRef} role="listbox" aria-label="搜索结果">
-        {items.length === 0 && !loadingGroups && (
-          <div className="palette-empty">
-            <TeamOutlined />
-            <Text type="secondary">没有找到匹配的页面或群组</Text>
-          </div>
-        )}
+      {searchDirectory && platforms.length > 1 && <div className="palette-scopes" aria-label="目录平台">
+        {["", ...platforms].map((source) => <button key={source} type="button" aria-pressed={scope === source}
+          onClick={() => { setScope(source); highlight(0); inputRef.current?.focus(); }}>
+          {source ? platformName(source) : "全部平台"}
+        </button>)}
+      </div>}
+      <div id="palette-results" className="palette-list" ref={listRef} role="listbox" aria-label="搜索结果" aria-busy={loading}>
         {items.map((item, index) => {
-          const header = item.section !== lastSection ? item.section : "";
-          lastSection = item.section;
-          return (
-            <div key={item.id}>
-              {header && <div className="palette-section">{header}</div>}
-              <button
-                type="button"
-                role="option"
-                aria-selected={index === active}
-                data-index={index}
-                className={`palette-item${index === active ? " is-active" : ""}`}
-                onMouseMove={() => setActive(index)}
-                onClick={() => choose(item)}
-              >
+          const selected = active === index;
+          return <div key={item.id}>
+            {item.section !== items[index - 1]?.section && <div className="palette-section">{item.section}</div>}
+            <div data-index={index} className={`palette-item${selected ? " is-active" : ""}`}>
+              <button type="button" role="option" id={`jump-${index}-0`} aria-selected={selected && !action}
+                className="palette-main" onMouseMove={() => highlight(index)} onClick={() => choose(item, item.to)}>
                 <span className="palette-item-icon">{item.icon}</span>
                 <span className="palette-item-text">
                   <span className="palette-item-title">{item.title}</span>
-                  <span className="palette-item-hint">{item.hint}</span>
+                  <span className="palette-item-hint">
+                    {item.platform && <b data-platform={item.platform}>{platformName(item.platform)} · </b>}{item.hint}
+                  </span>
                 </span>
-                {index === active && <kbd className="palette-kbd">↵</kbd>}
+                {selected && !action && <kbd className="palette-kbd">↵</kbd>}
               </button>
+              {item.shortcuts && <div className="palette-shortcuts">
+                {item.shortcuts.map((link, i) => <button key={link.to} type="button" role="option"
+                  id={`jump-${index}-${i + 1}`} aria-selected={selected && action === i + 1}
+                  aria-label={item.title + " · " + link.label} onMouseMove={() => highlight(index, i + 1)}
+                  onClick={() => choose(item, link.to)}>{link.label}</button>)}
+              </div>}
             </div>
-          );
+          </div>;
         })}
+        {(failed || (!items.length && !loading)) && <div className="palette-empty">
+          <TeamOutlined />
+          <span>{failed ? "暂时无法查询目录" : searchDirectory ? "没有匹配的页面、群组或用户" : "没有匹配的页面"}</span>
+        </div>}
       </div>
       <div className="palette-footer">
         <span><kbd className="palette-kbd">↑</kbd><kbd className="palette-kbd">↓</kbd> 选择</span>
-        <span><kbd className="palette-kbd">↵</kbd> 打开</span>
-        <span className="palette-footer-hint"><kbd className="palette-kbd">Ctrl</kbd><kbd className="palette-kbd">K</kbd> 随时打开</span>
+        {current?.shortcuts && <span><kbd className="palette-kbd">←</kbd><kbd className="palette-kbd">→</kbd> 切换操作</span>}
+        <span className="palette-footer-hint"><kbd className="palette-kbd">↵</kbd> 打开</span>
       </div>
     </Modal>
   );

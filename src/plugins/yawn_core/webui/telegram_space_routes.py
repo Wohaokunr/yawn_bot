@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import os
+from dataclasses import astuple
 from html import escape
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -17,26 +18,31 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
+from src.plugins.yawn_core.data_models.timeutil import beijing_now
 from src.plugins.yawn_core.platform.command import CommandActor
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
 from src.plugins.yawn_core.yawn_agent import telegram_web_account, telegram_web_login
+from src.plugins.yawn_core.yawn_agent.private_organizer import PRIORITY_LABELS
 from src.plugins.yawn_core.yawn_agent.sticker_library import (
     disable_scoped_private_sticker,
     read_scoped_private_stickers,
 )
 from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
-    format_telegram_private_agenda,
+    change_telegram_todo_status,
+    format_telegram_deadline,
+    load_telegram_private_agenda,
 )
 from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
     resolve_telegram_private_command_actor,
 )
 from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
-    _configured_private_root,
     _settings,
+    telegram_private_agenda_root,
 )
 from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
     telegram_private_sticker_root,
 )
+from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
 
 from .auth import (
     clear_login_failures,
@@ -48,21 +54,26 @@ from .config import BASE_PATH
 
 if TYPE_CHECKING:
     from src.plugins.yawn_core.yawn_agent.sticker_library import Sticker
+    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+        TelegramAgendaItem,
+    )
     from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
         TelegramTextHistoryKey,
     )
 
 _SPACE_PATH = f"{BASE_PATH}/telegram-space"
 _COOKIE = "yawn_telegram_space"
+_TODO_PATH = f"{_SPACE_PATH}/tasks/status"
 _DISABLE_STICKER_PATH = f"{_SPACE_PATH}/stickers/disable"
 _MAX_FORM_BYTES = 256
-_STICKER_REF_CHARS = 64
+_REF_CHARS = 64
 _HEADERS = {
     "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
+    # no-referrer 会令浏览器的同源表单 POST 也发出 Origin: null。
+    "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": (
-        "default-src 'none'; form-action 'self'; "
+        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
         "base-uri 'none'; frame-ancestors 'none'"
     ),
 }
@@ -102,8 +113,14 @@ def _page(body: str, status: int = HTTPStatus.OK) -> HTMLResponse:
     return HTMLResponse(
         "<!doctype html><html lang=zh-CN><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
-        "<title>Telegram 我的空间</title><main><h1>Telegram · 我的空间</h1>"
-        f"{body}</main></html>",
+        "<title>Telegram 我的空间 · YawnBot</title>"
+        f'<link rel="stylesheet" href="{BASE_PATH}/telegram-space.css">'
+        '<main><header><img alt="" width="32" height="32" '
+        f'src="{BASE_PATH}/signal.svg">'
+        "YawnBot</header>"
+        '<div class="cover"><small>TELEGRAM / MY SPACE</small><h1>我的空间</h1></div>'
+        f'{body}<footer><a href="{BASE_PATH}/?login=telegram">返回登录页</a>'
+        "仅限当前 Telegram 私聊</footer></main></html>",
         status_code=status,
         headers=_HEADERS,
     )
@@ -112,7 +129,7 @@ def _page(body: str, status: int = HTTPStatus.OK) -> HTMLResponse:
 def _sign_in(message: str = "", status: int = HTTPStatus.OK) -> HTMLResponse:
     return _page(
         f'<p role="status">{escape(message)}</p>'
-        "<p>在 Telegram 私聊中发送 /网页登录，再输入 Bot 私发的一次性码。</p>"
+        "<p>在 Telegram 私聊发送 <code>/网页登录</code>，输入 Bot 发来的一次性码。</p>"
         f'<form method="post" action="{_SPACE_PATH}">'
         '<label for="code">一次性码</label> '
         '<input id="code" name="code" type="password" maxlength="32" '
@@ -156,6 +173,45 @@ async def _session_scope(token: str) -> TelegramTextHistoryKey | None:
     return telegram_web_login.logins.session_owner(token)
 
 
+def _task_ref(token: str, task: TelegramAgendaItem) -> str:
+    # 将内容与状态绑定到当前会话，浏览器不需要任务编号或聊天身份。
+    return hmac.digest(
+        token.encode(), f"task\0{astuple(task)}".encode(), "sha256"
+    ).hex()
+
+
+def _agenda_list(token: str, items: tuple[TelegramAgendaItem, ...] | None) -> str:
+    if items is None:
+        return "<p>暂无可读取的日程。可在私聊发送 <code>/待办 添加 内容</code>。</p>"
+    pending, completed = [], []
+    for item in items:
+        if item.kind == "reminder" and item.done:
+            continue
+        label = "提醒" if item.kind == "reminder" else PRIORITY_LABELS[item.priority]
+        deadline = format_telegram_deadline(item)
+        if item.done_at:
+            deadline = f" · 完成于 {item.done_at} 北京时间"
+        action = ""
+        if item.kind == "task":
+            verb = "恢复" if item.done else "完成"
+            action = (
+                f'<form method="post" action="{_TODO_PATH}">'
+                f'<button type="submit" name="task" value="{_task_ref(token, item)}">'
+                f"{verb}</button></form>"
+            )
+        (completed if item.done else pending).append(
+            f"<li><div><small>{escape(label + deadline)}</small>"
+            f"{escape(item.title)}</div>{action}</li>"
+        )
+    result = f"<ul>{''.join(pending)}</ul>" if pending else "<p>暂无待办或提醒。</p>"
+    if completed:
+        result += (
+            f"<details><summary>已完成 · {len(completed)}</summary>"
+            f"<ul>{''.join(completed)}</ul></details>"
+        )
+    return result
+
+
 def _sticker_ref(token: str, item: Sticker) -> str:
     # The browser gets a session-bound reference, not IDs, filenames or hashes.
     identity = f"sticker\0{item.sticker_id}\0{item.file_name}\0{item.sha256}"
@@ -190,14 +246,13 @@ async def space(request: Request) -> HTMLResponse:
     scope = await _session_scope(token)
     if scope is None:
         return _sign_in()
-    agenda_root = _configured_private_root(
-        os.environ, "YAWN_TELEGRAM_PRIVATE_PILOT_AGENDA_ROOT"
-    )
-    agenda = "此私聊尚未启用网页日程。"
+    agenda_root = telegram_private_agenda_root(os.environ)
+    agenda = "<p>此私聊尚未启用网页日程。</p>"
     if agenda_root is not None:
-        agenda = await asyncio.to_thread(
-            format_telegram_private_agenda, agenda_root, scope
+        items = await asyncio.to_thread(
+            load_telegram_private_agenda, agenda_root, scope
         )
+        agenda = _agenda_list(token, items)
     sticker_root = telegram_private_sticker_root(scope)
     stickers = (
         await asyncio.to_thread(
@@ -209,39 +264,87 @@ async def space(request: Request) -> HTMLResponse:
     if await _session_scope(token) != scope:
         return _sign_in()
     return _page(
-        "<p>已登录你的 Telegram 私聊空间。</p><h2>我的日程</h2>"
-        f"<pre>{escape(agenda)}</pre>"
+        f"<h2>我的日程</h2>{agenda}"
         f"<h2>我的私聊表情</h2>{_sticker_list(token, stickers)}"
         f'<form method="post" action="{_SPACE_PATH}/logout">'
         '<button type="submit">退出 Telegram 空间</button></form>'
     )
 
 
-def _sticker_status(message: str, status: HTTPStatus) -> HTMLResponse:
-    return _page(f'<p>{message}</p><a href="{_SPACE_PATH}">返回我的空间</a>', status)
+def _action_status(message: str, status: HTTPStatus) -> HTMLResponse:
+    return _page(
+        f'<p>{escape(message)}</p><a href="{_SPACE_PATH}">返回我的空间</a>', status
+    )
 
 
-@router.post("/stickers/disable")
-async def disable_sticker(request: Request) -> Response:
+async def _authorized_action(
+    request: Request, field: str,
+) -> Response | tuple[str, TelegramTextHistoryKey, str]:
     address = telegram_web_login.telegram_space_address()
     if address is None:
         return _page("<p>Telegram 网页登录未开放。</p>", HTTPStatus.NOT_FOUND)
     if not _check_origin(request, address):
-        return _sticker_status("请从我的空间重新提交。", HTTPStatus.FORBIDDEN)
+        return _action_status("请从我的空间重新提交。", HTTPStatus.FORBIDDEN)
     token = request.cookies.get(_COOKIE, "")
+    reference = await _form_value(request, field)
     scope = await _session_scope(token)
     if scope is None:
         return _sign_in("请重新登录。", HTTPStatus.UNAUTHORIZED)
-    reference = await _form_value(request, "sticker")
+    if len(reference) != _REF_CHARS:
+        return _action_status("操作已失效，请刷新。", HTTPStatus.NOT_FOUND)
+    return token, scope, reference
+
+
+@router.post("/tasks/status")
+async def change_task_status(request: Request) -> Response:
+    action = await _authorized_action(request, "task")
+    if isinstance(action, Response):
+        return action
+    token, scope, reference = action
+    root = telegram_private_agenda_root(os.environ)
+    items = (
+        await asyncio.to_thread(load_telegram_private_agenda, root, scope)
+        if root
+        else ()
+    )
+    task = next(
+        (
+            row
+            for row in items or ()
+            if row.kind == "task" and _task_ref(token, row) == reference
+        ),
+        None,
+    )
+    if root is None or task is None:
+        return _action_status("待办已变化，请刷新。", HTTPStatus.CONFLICT)
+    if await _session_scope(token) != scope:
+        return _sign_in("请重新登录。", HTTPStatus.UNAUTHORIZED)
+    try:
+        await asyncio.to_thread(
+            change_telegram_todo_status, root, scope, beijing_now(), task
+        )
+    except ToolError as exc:
+        return _action_status(str(exc), HTTPStatus.CONFLICT)
+    return RedirectResponse(
+        _SPACE_PATH, status_code=HTTPStatus.SEE_OTHER, headers=_HEADERS
+    )
+
+
+@router.post("/stickers/disable")
+async def disable_sticker(request: Request) -> Response:
+    action = await _authorized_action(request, "sticker")
+    if isinstance(action, Response):
+        return action
+    token, scope, reference = action
     root = telegram_private_sticker_root(scope)
     rows = (
         await asyncio.to_thread(read_scoped_private_stickers, root)
-        if root is not None and len(reference) == _STICKER_REF_CHARS
+        if root is not None
         else []
     )
     item = next((row for row in rows if _sticker_ref(token, row) == reference), None)
     if item is None or root is None:
-        return _sticker_status("没有可停用的这个表情。", HTTPStatus.NOT_FOUND)
+        return _action_status("没有可停用的这个表情。", HTTPStatus.NOT_FOUND)
     if await _session_scope(token) != scope:
         return _sign_in("请重新登录。", HTTPStatus.UNAUTHORIZED)
     return (
@@ -249,7 +352,7 @@ async def disable_sticker(request: Request) -> Response:
             _SPACE_PATH, status_code=HTTPStatus.SEE_OTHER, headers=_HEADERS
         )
         if await asyncio.to_thread(disable_scoped_private_sticker, root, item)
-        else _sticker_status("暂时不能停用此表情，请刷新重试。", HTTPStatus.CONFLICT)
+        else _action_status("暂时不能停用此表情，请刷新重试。", HTTPStatus.CONFLICT)
     )
 
 

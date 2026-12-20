@@ -629,6 +629,7 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
 ) -> RunOutcome:
     from .dialogue_native_text import run_native_scheduled_group_text
     from .progress_notice import strip_rhythm_markup
+    from .telegram_group_capabilities import TELEGRAM_TEXT
     from .telegram_group_context import telegram_group_text_context
     from .telegram_group_member import current_group_member
     from .telegram_group_member_list import scoped_member_list_binding
@@ -831,6 +832,7 @@ async def _run_telegram_agent(  # noqa: PLR0911, PLR0915 - scoped wake and deliv
         await asyncio.wait_for(
             run_native_scheduled_group_text(
                 config, _wake_from_snapshot(snapshot), snapshot.instruction,
+                platform=TELEGRAM_TEXT,
                 bot_id=int(snapshot.bot_id or 0), allowed=allowed, send=send,
                 load_context=load_context, group_reader=reader,
             ),

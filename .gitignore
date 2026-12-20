@@ -4,6 +4,7 @@
 # assets. Generated output, runtime state and developer-tool private state stay local.
 
 # Secrets and local environment overrides
+/config/
 .env
 .env.*
 !.env.example

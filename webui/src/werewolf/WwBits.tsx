@@ -9,7 +9,6 @@ export function PhasePill({ phase, label, reveal = true }: { phase: string | nul
   return (
     <Tooltip title={info.hint || undefined}>
       <span className={`ww2-pill is-${stage.tone}`} data-stage={info.stage}>
-        <span aria-hidden="true">{stage.icon}</span>
         {info.label}
       </span>
     </Tooltip>
@@ -17,11 +16,11 @@ export function PhasePill({ phase, label, reveal = true }: { phase: string | nul
 }
 
 export function RoleTag({ role, faction, hidden = false }: { role: string | null | undefined; faction?: string | null; hidden?: boolean }): React.JSX.Element {
-  if (hidden) return <span className="ww2-role is-hidden" title="身份已隐藏，打开“上帝视角”查看">🔒 隐藏</span>;
+  if (hidden) return <span className="ww2-role is-hidden" title="身份已隐藏，打开“上帝视角”查看">已隐藏</span>;
   const info = roleInfo(role, faction);
   return (
     <span className={`ww2-role is-${info.faction}`} title={factionLabel(info.faction)}>
-      <span aria-hidden="true">{info.icon}</span>{info.role}
+      {info.role}
     </span>
   );
 }
@@ -41,7 +40,7 @@ export function StageProgress({ phase }: { phase: string | null | undefined }): 
         const state = position < index ? "done" : position === index ? "current" : "todo";
         return (
           <li key={item} className={`is-${state}`} aria-current={state === "current" ? "step" : undefined}>
-            <span className="ww2-stage-dot" aria-hidden="true">{meta.icon}</span>
+            <span className="ww2-stage-dot" aria-hidden="true">{String(position + 1).padStart(2, "0")}</span>
             <span className="ww2-stage-label">{meta.label}</span>
           </li>
         );

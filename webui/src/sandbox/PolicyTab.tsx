@@ -1,3 +1,6 @@
+import { inboxOptions, INBOX_TYPE_META } from "./file-kind";
+import { Link } from "react-router-dom";
+import { parseGroupIds } from "../entity-id";
 import { ClearOutlined, SaveOutlined, UndoOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Card, Checkbox, Empty, Input, InputNumber, Popconfirm, Radio, Skeleton, Switch, Table, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
@@ -7,11 +10,10 @@ import {
   describeAccess,
   formatEpoch,
   INBOX_MODE_META,
-  INBOX_TYPE_META,
-  parseGroupList,
   SETTING_RANGES,
   settingsEqual,
   validateSettings,
+  workspaceLabel,
 } from "./sandbox-meta";
 import type { SandboxInboxMode, SandboxInboxType, SandboxNetwork, SandboxSettings, SandboxStatus, SandboxUsage } from "./types";
 
@@ -119,7 +121,7 @@ export function InboxPolicyCard({
           value={draft.inboxTypes}
           disabled={off}
           onChange={(values) => onChange("inboxTypes", (Object.keys(INBOX_TYPE_META) as SandboxInboxType[]).filter((type) => values.includes(type)))}
-          options={(Object.keys(INBOX_TYPE_META) as SandboxInboxType[]).map((value) => ({ value, label: `${INBOX_TYPE_META[value].emoji} ${INBOX_TYPE_META[value].label}` }))}
+          options={inboxOptions}
         />
         {errors.inboxTypes && <span className="sbx-field-error">{errors.inboxTypes}</span>}
       </div>
@@ -237,7 +239,7 @@ function GroupListField({
   const [invalid, setInvalid] = useState<string[]>([]);
   useEffect(() => {
     // 服务端数据或“恢复”改变了列表时同步文本框。
-    if (parseGroupList(text).ids.join(",") !== value.join(",")) setText(value.join("\n"));
+    if (parseGroupIds(text).ids.join(",") !== value.join(",")) setText(value.join("\n"));
   }, [value]);
   return (
     <label className="sbx-field">
@@ -249,7 +251,7 @@ function GroupListField({
         status={error || invalid.length ? "error" : undefined}
         onChange={(event) => {
           setText(event.target.value);
-          const parsed = parseGroupList(event.target.value);
+          const parsed = parseGroupIds(event.target.value);
           setInvalid(parsed.invalid);
           onChange(parsed.ids);
         }}
@@ -272,7 +274,7 @@ function UsageTables({ usage }: { usage: SandboxUsage }): React.JSX.Element {
         pagination={false}
         locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="今天还没有群用过" /> }}
         columns={[
-          { title: "群", dataIndex: "groupId", render: (value: string, row) => row.groupName ? `${row.groupName}（${value}）` : value },
+          { title: "群", dataIndex: "groupId", render: (value: string, row) => <Link to={"/groups/" + value}>{row.groupName || value}</Link> },
           {
             title: "次数",
             dataIndex: "runs",
@@ -289,8 +291,8 @@ function UsageTables({ usage }: { usage: SandboxUsage }): React.JSX.Element {
         pagination={false}
         locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无" /> }}
         columns={[
-          { title: "成员", dataIndex: "userId" },
-          { title: "群", dataIndex: "groupId", render: (value: string, row) => row.groupName ?? value },
+          { title: "成员", dataIndex: "userId", render: (value: string) => <Link to={"/users?user=" + value}>{value}</Link> },
+          { title: "群", dataIndex: "groupId", render: (value: string, row) => <Link to={"/groups/" + value}>{row.groupName ?? value}</Link> },
           {
             title: "次数",
             dataIndex: "runs",
@@ -302,13 +304,14 @@ function UsageTables({ usage }: { usage: SandboxUsage }): React.JSX.Element {
       {usage.private && (
         <Table
           size="small"
-          rowKey="userId"
+          rowKey="workspace"
           title={() => "今日私聊用量（前 50）"}
           dataSource={usage.private}
           pagination={false}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="今天还没有人在私聊里用过" /> }}
           columns={[
-            { title: "用户", dataIndex: "userId", render: (value: string) => `${value}（p${value}）` },
+            { title: "工作区", dataIndex: "workspace", render: (value: string) =>
+              <Link to={"/sandbox?sandbox.tab=files&sandbox.ws=" + encodeURIComponent(value)}>{workspaceLabel(value)}</Link> },
             {
               title: "次数",
               dataIndex: "runs",

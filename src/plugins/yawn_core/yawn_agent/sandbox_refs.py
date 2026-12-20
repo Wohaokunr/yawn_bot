@@ -17,7 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from .sandbox_client import SandboxClient, SandboxError, workspace_for_group
-from .tool_args import ERROR_NOT_FOUND, ERROR_UPSTREAM, ToolError
+from .tool_args import ERROR_INVALID_ARGS, ERROR_NOT_FOUND, ERROR_UPSTREAM, ToolError
 from .tool_support import agent_file_root
 
 SANDBOX_REF_PREFIX = "sandbox:"
@@ -33,14 +33,29 @@ def is_sandbox_ref(value: object) -> bool:
 
 
 def parse_sandbox_ref(value: str) -> str:
-    """``sandbox:out/chart.png`` → ``out/chart.png``；拒绝绝对路径和 ``..``。"""
-
-    raw = value.strip()[len(SANDBOX_REF_PREFIX) :].strip().lstrip("/")
+    """解析相对路径或 sandbox: 引用。带前缀的 / 表示工作区根目录。"""
+    raw = value.strip()
+    if is_sandbox_ref(raw):
+        raw = raw[len(SANDBOX_REF_PREFIX) :].strip().lstrip("/")
     raw = raw.replace("\\", "/")
-    parts = [part for part in PurePosixPath(raw).parts if part not in {"", "."}]
-    if not parts or any(part == ".." for part in parts) or len(raw) > 512:  # noqa: PLR2004
+    path = PurePosixPath(raw)
+    if (
+        not path.parts
+        or path.is_absolute()
+        or re.match(r"^[a-zA-Z]:", raw)
+        or ".." in path.parts
+        or len(raw) > 512  # noqa: PLR2004
+        or any(ord(char) < 32 or char == "\x7f" for char in raw)  # noqa: PLR2004
+    ):
         raise ValueError("sandbox 引用的路径不合法")
-    return "/".join(parts)
+    return path.as_posix()
+
+
+def tool_file_path(value: object) -> str:
+    try:
+        return parse_sandbox_ref(str(value or ""))
+    except ValueError as exc:
+        raise ToolError(str(exc), code=ERROR_INVALID_ARGS) from exc
 
 
 def export_root() -> Path:
@@ -147,4 +162,5 @@ __all__ = [
     "materialize",
     "parse_sandbox_ref",
     "prune_exports",
+    "tool_file_path",
 ]

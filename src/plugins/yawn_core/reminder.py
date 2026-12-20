@@ -44,6 +44,7 @@ from .permission import (
     is_group_admin,
     require_feature,
 )
+from .platform import runtime
 from .platform.identity import ChatIdentity, Platform
 from .platform.message import Attachment, AttachmentKind, OutboundText
 from .platform.qq_bots import get_qq_bot as get_bot
@@ -1212,13 +1213,25 @@ async def _run_reminder_job(reminder_id: int) -> None:
         logger.info(f"定时提醒因功能开关关闭而跳过: reminder_id={reminder_id}")
 
 
+_restored_platforms: set[str] = set()
+
+
 @get_driver().on_startup
+@get_driver().on_bot_connect
 async def _restore_reminder_jobs() -> None:
-    """从 ORM 恢复启用中的提醒；调度器生命周期由 apscheduler 插件管理。"""
+    """每个平台首次接入时恢复自己的提醒，重连不替换正在运行的调度。"""
+    added = set(runtime.active_platforms()) - _restored_platforms
+    if not added:
+        return
+    _restored_platforms.update(added)
     try:
         async with get_session() as session:
             result = await session.execute(
-                select(ScheduledReminder).where(ScheduledReminder.enabled.is_(True))
+                select(ScheduledReminder)
+                .join(BotGroup, BotGroup.group_id == ScheduledReminder.group_id)
+                .where(
+                    ScheduledReminder.enabled.is_(True), BotGroup.platform.in_(added)
+                )
             )
             reminders = list(result.scalars().all())
 
@@ -1260,6 +1273,7 @@ async def _restore_reminder_jobs() -> None:
                 restored += 1
         logger.info(f"已恢复 {restored} 条定时提醒")
     except Exception:  # noqa: BLE001
+        _restored_platforms.difference_update(added)
         # 数据库迁移尚未应用时不阻止机器人其它插件启动。
         logger.exception("恢复定时提醒失败")
 

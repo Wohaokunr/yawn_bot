@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0911,PLR0912,PLR0913,PLR0915,PLR0917,PLR2004,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,SIM117
+# ruff: noqa: E501, I001, TID252, PLR0912, PLR0913, PLR0915, PLR0917, PLR2004, C901, TRY004, TRY301, RUF001
 """群聊 Agent 对话主流程：一轮明确触发从准备到收尾的编排。
 
 一轮对话分三段：
@@ -13,28 +13,21 @@
 负责把它们按顺序串起来。
 """
 
-import asyncio
-import hashlib
 import json
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from typing import Any
 
-from nonebot import logger
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent
 from nonebot_plugin_orm import get_session
-from sqlalchemy import func, select
 
 from .. import deepseek
 from ..data_models.agent_memory import AgentPrivacy
 from ..data_models.group_agent_config import GroupAgentConfig
-from ..data_models.group_agent_message import GroupAgentMessage
 from ..llm import (
-    NO_OUTPUT_LIMIT,
     complete_with_tools_result,
     resolve_llm_request,
     vision_model_configured,
@@ -51,16 +44,13 @@ from .capabilities import (
     BotGroupCapabilities,
     cached_bot_role,
     get_segment_capabilities,
-    local_group_capabilities,
     probe_group_capabilities,
-    user_can_manage_group,
 )
 from .collector import group_lock, is_pending_trigger_expired
 from .config_store import agent_runtime_enabled, get_or_create_config
 from .conversation import mark_bot_reply
 from .context_loader import load_context as _load_context_impl
 from .dialogue_support import (
-    contains_word,
     quote_target as _quote_target,
     current_turn_focus_ids as _current_turn_focus_ids,
     is_recent_duplicate as _is_recent_duplicate,
@@ -70,25 +60,17 @@ from .dialogue_turn_support import (
     DiscoveryRoundGuard,
     semantic_query_text as _semantic_query_text,
     trace_intake as _trace_intake,
-    trace_message_shape as _trace_message_shape,
 )
 from .dialogue_runtime_support import (
     accumulate_turn_usage as _accumulate_turn_usage_impl,
     abort_after_commit_failure as _abort_after_commit_failure,
     commit_tool_batch as _commit_tool_batch,
-    extract_message_id as _extract_message_id,
     resolve_turn_tool_capabilities as _resolve_turn_tool_capabilities,
     send_unless_expired as _send_unless_expired_impl,
     trace_prompt_shape as _trace_prompt_shape,
     visible_tool_send_ends_turn as _visible_tool_send_ends_turn,
 )
 from .context import CurrentTurn, build_current_turn, now_beijing
-from .context_history import (
-    bot_message_meta as _bot_message_meta,
-    history_message_meta as _history_message_meta,
-    history_message_payload as _history_message_payload,
-    select_context_messages_only as _select_context_messages,
-)
 from .execution_trace import (
     begin_execution_trace,
     bind_execution_trace,
@@ -115,10 +97,9 @@ from .outbound import (
     SendResult,
     send_prepared_outbound,
 )
-from .persona import persona_behavior, persona_self_name, resolve_persona
+from .persona import persona_self_name, resolve_persona
 from .speech import SpeechPlan
 from .speech_finalize import (
-    apply_speech_topic,
     finalize_reply as _speech_finalize_reply,
     record_tool_send as _speech_record_tool_send,
 )
@@ -139,23 +120,19 @@ from .tools import (
 )
 from .tool_execution import ToolExecutionContext
 from . import deepseek_turn, turn_budget, turn_completion
-from .progress_notice import begin_progress, clean_preamble, current_progress
+from .progress_notice import (
+    begin_progress,
+    cancel_wait_notice as _cancel_wait_notice,
+    clean_preamble,
+    current_progress,
+    start_wait_notice as _start_wait_notice_impl,
+)
 from .sandbox_inbox import prepare_turn_inbox
 from .tool_preload import resolve_tool_plan, start_tool_plan
 from .tool_registry import TOOL_BY_NAME
 from .turn_fallbacks import (
-    FALLBACK_CURSOR_LIMIT as _FALLBACK_CURSOR_LIMIT,
-    FALLBACK_NOTICES as _FALLBACK_NOTICES,
-    WAIT_NOTICE as _WAIT_NOTICE,
-    WAIT_NOTICE_DEFAULT_DELAY as _WAIT_NOTICE_DEFAULT_DELAY,
-    WAIT_NOTICE_TASK as _WAIT_NOTICE_TASK,
-    WEEKDAY_NAMES as _WEEKDAY_NAMES,
-    _FALLBACK_CURSOR,
-    cancel_wait_notice as _cancel_wait_notice,
     deterministic_reply as _deterministic_fallback_reply,
     fallback_notice as _fallback_notice,
-    start_wait_notice as _start_wait_notice_impl,
-    wait_notice_delay as _wait_notice_delay,
 )
 
 _PROMPT_CACHE_KEYS: OrderedDict[str, None] = OrderedDict()
@@ -163,7 +140,6 @@ _PROMPT_CACHE_LIMIT = 256
 _MAX_TURN_SECONDS = 120.0
 _CONTEXT_TOKEN_LIMIT = 2400
 _COMPLETION_RESERVE = 800
-_FALLBACK_NOTICE = "现在有点忙，稍后再试～"
 _TURN_END_NOTICE = "这个话题我先记下了，稍后再继续聊～"
 _VISIBLE_SEND_TOOLS = frozenset({"send_message", "send_forward"})
 _MEDIA_FAILED_STATUSES = frozenset(

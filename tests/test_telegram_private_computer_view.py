@@ -39,7 +39,12 @@ def runner(
     requests: list[httpx.Request] = []
     health = {
         "isolation": {"isolated": True},
-        "network": {"control": True, "default_allowed": True, "block_private": True},
+        "network": {
+            "attached": True,
+            "control": True,
+            "default_allowed": True,
+            "block_private": True,
+        },
     }
     owned = {
         "p100": "inbox/qq-file.txt",

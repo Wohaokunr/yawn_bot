@@ -23,7 +23,6 @@ from ..log import dbg
 from ..tool_args import ERROR_PERMISSION, ToolError
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 
-FAMILY = "checkin"
 NAMES = frozenset(["checkin_for_me", "get_my_checkin"])
 
 

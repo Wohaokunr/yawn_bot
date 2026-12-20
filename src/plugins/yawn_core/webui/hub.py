@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -22,7 +21,6 @@ _GROUP_SCOPED_RESOURCES = frozenset(
         "agent_memory",
         "agent_group_data",
         "agent_member_data",
-        "agent_privacy",
         "agent_relation",
         "agent_bond",
         "group_feature",
@@ -40,23 +38,33 @@ class GroupScopeRequiredError(ValueError):
 
 class WebUIHub:
     def __init__(self) -> None:
-        self._clients: dict[WebSocket, asyncio.Lock] = {}
+        self._clients: dict[WebSocket, tuple[str, asyncio.Lock]] = {}
         self._task: asyncio.Task[None] | None = None
-        self._last_snapshot = ""
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, session_id: str) -> None:
         await websocket.accept()
-        self._clients[websocket] = asyncio.Lock()
+        self._clients[websocket] = (session_id, asyncio.Lock())
+
+    async def close_session(self, session_id: str) -> None:
+        sockets = [ws for ws, (sid, _) in self._clients.items() if sid == session_id]
+        await asyncio.gather(*(self.close(ws, 4002) for ws in sockets))
+
+    async def close(self, websocket: WebSocket, code: int) -> None:
+        if self._clients.pop(websocket, None) is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    websocket.close(code=code), timeout=_SEND_TIMEOUT_SECONDS
+                )
 
     def disconnect(self, websocket: WebSocket) -> None:
         self._clients.pop(websocket, None)
 
     async def send(self, websocket: WebSocket, payload: dict[str, Any]) -> None:
-        lock = self._clients.get(websocket)
-        if lock is None:
-            return
-        async with lock:
-            await websocket.send_json(payload)
+        client = self._clients.get(websocket)
+        if client is not None:
+            async with client[1]:
+                if websocket in self._clients:
+                    await websocket.send_json(payload)
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         """并发推送给所有客户端；单个卡住的连接超时后被断开，不拖住写接口。"""
@@ -72,11 +80,7 @@ class WebUIHub:
                 )
             except Exception:  # noqa: BLE001
                 logger.debug("WebUI 广播失败或超时，将断开该客户端", exc_info=True)
-                self.disconnect(websocket)
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(
-                        websocket.close(code=1011), timeout=_SEND_TIMEOUT_SECONDS
-                    )
+                await self.close(websocket, 1011)
 
         await asyncio.gather(*(deliver(websocket) for websocket in clients))
 
@@ -121,15 +125,15 @@ class WebUIHub:
 
     async def _run(self, snapshot: Callable[[], Awaitable[dict[str, Any]]]) -> None:
         while True:
+            await asyncio.sleep(5)
+            if not self._clients:
+                continue
             try:
-                current = await snapshot()
-                canonical = json.dumps(current, sort_keys=True, default=str)
-                if self._last_snapshot and canonical != self._last_snapshot:
-                    await self.broadcast({"type": "overview.updated", "data": current})
-                self._last_snapshot = canonical
+                await self.broadcast(
+                    {"type": "overview.updated", "data": await snapshot()}
+                )
             except Exception:  # noqa: BLE001
                 logger.debug("WebUI 快照轮询失败，等待下一轮", exc_info=True)
-            await asyncio.sleep(5)
 
 
 hub = WebUIHub()

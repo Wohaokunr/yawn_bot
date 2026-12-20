@@ -9,6 +9,7 @@ import {
   CloseOutlined,
   GiftOutlined,
   SearchOutlined,
+  ReloadOutlined,
   SettingOutlined,
   StarFilled,
   StarOutlined,
@@ -35,7 +36,9 @@ import { Link } from "react-router-dom";
 import { affinityMeApi } from "../affinity/affinity-api";
 import { questDone, questPercent, unclaimed } from "../affinity/affinity-meta";
 import type { PerksState } from "../affinity/types";
-import { PageHeader, QueryErrorAlert, useApiQuery } from "../shared";
+import { allowsPage } from "../nav-config";
+import { useWorkspace } from "../workspace";
+import { QueryErrorAlert, useApiQuery } from "../shared";
 import { meApi } from "./me-api";
 import { formatQqTime, groupRoleLabel } from "./me-meta";
 import { type Dashboard, spaceApi } from "./me-space-api";
@@ -160,9 +163,10 @@ function Onboarding({ data, perks, onDismiss }: { data: Dashboard; perks: PerksS
     spaceApi.chat().then((chat) => { if (alive) setCallMe(Boolean(chat.prefs.callMe)); }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
+  const { userId } = useWorkspace();
   let visitedMemory = false;
   try {
-    visitedMemory = window.localStorage.getItem("yawnbot.me.visited.memory") === "1";
+    visitedMemory = window.localStorage.getItem("yawnbot.me.visited.memory." + userId) === "1";
   } catch {
     visitedMemory = false;
   }
@@ -328,6 +332,7 @@ export function MeHomePage(): React.JSX.Element {
   const perks = useResource<PerksState>(["me", "affinity", "perks"], () => affinityMeApi.perks());
   const week = useResource<Insights>(["me", "insights", 14], () => hubApi.insights(14));
   const { prefs, save } = useUiPrefs();
+  const workspace = useWorkspace();
   const [customizing, setCustomizing] = useState(false);
   const me = profile.data;
   const data = dash.data;
@@ -356,9 +361,9 @@ export function MeHomePage(): React.JSX.Element {
   };
   const toggleStar = (to: string): void => save({ starred: starred.includes(to) ? starred.filter((item) => item !== to) : [...starred, to].slice(0, 12) });
   const entries = useMemo(() => {
-    const visible = ENTRIES.filter((entry) => !HOME_HIDDEN_ENTRIES.has(entry.to) || starred.includes(entry.to));
+    const visible = ENTRIES.filter((entry) => allowsPage(workspace, entry.to) && (!HOME_HIDDEN_ENTRIES.has(entry.to) || starred.includes(entry.to)));
     return [...visible.filter((entry) => starred.includes(entry.to)), ...visible.filter((entry) => !starred.includes(entry.to))];
-  }, [starred]);
+  }, [starred, workspace]);
 
   const blocks: Record<string, React.ReactNode> = {
     notices: <NoticeStrip key="notices" />,
@@ -422,13 +427,19 @@ export function MeHomePage(): React.JSX.Element {
   };
 
   return <div className="me-page">
-    <PageHeader
-      title={title}
-      subtitle={me ? (me.isSuperuser ? `QQ ${me.userId} · 超级管理员，Bot 在的 ${me.managedGroupCount} 个群都能管` : `QQ ${me.userId} · 你在 ${me.groupCount} 个群里，其中 ${me.managedGroupCount} 个是群主/管理员`) : "正在读取你的信息"}
-      onRefresh={reloadAll}
-      refreshing={profile.refreshing || groups.refreshing || dash.query.refreshing}
-      extra={<Button icon={<SettingOutlined />} onClick={() => setCustomizing(true)} aria-label="自定义主页"><span className="me-wide-only">自定义主页</span></Button>}
-    />
+    <header className="personal-cover">
+      <small>YAWNBOT &nbsp; / &nbsp; MY SPACE</small>
+      <h1 title={title}>{title}</h1>
+      <p>{me ? <>QQ {me.userId} · {me.isSuperuser ? "超级管理员" : <Link to="/me/groups">{me.groupCount} 个群聊</Link>}
+        {me.managedGroupCount > 0 && <Link to="/me/groups"> · 管理 {me.managedGroupCount} 个群</Link>}</> : "正在读取你的信息"}</p>
+      <div>
+        <Link to="/me/calendar"><CalendarOutlined /> 日历</Link>
+        <button onClick={() => setCustomizing(true)} aria-label="自定义主页"><SettingOutlined /> 自定义主页</button>
+        <button onClick={reloadAll} aria-label="刷新" disabled={profile.refreshing || groups.refreshing || dash.query.refreshing}>
+          <ReloadOutlined spin={profile.refreshing || groups.refreshing || dash.query.refreshing} />
+        </button>
+      </div>
+    </header>
     {profile.error && !me && <QueryErrorAlert error={profile.error} onRetry={profile.reload} />}
     {dash.query.error && !data && <QueryErrorAlert error={dash.query.error} onRetry={dash.query.reload} />}
     {data?.chat.paused && <Alert type="warning" showIcon message="你暂停了 Bot 的私聊自动回复" action={<Link to="/me/chat">去恢复</Link>} />}
@@ -438,7 +449,7 @@ export function MeHomePage(): React.JSX.Element {
     {hidden.length > 0 && <Text type="secondary" className="me-hint">有 {hidden.length} 个板块被你收起来了，<Button type="link" size="small" onClick={() => setCustomizing(true)}>去调整</Button></Text>}
 
     <p className="me-safety-note">
-      <SafetyCertificateOutlined /> 这里只有你自己的东西：小本本、记忆、聊天记录只有你和 Bot 看得到；群功能开关和群里的 /面板 是同一份设置；忘记密码就私聊 Bot 发 /网页密码。
+      <SafetyCertificateOutlined /> 群设置与 QQ 群里的 /面板 同步。忘记密码时，私聊 Bot 发送 /网页密码。
     </p>
     <CustomizeModal open={customizing} order={order} hidden={hidden} onClose={() => setCustomizing(false)} onSave={(nextOrder, nextHidden) => save({ homeOrder: nextOrder, homeHidden: nextHidden })} />
   </div>;

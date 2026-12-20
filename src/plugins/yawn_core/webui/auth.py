@@ -19,6 +19,8 @@ from typing import Literal, cast
 
 from fastapi import HTTPException, Request, Response, WebSocket, status
 
+from src.plugins.yawn_core.webui_devices import shared_session_revoked
+
 from .config import BASE_PATH, COOKIE_NAME, DIST_DIR, config
 
 # 会话签名密钥 = 服务器本地随机密钥 + 运维 Token：
@@ -185,6 +187,8 @@ def verify_session(  # noqa: PLR0911
         return None
     current = int(time.time() if now is None else now)
     if session.issued_at > current + 60 or session.expires_at <= current:
+        return None
+    if session.user_id is None and shared_session_revoked(session.session_id, current):
         return None
     return session
 
@@ -378,6 +382,10 @@ def require_session(request: Request) -> Session:
     session = verify_session(request.cookies.get(COOKIE_NAME))
     if session is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录已失效")
+    # 同一浏览器的其他标签页可能刚换过账号。旧页面不能读写新账号的数据。
+    expected = request.headers.get("X-Yawn-Session")
+    if expected and expected != session.actor_fingerprint:
+        raise HTTPException(status.HTTP_409_CONFLICT, "登录会话已切换")
     return session
 
 

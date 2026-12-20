@@ -1,110 +1,48 @@
-# ruff: noqa: F401, FAST002, TC001, TID252
-"""Split Agent WebUI route module."""
-
+# ruff: noqa: FAST002, TC001, TID252
+"""Agent 群成员关系接口。"""
 
 from __future__ import annotations
 
-import asyncio
-import json
-import time
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, status
-from nonebot import get_bots, logger
+from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
-from sqlalchemy import BigInteger, cast, exists, func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
-from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
-from ..data_models.bot_user import BotUser
-from ..data_models.group_agent_config import GroupAgentConfig
-from ..data_models.group_agent_message import GroupAgentMessage
-from ..data_models.user_group import UserGroup
-from ..llm import (
-    ai_config,
-    complete_with_tools_result,
-    resolve_llm_request,
-    resolve_provider,
+from ..data_models.agent_memory import AgentRelation
+from ..yawn_agent.context import now_beijing
+from ..yawn_agent.memory import normalize_relation_type
+from ..yawn_agent.memory_retrieval import opted_out_user_ids
+from .agent_route_helpers import (
+    check_group_members,
+    is_guest_view,
+    matching_member_ids,
+    member_names,
+    visible_relation_clauses,
 )
-from ..yawn_agent.capabilities import (
-    BotGroupCapabilities,
-    capability_runtime_snapshot,
-    clear_group_capability_cache,
-    get_segment_capabilities,
-    probe_group_capabilities,
-    user_can_manage_group,
-)
-from ..yawn_agent.config_store import agent_runtime_enabled, set_agent_runtime_enabled
-from ..yawn_agent.context import build_current_turn, now_beijing, trim_context_messages
-from ..yawn_agent.conversation import close_group_conversations
-from ..yawn_agent.dialogue import _history_message_meta, _load_context
-from ..yawn_agent.emotion import emotion_context_state, emotion_public_state
-from ..yawn_agent.execution_trace import (
-    begin_execution_trace,
-    execution_trace_by_id,
-    finish_execution_trace,
-    recent_execution_trace_summaries,
-    trace_event,
-)
-from ..yawn_agent.memory import (
-    compact_group_memory,
-    delete_group_memories,
-    delete_member_memories,
-    is_memory_compacting,
-    normalize_relation_type,
-    rebuild_group_memories,
-    record_memory_failure,
-)
-from ..yawn_agent.proactive import _build_user_prompt, _decide_proactive_reply
-from ..yawn_agent.prompt import PROMPT_VERSION, build_messages
-from ..yawn_agent.tools import (
-    build_tool_schemas,
-    dialogue_tool_round_limit,
-    select_dialogue_message_segment_types,
-    select_dialogue_tool_names,
-    tool_permission_snapshot,
-)
-from .agent_route_helpers import is_guest_view as _is_guest_view
-from .agent_route_helpers import memory_privacy_clauses as _memory_privacy_clauses
 from .config import API_PATH
 from .deps import (
-    AdminReadSession,
     AdminWriteSession,
-    GroupViewSession,
     RelationViewSession,
     ok,
     page_params,
 )
 from .hub import hub
-from .route_helpers import check_version, require_group
+from .route_helpers import parse_entity_id, require_group
 from .route_models import (
-    AgentConfigPatch,
-    AgentDebugRunBody,
-    MemoryCreateBody,
-    MemoryPatchBody,
-    PersonaPatch,
-    PrivacyPatchBody,
-    RelationBatchDeleteBody,
+    EntityId,
+    RelationBatchBody,
     RelationCreateBody,
     RelationPatchBody,
 )
 from .service import (
-    RELATION_GRAPH_LIMIT,
-    agent_diagnostics,
-    agent_memory_status,
-    delete_one_memory,
-    group_feature_rows,
     iso,
     load_relation_graph,
     page_meta,
-    serialize_agent_config,
-    serialize_agent_message,
-    serialize_guest_memory,
     serialize_guest_relation,
-    serialize_memory,
-    serialize_persona,
     serialize_relation,
 )
 
@@ -112,67 +50,6 @@ router = APIRouter(prefix=API_PATH)
 
 # 低置信阈值与前端“待复核”口径一致。
 LOW_CONFIDENCE_THRESHOLD = 0.4
-
-
-async def _relation_clauses(db: Any, group_id: int) -> list[Any]:
-    """Return the relation visibility clauses shared by list/summary/types.
-
-    opted-out members are excluded for both admin and guest relation views so the
-    lightweight summary and type filters always describe the same visible rows as
-    the paginated table.
-    """
-
-    opted_out = set(
-        (
-            await db.execute(
-                select(AgentPrivacy.user_id).where(
-                    AgentPrivacy.group_id == group_id,
-                    AgentPrivacy.opted_out.is_(True),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    clauses: list[Any] = [AgentRelation.group_id == group_id]
-    if opted_out:
-        clauses.extend(
-            (
-                AgentRelation.subject_user_id.not_in(opted_out),
-                AgentRelation.object_user_id.not_in(opted_out),
-            )
-        )
-    return clauses
-
-
-async def _relation_page_names(
-    db: Any, group_id: int, rows: list[AgentRelation]
-) -> dict[int, str]:
-    """Resolve display names only for relation endpoints on the current page."""
-
-    user_ids = {
-        int(user_id)
-        for row in rows
-        for user_id in (row.subject_user_id, row.object_user_id)
-    }
-    if not user_ids:
-        return {}
-    members = (
-        await db.execute(
-            select(UserGroup, BotUser)
-            .join(BotUser, BotUser.user_id == UserGroup.user_id)
-            .where(
-                UserGroup.group_id == group_id,
-                UserGroup.user_id.in_(user_ids),
-            )
-        )
-    ).all()
-    return {
-        int(user.user_id): (
-            membership.group_nickname or user.nickname or str(user.user_id)
-        )
-        for membership, user in members
-    }
 
 
 # 列表可排序字段白名单；id 作为稳定次序兜底，翻页时不跳行。
@@ -191,42 +68,17 @@ def _relation_order(sort: str, order: str) -> list[Any]:
     return [column.desc(), AgentRelation.id.desc()]
 
 
-async def _relation_name_matches(db: Any, group_id: int, keyword: str) -> list[int]:
-    """按群昵称/QQ 昵称模糊匹配成员，供关系列表按名字搜索。"""
-
-    pattern = f"%{keyword}%"
-    rows = (
-        await db.execute(
-            select(UserGroup.user_id)
-            .join(BotUser, BotUser.user_id == UserGroup.user_id)
-            .where(
-                UserGroup.group_id == group_id,
-                or_(
-                    BotUser.nickname.ilike(pattern),
-                    UserGroup.group_nickname.ilike(pattern),
-                ),
-            )
-            .limit(200)
-        )
-    ).scalars()
-    return [int(user_id) for user_id in rows]
-
-
 async def _relation_page_mutual(
-    db: Any, group_id: int, rows: list[AgentRelation]
-) -> set[tuple[int, int, str]]:
+    db: Any, group_id: int, endpoints: set[int]
+) -> set[tuple[int, int, int, str]]:
     """当前页每条边是否存在同类型反向边（A→B 与 B→A 互相成立）。"""
 
-    if not rows:
+    if not endpoints:
         return set()
-    endpoints = {
-        int(user_id)
-        for row in rows
-        for user_id in (row.subject_user_id, row.object_user_id)
-    }
     reverse = (
         await db.execute(
             select(
+                AgentRelation.receiver_bot_id,
                 AgentRelation.subject_user_id,
                 AgentRelation.object_user_id,
                 AgentRelation.relation_type,
@@ -238,8 +90,8 @@ async def _relation_page_mutual(
         )
     ).all()
     return {
-        (int(subject_id), int(object_id), str(relation_type))
-        for subject_id, object_id, relation_type in reverse
+        (receiver, subject, target, kind)
+        for receiver, subject, target, kind in reverse
     }
 
 
@@ -252,7 +104,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
     search: str = Query(default="", max_length=24),
     relation_type: str = Query(default="", alias="type", max_length=32),
     source: str = Query(default="", max_length=16),
-    member: int | None = Query(default=None, gt=0),
+    member: EntityId | None = Query(default=None),
     min_confidence: float | None = Query(
         default=None, alias="minConfidence", ge=0, le=1
     ),
@@ -263,10 +115,11 @@ async def get_relations(  # noqa: PLR0913, PLR0917
     order: str = Query(default="desc", max_length=4),
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
-    guest = _is_guest_view(_session)
+    guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
-        clauses = await _relation_clauses(db, group_id)
+        opted_out = await opted_out_user_ids(db, group_id)
+        clauses = visible_relation_clauses(group_id, opted_out)
         if relation_type:
             clauses.append(AgentRelation.relation_type == relation_type)
         # 来源属于管理员投影字段，访客视图忽略该过滤以免借此探测来源。
@@ -284,8 +137,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
                 )
             )
         keyword = search.strip()
-        if keyword.isdigit():
-            target = int(keyword)
+        if (target := parse_entity_id(keyword)) is not None:
             clauses.append(
                 or_(
                     AgentRelation.subject_user_id == target,
@@ -293,7 +145,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
                 )
             )
         elif keyword:
-            matched = await _relation_name_matches(db, group_id, keyword)
+            matched = await matching_member_ids(db, group_id, keyword)
             if not matched:
                 return ok([], page_meta(page, page_size, 0))
             clauses.append(
@@ -321,8 +173,13 @@ async def get_relations(  # noqa: PLR0913, PLR0917
             .scalars()
             .all()
         )
-        names = await _relation_page_names(db, group_id, rows)
-        mutual = await _relation_page_mutual(db, group_id, rows)
+        endpoints = {
+            int(user_id)
+            for row in rows
+            for user_id in (row.subject_user_id, row.object_user_id)
+        }
+        names = await member_names(db, group_id, endpoints)
+        mutual = await _relation_page_mutual(db, group_id, endpoints)
     serializer = serialize_guest_relation if guest else serialize_relation
     data: list[dict[str, Any]] = []
     for row in rows:
@@ -331,7 +188,12 @@ async def get_relations(  # noqa: PLR0913, PLR0917
         object_id = int(row.object_user_id)
         item["subjectName"] = names.get(subject_id, str(subject_id))
         item["objectName"] = names.get(object_id, str(object_id))
-        item["mutual"] = (object_id, subject_id, row.relation_type) in mutual
+        item["mutual"] = (
+            row.receiver_bot_id,
+            object_id,
+            subject_id,
+            row.relation_type,
+        ) in mutual
         data.append(item)
     return ok(data, page_meta(page, page_size, total))
 
@@ -344,7 +206,8 @@ async def get_relation_summary(
 
     async with get_session() as db:
         await require_group(db, group_id)
-        clauses = await _relation_clauses(db, group_id)
+        opted_out = await opted_out_user_ids(db, group_id)
+        clauses = visible_relation_clauses(group_id, opted_out)
         edge_count, last_seen_at = (
             await db.execute(
                 select(
@@ -400,6 +263,7 @@ async def get_relation_summary(
                     *clauses,
                     exists().where(
                         reverse.group_id == AgentRelation.group_id,
+                        reverse.receiver_bot_id == AgentRelation.receiver_bot_id,
                         reverse.subject_user_id == AgentRelation.object_user_id,
                         reverse.object_user_id == AgentRelation.subject_user_id,
                         reverse.relation_type == AgentRelation.relation_type,
@@ -410,7 +274,7 @@ async def get_relation_summary(
         )
         source_rows = (
             []
-            if _is_guest_view(_session)
+            if is_guest_view(_session)
             else (
                 await db.execute(
                     select(AgentRelation.source_kind, func.count(AgentRelation.id))
@@ -436,7 +300,7 @@ async def get_relation_summary(
         "staleEdgeCount": int(stale_count or 0),
         "lowConfidenceCount": int(low_count or 0),
     }
-    if not _is_guest_view(_session):
+    if not is_guest_view(_session):
         result["sourceCounts"] = [
             {"source": str(source_kind), "count": int(count)}
             for source_kind, count in source_rows
@@ -451,7 +315,7 @@ async def get_relation_graph(
     async with get_session() as db:
         await require_group(db, group_id)
         return ok(
-            await load_relation_graph(db, group_id, guest=_is_guest_view(_session))
+            await load_relation_graph(db, group_id, guest=is_guest_view(_session))
         )
 
 
@@ -461,7 +325,8 @@ async def get_relation_types(
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        clauses = await _relation_clauses(db, group_id)
+        opted_out = await opted_out_user_ids(db, group_id)
+        clauses = visible_relation_clauses(group_id, opted_out)
         rows = (
             (
                 await db.execute(
@@ -477,38 +342,69 @@ async def get_relation_types(
     return ok([str(row) for row in rows])
 
 
+def _relation_type(value: str) -> str:
+    name = normalize_relation_type(value)
+    if not name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "关系类型不能为空")
+    return name
+
+
+async def _commit_relations(db: Any) -> None:
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "目标关系已存在，本次更改未保存"
+        ) from None
+
+
+async def _add_reverse_edges(db: Any, group_id: int, rows: list[AgentRelation]) -> int:
+    endpoints = {
+        uid for row in rows for uid in (row.subject_user_id, row.object_user_id)
+    }
+    existing = await _relation_page_mutual(db, group_id, endpoints)
+    missing = [
+        AgentRelation(
+            group_id=group_id,
+            receiver_bot_id=row.receiver_bot_id,
+            subject_user_id=row.object_user_id,
+            object_user_id=row.subject_user_id,
+            relation_type=row.relation_type,
+            source_kind="manual",
+            note=row.note,
+            confidence=row.confidence,
+        )
+        for row in rows
+        if (
+            row.receiver_bot_id,
+            row.object_user_id,
+            row.subject_user_id,
+            row.relation_type,
+        )
+        not in existing
+    ]
+    db.add_all(missing)
+    return len(missing)
+
+
 @router.post("/agent/groups/{group_id}/relations")
 async def create_relation(
     group_id: int, body: RelationCreateBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    relation_type = normalize_relation_type(body.type)
-    if not relation_type:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "关系类型不能为空")
+    relation_type = _relation_type(body.type)
     if body.subject_user_id == body.object_user_id:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "关系两端不能是同一个人"
         )
     async with get_session() as db:
-        await require_group(db, group_id)
-        opted_out = set(
-            (
-                await db.execute(
-                    select(AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id == group_id,
-                        AgentPrivacy.opted_out.is_(True),
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        group = await require_group(db, group_id)
+        await check_group_members(
+            db, group, {body.subject_user_id, body.object_user_id}
         )
-        if body.subject_user_id in opted_out or body.object_user_id in opted_out:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "关系一方已隐私退出，不得建立关系边",
-            )
         row = AgentRelation(
             group_id=group_id,
+            receiver_bot_id=0,
             subject_user_id=body.subject_user_id,
             object_user_id=body.object_user_id,
             relation_type=relation_type,
@@ -518,18 +414,28 @@ async def create_relation(
             evidence_count=1,
             last_seen_at=now_beijing(),
         )
+        added = (
+            await _add_reverse_edges(db, group_id, [row]) if body.also_reverse else 0
+        )
         db.add(row)
-        try:
-            await db.commit()
-        except IntegrityError:
-            await db.rollback()
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "这两个成员的该类型关系边已存在"
-            ) from None
+        await _commit_relations(db)
         await db.refresh(row)
         result = serialize_relation(row)
     await hub.notify_change("agent_relation", str(row.id), group_id=group_id)
-    return ok(result)
+    return ok(result, {"reverseCreated": bool(added)})
+
+
+async def _require_relation(db: Any, group_id: int, relation_id: int) -> AgentRelation:
+    opted_out = await opted_out_user_ids(db, group_id)
+    row = await db.scalar(
+        select(AgentRelation).where(
+            *visible_relation_clauses(group_id, opted_out),
+            AgentRelation.id == relation_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "关系不存在")
+    return row
 
 
 @router.put("/agent/groups/{group_id}/relations/{relation_id}")
@@ -539,24 +445,31 @@ async def update_relation(
     body: RelationPatchBody,
     _session: AdminWriteSession,
 ) -> dict[str, Any]:
-    updates = body.model_dump(exclude_unset=True)
-    if not updates:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "没有可更新的字段")
+    if not body.model_fields_set:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "没有可更新的字段")
     async with get_session() as db:
-        await require_group(db, group_id)
-        row = await db.scalar(
-            select(AgentRelation).where(
-                AgentRelation.group_id == group_id,
-                AgentRelation.id == relation_id,
-            )
-        )
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "关系不存在")
-        if "note" in updates:
-            row.note = str(updates["note"] or "").strip()
-        if updates.get("confidence") is not None:
-            row.confidence = float(updates["confidence"])
-        await db.commit()
+        group = await require_group(db, group_id)
+        row = await _require_relation(db, group_id, relation_id)
+        subject = body.subject_user_id or row.subject_user_id
+        kind = _relation_type(body.type) if body.type is not None else row.relation_type
+        if subject != row.subject_user_id or kind != row.relation_type:
+            members = {row.subject_user_id, row.object_user_id}
+            if subject not in members:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, "主体须为原关系成员"
+                )
+            await check_group_members(db, group, members)
+            if subject == row.object_user_id:
+                row.object_user_id, row.subject_user_id = row.subject_user_id, subject
+            row.relation_type = kind
+            row.source_kind = "manual"
+            row.evidence_count = 1
+            row.last_seen_at = now_beijing()
+        if "note" in body.model_fields_set:
+            row.note = (body.note or "").strip()
+        if body.confidence is not None:
+            row.confidence = body.confidence
+        await _commit_relations(db)
         await db.refresh(row)
         result = serialize_relation(row)
     await hub.notify_change("agent_relation", str(relation_id), group_id=group_id)
@@ -569,40 +482,56 @@ async def delete_relation(
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        row = await db.scalar(
-            select(AgentRelation).where(
-                AgentRelation.group_id == group_id,
-                AgentRelation.id == relation_id,
-            )
-        )
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "关系不存在")
+        row = await _require_relation(db, group_id, relation_id)
         await db.delete(row)
         await db.commit()
     await hub.notify_change("agent_relation", str(relation_id), group_id=group_id)
     return ok({"deleted": 1})
 
 
+async def _selected_relations(
+    db: Any, group_id: int, ids: list[int]
+) -> list[AgentRelation]:
+    opted_out = await opted_out_user_ids(db, group_id)
+    return list(await db.scalars(
+        select(AgentRelation).where(
+            *visible_relation_clauses(group_id, opted_out),
+            AgentRelation.id.in_(ids),
+        )
+    ))
+
+
+@router.post("/agent/groups/{group_id}/relations/batch-reverse")
+async def batch_reverse_relations(
+    group_id: int, body: RelationBatchBody, _session: AdminWriteSession
+) -> dict[str, Any]:
+    async with get_session() as db:
+        group = await require_group(db, group_id)
+        rows = await _selected_relations(db, group_id, body.ids)
+        await check_group_members(
+            db,
+            group,
+            {uid for row in rows for uid in (row.subject_user_id, row.object_user_id)},
+        )
+        created = await _add_reverse_edges(db, group_id, rows)
+        await _commit_relations(db)
+    if created:
+        await hub.notify_change("agent_relation", group_id=group_id)
+    return ok({
+        "created": created, "existing": len(rows) - created,
+        "missing": len(set(body.ids)) - len(rows),
+    })
+
+
 @router.post("/agent/groups/{group_id}/relations/batch-delete")
 async def batch_delete_relations(
-    group_id: int, body: RelationBatchDeleteBody, _session: AdminWriteSession
+    group_id: int, body: RelationBatchBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    """批量删除关系边；只删本群内存在的 id，其余静默忽略并在结果里计数。"""
+    """只删除本群内可见的关系。"""
 
     async with get_session() as db:
         await require_group(db, group_id)
-        rows = list(
-            (
-                await db.execute(
-                    select(AgentRelation).where(
-                        AgentRelation.group_id == group_id,
-                        AgentRelation.id.in_(body.ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = await _selected_relations(db, group_id, body.ids)
         deleted_ids = [int(row.id) for row in rows]
         for row in rows:
             await db.delete(row)

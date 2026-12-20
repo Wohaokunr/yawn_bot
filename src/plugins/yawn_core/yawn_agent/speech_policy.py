@@ -59,7 +59,7 @@ RESPONSE_COMPLEXITY_SIMPLE = "simple"
 RESPONSE_COMPLEXITY_NORMAL = "normal"
 RESPONSE_COMPLEXITY_COMPLEX = "complex"
 
-_SCENE_RULES: dict[str, str] = {
+SCENE_RULES: dict[str, str] = {
     SPEECH_SCENE_DIRECT_REPLY: (
         "这是明确呼叫。answer 需要完整解决当前问题，角色再安静也不能省掉必要事实、步骤或风险说明；"
         "repair/ping_ack 则以短互动为先。简单问题直接答，复杂问题可以展开，但不要先复述问题。"
@@ -96,8 +96,6 @@ _SCENE_RULES: dict[str, str] = {
     ),
 }
 
-# 公开名给提示词分段注册表（prompt_sections）读取默认值。
-SCENE_RULES = _SCENE_RULES
 QUALITY_RULE = (
     "发言质量：不要用“好的/当然可以/没问题/我来帮你”作为无意义开场；"
     "不要先复述用户刚说的话；不要用“还需要我帮你吗/如果还有问题可以继续问”之类"
@@ -372,7 +370,7 @@ def build_speech_parts(
     )
     generated = (
         ("speech.scene_label", f"发言场景={scene}。"),
-        (f"speech.scene.{scene}", _SCENE_RULES[scene]),
+        (f"speech.scene.{scene}", SCENE_RULES[scene]),
         ("speech.interaction", _interaction_instruction(effective)),
         ("speech.act", speech_act_instruction(act_plan)),
         (

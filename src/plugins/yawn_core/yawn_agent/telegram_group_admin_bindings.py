@@ -17,9 +17,9 @@ from . import group_manage
 from .group_trigger import EXPLICIT_WAKE_WORDS
 from .telegram_group_business_tools import addressed_request
 from .telegram_group_manage import (
-    _MODEL_COMMANDS,
     _PENDING,
     _SWITCH,
+    MODEL_COMMANDS,
     _admission,
     _from_command,
     _model_pending,
@@ -84,7 +84,7 @@ async def admin_bindings(  # noqa: C901, PLR0913, PLR0915
                 if admitted != keys:
                     return False
                 req = replace(
-                    _from_command(bot, event, _MODEL_COMMANDS[name], ""),
+                    _from_command(bot, event, MODEL_COMMANDS[name], ""),
                     agent_tool=name,
                 )
                 try:
@@ -202,7 +202,7 @@ async def admin_bindings(  # noqa: C901, PLR0913, PLR0915
     return {
         **bridges,
         **{
-            name: binding(name) for name in _MODEL_COMMANDS
+            name: binding(name) for name in MODEL_COMMANDS
             if (name != "set_special_title" or title_target is not None)
             and (name != "recall_message" or member_message is not None)
             and (name != "set_whole_group_mute" or whole is not None)

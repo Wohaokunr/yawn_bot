@@ -37,7 +37,7 @@ def _load_modules() -> dict[str, Any]:
         media,
         media_context,
         prompt,
-        tools,
+        tool_support,
     )
 
     return {
@@ -48,7 +48,7 @@ def _load_modules() -> dict[str, Any]:
         "media": media,
         "media_context": media_context,
         "prompt": prompt,
-        "tools": tools,
+        "tool_support": tool_support,
     }
 
 
@@ -349,7 +349,7 @@ async def test_tool_history_media_uses_unified_resolver_and_is_hidden_from_promp
             {"type": "image", "data": {"file": "qq-image-id", "url": "https://gchat.qpic.cn/signed"}},
         ],
     }
-    compact = modules["tools"]._compact_onebot_message(raw)
+    compact = modules["tool_support"]._compact_onebot_message(raw)
     assert compact["media_types"] == ["image"]
     assert "_agent_media_refs" in compact
     public = modules["media_context"].strip_internal_media_metadata(compact)

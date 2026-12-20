@@ -10,6 +10,7 @@ import {
   Input,
   Popconfirm,
   Progress,
+  Select,
   Space,
   Spin,
   Switch,
@@ -20,6 +21,7 @@ import {
 import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "./api";
+import { affinityAdminApi } from "./affinity/affinity-api";
 import { formatTime, QueryErrorAlert, useApiQuery } from "./shared";
 
 const { Text } = Typography;
@@ -209,7 +211,67 @@ export function turnsText(turnsToday: number, dailyTurns: number): string {
 
 // ── 好感与签到 ────────────────────────────────────────────────
 
+function AccountInventory({ userId }: { userId: string }) {
+  const { message } = AntApp.useApp();
+  const [form] = Form.useForm();
+  const [saving, setSaving] = useState(false);
+  const { data, error, reload } = useApiQuery({
+    queryKey: ["account-inventory", userId],
+    fetcher: (signal) => affinityAdminApi.userPerks(userId, signal),
+    invalidation: { resources: ["user_affinity"] },
+  });
+
+  async function change(grant?: { item: string; count: number; note?: string }) {
+    setSaving(true);
+    try {
+      if (grant) {
+        await affinityAdminApi.grantItem(userId, grant.item, grant.count, grant.note);
+        form.resetFields();
+      } else {
+        await affinityAdminApi.clearNickname(userId);
+      }
+      message.success(grant ? "道具已发放" : "专属称呼已清除");
+      reload();
+    } catch (reason) {
+      message.error(reason instanceof Error ? reason.message : "操作失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (error) return <QueryErrorAlert error={error} onRetry={reload} />;
+  if (!data) return <Spin />;
+  return <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+    <Space wrap>
+      <Text type="secondary">专属称呼</Text>
+      <Text>{data.nickname || "未设置"}</Text>
+      {data.nickname && <Popconfirm title="清除此账号的专属称呼？" onConfirm={() => change()}>
+        <Button type="link" danger disabled={saving}>清除称呼</Button>
+      </Popconfirm>}
+    </Space>
+    <Space wrap>
+      {data.bag.items.map((row) => <Tag title={row.description} key={row.key}>{row.name} × {row.count}</Tag>)}
+      {!data.bag.items.length && <Text type="secondary">背包为空</Text>}
+      {data.bag.shield_until && <Tag>护盾至 {data.bag.shield_until}</Tag>}
+      {data.bag.lucky_today && <Tag>今日签到加成</Tag>}
+    </Space>
+    <Form form={form} layout="vertical" initialValues={{ count: 1 }} onFinish={change} disabled={saving}>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 88px", gap: 10 }}>
+        <Form.Item name="item" label="发放道具" rules={[{ required: true, message: "请选择道具" }]}>
+          <Select placeholder="选择道具" options={data.grantable.map(({ key, name }) => ({ value: key, label: name }))} />
+        </Form.Item>
+        <Form.Item name="count" label="数量" rules={[{ required: true, message: "填写数量" }]}>
+          <InputNumber min={1} max={20} precision={0} style={{ width: "100%" }} />
+        </Form.Item>
+      </div>
+      <Form.Item name="note" label="备注"><Input placeholder="写入用户的道具记录" maxLength={60} /></Form.Item>
+      <Button htmlType="submit" type="primary" loading={saving}>发放到背包</Button>
+    </Form>
+  </Space>;
+}
+
 export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element {
+  const [inventory, setInventory] = useState(false);
   const { message } = AntApp.useApp();
   const [delta, setDelta] = useState<number | null>(null);
   const [note, setNote] = useState("");
@@ -247,7 +309,8 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
     {!data.available && (
       <Alert type="warning" showIcon message="好感流水表还没迁移" description="当前只显示余额，流水与手动调整需要先执行数据库迁移。" />
     )}
-    <Card size="small" title="全局好感">
+    <Card size="small" title="全局好感" extra={<Button size="small" aria-expanded={inventory}
+      onClick={() => setInventory(!inventory)}>{inventory ? "收起背包" : "背包与称呼"}</Button>}>
       <Space direction="vertical" style={{ width: "100%" }}>
         <Space wrap>
           <Tag color="magenta">{data.level}</Tag>
@@ -257,6 +320,7 @@ export function AffinityPanel({ userId }: { userId: string }): React.JSX.Element
           </Text>
         </Space>
         <Progress percent={Math.round(data.progress * 100)} size="small" showInfo={false} />
+        {inventory && <AccountInventory key={userId} userId={userId} />}
       </Space>
     </Card>
     <Card size="small" title="来源">

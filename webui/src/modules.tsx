@@ -1,7 +1,7 @@
 import { BookOutlined, CheckCircleOutlined, EyeOutlined, WarningOutlined } from "@ant-design/icons";
 import { Alert, Card, Col, Descriptions, Drawer, Empty, Row, Space, Spin, Statistic, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import { PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
 import type { RpgModuleDetail, RpgModuleLintIssue, RpgModuleSummary } from "./types";
@@ -117,8 +117,10 @@ function ModuleDetailDrawer({ moduleId, onClose }: { moduleId: string | null; on
 
 export function ModulesPage(): React.JSX.Element {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const load = useCallback(() => api<RpgModuleSummary[]>("/rpg/modules").then((result) => result.data), []);
-  const query = useApiQuery(load);
+  const query = useApiQuery({
+    queryKey: ["rpg-modules"],
+    fetcher: (signal) => api<RpgModuleSummary[]>("/rpg/modules", { signal }).then((r) => r.data),
+  });
   const columns: ColumnsType<RpgModuleSummary> = [
     { title: "模组", render: (_, row) => <><Text strong>{row.name}</Text><br /><Text type="secondary">{row.id}</Text></> },
     { title: "简介", dataIndex: "description", ellipsis: true },

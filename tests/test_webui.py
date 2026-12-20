@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
+from sqlalchemy.exc import IntegrityError
 from starlette.websockets import WebSocketDisconnect
 
 try:
@@ -34,6 +35,12 @@ deps = importlib.import_module("src.plugins.yawn_core.webui.deps")
 guest_access = importlib.import_module("src.plugins.yawn_core.webui.guest_access")
 group_routes = importlib.import_module("src.plugins.yawn_core.webui.groups")
 agent_routes = importlib.import_module("src.plugins.yawn_core.webui.agent")
+relation_routes = importlib.import_module(
+    "src.plugins.yawn_core.webui.agent_relation_routes"
+)
+memory_models = importlib.import_module(
+    "src.plugins.yawn_core.data_models.agent_memory"
+)
 app_module = importlib.import_module("src.plugins.yawn_core.webui.app")
 route_helpers = importlib.import_module("src.plugins.yawn_core.webui.route_helpers")
 route_models = importlib.import_module("src.plugins.yawn_core.webui.route_models")
@@ -249,6 +256,87 @@ def test_anonymous_webui_reads_are_rejected_before_business_handlers() -> None:
         "/webui/api/v1/agent/groups/100/memories",
     ):
         assert client.get(path).status_code == 401, path  # noqa: PLR2004
+
+
+@pytest.mark.parametrize("role", ["admin", "guest"])
+def test_logout_rejects_saved_cookie_across_requests(
+    role: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    devices = auth_routes.webui_devices
+    monkeypatch.setattr(devices, "DEVICES_PATH", tmp_path / "devices.json")
+    monkeypatch.setattr(devices, "_cache", None)
+
+    async def guest_valid(version: int | None) -> bool:
+        return version == 1
+
+    monkeypatch.setattr(deps, "guest_session_is_current", guest_valid)
+    app = FastAPI()
+    app_module.register(app, include_spa=False)
+    cookie, current = auth.create_session(role=role, credential_version=1)
+    other_cookie, other = auth.create_session(role=role, credential_version=1)
+    with TestClient(app) as client:
+        client.cookies.set(auth.COOKIE_NAME, cookie)
+        session_url = "/webui/api/v1/auth/session"
+        response = client.get(session_url)
+        assert response.json()["data"]["sessionKey"] == current.actor_fingerprint
+        assert response.headers["cache-control"] == "no-store"
+        headers = {
+            "X-CSRF-Token": current.csrf_token,
+            "X-Yawn-Session": other.actor_fingerprint,
+        }
+        stale = client.post("/webui/api/v1/auth/logout", headers=headers)
+        assert stale.status_code == 409  # noqa: PLR2004
+        assert client.get(session_url).is_success
+        headers["X-Yawn-Session"] = current.actor_fingerprint
+        assert client.post("/webui/api/v1/auth/logout", headers=headers).is_success
+        devices._cache = None
+        assert auth.verify_session(cookie) is None
+        assert auth.verify_session(other_cookie) == other
+        assert current.session_id not in devices.DEVICES_PATH.read_text(
+            encoding="utf-8"
+        )
+        replay = client.get(
+            session_url, headers={"cookie": f"{auth.COOKIE_NAME}={cookie}"}
+        )
+        assert replay.status_code == 401  # noqa: PLR2004
+
+
+def test_logout_disconnects_only_the_current_admin_stream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        auth_routes.webui_devices, "DEVICES_PATH", tmp_path / "devices.json"
+    )
+    monkeypatch.setattr(auth_routes.webui_devices, "_cache", None)
+
+    async def overview() -> dict[str, Any]:
+        return {"ok": True}
+
+    monkeypatch.setattr(app_module, "overview", overview)
+    app = FastAPI()
+    app_module.register(app, include_spa=False)
+    cookie, session = auth.create_session()
+    other, _ = auth.create_session()
+    path = "/webui/api/v1/stream"
+    with TestClient(app) as client:
+        client.cookies.set(auth.COOKIE_NAME, cookie)
+        with (
+            client.websocket_connect(path) as first,
+            client.websocket_connect(
+                path, headers={"cookie": f"{auth.COOKIE_NAME}={other}"}
+            ) as second,
+        ):
+            assert first.receive_json()["type"] == "snapshot"
+            assert second.receive_json()["type"] == "snapshot"
+            result = client.post(
+                "/webui/api/v1/auth/logout",
+                headers={"X-CSRF-Token": session.csrf_token},
+            )
+            assert result.is_success
+            with pytest.raises(WebSocketDisconnect) as closed:
+                first.receive_json()
+            assert closed.value.code == 4002  # noqa: PLR2004
+            assert len(app_module.hub._clients) == 1
 
 
 def test_admin_stream_keeps_snapshot_behavior_but_guest_never_reaches_overview(
@@ -504,7 +592,14 @@ def test_split_route_modules_are_all_registered() -> None:
         importlib.import_module("src.plugins.yawn_core.webui.guest_access_routes"),
         importlib.import_module("src.plugins.yawn_core.webui.groups"),
         importlib.import_module("src.plugins.yawn_core.webui.users"),
-        importlib.import_module("src.plugins.yawn_core.webui.agent"),
+        agent_routes,
+        importlib.import_module("src.plugins.yawn_core.webui.agent_config_routes"),
+        importlib.import_module("src.plugins.yawn_core.webui.agent_persona_routes"),
+        importlib.import_module("src.plugins.yawn_core.webui.agent_memory_routes"),
+        relation_routes,
+        importlib.import_module("src.plugins.yawn_core.webui.agent_bond_routes"),
+        importlib.import_module("src.plugins.yawn_core.webui.agent_message_routes"),
+        importlib.import_module("src.plugins.yawn_core.webui.agent_privacy_routes"),
         importlib.import_module("src.plugins.yawn_core.webui.audits"),
     ]
     app = FastAPI()
@@ -623,16 +718,17 @@ def test_agent_config_defaults_expose_participation_capabilities() -> None:
 def test_agent_config_and_persona_validation() -> None:
     with pytest.raises(ValidationError):
         route_models.AgentConfigPatch.model_validate(
-            {"version": None, "triggerMode": "always", "rawRetentionDays": 0}
+            {"version": None, "rawRetentionDays": 0}
         )
     body = route_models.AgentConfigPatch.model_validate(
         {
             "version": None,
-            "triggerMode": "mention_only",
+            "replyTriggerEnabled": False,
             "toolAllowlist": ["mute_member", "mute_member"],
         }
     )
     assert body.tool_allowlist == ["mute_member"]
+    assert body.reply_trigger_enabled is False
     privileged = route_models.AgentConfigPatch.model_validate(
         {"version": None, "toolAllowlist": ["send_file"]}
     )
@@ -763,10 +859,12 @@ def test_agent_config_and_persona_validation() -> None:
 
 def test_version_conflict_is_explicit() -> None:
     row = service.GroupAgentConfig(group_id=1)
-    row.updated_at = None
-    route_helpers.check_version(row, None)
+    version = service.agent_config_version(row)
+    route_helpers.check_version(row, version, version_of=service.agent_config_version)
     with pytest.raises(HTTPException) as exc_info:
-        route_helpers.check_version(row, "stale")
+        route_helpers.check_version(
+            row, "stale", version_of=service.agent_config_version
+        )
     assert exc_info.value.status_code == 409  # noqa: PLR2004
 
 
@@ -940,35 +1038,26 @@ async def test_games_live_reports_loaded_sub_plugins_available() -> None:
     )
 
 
-def test_games_resolvers_retry_after_failure() -> None:
-    # 回归：解析失败不得落缓存，否则子插件晚加载后页面无法自动恢复。
+def test_games_resolvers_retry_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = importlib.import_module("src.plugins.yawn_core.game_registry")
     games = importlib.import_module("src.plugins.yawn_core.webui.games")
-    games._ww_state_resolved = False
-    games._ww_state_module = None
-    try:
-        with pytest.MonkeyPatch.context() as patch:
-            # 让真实解析抛错一次，验证失败后 resolved 仍为 False（下次会重试）。
-            import builtins
 
-            real_import = builtins.__import__
+    def failing_import(name: str) -> None:
+        raise ImportError(name)
 
-            def failing_import(name: str, *args: object, **kwargs: object) -> Any:
-                if "yawn_werewolf" in name:
-                    raise ImportError
-                return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
-
-            patch.setattr(builtins, "__import__", failing_import)
-            assert games._werewolf_state() is None
-            assert games._ww_state_resolved is False
-    finally:
-        games._ww_state_resolved = False
-        games._ww_state_module = None
-    # 真实环境里子插件已加载，下一次调用应恢复并缓存。
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "import_module", failing_import)
+        assert games._werewolf_state() is None
     assert (
         games._werewolf_state()
         is sys.modules["src.plugins.yawn_core.yawn_werewolf.state"]
     )
-    assert games._ww_state_resolved is True
+
+    # 插件即使仍在 sys.modules，停用后也不能通过统计或详情查询重新激活。
+    monkeypatch.setattr(registry, "game_loaded", lambda _kind: False)
+    monkeypatch.setattr(registry, "import_module", pytest.fail)
+    assert games._werewolf_state() is None
+    assert games._rpg_state() is None
 
 
 def test_memory_create_body_validates_type_and_expiry() -> None:
@@ -1139,7 +1228,7 @@ class _FakeRelationSession:
 
     async def get(self, model: Any, key: Any) -> Any:
         if model.__name__ == "BotGroup" and key == 100:  # noqa: PLR2004
-            return service.BotGroup(group_id=key, group_name="测试群")
+            return service.BotGroup(group_id=key, group_name="测试群", platform="qq")
         return None
 
     async def execute(self, _stmt: Any) -> _ScalarResult:
@@ -1153,7 +1242,7 @@ class _FakeRelationSession:
 
     async def commit(self) -> None:
         if self.conflict:
-            raise agent_routes.IntegrityError("insert", {}, Exception("dup"))
+            raise IntegrityError("insert", {}, Exception("dup"))
 
     async def rollback(self) -> None:
         return None
@@ -1207,7 +1296,7 @@ class _FakeDebugSession:
         entity = stmt.column_descriptions[0]["entity"]
         if entity is service.UserGroup:
             return _FakeDebugResult((self.member, "全局昵称"))
-        if entity is service.AgentPrivacy:
+        if entity is memory_models.AgentPrivacy:
             return _FakeDebugResult(scalars=[123] if self.opted_out else [])
         raise AssertionError
 
@@ -1219,8 +1308,8 @@ async def test_agent_debug_simulation_is_read_only_and_never_executes_tool(  # n
     session = _FakeDebugSession()
     model_calls: list[tuple[list[Any], list[Any]]] = []
 
-    async def require_group(*_args: object) -> None:
-        return None
+    async def require_group(*_args: object) -> SimpleNamespace:
+        return SimpleNamespace(platform="qq")
 
     async def load_context(*_args: object, **_kwargs: object) -> dict[str, Any]:
         return {
@@ -1409,8 +1498,8 @@ async def test_agent_debug_persona_draft_changes_prompt_without_persisting(
     original_emotion = dict(session.config.emotion_state)
     original_version = session.config.persona_version
 
-    async def require_group(*_args: object) -> None:
-        return None
+    async def require_group(*_args: object) -> SimpleNamespace:
+        return SimpleNamespace(platform="qq")
 
     async def load_context(*_args: object, **_kwargs: object) -> dict[str, Any]:
         return {
@@ -1490,8 +1579,8 @@ async def test_agent_debug_persona_draft_applies_followup_behavior_without_write
     session = _FakeDebugSession()
     original_profile = session.config.persona_profile
 
-    async def require_group(*_args: object) -> None:
-        return None
+    async def require_group(*_args: object) -> SimpleNamespace:
+        return SimpleNamespace(platform="qq")
 
     async def load_context(*_args: object, **_kwargs: object) -> dict[str, Any]:
         return {
@@ -1553,8 +1642,8 @@ async def test_agent_debug_rejects_privacy_opted_out_actor(
 ) -> None:
     session = _FakeDebugSession(opted_out=True)
 
-    async def require_group(*_args: object) -> None:
-        return None
+    async def require_group(*_args: object) -> SimpleNamespace:
+        return SimpleNamespace(platform="qq")
 
     monkeypatch.setattr(
         agent_routes, "get_session", lambda: _FakeSessionFactory(session)
@@ -1577,7 +1666,7 @@ async def test_create_relation_normalizes_type_and_marks_manual(
 ) -> None:
     session = _FakeRelationSession()
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
     create_body = route_models.RelationCreateBody.model_validate(
@@ -1588,7 +1677,7 @@ async def test_create_relation_normalizes_type_and_marks_manual(
             "note": " 官宣过 ",
         }
     )
-    result = await agent_routes.create_relation(100, create_body, None)
+    result = await relation_routes.create_relation(100, create_body, None)
 
     assert len(session.added) == 1
     edge = session.added[0]
@@ -1604,11 +1693,11 @@ async def test_create_relation_rejects_same_endpoints_and_opted_out(
 ) -> None:
     session = _FakeRelationSession()
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
     with pytest.raises(HTTPException) as same:
-        await agent_routes.create_relation(
+        await relation_routes.create_relation(
             100,
             route_models.RelationCreateBody.model_validate(
                 {"subjectUserId": 111, "objectUserId": 111, "type": "好友"}
@@ -1619,10 +1708,10 @@ async def test_create_relation_rejects_same_endpoints_and_opted_out(
 
     privacy_session = _FakeRelationSession(opted_out={222})
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(privacy_session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(privacy_session)
     )
     with pytest.raises(HTTPException) as opted_out:
-        await agent_routes.create_relation(
+        await relation_routes.create_relation(
             100,
             route_models.RelationCreateBody.model_validate(
                 {"subjectUserId": 111, "objectUserId": 222, "type": "好友"}
@@ -1638,11 +1727,11 @@ async def test_create_relation_conflict_returns_409(
 ) -> None:
     session = _FakeRelationSession(conflict=True)
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
     with pytest.raises(HTTPException) as conflict:
-        await agent_routes.create_relation(
+        await relation_routes.create_relation(
             100,
             route_models.RelationCreateBody.model_validate(
                 {"subjectUserId": 111, "objectUserId": 222, "type": "好友"}
@@ -1670,13 +1759,13 @@ async def test_update_relation_only_touches_note_and_confidence(
     )
     session = _FakeRelationSession(existing=existing)
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
     patch_body = route_models.RelationPatchBody.model_validate(
         {"note": "常一起开黑", "confidence": 0.85}
     )
-    result = await agent_routes.update_relation(100, 7, patch_body, None)
+    result = await relation_routes.update_relation(100, 7, patch_body, None)
 
     assert existing.relation_type == "好友"
     assert existing.note == "常一起开黑"
@@ -1700,7 +1789,7 @@ class _FakeGraphSession:
 
     async def get(self, model: Any, key: Any) -> Any:
         if model.__name__ == "BotGroup" and key == 100:  # noqa: PLR2004
-            return service.BotGroup(group_id=key, group_name="测试群")
+            return service.BotGroup(group_id=key, group_name="测试群", platform="qq")
         return None
 
     async def execute(self, stmt: Any) -> _ScalarResult:
@@ -1767,10 +1856,10 @@ async def test_relation_graph_merges_members_and_edges(
         opted_out={444}, relations=relations, members=members
     )
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
-    result = await agent_routes.get_relation_graph(100, None)
+    result = await relation_routes.get_relation_graph(100, None)
 
     data = result["data"]
     assert [edge["id"] for edge in data["edges"]] == ["1", "2"]
@@ -1821,11 +1910,11 @@ async def test_guest_relation_graph_only_returns_linked_allowed_nodes(
         opted_out={444}, relations=relations, members=members
     )
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
     guest = auth.create_session(role="guest", credential_version=7, now=1_000)[1]
 
-    result = await agent_routes.get_relation_graph(100, guest)
+    result = await relation_routes.get_relation_graph(100, guest)
 
     data = result["data"]
     assert [edge["id"] for edge in data["edges"]] == ["1"]
@@ -1852,143 +1941,12 @@ async def test_relation_graph_marks_truncation(
     ]
     session = _FakeGraphSession(relations=relations)
     monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
+        relation_routes, "get_session", lambda: _FakeSessionFactory(session)
     )
 
-    result = await agent_routes.get_relation_graph(100, None)
+    result = await relation_routes.get_relation_graph(100, None)
 
     data = result["data"]
     assert len(data["edges"]) == service.RELATION_GRAPH_LIMIT
     assert data["meta"]["relationTruncated"] is True
     assert data["meta"]["memberTruncated"] is False
-
-
-class _FakeSubjectsSession:
-    """成员画像索引端点用到的 get/execute 路径，并在 Python 侧模拟 SQL 过滤。"""
-
-    def __init__(
-        self,
-        *,
-        opted_out: set[int] | None = None,
-        memories: list[Any] | None = None,
-        members: list[tuple[Any, Any]] | None = None,
-    ) -> None:
-        self.opted_out = opted_out or set()
-        self.memories = memories or []
-        self.members = members or []
-
-    async def get(self, model: Any, key: Any) -> Any:
-        if model.__name__ == "BotGroup" and key == 100:  # noqa: PLR2004
-            return service.BotGroup(group_id=key, group_name="测试群")
-        return None
-
-    async def execute(self, stmt: Any) -> _ScalarResult:
-        entity = stmt.column_descriptions[0]["entity"]
-        name = getattr(entity, "__name__", str(entity))
-        if name == "AgentPrivacy":
-            return _ScalarResult(list(self.opted_out))
-        if name == "UserGroup":
-            return _ScalarResult(list(self.members))
-        assert name == "AgentMemory"
-        # 模拟 SQL 过滤：群级/非画像类型/过期/隐私退出行不进入聚合，
-        # 并按 updated_at 降序返回（端点依赖该顺序得出"最近更新"）。
-        rows = [
-            row
-            for row in self.memories
-            if int(row.subject_user_id or 0) != 0
-            and row.memory_type in agent_routes._SUBJECT_MEMORY_TYPES
-            and not (
-                row.expires_at is not None
-                and row.expires_at < agent_routes.now_beijing()
-            )
-            and int(row.subject_user_id) not in self.opted_out
-            and not any(
-                int(value) in self.opted_out
-                for value in row.related_user_ids or []
-            )
-        ]
-        rows.sort(key=lambda row: row.updated_at, reverse=True)
-        return _ScalarResult(rows)
-
-
-def _subject_memory(
-    memory_id: int,
-    subject: int,
-    memory_type: str,
-    updated_at: datetime,
-    *,
-    expires_at: datetime | None = None,
-) -> Any:
-    return service.AgentMemory(
-        id=memory_id,
-        group_id=100,
-        subject_user_id=subject,
-        memory_type=memory_type,
-        memory_key="hobby",
-        content="爬山",
-        evidence_message_ids=[],
-        source_kind="auto",
-        related_user_ids=[subject],
-        salience=0.5,
-        confidence=0.5,
-        visibility="group",
-        updated_at=updated_at,
-        expires_at=expires_at,
-    )
-
-
-@pytest.mark.asyncio
-async def test_memory_subjects_aggregates_counts_and_resolves_nicknames(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    memories = [
-        _subject_memory(1, 111, "core", datetime(2026, 8, 23, 10, 0, 0)),  # noqa: DTZ001
-        _subject_memory(2, 111, "profile", datetime(2026, 8, 22, 9, 0, 0)),  # noqa: DTZ001
-        _subject_memory(3, 222, "profile", datetime(2026, 8, 20, 9, 0, 0)),  # noqa: DTZ001
-        # 333 已退群但画像残留：仍应列出，昵称回退为空。
-        _subject_memory(4, 333, "manual", datetime(2026, 8, 21, 9, 0, 0)),  # noqa: DTZ001
-        # 群级摘要、过期画像、隐私退出成员的画像都不应计入。
-        _subject_memory(5, 0, "summary", datetime(2026, 8, 23, 11, 0, 0)),  # noqa: DTZ001
-        _subject_memory(
-            6,
-            222,
-            "profile",
-            datetime(2026, 8, 23, 12, 0, 0),  # noqa: DTZ001
-            expires_at=datetime(2026, 1, 1),  # noqa: DTZ001
-        ),
-        _subject_memory(7, 444, "profile", datetime(2026, 8, 23, 9, 0, 0)),  # noqa: DTZ001
-    ]
-    members = [
-        (
-            service.UserGroup(group_id=100, user_id=111, role="member"),
-            service.BotUser(user_id=111, nickname="小明"),
-        ),
-        (
-            service.UserGroup(group_id=100, user_id=222, role="admin"),
-            service.BotUser(user_id=222, nickname="小红"),
-        ),
-    ]
-    session = _FakeSubjectsSession(
-        opted_out={444}, memories=memories, members=members
-    )
-    monkeypatch.setattr(
-        agent_routes, "get_session", lambda: _FakeSessionFactory(session)
-    )
-
-    guest = auth.create_session(role="guest", credential_version=7, now=1_000)[1]
-    result = await agent_routes.get_memory_subjects(100, guest)
-
-    data = result["data"]
-    assert "444" not in {entry["userId"] for entry in data}
-    assert [entry["userId"] for entry in data] == ["111", "333", "222"]
-    assert all(isinstance(entry["userId"], str) for entry in data)
-    first = data[0]
-    assert first["nickname"] == "小明"
-    assert first["counts"] == {"profile": 1, "core": 1, "manual": 0}
-    assert first["total"] == 2  # noqa: PLR2004
-    assert first["updatedAt"] == "2026-08-23T10:00:00+08:00"
-    assert data[1]["nickname"] == ""
-    assert data[1]["counts"]["manual"] == 1
-    assert data[2]["nickname"] == "小红"
-    assert data[2]["counts"] == {"profile": 1, "core": 0, "manual": 0}
-    assert data[2]["total"] == 1

@@ -31,17 +31,17 @@ import {
   Tag,
   Typography,
 } from "antd";
-import type { ColumnsType } from "antd/es/table";
-import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { platformName, platformScope, scopeLink, useWorkspace } from "./workspace";
+import { updateParams } from "./directory/directory-meta";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "./api";
-import { formatTime, PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
+import { formatTime, PageHeader, QueryErrorAlert, TablePagination, useApiQuery } from "./shared";
 import type {
   FanqieBookSummary,
   FanqieChapterRef,
   FanqieJob,
   FanqieJobDetail,
-  FanqieJobStatus,
   FanqieRankCategoryGroup,
   FanqieStatus,
 } from "./types";
@@ -65,11 +65,7 @@ const FANQIE_SEND_STATUS_META: Record<string, { label: string; color: string }> 
 
 const FANQIE_JOB_STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
-  { value: "queued", label: "排队中" },
-  { value: "running", label: "下载中" },
-  { value: "completed", label: "已完成" },
-  { value: "failed", label: "失败" },
-  { value: "cancelled", label: "已取消" },
+  ...Object.entries(FANQIE_JOB_STATUS_META).map(([value, { label }]) => ({ value, label })),
 ];
 
 const FANQIE_SEARCH_ORDERS = [
@@ -89,7 +85,6 @@ const FANQIE_RANK_TYPES = [
 ];
 
 const FQ_COVER_THEME_COUNT = 8;
-const FQ_RANK_MEDALS = ["🥇", "🥈", "🥉"];
 
 // 书封主题序号:按 bookId 稳定散列,同一本书永远拿到同一渐变。
 export function coverThemeIndex(bookId: string): number {
@@ -147,14 +142,18 @@ function JobActionButtons({
   onDetail?: () => void;
 }): React.JSX.Element {
   const actions = fanqieJobActions(job);
-  return <Space size={0} wrap>
+  return <Space size={0} wrap className="fq-actions">
     {onDetail && <Button type="link" size="small" icon={<FileTextOutlined />} onClick={onDetail}>详情</Button>}
-    {actions.cancel && <Popconfirm title="取消这个任务?" onConfirm={() => onAct("cancel")}><Button type="link" size="small" loading={acting}>取消</Button></Popconfirm>}
+    {actions.cancel && <Popconfirm title="取消这个任务？" onConfirm={() => onAct("cancel")}><Button type="link" size="small" loading={acting}>取消</Button></Popconfirm>}
     {actions.retry && <Button type="link" size="small" loading={acting} onClick={() => onAct("retry")}>重试</Button>}
-    {actions.send && <Button type="link" size="small" loading={acting} onClick={() => onAct("send")}>发送</Button>}
-    <Popconfirm title={`删除任务 #${job.id}?`} description="同时清理临时章节与成品文件,不可撤销。" onConfirm={() => onAct("delete")}>
+    {actions.send && <Popconfirm title="发送成品文件？"
+      description={platformName(job.platform) + " · " + (job.groupName || job.groupId || "私聊 " + job.requesterUserId)}
+      onConfirm={() => onAct("send")}>
+      <Button type="link" size="small" loading={acting}>{job.sendStatus === "sent" ? "重新发送" : "发送"}</Button>
+    </Popconfirm>}
+    {job.status !== "queued" && job.status !== "running" && <Popconfirm title={`删除任务 #${job.id}？`} description="同时清理临时章节与成品文件，无法恢复。" onConfirm={() => onAct("delete")}>
       <Button type="link" size="small" danger loading={acting}>删除</Button>
-    </Popconfirm>
+    </Popconfirm>}
   </Space>;
 }
 
@@ -170,11 +169,18 @@ function sendStatusTag(sendStatus: string): React.JSX.Element {
 }
 
 export function FanqiePage(): React.JSX.Element {
-  const statusLoad = useCallback(() => api<FanqieStatus>("/fanqie/status").then((r) => r.data), []);
-  const statusQuery = useApiQuery(statusLoad, { resources: ["fanqie_job"] });
-  // Tab 写入 URL,刷新或分享链接时保持找书/任务上下文。
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "jobs" ? "jobs" : "discover";
+  const { platforms } = useWorkspace();
+  const [params, setParams] = useSearchParams();
+  const scope = platformScope(platforms, params.get("platform"));
+  const platform = scope || "all";
+  const queue = params.get("tab") === "jobs" || (!params.has("tab") && scope === "telegram");
+  const tab = queue ? "jobs" : "discover";
+  const statusQuery = useApiQuery({
+    queryKey: ["fanqie-status", platform],
+    pollMs: queue ? 5000 : null,
+    invalidation: { resources: ["fanqie_job"] },
+    fetcher: (signal) => api<FanqieStatus>("/fanqie/status?platform=" + platform, { signal }).then((r) => r.data),
+  });
   const status = statusQuery.data;
   if (!status) {
     return statusQuery.error
@@ -189,7 +195,7 @@ export function FanqiePage(): React.JSX.Element {
         type="warning"
         showIcon
         message="番茄小说子插件未加载"
-        description="选书、目录与任务管理不可用;子插件随 bot 启动加载后此页自动恢复。"
+        description="选书、目录与任务管理暂不可用。加载番茄小说插件后即可使用。"
       />
     </>;
   }
@@ -208,17 +214,17 @@ export function FanqiePage(): React.JSX.Element {
     />
     <Tabs
       activeKey={tab}
-      onChange={(key) => setSearchParams(key === "discover" ? {} : { tab: key }, { replace: true })}
+      onChange={(key) => setParams({ tab: key }, { replace: true })}
       items={[
         {
           key: "discover",
           label: <span><BookOutlined /> 找书下载</span>,
-          children: <DiscoverTab status={status} onSubmitted={() => setSearchParams({ tab: "jobs" }, { replace: true })} />,
+          children: <DiscoverTab status={status} onSubmitted={() => setParams({ tab: "jobs" }, { replace: true })} />,
         },
         {
           key: "jobs",
           label: <span><UnorderedListOutlined /> 下载任务</span>,
-          children: <JobsTab />,
+          children: queue && <JobsTab platform={platform} onChanged={statusQuery.reload} />,
         },
       ]}
     />
@@ -314,11 +320,10 @@ function SearchPanel({ onResults, searchLimit }: { onResults: (books: FanqieBook
 
 function RankPanel({ onResults }: { onResults: (books: FanqieBookSummary[]) => void }): React.JSX.Element {
   const { message } = AntApp.useApp();
-  const categoriesLoad = useCallback(
-    () => api<FanqieRankCategoryGroup[]>("/fanqie/rank/categories").then((r) => r.data),
-    [],
-  );
-  const categoriesQuery = useApiQuery(categoriesLoad);
+  const categoriesQuery = useApiQuery({
+    queryKey: ["fanqie-categories"],
+    fetcher: (signal) => api<FanqieRankCategoryGroup[]>("/fanqie/rank/categories", { signal }).then((r) => r.data),
+  });
   const [gender, setGender] = useState("male");
   const [rankType, setRankType] = useState("read");
   const [categoryId, setCategoryId] = useState<string | null>(null);
@@ -411,7 +416,7 @@ function BookCardGrid({ books, ranked, onSelect }: { books: FanqieBookSummary[];
       <div className="fq-book-card" key={book.bookId}>
         <div className={`fq-cover fq-cover-${coverThemeIndex(book.bookId)}`}>
           <span className="fq-cover-char">{coverFirstChar(book.title)}</span>
-          {ranked && <span className="fq-rank">{index < FQ_RANK_MEDALS.length ? FQ_RANK_MEDALS[index] : `#${index + 1}`}</span>}
+          {ranked && <span className="fq-rank">{`#${index + 1}`}</span>}
         </div>
         <div className="fq-book-title" title={book.title}>{book.title}</div>
         <div className="fq-book-author" title={book.author}>{book.author || "—"}</div>
@@ -429,14 +434,15 @@ function BookDrawer({ book, maxChapters, onClose, onSubmitted }: {
   onSubmitted: () => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
-  const chaptersLoad = useCallback(
-    () => (book ? api<FanqieChapterRef[]>(`/fanqie/books/${book.bookId}/chapters`).then((r) => r.data) : Promise.resolve(null)),
-    [book],
-  );
-  const chaptersQuery = useApiQuery(chaptersLoad);
+  const chaptersQuery = useApiQuery({
+    queryKey: ["fanqie-chapters", book?.bookId],
+    keepPreviousData: false,
+    fetcher: (signal) => book ? api<FanqieChapterRef[]>(`/fanqie/books/${book.bookId}/chapters`, { signal }).then((r) => r.data) : Promise.resolve(null),
+  });
   const chapters = chaptersQuery.data ?? [];
   const [start, setStart] = useState<number | null>(1);
   const [end, setEnd] = useState<number | null>(null);
+  const qq = useWorkspace().platforms?.includes("qq") ?? true;
   const [requester, setRequester] = useState<number | null>(null);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -510,7 +516,7 @@ function BookDrawer({ book, maxChapters, onClose, onSubmitted }: {
                     ]}
                   />}
             </Card>
-            <Card size="small" title="提交下载任务">
+            {qq ? <Card size="small" title="提交下载任务">
               <Flex vertical gap={12}>
                 <Flex gap={12} wrap align="center">
                   <span>下载范围:第</span>
@@ -533,7 +539,7 @@ function BookDrawer({ book, maxChapters, onClose, onSubmitted }: {
                   </Button>
                 </div>
               </Flex>
-            </Card>
+            </Card> : <Alert showIcon type="info" title="从 Telegram 发起下载" description="在 Telegram 向 Bot 发送 /番茄下载 和书籍 ID。可在下载任务中跟踪进度。" />}
           </>}
       </>}
   </Drawer>;
@@ -541,30 +547,43 @@ function BookDrawer({ book, maxChapters, onClose, onSubmitted }: {
 
 // ── 下载任务:列表 / 操作 / 详情 ───────────────────────────
 
-function JobsTab(): React.JSX.Element {
+function JobProgress({ job }: { job: FanqieJob }) {
+  return <div className="fq-progress">
+    <Flex gap={5} wrap align="center">
+      {jobStatusTag(job.status)}
+      {job.cancelRequested && job.status !== "cancelled" && <Tag className="fq-status fq-status-cancelling">取消中</Tag>}
+      {job.status === "completed" && sendStatusTag(job.sendStatus)}
+    </Flex>
+    <Progress size="small" percent={job.totalChapters ? Math.round(job.completedChapters / job.totalChapters * 100) : 0}
+      status={job.status === "failed" ? "exception" : job.status === "completed" ? "success" : "active"}
+      format={() => `${job.completedChapters}/${job.totalChapters}`} />
+  </div>;
+}
+
+function JobRecipient({ job }: { job: FanqieJob }) {
+  return <Flex vertical gap={2} className="fq-recipient">
+    {job.groupId ? <Link to={"/groups/" + job.groupId}>{job.groupName || "群 " + job.groupId}</Link> : <span>私聊</span>}
+    <Link to={scopeLink("/users?user=" + job.requesterUserId, job.platform)}>{platformName(job.platform)} · {job.requesterUserId}</Link>
+  </Flex>;
+}
+
+function JobsTab({ platform, onChanged }: { platform: string; onChanged: () => void }): React.JSX.Element {
   const { message } = AntApp.useApp();
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("all");
-  const [platform, setPlatform] = useState("all");
-  const load = useCallback(
-    () => api<FanqieJob[]>(`/fanqie/jobs?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}&platform=${platform}`).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
-    [page, search, status, platform],
-  );
-  const query = useApiQuery(load, { resources: ["fanqie_job"] });
-  // 任务进度靠轮询兜底(entity.changed 只覆盖 WebUI 发起的写操作);
-  // 页面隐藏时暂停,回到前台立即补一次。
-  const reload = query.reload;
-  useEffect(() => {
-    const tick = () => { if (!document.hidden) reload(); };
-    const timer = window.setInterval(tick, 5000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [reload]);
-  const [detailId, setDetailId] = useState<number | null>(null);
+  const { platforms } = useWorkspace();
+  const [params, setParams] = useSearchParams();
+  const patch = (fields: Record<string, string | null>) => setParams(updateParams(params, { tab: "jobs", ...fields }), { replace: true });
+  const page = Math.max(1, Number.parseInt(params.get("page") || "", 10) || 1);
+  const search = params.get("q") || "";
+  const status = FANQIE_JOB_STATUS_OPTIONS.find((entry) => entry.value === params.get("status"))?.value || "all";
+  const detailId = Number(params.get("job"));
+  const query = useApiQuery({
+    queryKey: ["fanqie-jobs", page, search, status, platform],
+    keepPreviousData: false,
+    pollMs: 5000,
+    invalidation: { resources: ["fanqie_job"] },
+    fetcher: (signal) => api<FanqieJob[]>(`/fanqie/jobs?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}&platform=${platform}`, { signal }).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
+  });
+  const reload = () => { query.reload(); onChanged(); };
   const [actingId, setActingId] = useState(0);
   const act = async (job: FanqieJob, action: FanqieJobAction) => {
     setActingId(job.id);
@@ -576,142 +595,81 @@ function JobsTab(): React.JSX.Element {
         const result = await api<{ message?: string }>(`/fanqie/jobs/${job.id}/${action}`, { method: "POST" });
         message.success(result.data.message ?? `任务 #${job.id} ${action === "cancel" ? "已提交取消" : action === "retry" ? "已重新排队" : "已发送"}`);
       }
-      reload();
+      if (action === "delete") {
+        patch({ job: null, page: page > 1 && query.data?.rows.length === 1 ? String(page - 1) : String(page) });
+      }
     } catch (reason) {
       message.error(reason instanceof Error ? reason.message : "操作失败");
+      return false;
     } finally {
       setActingId(0);
+      reload();
     }
+    return true;
   };
-  const columns: ColumnsType<FanqieJob> = [
-    { title: "任务", width: 100, render: (_, row) => <><Text strong>#{row.id}</Text><br /><Tag>{row.platform === "telegram" ? "Telegram" : "QQ"}</Tag></> },
-    {
-      title: "书",
-      render: (_, row) => <>{row.title || "未知书名"}<br /><Text type="secondary">{row.author || "未知作者"} · 第 {row.startChapter}-{row.endChapter} 章</Text></>,
-    },
-    {
-      title: "进度",
-      width: 150,
-      render: (_, row) => <Progress
-        size="small"
-        percent={row.totalChapters > 0 ? Math.round((row.completedChapters / row.totalChapters) * 100) : 0}
-        format={() => `${row.completedChapters}/${row.totalChapters}`}
-        status={row.status === "failed" ? "exception" : row.status === "completed" ? "success" : "active"}
-      />,
-    },
-    {
-      title: "状态",
-      width: 110,
-      render: (_, row) => <Space direction="vertical" size={0}>{jobStatusTag(row.status)}{row.cancelRequested && row.status !== "cancelled" && <Tag className="fq-status fq-status-cancelling">取消中</Tag>}</Space>,
-    },
-    { title: "发送", dataIndex: "sendStatus", width: 100, render: (value: string) => sendStatusTag(value) },
-    {
-      title: "失败原因",
-      width: 220,
-      render: (_, row) => row.lastError || row.sendError
-        ? <Text type="danger" ellipsis={{ tooltip: row.lastError ?? row.sendError }}>{row.lastError ?? row.sendError}</Text>
-        : <Text type="secondary">—</Text>,
-    },
-    {
-      title: "请求者 / 群",
-      render: (_, row) => <><Text copyable>{row.requesterUserId}</Text><br /><Text type="secondary">{row.groupName || row.groupId || "私聊"}</Text></>,
-    },
-    { title: "创建时间", dataIndex: "createdAt", render: formatTime },
-    {
-      title: "操作",
-      width: 260,
-      render: (_, row) => <JobActionButtons job={row} acting={actingId === row.id} onDetail={() => setDetailId(row.id)} onAct={(action) => { void act(row, action); }} />,
-    },
-  ];
-  return <Card title={<Space>下载任务 <Tag color="processing">5 秒自动刷新</Tag></Space>} extra={<Space>
-    <Select aria-label="任务平台" value={platform} onChange={(value) => { setPage(1); setPlatform(value); }}
-      options={[{ value: "all", label: "全部平台" }, { value: "qq", label: "QQ" }, { value: "telegram", label: "Telegram" }]} />
-    <Input.Search placeholder="搜索书名 / 作者 / QQ / 任务号" allowClear onSearch={(value) => { setSearch(value); setPage(1); }} />
-    <Select value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={FANQIE_JOB_STATUS_OPTIONS} style={{ width: 120 }} />
-    <Button icon={<ReloadOutlined />} loading={query.refreshing} onClick={reload}>刷新</Button>
-  </Space>}>
-    {query.error && !query.data
-      ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
-      : <Table
-          rowKey="id"
-          size="small"
-          columns={columns}
-          loading={query.loading}
-          dataSource={query.data?.rows ?? []}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无下载任务,先去「找书下载」挑一本吧 🍅" /> }}
-          pagination={{ current: page, pageSize: 20, total: query.data?.total ?? 0, showSizeChanger: false, onChange: setPage }}
-        />}
-    <JobDetailDrawer
-      jobId={detailId}
-      actingId={actingId}
-      onAct={act}
-      onClose={() => setDetailId(null)}
-      onChanged={reload}
-    />
-  </Card>;
+  return <section className="fq-queue station-box">
+    <header>
+      <h2>下载任务 <small>{query.data?.total ?? "—"}</small></h2>
+      <Text type="secondary">每 5 秒更新</Text>
+      <Button size="small" aria-label="刷新任务" icon={<ReloadOutlined />} loading={query.refreshing} onClick={reload} />
+    </header>
+    <div className="fq-filters">
+      <Input.Search key={search} defaultValue={search} placeholder="书名、作者、接收人或任务号" allowClear
+        aria-label="搜索下载任务" onSearch={(value) => patch({ q: value.trim(), page: null })} />
+      {platforms?.length !== 1 && <Select aria-label="任务平台" value={platform}
+        onChange={(value) => patch({ page: null, platform: value === "all" ? null : value })}
+        options={[{ value: "all", label: "全部平台" }, { value: "qq", label: "QQ" }, { value: "telegram", label: "Telegram" }]} />}
+      <Select aria-label="任务状态" value={status} onChange={(value) => patch({ page: null, status: value === "all" ? null : value })}
+        options={FANQIE_JOB_STATUS_OPTIONS} />
+    </div>
+    {query.error && <QueryErrorAlert error={query.error} onRetry={reload} />}
+    {!query.data && !query.error && <Skeleton active />}
+    {query.data && <div className="fq-job-list">
+      {query.data.rows.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的下载任务" />}
+      {query.data.rows.map((row) => {
+        const open = () => patch({ job: String(row.id) });
+        return <article key={row.id}>
+          <button type="button" className="fq-job-title" onClick={open}>
+            <span aria-hidden className={`fq-cover fq-cover-${coverThemeIndex(row.bookId ?? "")}`}>
+              <span className="fq-cover-char">{coverFirstChar(row.title || "书")}</span>
+            </span>
+            <span><small>#{row.id} · {row.createdAt && formatTime(row.createdAt).slice(5, 16)}</small>
+              <b>{row.title || "未知书名"}</b>
+              <small>{row.author || "未知作者"} · 第 {row.startChapter}–{row.endChapter} 章</small>
+            </span>
+          </button>
+          <JobProgress job={row} />
+          <JobRecipient job={row} />
+          <JobActionButtons job={row} acting={actingId === row.id} onDetail={open} onAct={(action) => { void act(row, action); }} />
+          {(row.lastError || row.sendError) && <Text type="danger">{row.lastError || row.sendError}</Text>}
+        </article>;
+      })}
+      <TablePagination current={page} total={query.data.total} onChange={(value) => patch({ page: String(value) })} />
+    </div>}
+    {detailId > 0 && <JobDetailDrawer key={detailId} jobId={detailId} acting={actingId === detailId}
+      onAct={act} onClose={() => patch({ job: null })} />}
+  </section>;
 }
 
-function JobDetailDrawer({
-  jobId,
-  actingId,
-  onAct,
-  onClose,
-  onChanged,
-}: {
-  jobId: number | null;
-  actingId: number;
-  onAct: (job: FanqieJob, action: FanqieJobAction) => Promise<void>;
+function JobDetailDrawer({ jobId, acting, onAct, onClose }: {
+  jobId: number;
+  acting: boolean;
+  onAct: (job: FanqieJob, action: FanqieJobAction) => Promise<boolean>;
   onClose: () => void;
-  onChanged: () => void;
 }): React.JSX.Element {
-  const [detail, setDetail] = useState<FanqieJobDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    if (jobId === null) return Promise.resolve(null);
-    return api<FanqieJobDetail>(`/fanqie/jobs/${jobId}`).then((r) => r.data);
-  }, [jobId]);
-  // 打开期间 5s 轮询看进度,页面隐藏时暂停。
-  useEffect(() => {
-    if (jobId === null) { setDetail(null); setError(null); return; }
-    let alive = true;
-    const tick = async () => {
-      if (document.hidden) return;
-      try {
-        const data = await load();
-        if (alive) { setDetail(data); setError(null); }
-      } catch (reason) {
-        if (alive) setError(reason instanceof Error ? reason.message : "加载失败");
-      }
-    };
-    void tick();
-    const timer = window.setInterval(tick, 5000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [load, jobId]);
-  const job = detail?.job ?? null;
-  const progress = job && job.totalChapters > 0 ? Math.round((job.completedChapters / job.totalChapters) * 100) : 0;
+  const { data: detail, error, reload, refreshing } = useApiQuery({
+    queryKey: ["fanqie-job", jobId],
+    fetcher: (signal) => api<FanqieJobDetail>(`/fanqie/jobs/${jobId}`, { signal }).then((r) => r.data),
+    pollMs: 5000,
+  });
+  const job = detail?.job;
   const act = async (action: FanqieJobAction) => {
-    if (!job) return;
-    await onAct(job, action);
-    if (action === "delete") {
-      onClose();
-      return;
-    }
-    const data = await load().catch(() => null);
-    if (data) setDetail(data);
+    if (job && await onAct(job, action) && action !== "delete") reload();
   };
-  return <Drawer
-    open={jobId !== null}
-    onClose={onClose}
-    width="min(860px, 100%)"
-    title={job ? <Space>#{job.id} {job.title || "未知书名"}{jobStatusTag(job.status)}</Space> : "任务详情"}
-    extra={<Button icon={<ReloadOutlined />} onClick={() => { void load().then((data) => { if (data) { setDetail(data); onChanged(); } }).catch(() => undefined); }}>刷新</Button>}
-  >
-    {error && !job && <QueryErrorAlert error={error} onRetry={() => { void load().then((data) => { if (data) setDetail(data); }).catch(() => undefined); }} />}
+  return <Drawer open onClose={onClose} width="min(760px, 100%)" className="fq-details"
+    title={job ? `#${job.id} · ${job.title || "未知书名"}` : "任务详情"}
+    extra={<Button aria-label="刷新详情" loading={refreshing} icon={<ReloadOutlined />} onClick={reload} />}>
+    {error && <QueryErrorAlert error={error} onRetry={reload} />}
     {!job && !error && <Spin />}
     {job && <>
       <Card
@@ -720,29 +678,17 @@ function JobDetailDrawer({
         title="任务进度与处置"
         extra={<Tag color="processing">5 秒自动刷新</Tag>}
       >
-        <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-          <Progress
-            percent={progress}
-            status={job.status === "failed" ? "exception" : job.status === "completed" ? "success" : "active"}
-            format={() => `${job.completedChapters}/${job.totalChapters}`}
-          />
-          <Flex gap={8} wrap align="center">
-            {jobStatusTag(job.status)}
-            {sendStatusTag(job.sendStatus)}
-            {job.cancelRequested && job.status !== "cancelled" && <Tag className="fq-status fq-status-cancelling">取消中</Tag>}
-          </Flex>
-          <JobActionButtons job={job} acting={actingId === job.id} onAct={(action) => { void act(action); }} />
-        </Space>
+        <Flex vertical gap={12}>
+          <JobProgress job={job} />
+          <JobRecipient job={job} />
+          <JobActionButtons job={job} acting={acting} onAct={(action) => { void act(action); }} />
+        </Flex>
       </Card>
-      {job.lastError && <Alert className="section-alert" type="error" showIcon message="任务失败原因" description={job.lastError} action={fanqieJobActions(job).retry ? <Button size="small" danger loading={actingId === job.id} onClick={() => { void act("retry"); }}>立即重试</Button> : undefined} />}
-      {job.sendError && <Alert className="section-alert" type="warning" showIcon message="发送失败原因" description={job.sendError} action={fanqieJobActions(job).send ? <Button size="small" loading={actingId === job.id} onClick={() => { void act("send"); }}>重新发送</Button> : undefined} />}
+      {job.lastError && <Alert className="section-alert" type="error" showIcon message="任务失败原因" description={job.lastError} />}
+      {job.sendError && <Alert className="section-alert" type="warning" showIcon message="发送失败原因" description={job.sendError} />}
       <Descriptions className="section-row" size="small" column={2} items={[
         { key: "book", label: "书", span: 2, children: `${job.title ?? "未知书名"} · ${job.author ?? "未知作者"}` },
         { key: "range", label: "章节范围", children: `第 ${job.startChapter}-${job.endChapter} 章` },
-        { key: "progress", label: "进度", children: `${job.completedChapters} / ${job.totalChapters}` },
-        { key: "requester", label: "请求者", children: job.requesterUserId },
-        { key: "group", label: "群", children: job.groupName || job.groupId || "私聊" },
-        { key: "send", label: "发送状态", children: sendStatusTag(job.sendStatus) },
         { key: "output", label: "成品文件", children: job.outputName ?? "—" },
         { key: "created", label: "创建时间", children: formatTime(job.createdAt) },
         { key: "done", label: "完成时间", children: formatTime(job.completedAt) },
@@ -754,23 +700,14 @@ function JobDetailDrawer({
           dataSource={detail?.chapters ?? []}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           columns={[
-            { title: "章", dataIndex: "chapterIndex", width: 70 },
-            { title: "标题", dataIndex: "title", ellipsis: true },
-            { title: "锁定", width: 70, render: (_, row) => row.isLocked ? <Tag color="orange">锁</Tag> : "—" },
-            {
-              title: "状态",
-              width: 100,
-              render: (_, row) => {
-                const meta = row.status === "completed" ? { label: "已完成", color: "green" }
-                  : row.status === "unavailable" ? { label: "不可用", color: "orange" }
-                  : row.status === "failed" ? { label: "失败", color: "red" }
-                  : row.status === "running" ? { label: "下载中", color: "processing" }
-                  : { label: "等待", color: "default" };
-                return <Tag color={meta.color}>{meta.label}</Tag>;
-              },
-            },
-            { title: "完成时间", dataIndex: "completedAt", render: formatTime },
-            { title: "错误", dataIndex: "lastError", ellipsis: true },
+            { title: "章节", render: (_, row) => <Flex vertical>
+              <span>{row.chapterIndex} · {row.title} {row.isLocked && <Tag>已锁定</Tag>}</span>
+              {row.completedAt && <Text type="secondary">{formatTime(row.completedAt)}</Text>}
+              {row.lastError && <Text type="danger">{row.lastError}</Text>}
+            </Flex> },
+            { title: "状态", width: 96, render: (_, row) =>
+              row.status === "unavailable" ? <Tag color="orange">不可用</Tag>
+                : row.status === "pending" ? <Tag>等待</Tag> : jobStatusTag(row.status) },
           ]}
         />
       </Card>

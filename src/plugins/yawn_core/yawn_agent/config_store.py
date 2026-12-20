@@ -1,13 +1,15 @@
-# ruff: noqa: E501,F401,I001,TID252,TRY003,TRY300,TRY301,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,COM812,RUF001,RUF100
+# ruff: noqa: TID252
 """群级 Agent 配置的 get-or-create 共享入口。"""
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 
+from ..data_models.bot_group import BotGroup
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_feature import GroupFeature
+from ..platform.identity import Platform
 from .log import dbg
 
 
@@ -41,30 +43,51 @@ async def list_agent_group_ids(session: Any) -> list[int]:
     return [int(value) for value in rows]
 
 
+def agent_switches_on(
+    platform: str, config: GroupAgentConfig | None, *, feature: bool | None
+) -> bool:
+    """QQ 延续默认启用，其他平台必须建立群配置并显式开启群功能。"""
+    default = platform == Platform.QQ
+    return bool(
+        (config.enabled if config else default)
+        and (feature if feature is not None else default)
+    )
+
+
+def agent_switches_clause(config: Any, feature: Any) -> Any:
+    """agent_switches_on 的 SQL 形式，用于分页前过滤与聚合。"""
+    default = BotGroup.platform == Platform.QQ.value
+    return and_(
+        func.coalesce(config.enabled, default).is_(True),
+        func.coalesce(feature.enabled, default).is_(True),
+    )
+
+
 async def agent_runtime_enabled(
     session: Any,
     group_id: int,
     *,
     config: GroupAgentConfig | None = None,
+    platform: str = Platform.QQ,
 ) -> bool:
     """Agent 群级总开关。
 
     运行态必须同时满足专用 ``GroupAgentConfig.enabled`` 与通用群功能
-    ``group_agent`` 开关。后者默认开启；任一处显式关闭都视为整个 Agent
+    ``group_agent`` 开关。QQ 默认开启，原生接入须显式开启。任一处关闭都视为整个 Agent
     子系统停用，后台主动发言、短会话和记忆整理都必须遵守这一口径。
     """
 
     if config is None:
         config = await session.get(GroupAgentConfig, group_id)
-    # 尚未创建专用配置时等价于模型默认值 enabled=True；这样 WebUI 的
-    # “实际生效”与首次收到消息后 get-or-create 的运行结果保持一致。
     if config is not None and not bool(config.enabled):
         return False
     feature = await session.get(
         GroupFeature,
         {"group_id": group_id, "feature": "group_agent"},
     )
-    return feature is None or bool(feature.enabled)
+    return agent_switches_on(
+        platform, config, feature=feature.enabled if feature else None
+    )
 
 
 async def set_agent_runtime_enabled(

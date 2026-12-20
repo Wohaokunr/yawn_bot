@@ -27,7 +27,6 @@ from cryptography.hazmat.decrepit.ciphers.modes import OFB
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
 _U8_MASK = 0xFF
-_U16_MASK = 0xFFFF
 _U32_MASK = 0xFFFF_FFFF
 _U64_MASK = 0xFFFF_FFFF_FFFF_FFFF
 _I32_MAX = 0x7FFF_FFFF

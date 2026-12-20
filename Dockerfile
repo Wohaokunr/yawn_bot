@@ -39,6 +39,23 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && find /opt/yawnbot-sandbox/venv/lib -type d -name tests -prune -exec rm -rf {} + \
     && /opt/yawnbot-sandbox/venv/bin/python -m compileall -q -j 0 /opt/yawnbot-sandbox/venv/lib
 
+# 在构建阶段选装内置玩法，未选中的源码不会进入最终镜像。数据库迁移始终保留。
+FROM python:3.12-slim-trixie AS bot-sources
+ARG YAWN_GAME_PACKS=all
+RUN --mount=type=bind,source=src,target=/source python - <<'PY'
+import os
+import shutil
+
+packs = {"werewolf", "rpg"}
+option = os.environ["YAWN_GAME_PACKS"]
+selected = packs if option == "all" else set() if option == "none" else set(option.split(","))
+if selected - packs:
+    raise SystemExit("YAWN_GAME_PACKS expects all, none, werewolf or rpg")
+shutil.copytree("/source", "/src", ignore=shutil.ignore_patterns(
+    *(f"yawn_{pack}" for pack in packs - selected)
+))
+PY
+
 FROM python:3.12-slim-trixie AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -107,7 +124,7 @@ RUN MPLCONFIGDIR=/opt/yawnbot-sandbox/mplcache /opt/yawnbot-sandbox/venv/bin/pyt
     && python -m compileall -q /opt/yawnbot-sandbox/lib /opt/yawnbot-sandbox/runner \
     && chmod -R a+rX,go-w /opt/yawnbot-sandbox
 
-COPY --chown=10001:10001 src ./src
+COPY --chown=10001:10001 --from=bot-sources /src ./src
 COPY --chown=10001:10001 data/nonebot_plugin_orm/migrations /opt/yawnbot/migrations
 COPY --chown=10001:10001 --from=webui-builder /build/webui/dist ./webui/dist
 COPY --chmod=755 deploy/docker-entrypoint.sh /usr/local/bin/yawnbot-entrypoint

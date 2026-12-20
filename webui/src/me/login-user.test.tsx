@@ -5,7 +5,7 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({ api: state.api }));
 
-import { initialLoginMode, initialRemember, Login } from "../login";
+import { initialLoginMode, initialRemember, LoginForm } from "../login";
 
 describe("QQ 账号登录", () => {
   beforeEach(() => {
@@ -25,7 +25,7 @@ describe("QQ 账号登录", () => {
   it("logs in with QQ number and password", async () => {
     const onSuccess = vi.fn();
     window.localStorage.setItem("yawnbot.login.mode", "user");
-    render(<Login onSuccess={onSuccess} />);
+    render(<LoginForm options={{ user: true, guest: true, telegram: false, rememberDays: 30 }} onSuccess={onSuccess} />);
     fireEvent.change(screen.getByPlaceholderText("你的 QQ 号"), { target: { value: "10001" } });
     fireEvent.change(screen.getByPlaceholderText("私聊里设的密码"), { target: { value: "Mao-mao-2026" } });
     fireEvent.click(screen.getByRole("button", { name: /登录我的空间/ }));
@@ -38,7 +38,7 @@ describe("QQ 账号登录", () => {
   it("sets a password with a one-time setup code", async () => {
     const onSuccess = vi.fn();
     window.localStorage.setItem("yawnbot.login.mode", "user");
-    render(<Login onSuccess={onSuccess} />);
+    render(<LoginForm options={{ user: true, guest: true, telegram: false, rememberDays: 30 }} onSuccess={onSuccess} />);
     fireEvent.click(screen.getByText(/用设置码设密码/));
     fireEvent.change(screen.getByPlaceholderText("你的 QQ 号"), { target: { value: "10001" } });
     fireEvent.change(screen.getByPlaceholderText("8 位设置码"), { target: { value: "abcd-2345" } });
@@ -53,7 +53,7 @@ describe("QQ 账号登录", () => {
     const onSuccess = vi.fn();
     window.localStorage.setItem("yawnbot.login.mode", "user");
     window.localStorage.setItem("yawnbot.login.qq", "10001");
-    render(<Login onSuccess={onSuccess} />);
+    render(<LoginForm options={{ user: true, guest: true, telegram: false, rememberDays: 30 }} onSuccess={onSuccess} />);
     // 上次的 QQ 号已经填好
     expect(screen.getByPlaceholderText("你的 QQ 号")).toHaveValue("10001");
     fireEvent.click(screen.getByRole("checkbox", { name: /自动登录/ }));
@@ -69,7 +69,7 @@ describe("QQ 账号登录", () => {
   it("hides the operator option behind a link when opened from the private-chat link", () => {
     window.history.replaceState(null, "", "/webui/?login=qq");
     try {
-      render(<Login onSuccess={vi.fn()} />);
+      render(<LoginForm options={{ user: true, guest: true, telegram: false, rememberDays: 30 }} onSuccess={vi.fn()} />);
       const group = screen.getByRole("radiogroup", { name: "登录方式" });
       expect(group).toHaveTextContent("QQ 账号");
       expect(group).not.toHaveTextContent("运维");
@@ -82,7 +82,7 @@ describe("QQ 账号登录", () => {
 
   it("sends remember for operator login and shows the expired notice", async () => {
     const onSuccess = vi.fn();
-    render(<Login onSuccess={onSuccess} notice="登录已失效，请重新登录。" />);
+    render(<LoginForm options={{ user: true, guest: true, telegram: false, rememberDays: 30 }} onSuccess={onSuccess} notice="登录已失效，请重新登录。" />);
     expect(screen.getByText("登录已失效，请重新登录。")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("输入运维 Token"), { target: { value: "t".repeat(20) } });
     fireEvent.click(screen.getByRole("button", { name: /进入管理台/ }));

@@ -67,14 +67,12 @@ def test_effective_turn_reconstructs_image_question_then_at_trigger() -> None:
     assert effective.trigger_only is True
     assert effective.used_history is True
     assert effective.primary == "这张图片怎么样"
-    assert effective.text == "这张图片怎么样"
     assert effective.support == ()
     assert effective.resumed_task == "这张图片怎么样"
     assert effective.interaction_kind == context_history.INTERACTION_RESUME_TASK
     assert effective.message_ids == (101, 102)
     assert effective.media_message_ids == (101,)
     assert effective.media_binding is True
-    assert effective.media_requested is True
 
 
 def test_effective_turn_does_not_cross_another_speaker() -> None:
@@ -95,7 +93,7 @@ def test_effective_turn_does_not_cross_another_speaker() -> None:
     assert effective.used_history is False
     assert effective.message_ids == ()
     assert effective.media_message_ids == (101,)
-    assert effective.media_requested is True
+    assert effective.media_binding is True
 
 
 def test_own_recent_image_binds_without_any_image_words() -> None:
@@ -161,7 +159,12 @@ def test_router_media_hint_binds_without_structural_image() -> None:
     )
 
     assert effective.media_binding is True
-    assert context_history.query_requests_media("刚才那张图") is False
+    without_hint = context_history.effective_turn_query(
+        [_image_message(101, 30001, minutes_ago=1)],
+        focus_user_ids=[20001],
+        query_text="刚才那张图",
+    )
+    assert without_hint.media_binding is False
 
 
 def test_effective_turn_does_not_recover_stale_split_turn() -> None:
@@ -178,7 +181,7 @@ def test_effective_turn_does_not_recover_stale_split_turn() -> None:
     )
 
     assert effective.used_history is False
-    assert effective.media_requested is False
+    assert effective.media_binding is False
 
 
 def test_context_selection_marks_effective_turn_media() -> None:
@@ -442,11 +445,9 @@ def test_bare_mention_repair_ping_separates_primary_support_and_media() -> None:
     )
 
     assert effective.primary == "你怎么不说话？"
-    assert effective.text == "你怎么不说话？"
     assert effective.support == ("你这个AI味有点大呀",)
     assert effective.resumed_task is None
     assert effective.media_binding is False
-    assert effective.media_requested is False
     assert effective.interaction_kind == context_history.INTERACTION_REPAIR_PING
     assert effective.message_ids == (201, 202)
     assert effective.media_message_ids == ()
@@ -572,7 +573,7 @@ def test_trace_shape_keeps_real_at_without_marking_recovery() -> None:
 
 def test_trace_shape_leaves_plain_text_message_unchanged() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent import dialogue_turn_support
     from src.plugins.yawn_core.yawn_agent.message_parser import (
         NormalizedMessage,
         SegmentNode,
@@ -585,7 +586,7 @@ def test_trace_shape_leaves_plain_text_message_unchanged() -> None:
     normalized.trigger_source = "wake_word"
     normalized.trigger_signals = {"mention": False, "reply": False, "wake_word": True}
 
-    shape = dialogue._trace_message_shape(normalized, bot_id=50001)
+    shape = dialogue_turn_support.trace_message_shape(normalized, bot_id=50001)
 
     assert shape["observed_segment_types"] == ["text"]
     assert shape["effective_segment_types"] == ["text"]

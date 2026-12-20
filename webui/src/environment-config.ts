@@ -1,4 +1,4 @@
-import type { EnvironmentEntry, EnvironmentValueSource } from "./types";
+import type { EnvironmentEntry } from "./types";
 
 export const MODEL_CONFIGS = [
   {
@@ -30,12 +30,6 @@ export const MODEL_CONFIGS = [
   },
 ] as const;
 
-export const MODEL_BADGES = [
-  { icon: "🌸", tone: "tone-sakura" },
-  { icon: "🌱", tone: "tone-mint" },
-  { icon: "📷", tone: "tone-sky" },
-] as const;
-
 export const TASK_CONFIGS = [
   {
     plugin: "Agent",
@@ -64,12 +58,6 @@ export const TASK_CONFIGS = [
   },
 ] as const;
 
-export const PLUGIN_META: Record<string, { icon: string; tone: string }> = {
-  Agent: { icon: "🌸", tone: "tone-lavender" },
-  RPG: { icon: "🎲", tone: "tone-mint" },
-  "狼人杀": { icon: "🐺", tone: "tone-sky" },
-};
-
 export const MODEL_PANEL_KEYS = MODEL_CONFIGS.flatMap((item) => [
   item.modelKey,
   item.providerKey,
@@ -91,14 +79,6 @@ export const LLM_CONFIG_KEYS = new Set<string>([
   "AI_PROVIDER_API_KEYS",
 ]);
 
-export const SOURCE_META: Record<EnvironmentValueSource, { label: string; color: string }> = {
-  process: { label: "进程环境覆盖", color: "red" },
-  pinned: { label: "部署固定", color: "default" },
-  environment: { label: "环境文件覆盖", color: "orange" },
-  env: { label: "配置文件", color: "green" },
-  default: { label: "默认值", color: "default" },
-};
-
 const ENUM_LABELS: Record<string, string> = {
   default: "默认模型",
   light: "轻量模型",
@@ -116,11 +96,6 @@ const ENUM_LABELS: Record<string, string> = {
   supported: "支持图片",
   unsupported: "不支持图片",
 };
-
-export function defaultPlaceholder(item: EnvironmentEntry): string {
-  if (item.defaultValue === null) return "未配置";
-  return item.defaultValue === "" ? "默认留空" : `默认：${item.defaultValue}`;
-}
 
 export function enumLabel(item: EnvironmentEntry, value: string): string {
   if (value === "auto") {

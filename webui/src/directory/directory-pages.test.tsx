@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {},
 }));
 
@@ -17,9 +16,9 @@ import { UsersPage } from "./UsersPage";
 
 const NOW = new Date().toISOString();
 const features = [
-  { key: "checkin", name: "签到", override: null, effective: true, source: "default" },
-  { key: "fanqie", name: "番茄小说", override: false, effective: false, source: "group" },
-  { key: "group_agent", name: "群聊 Agent", override: false, effective: false, source: "agent_config" },
+  { key: "checkin", name: "签到", inherited: true, override: null, effective: true, source: "default" },
+  { key: "fanqie", name: "番茄小说", inherited: true, override: false, effective: false, source: "group" },
+  { key: "group_agent", name: "群聊 Agent", inherited: true, override: false, effective: false, source: "agent_config" },
 ];
 const group = {
   groupId: "100",
@@ -165,7 +164,7 @@ describe("群组列表", () => {
     expect(screen.getByText("1 个群 · 3 个成员身份")).toBeInTheDocument();
     expect(screen.getByText("群 1")).toBeInTheDocument();
     expect(screen.getByText("成员 2")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Agent 关闭 0"));
+    fireEvent.click(screen.getByRole("button", { name: "Agent 关闭 0" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toContain("groups.agent=off"));
     await waitFor(() => expect(calls("/groups?").some(([path]) => String(path).includes("agent=off"))).toBe(true));
   });
@@ -197,6 +196,17 @@ describe("群组列表", () => {
     const params = new URL(lastPath, "http://x").searchParams;
     expect(Object.fromEntries(params)).toMatchObject({ page: "1", platform: "telegram", overrides: "group" });
     expect(screen.getByTestId("location")).toHaveTextContent("groups.platform=telegram");
+  });
+
+  it("群组、群详情和 Agent 间只传递目录筛选", async () => {
+    renderAt("/groups?groups.platform=qq&groups.agent=on&groups.page=2&debug.trace=ignored");
+    const group = await screen.findByRole("link", { name: "猫猫群" });
+    const filters = "groups.platform=qq&groups.agent=on&groups.page=2";
+    expect(group).toHaveAttribute("href", "/groups/100?" + filters);
+    expect(screen.getByRole("link", { name: /的 Agent 工作台/ })).toHaveAttribute("href", "/agent/100?" + filters);
+    fireEvent.click(group);
+    expect(await screen.findByRole("link", { name: /去工作台/ })).toHaveAttribute("href", "/agent/100?" + filters);
+    expect(screen.getByRole("link", { name: "返回群组列表" })).toHaveAttribute("href", "/groups?" + filters);
   });
 
   it("点整行进入群概览", async () => {

@@ -35,6 +35,7 @@ from ..platform.qq_bots import get_qq_bots as get_bots
 from . import private_schedule as ps
 from . import private_store
 from .log import dbg, dbg_exc
+from .private_turn_taking import arrivals as _arrivals
 from .schedule_policy import load_settings
 from .schedule_spec import format_datetime
 from .schedule_store import (
@@ -52,7 +53,6 @@ from .schedule_store import (
 from .schedule_wake import SOURCE_LABELS
 
 REF_RE = re.compile(r"^\s*([gGpP])\s*#?(\d{1,9})\s*$")
-CHANNEL_LABELS = {"group": "群里", "private": "私聊"}
 STATUS_LABELS = {
     "active": "进行中",
     "paused": "已暂停",
@@ -61,7 +61,6 @@ STATUS_LABELS = {
     "failed": "已失败",
 }
 MAX_PENDING_PER_USER = 3
-MAX_LIST = 40
 
 
 class HubError(Exception):
@@ -382,15 +381,6 @@ class PendingGroupTask:
 _pending: dict[str, PendingGroupTask] = {}
 
 
-def _arrivals(user_id: int) -> int:
-    try:
-        from ..chat_state import arrival_count
-
-        return int(arrival_count(user_id))
-    except Exception:  # noqa: BLE001
-        return 0
-
-
 def confirm_seconds() -> int:
     try:
         from ..private_chat_bridge import private_agent_config
@@ -553,7 +543,6 @@ async def notify_creator_paused(group_id: int, task_id: int, title: str, creator
 
 
 __all__ = [
-    "CHANNEL_LABELS",
     "STATUS_LABELS",
     "HubError",
     "PendingGroupTask",

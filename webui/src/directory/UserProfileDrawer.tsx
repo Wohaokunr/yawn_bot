@@ -4,6 +4,8 @@ import type { ColumnsType } from "antd/es/table";
 import { Link, useSearchParams } from "react-router-dom";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import type { FeatureState } from "../types";
+import TelegramPrivateAccess from "../telegram-private-access";
+import { platformName } from "../workspace";
 import { AffinityPanel, PrivateAgentPanel } from "../user-insights";
 import { groupDisplayName, parseProfileTab, updateParams } from "./directory-meta";
 import type { ProfileTab } from "./directory-meta";
@@ -15,19 +17,17 @@ const { Text } = Typography;
 
 /**
  * 用户档案抽屉：群成员表和用户页共用。
- * 状态在 URL：`user=<QQ>` 打开，`user.tab=` 记住标签，可直接分享链接。
+ * 状态在 URL：`user=<用户编号>` 打开，`user.tab=` 记住标签，可直接分享链接。
  * 在群里打开时多一个“本群”标签，直接改这位成员在本群的单独设置。
  */
 export function UserProfileDrawer({
   userId,
   groupId,
-  groupFeatures,
   onChanged,
   onClose,
 }: {
   userId: string | null;
   groupId?: string;
-  groupFeatures?: FeatureState[];
   /** 档案里改了覆盖后通知外层（如群详情的覆盖一览）刷新。 */
   onChanged?: () => void;
   onClose: () => void;
@@ -43,7 +43,7 @@ export function UserProfileDrawer({
       closable={false}
       styles={{ body: { padding: 0 } }}
     >
-      {userId && <ProfileBody userId={userId} groupId={groupId} groupFeatures={groupFeatures} onChanged={onChanged} onClose={onClose} />}
+      {userId && <ProfileBody key={userId} userId={userId} groupId={groupId} onChanged={onChanged} onClose={onClose} />}
     </Drawer>
   );
 }
@@ -51,13 +51,11 @@ export function UserProfileDrawer({
 function ProfileBody({
   userId,
   groupId,
-  groupFeatures,
   onChanged,
   onClose,
 }: {
   userId: string;
   groupId?: string;
-  groupFeatures?: FeatureState[];
   onChanged?: () => void;
   onClose: () => void;
 }): React.JSX.Element {
@@ -80,7 +78,8 @@ function ProfileBody({
   const profile = query.data;
   if (!profile) return <div className="dir-profile-pad"><Skeleton active avatar /></div>;
   const membership = groupId ? profile.memberships.find((item) => item.groupId === groupId) : undefined;
-  const name = membership?.groupNickname || profile.nickname || `QQ ${profile.userId}`;
+  const qq = profile.platform === "qq";
+  const name = membership?.groupNickname || profile.nickname || platformName(profile.platform) + " " + profile.userId;
 
   return (
     <div className="dir-profile">
@@ -89,12 +88,13 @@ function ProfileBody({
         <div className="dir-profile-title">
           <Space size={8} wrap>
             <strong>{name}</strong>
+            <Tag>{platformName(profile.platform)}</Tag>
             {membership && <RoleTag role={membership.role} />}
             {membership?.title && <Tag color="magenta">{membership.title}</Tag>}
           </Space>
           <Space size={10} wrap className="dir-profile-sub">
-            <CopyId value={profile.userId} label="QQ" />
-            {membership?.groupNickname && profile.nickname && <Text type="secondary">QQ 昵称 {profile.nickname}</Text>}
+            <CopyId value={profile.userId} label={qq ? "QQ" : "内部编号"} />
+            {membership?.groupNickname && profile.nickname && <Text type="secondary">账号昵称 {profile.nickname}</Text>}
             <Text type="secondary">最近互动 <RelativeTime value={profile.lastInteractionAt} /></Text>
           </Space>
         </div>
@@ -128,7 +128,7 @@ function ProfileBody({
       </div>
       <Tabs
         className="dir-profile-tabs"
-        activeKey={tab}
+        activeKey={!qq && tab === "agent" ? "private" : tab}
         onChange={(key) => setTab(key as ProfileTab)}
         destroyOnHidden
         items={[
@@ -136,7 +136,7 @@ function ProfileBody({
             key: "group",
             label: <span><TeamOutlined /> 本群</span>,
             children: membership
-              ? <GroupMemberFeatures groupId={groupId} userId={userId} membership={membership} groupFeatures={groupFeatures} onChanged={changed} />
+              ? <GroupMemberFeatures groupId={groupId} userId={userId} membership={membership} onChanged={changed} />
               : <Empty description="这位用户不在本群的成员记录里" />,
           }] : []),
           {
@@ -144,9 +144,12 @@ function ProfileBody({
             label: <span><UserOutlined /> 所在群 {profile.groupCount}</span>,
             children: <MembershipTable userId={userId} memberships={profile.memberships} onChanged={changed} />,
           },
-          { key: "private", label: <span><LockOutlined /> 私聊功能</span>, children: <PrivateFeatures userId={userId} onChanged={changed} /> },
-          { key: "affinity", label: <span><HeartOutlined /> 好感与签到</span>, children: <AffinityPanel userId={userId} /> },
-          { key: "agent", label: <span><CommentOutlined /> 私聊 Agent</span>, children: <PrivateAgentPanel userId={userId} /> },
+          { key: "private", label: <span><LockOutlined /> 私聊功能</span>, children: <>
+            {profile.platform === "telegram" && <TelegramPrivateAccess directoryId={userId} />}
+            <PrivateFeatures userId={userId} onChanged={changed} />
+          </> },
+          { key: "affinity", label: <span><HeartOutlined /> 好感与签到</span>, children: <AffinityPanel key={userId} userId={userId} /> },
+          ...(qq ? [{ key: "agent", label: <span><CommentOutlined /> 私聊 Agent</span>, children: <PrivateAgentPanel userId={userId} /> }] : []),
         ]}
       />
     </div>
@@ -157,17 +160,16 @@ function GroupMemberFeatures({
   groupId,
   userId,
   membership,
-  groupFeatures,
   onChanged,
 }: {
   groupId: string;
   userId: string;
   membership: Membership;
-  groupFeatures?: FeatureState[];
   onChanged: () => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const query = useApiQuery<FeatureState[]>({
+    keepPreviousData: false,
     queryKey: ["member-features", groupId, userId],
     fetcher: (signal) => directoryApi.memberFeatures(groupId, userId, signal),
     invalidation: { resources: ["user_feature", "group_feature", "agent_config"], scope: { groupId } },
@@ -185,7 +187,6 @@ function GroupMemberFeatures({
       <FeatureTable
         compact
         rows={query.data}
-        parent={groupFeatures}
         emptyHint="全部跟随群设置"
         resetLabel="全部跟随群设置"
         resetHint="清掉这位成员在本群的所有单独设置。"
@@ -245,40 +246,9 @@ function MembershipTable({ userId, memberships, onChanged }: { userId: string; m
       dataSource={memberships}
       columns={columns}
       expandable={{
-        expandedRowRender: (row) => <InlineMemberFeatures groupId={row.groupId} userId={userId} onChanged={onChanged} />,
+        expandedRowRender: (row) => <GroupMemberFeatures membership={row} groupId={row.groupId} userId={userId} onChanged={onChanged} />,
         rowExpandable: () => true,
         expandRowByClick: false,
-      }}
-    />
-  );
-}
-
-// 在“所在群”里展开某个群，直接改这位成员在那个群的单独设置。
-function InlineMemberFeatures({ groupId, userId, onChanged }: { groupId: string; userId: string; onChanged: () => void }): React.JSX.Element {
-  const { message } = AntApp.useApp();
-  const query = useApiQuery<FeatureState[]>({
-    queryKey: ["member-features", groupId, userId],
-    fetcher: (signal) => directoryApi.memberFeatures(groupId, userId, signal),
-    invalidation: { resources: ["user_feature", "group_feature", "agent_config"], scope: { groupId } },
-  });
-  const groupQuery = useApiQuery<FeatureState[]>({
-    queryKey: ["group-features", groupId],
-    fetcher: (signal) => directoryApi.group(groupId, signal).then((group) => group.features),
-    invalidation: { resources: ["group_feature", "agent_config"], scope: { groupId } },
-  });
-  if (query.error && !query.data) return <QueryErrorAlert error={query.error} onRetry={query.reload} />;
-  if (!query.data) return <Skeleton active paragraph={{ rows: 3 }} />;
-  return (
-    <FeatureTable
-      compact
-      rows={query.data}
-      parent={groupQuery.data ?? undefined}
-      emptyHint="全部跟随群设置"
-      onChange={async (feature, override) => {
-        await directoryApi.setMemberFeature(groupId, userId, feature, override);
-        message.success("已更新");
-        query.reload();
-        onChanged();
       }}
     />
   );
@@ -287,6 +257,7 @@ function InlineMemberFeatures({ groupId, userId, onChanged }: { groupId: string;
 function PrivateFeatures({ userId, onChanged }: { userId: string; onChanged: () => void }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const query = useApiQuery<FeatureState[]>({
+    keepPreviousData: false,
     queryKey: ["user-features", userId],
     fetcher: (signal) => directoryApi.userFeatures(userId, signal),
     invalidation: { resources: ["global_user_feature"] },

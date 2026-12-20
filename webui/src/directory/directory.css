@@ -1,5 +1,81 @@
-/* 群组 / 用户页 2.0：版式沿用代码沙箱（sbx-*），这里只放本模块特有的块。 */
-
+/* 群组和用户共用目录布局。 */
+.dir-catalog { display: flex; flex-direction: column; gap: 16px; }
+.dir-catalog[data-kind=groups] { --directory-art: url("../art/tower.webp"); }
+.dir-catalog[data-kind=users] { --directory-art: url("/off-air.webp"); }
+.dir-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.dir-heading h2 { font-size: 26px; letter-spacing: -.04em; margin: 0; }
+.dir-heading h2::after { content: "."; color: var(--accent); }
+.dir-heading p { font-size: 13px; color: var(--ink-secondary); margin: 0; }
+.dir-status {
+  display: grid;
+  grid-template-columns: minmax(268px, 32%) 1fr;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--surface-radius);
+  overflow: hidden;
+}
+.dir-status-copy {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  gap: 5px;
+  padding: 18px 44px 18px 20px;
+  background: linear-gradient(95deg, #08182f 5%, #08182fc9 54%, #08182f0d), var(--directory-art) right 56% / cover;
+  color: white;
+  font-size: 13px;
+  text-shadow: 0 1px 3px #00153075;
+}
+.dir-status-copy strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+.dir-status-copy .ant-btn { position: absolute; top: 9px; right: 9px; color: #fff; background: #05183278; }
+.dir-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 8px; gap: 4px; }
+.dir-metrics > * {
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  padding: 10px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background .18s, color .18s;
+}
+.dir-metrics strong { color: var(--ink); font-size: 24px; line-height: 1.15; letter-spacing: -.04em; }
+.dir-metrics button { cursor: pointer; }
+.dir-metrics button:hover { background: var(--surface-muted); }
+.dir-metrics button[aria-pressed=true] { background: var(--aqua-bg); }
+.dir-metrics button:is(:hover, [aria-pressed=true]) strong { color: var(--aqua); }
+.dir-metrics button span::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 0 3px 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.dir-metrics button[aria-pressed=true] span::after { transform: rotate(225deg); margin-bottom: 0; }
+.dir-count b { font-variant-numeric: tabular-nums; color: var(--ink); }
+.dir-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  flex: none;
+  position: relative;
+  font-size: 16px;
+  font-weight: 750;
+  background: var(--surface-muted);
+}
+.dir-mark[data-platform=qq] { color: var(--brand-active); background: var(--brand-50); }
+.dir-mark[data-platform=telegram] { color: var(--aqua); background: var(--aqua-bg); }
+.dir-mark .dir-dot { position: absolute; bottom: -1px; right: -1px; box-shadow: 0 0 0 2px var(--surface); }
+.dir-network { font-size: 11px; font-weight: 650; letter-spacing: .01em; color: var(--ink-secondary); }
+.dir-network[data-platform=telegram], .dir-agent-state[data-active=true] { color: var(--aqua); }
+.dir-agent-state { font-weight: 600; font-size: 13px; color: var(--ink-secondary); }
+.dir-page .dir-entity-name { color: var(--ink); font-weight: 650; }
+.dir-page .dir-entity-name:hover, .dir-page .dir-agent-state:hover { color: var(--brand-hover); }
+.dir-page .dir-id .ant-typography-copy { color: var(--ink-tertiary); }
+.dir-page .dir-id .ant-typography-copy:hover { color: var(--brand-hover); }
 .dir-page {
   min-width: 0;
 }
@@ -46,19 +122,6 @@
   color: var(--ink-secondary);
   font-size: 13px;
   cursor: pointer;
-}
-
-/* 状态条 chip 可点击筛选 */
-.dir-chip.is-clickable {
-  cursor: pointer;
-  user-select: none;
-}
-.dir-chip.is-clickable:hover {
-  filter: brightness(0.96);
-}
-.dir-chip.is-clickable:focus-visible {
-  outline: 2px solid var(--accent, #e4558a);
-  outline-offset: 1px;
 }
 
 /* 批量操作条 */
@@ -140,16 +203,16 @@
   outline-offset: -2px;
 }
 .dir-row.is-open > td {
-  background: #fff5f9 !important;
+  background: var(--aqua-bg) !important;
 }
 .dir-row-overridden > td {
-  background: #fffaf3;
+  background: var(--brand-50);
 }
 .dir-link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent, #e4558a);
+  color: var(--brand);
   text-align: left;
   cursor: pointer;
   font: inherit;
@@ -208,9 +271,19 @@
   flex-direction: column;
   gap: 0;
 }
-.dir-overview-grid > .ant-card {
-  min-width: 0;
+.dir-overview-grid {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr));
 }
+.dir-overview-grid > .ant-card { min-width: 0; }
+.dir-member-trends .ant-tabs-nav { margin-top: -4px; }
+.dir-agent-links { display: flex; gap: 18px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.dir-agent-links a { color: var(--aqua); font-weight: 600; font-size: 13px; }
+.dir-rank-empty { color: var(--ink-secondary); text-align: center; margin: 24px 0; }
+.dir-overview .sbx-metric-value { font-weight: 700; }
+.dir-bars .ant-progress-text { min-width: 2em; text-align: end; }
 .dir-bars {
   display: flex;
   flex-direction: column;
@@ -360,6 +433,10 @@
   display: none !important;
 }
 
+@media (max-width: 1130px) {
+  .dir-status { grid-template-columns: 1fr; }
+  .dir-status-copy { background-position: right 52%; padding-block: 14px; }
+}
 @media (max-width: 900px) {
   .dir-profile-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -367,8 +444,18 @@
 }
 
 @media (max-width: 640px) {
-  .dir-search,
-  .dir-select {
+  .dir-catalog { gap: 12px; }
+  .dir-heading p { font-size: 12px; }
+  .dir-metrics { display: flex; flex-wrap: wrap; padding: 6px; }
+  .dir-metrics > * { flex: 1 1 30%; padding: 5px; font-size: 12px; }
+  .dir-metrics:not(:has(> :nth-child(5))) > * { flex-basis: 44%; }
+  .dir-metrics strong { font-size: 19px; }
+  .dir-mark { width: 27px; height: 30px; border-radius: 8px; font-size: 13px; }
+  .dir-mark .dir-dot { width: 6px; height: 6px; }
+  .dir-entity { gap: 6px; }
+  .dir-toolbar { gap: 7px; }
+  .dir-select { min-width: 0; flex: 1 1 44%; }
+  .dir-search {
     width: 100%;
     min-width: 0;
     flex: 1 1 100%;

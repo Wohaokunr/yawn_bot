@@ -17,13 +17,11 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
 import os
 import secrets
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -32,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import webui_devices
+from .private_json import write_private_json
 
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -247,20 +246,7 @@ def _read_all() -> dict[str, Any]:
 
 def _write_all(data: dict[str, Any]) -> None:
     global _cache  # noqa: PLW0603
-    ACCOUNTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        prefix=".user_accounts.", suffix=".tmp", dir=str(ACCOUNTS_PATH.parent)
-    )
-    try:
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=1, sort_keys=True)
-        Path(tmp).replace(ACCOUNTS_PATH)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            Path(tmp).unlink()
-        raise
+    write_private_json(ACCOUNTS_PATH, data)
     _cache = None
 
 
@@ -297,20 +283,6 @@ def get_account(user_id: int) -> AccountView | None:
     with _LOCK:
         raw = _record(_read_all(), user_id)
         return _view(user_id, raw) if raw is not None else None
-
-
-def list_accounts() -> list[AccountView]:
-    with _LOCK:
-        data = _read_all()
-        views = [
-            _view(int(key), raw)
-            for key, raw in data["accounts"].items()
-            if isinstance(raw, dict) and str(key).isdigit()
-        ]
-    views.sort(
-        key=lambda item: item.last_login_at or item.created_at or "", reverse=True
-    )
-    return views
 
 
 def session_version(user_id: int) -> int | None:
@@ -493,7 +465,6 @@ __all__ = [
     "get_account",
     "hash_password",
     "issue_setup_code",
-    "list_accounts",
     "password_hash_for",
     "password_problem",
     "record_login",

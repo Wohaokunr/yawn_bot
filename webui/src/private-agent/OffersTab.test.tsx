@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {

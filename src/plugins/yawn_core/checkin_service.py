@@ -120,11 +120,6 @@ class CheckinResult:
         return sum(change.applied for change in self.affinity_changes)
 
     @property
-    def affinity_after(self) -> Optional[int]:
-        applied = [c for c in self.affinity_changes if c.available]
-        return applied[-1].after if applied else None
-
-    @property
     def leveled_up_to(self) -> Optional[str]:
         if not self.affinity_changes:
             return None

@@ -472,13 +472,14 @@ def test_batch_body_limits():
         route_models.FeatureBatchBody(ids=[], feature="rpg", override=True)
 
 
-@pytest.mark.asyncio
-async def test_admin_directories_filter_persisted_platform_before_paging(
-    db, monkeypatch
-):
+@pytest_asyncio.fixture
+async def mixed_directory(db, monkeypatch):
     auth = importlib.import_module(f"{_PKG}.webui.auth")
     monkeypatch.setattr(auth, "_server_key", lambda: b"directory-test-key")
     factory, _, _ = db
+    runtime = importlib.import_module(f"{_PKG}.platform.runtime")
+    platforms = ["qq", "telegram"]
+    monkeypatch.setattr(runtime, "active_platforms", lambda: platforms)
     async with factory() as session:
         for index, seen in ((1, NOW), (2, NOW - timedelta(days=1))):
             session.add(
@@ -509,41 +510,86 @@ async def test_admin_directories_filter_persisted_platform_before_paging(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="https://test"
     ) as client:
-        for endpoint, key, qq in (("groups", "groupId", G1), ("users", "userId", U1)):
-            path = f"{groups.API_PATH}/{endpoint}"
-            client.cookies.clear()
-            assert (
-                await client.get(path, params={"platform": "telegram"})
-            ).status_code == 401
-            client.cookies.set(auth.COOKIE_NAME, guest)
-            assert (
-                await client.get(path, params={"platform": "telegram"})
-            ).status_code == 403
-            client.cookies.set(auth.COOKIE_NAME, admin)
-            all_rows = (await client.get(path)).json()
-            assert all_rows["meta"]["total"] == 5
-            assert [(row[key], row["platform"]) for row in all_rows["data"][:3]] == [
-                ("-1", "telegram"),
-                (str(qq), "qq"),
-                ("-2", "telegram"),
-            ]
-            page = (
-                await client.get(
-                    path, params={"platform": "telegram", "page": 2, "pageSize": 1}
-                )
-            ).json()
-            assert page["meta"]["total"] == 2 and _ids(page, key) == ["-2"]
-            row = page["data"][0]
-            assert row["platform"] == "telegram" and "platformId" not in row
-            assert (
-                await client.get(path, params={"platform": "telegram", "search": "1"})
-            ).json()["meta"]["total"] == 1
-            qq_only = (await client.get(path, params={"platform": "qq"})).json()
-            assert qq_only["meta"]["total"] == 3
-            assert all(row["platform"] == "qq" for row in qq_only["data"])
-            assert (
-                await client.get(path, params={"platform": "unknown"})
-            ).status_code == 422
+        yield client, guest, admin, platforms
+
+
+@pytest.mark.asyncio
+async def test_admin_directories_filter_persisted_platform_before_paging(
+    mixed_directory,
+):
+    auth = importlib.import_module(f"{_PKG}.webui.auth")
+    client, guest, admin, _platforms = mixed_directory
+    for endpoint, key, qq in (("groups", "groupId", G1), ("users", "userId", U1)):
+        path = f"{groups.API_PATH}/{endpoint}"
+        client.cookies.clear()
+        assert (
+            await client.get(path, params={"platform": "telegram"})
+        ).status_code == 401
+        client.cookies.set(auth.COOKIE_NAME, guest)
+        assert (
+            await client.get(path, params={"platform": "telegram"})
+        ).status_code == 403
+        client.cookies.set(auth.COOKIE_NAME, admin)
+        all_rows = (await client.get(path)).json()
+        assert all_rows["meta"]["total"] == 5
+        assert [(row[key], row["platform"]) for row in all_rows["data"][:3]] == [
+            ("-1", "telegram"),
+            (str(qq), "qq"),
+            ("-2", "telegram"),
+        ]
+        page = (
+            await client.get(
+                path, params={"platform": "telegram", "page": 2, "pageSize": 1}
+            )
+        ).json()
+        assert page["meta"]["total"] == 2 and _ids(page, key) == ["-2"]
+        row = page["data"][0]
+        assert row["platform"] == "telegram" and "platformId" not in row
+        assert (
+            await client.get(path, params={"platform": "telegram", "search": "1"})
+        ).json()["meta"]["total"] == 1
+        qq_only = (await client.get(path, params={"platform": "qq"})).json()
+        assert qq_only["meta"]["total"] == 3
+        assert all(row["platform"] == "qq" for row in qq_only["data"])
+        assert (
+            await client.get(path, params={"platform": "unknown"})
+        ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_directory_search_and_stale_platform_links(mixed_directory):
+    auth = importlib.import_module(f"{_PKG}.webui.auth")
+    client, guest, admin, platforms = mixed_directory
+    directory = f"{groups.API_PATH}/directory/search"
+    client.cookies.set(auth.COOKIE_NAME, guest)
+    assert (await client.get(directory, params={"search": "跨平台"})).status_code == 403
+    client.cookies.set(auth.COOKIE_NAME, admin)
+    hits = (await client.get(directory, params={"search": str(U1)})).json()["data"]
+    assert {(row["id"], row["platform"]) for row in hits["users"]} == {
+        (str(U1), "qq"), ("-1", "telegram")
+    }
+    external = {"search": "-100123450002", "platform": "telegram"}
+    hits = (await client.get(directory, params=external)).json()["data"]
+    assert hits == {
+        "groups": [{"id": "-2", "name": "跨平台样例 2", "platform": "telegram"}],
+        "users": [],
+    }
+    page = (await client.get(f"{groups.API_PATH}/groups", params=external)).json()
+    assert _ids(page, "groupId") == ["-2"] and "platformId" not in page["data"][0]
+    platforms.remove("qq")
+    for endpoint, qq in (("groups", G1), ("users", U1)):
+        path = f"{groups.API_PATH}/{endpoint}"
+        assert (await client.get(path)).json()["meta"]["total"] == 2
+        assert (await client.get(f"{path}/summary")).json()["data"]["total"] == 2
+        assert (await client.get(f"{path}/{qq}")).status_code == 409
+    hits = (await client.get(directory, params={"search": str(U1)})).json()["data"]
+    assert [row["id"] for row in hits["users"]] == ["-1"]
+    names = await client.get(directory, params={"search": "_"})
+    assert names.json()["data"] == {"groups": [], "users": []}
+    hits = (
+        await client.get(directory, params={"search": str(U1), "platform": "qq"})
+    ).json()["data"]
+    assert hits == {"groups": [], "users": []}
 
 
 @pytest.mark.asyncio
@@ -555,6 +601,8 @@ async def test_group_message_and_memory_platform_filter_preserves_scope(
     memory = importlib.import_module(f"{_PKG}.webui.agent_memory_routes")
     messages = importlib.import_module(f"{_PKG}.webui.agent_message_routes")
     monkeypatch.setattr(auth, "_server_key", lambda: b"agent-platform-test-key")
+    runtime = importlib.import_module(f"{_PKG}.platform.runtime")
+    monkeypatch.setattr(runtime, "active_platforms", lambda: ["qq", "telegram"])
     factory, _, _ = db
 
     @asynccontextmanager

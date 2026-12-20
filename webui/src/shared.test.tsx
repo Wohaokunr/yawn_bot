@@ -1,8 +1,36 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { useApiQuery, useDraftSafeServerData } from "./shared";
+import { formatTime, useApiQuery, useDraftSafeServerData } from "./shared";
+
+it("同一时段的曲线与详情使用北京时间，兼容 UTC 与无时区业务字段", () => {
+  expect(formatTime("2026-12-18T08:27:19Z")).toBe("2026-12-18 16:27:19");
+  expect(formatTime("2026-12-18T16:27:19+08:00")).toBe("2026-12-18 16:27:19");
+  expect(formatTime("2026-12-18T16:27:19")).toBe("2026-12-18 16:27:19");
+  expect(formatTime(Date.parse("2026-12-18T16:30:00Z"))).toBe("2026-12-19 00:30:00");
+});
 
 describe("useApiQuery", () => {
+  it("轮询从上次请求完成再计时，慢请求不会被下一轮取消", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: number) => void;
+    const fetcher = vi.fn((_: AbortSignal) => new Promise<number>((resolve) => { finish = resolve; }));
+    const { result, unmount } = renderHook(() => useApiQuery({ queryKey: ["queue"], fetcher, pollMs: 5000 }));
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher.mock.calls[0][0].aborted).toBe(false);
+      await act(async () => { finish(2); });
+      expect(result.current.data).toBe(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("resolves data and clears initial loading", async () => {
     const { result } = renderHook(() => useApiQuery({
       queryKey: ["one"],

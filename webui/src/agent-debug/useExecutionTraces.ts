@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useVisiblePolling } from "../agent-workspace/polling";
 import { api } from "../api";
-import { useApiQuery } from "../shared";
+import { useApiQuery, useVisiblePolling } from "../shared";
 import type { AgentExecutionTrace, AgentExecutionTraceStats, AgentExecutionTraceSummary } from "../types";
 import { useLocalState } from "./debug-storage";
 import { sortSummaries, summarySearchText, type TraceSort } from "./trace-analysis";

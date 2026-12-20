@@ -705,7 +705,7 @@ def test_context_message_budget_keeps_newest_content() -> None:
 
 def test_history_prompt_payload_omits_default_empty_metadata() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.dialogue import _history_message_payload
+    from src.plugins.yawn_core.yawn_agent.context_history import history_message_payload
 
     received_at = datetime(2026, 8, 25, 19, 57)  # noqa: DTZ001
     row = SimpleNamespace(
@@ -722,7 +722,7 @@ def test_history_prompt_payload_omits_default_empty_metadata() -> None:
         forward_tree=[],
     )
 
-    payload = _history_message_payload(
+    payload = history_message_payload(
         row,  # pyright: ignore[reportArgumentType]
         context_now=received_at + timedelta(minutes=12),
         previous_at=received_at - timedelta(minutes=1),
@@ -746,7 +746,7 @@ def test_history_prompt_payload_omits_default_empty_metadata() -> None:
 
 def test_history_selector_does_not_drag_unrelated_old_cluster_into_new_turn() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.dialogue import _select_context_messages
+    from src.plugins.yawn_core.yawn_agent.context_history import select_context_messages
 
     messages = [
         {
@@ -773,11 +773,12 @@ def test_history_selector_does_not_drag_unrelated_old_cluster_into_new_turn() ->
         },
     ]
 
-    assert _select_context_messages(
+    selected = select_context_messages(
         messages,
         focus_user_ids=[3856622439],
         query_text="有人玩那个祖国人模组吗",
-    ) == []
+    )
+    assert selected.messages == []
 
 
 def test_history_selection_trace_explains_keep_and_drop_without_polluting_prompt(
@@ -1389,7 +1390,7 @@ def test_persona_p4_sociability_narrows_runtime_participation_probability() -> N
 
 def test_persona_p4_followup_prompt_exposes_behavior_without_relaxing_limits() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
 
     profile = _make_structured_persona_config(
         preset_id="quiet_observer",
@@ -1405,7 +1406,7 @@ def test_persona_p4_followup_prompt_exposes_behavior_without_relaxing_limits() -
         persona="友好、自然、简洁的群友",
         persona_version=4,
     )
-    prompt = _build_user_prompt("followup", config, turn=1)
+    prompt = build_user_prompt("followup", config, turn=1)
     assert "尽量少抢话" in prompt
     assert "不要主动续聊" in prompt
     assert "reaction 极少使用" in prompt
@@ -1629,9 +1630,9 @@ def test_warmup_probability_ramps_with_idle_and_caps() -> None:
     from datetime import timedelta
 
     from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import (
-        _warmup_probability,
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import (
         should_proactively_speak,
+        warmup_probability,
     )
 
     make_config = _make_proactive_config
@@ -1639,9 +1640,9 @@ def test_warmup_probability_ramps_with_idle_and_caps() -> None:
     now = now_beijing()
     threshold = int(config.idle_threshold_minutes) * 60
     # 阈值时为基准值，两倍阈值翻倍到 0.7 后封顶 0.6。
-    assert round(_warmup_probability(config, threshold), 6) == 0.35
-    assert round(_warmup_probability(config, threshold * 2), 6) == 0.6
-    assert round(_warmup_probability(config, threshold * 10), 6) == 0.6
+    assert round(warmup_probability(config, threshold), 6) == 0.35
+    assert round(warmup_probability(config, threshold * 2), 6) == 0.6
+    assert round(warmup_probability(config, threshold * 10), 6) == 0.6
 
     # 行为验证：同一颗未中的骰子，冷场更久后能命中暖场。
     def frozen(idle_minutes: float):
@@ -1714,9 +1715,9 @@ def test_proactive_decision_accepts_structured_reply_at_face_message() -> None:
         "text",
         "face",
     ]
-    assert "message" in __import__(
-        "src.plugins.yawn_core.yawn_agent.proactive", fromlist=["_JSON_PROTOCOL"]
-    )._JSON_PROTOCOL
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import _JSON_PROTOCOL
+
+    assert "message" in _JSON_PROTOCOL
 
 
 def test_proactive_decision_parses_speak_false_with_reason() -> None:
@@ -1793,7 +1794,7 @@ def test_proactive_decision_falls_back_to_plain_text() -> None:
 
 def test_proactive_prompts_declare_json_protocol_and_silence() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import (
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import (
         _ACTIVE_INTERJECT_PROMPT,
         _JSON_PROTOCOL,
         _WARMUP_PROMPT,
@@ -1811,9 +1812,9 @@ def test_proactive_prompts_declare_json_protocol_and_silence() -> None:
 
 def test_followup_prompt_uses_memory_naturally_and_can_wait() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
 
-    prompt = _build_user_prompt("followup", _make_proactive_config(), turn=2)
+    prompt = build_user_prompt("followup", _make_proactive_config(), turn=2)
     for phrase in ("群总结", "人物画像", "人物关系", "自然隐式", "当前消息"):
         assert phrase in prompt
     assert "wait" in prompt
@@ -1825,7 +1826,7 @@ def test_followup_prompt_uses_memory_naturally_and_can_wait() -> None:
 
 def test_proactive_user_prompt_injects_recent_lines() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
 
     config = _make_proactive_config(
         recent_response_fingerprints=[
@@ -1835,12 +1836,12 @@ def test_proactive_user_prompt_injects_recent_lines() -> None:
             {"text": "", "at": "t3", "input": "proactive"},
         ]
     )
-    prompt = _build_user_prompt("active", config)
+    prompt = build_user_prompt("active", config)
     assert "昨天聊游戏时说的" in prompt
     assert "对话路径的回复" not in prompt
     assert "不要重复相近的说法" in prompt
     # 没有近期主动发言时不注入该段。
-    bare = _build_user_prompt("warmup", _make_proactive_config())
+    bare = build_user_prompt("warmup", _make_proactive_config())
     assert "最近主动发言过" not in bare
 
 
@@ -2269,7 +2270,7 @@ def test_deterministic_reply_answers_time_and_date_locally() -> None:
     """时间/日期不需要 AI，本地直接答。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent import dialogue, turn_fallbacks
 
     now = dialogue.now_beijing()
     time_reply = dialogue._deterministic_reply("现在几点了")
@@ -2279,37 +2280,38 @@ def test_deterministic_reply_answers_time_and_date_locally() -> None:
     date_reply = dialogue._deterministic_reply("今天星期几")
     assert date_reply is not None
     assert f"{now:%Y年%m月%d日}" in date_reply
-    assert dialogue._WEEKDAY_NAMES[now.weekday()] in date_reply
+    assert turn_fallbacks.WEEKDAY_NAMES[now.weekday()] in date_reply
 
 
 def test_fallback_notice_rotates_per_group() -> None:
     """同一群连续降级不会收到同一句；不同群各自独立轮换。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent import turn_fallbacks
 
-    dialogue._FALLBACK_CURSOR.clear()
+    turn_fallbacks._FALLBACK_CURSOR.clear()
     try:
-        first = [dialogue._fallback_notice(1) for _ in range(3)]
-        assert len(set(first)) == len(dialogue._FALLBACK_NOTICES)
+        first = [turn_fallbacks.fallback_notice(1) for _ in range(3)]
+        assert len(set(first)) == len(turn_fallbacks.FALLBACK_NOTICES)
         # 相邻两次不重复。
         assert all(a != b for a, b in pairwise(first))
         # 其他群从头开始轮换，互不影响。
-        assert dialogue._fallback_notice(2) == dialogue._FALLBACK_NOTICES[0]
+        assert turn_fallbacks.fallback_notice(2) == turn_fallbacks.FALLBACK_NOTICES[0]
     finally:
-        dialogue._FALLBACK_CURSOR.clear()
+        turn_fallbacks._FALLBACK_CURSOR.clear()
 
 
 def test_fallback_cursor_is_bounded() -> None:
     """群数很多时游标表不能无界增长。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent import turn_fallbacks
 
-    dialogue._FALLBACK_CURSOR.clear()
+    turn_fallbacks._FALLBACK_CURSOR.clear()
     try:
-        for group_id in range(dialogue._FALLBACK_CURSOR_LIMIT + 20):
-            dialogue._fallback_notice(group_id)
-        assert len(dialogue._FALLBACK_CURSOR) <= dialogue._FALLBACK_CURSOR_LIMIT
+        limit = turn_fallbacks.FALLBACK_CURSOR_LIMIT
+        for group_id in range(limit + 20):
+            turn_fallbacks.fallback_notice(group_id)
+        assert len(turn_fallbacks._FALLBACK_CURSOR) <= limit
     finally:
-        dialogue._FALLBACK_CURSOR.clear()
+        turn_fallbacks._FALLBACK_CURSOR.clear()

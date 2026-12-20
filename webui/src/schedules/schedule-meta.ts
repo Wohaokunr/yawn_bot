@@ -1,3 +1,4 @@
+import { isEntityId } from "../entity-id";
 // 定时任务页的纯逻辑：状态/结果文案、规则表单 ⇄ 规则对象、前端预校验与策略范围。
 // 规则的最终校验与“下次触发”计算只在后端（schedule_spec.py）做，这里只挡明显的输入错误。
 import type { ScheduleKind, ScheduleMode, ScheduleRule, ScheduleSettings, ScheduleStatus } from "./types";
@@ -18,7 +19,7 @@ export const STATUS_META: Record<ScheduleStatus, { label: string; color: string 
 };
 
 export const STATUS_FILTERS: Array<{ value: string; label: string }> = [
-  { value: "open", label: "进行中（运行 + 暂停）" },
+  { value: "open", label: "运行中和已暂停" },
   { value: "", label: "全部状态" },
   ...(Object.keys(STATUS_META) as ScheduleStatus[]).map((value) => ({ value, label: STATUS_META[value].label })),
 ];
@@ -82,6 +83,7 @@ export function resultTone(result: string | null | undefined): Tone {
 }
 
 export function sourceLabel(source: string): string {
+  if (source === "telegram_agent") return "Telegram 群管理员确认";
   if (source === "manual") return "管理台创建";
   if (source === "agent") return "群聊里让 Agent 创建";
   if (source === "private") return "私聊里让 Bot 给群设的";
@@ -387,7 +389,6 @@ export const SETTING_RANGES: Record<NumericSettingKey, { min: number; max: numbe
   maxMentionMembers: { min: 0, max: 50, unit: "人", label: "一个任务最多 @ 几位成员" },
 };
 
-const GROUP_ID_RE = /^\d{4,12}$/;
 
 export function validateScheduleSettings(settings: ScheduleSettings): Record<string, string> {
   const errors: Record<string, string> = {};
@@ -403,7 +404,7 @@ export function validateScheduleSettings(settings: ScheduleSettings): Record<str
     errors.allowedGroups = "白名单模式下至少填一个群号，否则所有群都用不了";
   }
   for (const key of ["allowedGroups", "blockedGroups"] as const) {
-    const bad = settings[key].filter((item) => !GROUP_ID_RE.test(item));
+    const bad = settings[key].filter((item) => !isEntityId(item));
     if (bad.length) errors[key] = `不合法的群号：${bad.slice(0, 3).join("、")}`;
   }
   for (const key of ["quietStart", "quietEnd"] as const) {

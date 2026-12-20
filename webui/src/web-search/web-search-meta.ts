@@ -55,7 +55,6 @@ export const WEB_SETTING_RANGES: Record<NumericKey, { label: string; min: number
 export const WEB_NUMERIC_KEYS = Object.keys(WEB_SETTING_RANGES) as NumericKey[];
 export type WebNumericKey = NumericKey;
 
-const GROUP_ID_RE = /^\d{4,12}$/;
 const DOMAIN_RE = /^(?:[a-z0-9-]+\.)+[a-z0-9-]{2,}$/;
 
 export function normalizeDomain(raw: string): string {
@@ -75,18 +74,6 @@ export function parseDomainList(text: string): { domains: string[]; invalid: str
     else if (!domains.includes(domain)) domains.push(domain);
   }
   return { domains, invalid };
-}
-
-export function parseGroupIds(text: string): { ids: string[]; invalid: string[] } {
-  const ids: string[] = [];
-  const invalid: string[] = [];
-  for (const raw of text.split(/[\s,，、;；]+/)) {
-    const value = raw.trim();
-    if (!value) continue;
-    if (!GROUP_ID_RE.test(value)) invalid.push(value);
-    else if (!ids.includes(value)) ids.push(value);
-  }
-  return { ids, invalid };
 }
 
 export function validateWebSettings(settings: WebSearchSettings): Record<string, string> {

@@ -154,7 +154,7 @@ export function personaEmotionExpressionPreview(
   return Math.max(0, Math.min(1, emotion.intensity * scales[level]));
 }
 
-// 画像成员的展示名：群名片优先、全局昵称兜底，解析失败回退 QQ 号（与关系图谱同口径）。
+// 画像成员的展示名：群名片优先、全局昵称兜底，解析失败回退成员编号（与关系图谱同口径）。
 export function memberDisplayName(
   groupNickname: string | null | undefined,
   nickname: string | null | undefined,

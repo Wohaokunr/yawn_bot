@@ -3,16 +3,9 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
-from .progress_notice import (
-    WAIT_NOTICE_DEFAULT_DELAY,
-    WAIT_NOTICE_TASK,
-    cancel_wait_notice,
-    start_wait_notice,
-    wait_notice_delay,
-)
+from .dialogue_support import contains_word
 
 GREETING_WORDS = ("你好", "嗨", "hello", "hi", "早上好", "晚上好", "在吗", "在不在")
 FALLBACK_NOTICES = (
@@ -22,17 +15,7 @@ FALLBACK_NOTICES = (
 )
 FALLBACK_CURSOR_LIMIT = 256
 WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-# 慢回合反馈已移到 progress_notice.py（先贴表情、按进度说话）；这里保留旧名字。
-WAIT_NOTICE = "稍等，我想想"
 _FALLBACK_CURSOR: dict[int, int] = {}
-
-
-def contains_word(text: str, word: str) -> bool:
-    if not word:
-        return False
-    if re.fullmatch(r"[a-z0-9 ]+", word):
-        return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
-    return word in text
 
 
 def deterministic_reply(text: str, *, now: datetime) -> str | None:
@@ -66,14 +49,4 @@ def fallback_notice(group_id: int) -> str:
     return FALLBACK_NOTICES[index % len(FALLBACK_NOTICES)]
 
 
-__all__ = [
-    "WAIT_NOTICE",
-    "WAIT_NOTICE_DEFAULT_DELAY",
-    "WAIT_NOTICE_TASK",
-    "cancel_wait_notice",
-    "contains_word",
-    "deterministic_reply",
-    "fallback_notice",
-    "start_wait_notice",
-    "wait_notice_delay",
-]
+__all__ = ["deterministic_reply", "fallback_notice"]

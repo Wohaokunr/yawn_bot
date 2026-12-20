@@ -1,6 +1,7 @@
 import { ApiOutlined, SafetyOutlined } from "@ant-design/icons";
 import { Segmented } from "antd";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { groupDirectoryLink } from "./directory/directory-meta";
 import { confirmDiscardChanges } from "./shared";
 
 export type GroupWorkspaceView = "agent" | "access";
@@ -14,13 +15,14 @@ export function GroupWorkspaceSwitch({
   active: GroupWorkspaceView;
 }): React.JSX.Element {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   return (
     <Segmented
       className="group-workspace-switch"
       value={active}
       onChange={(value) => {
         if (value === active || !confirmDiscardChanges()) return;
-        navigate(value === "agent" ? `/agent/${groupId}` : `/groups/${groupId}`);
+        navigate(groupDirectoryLink(value === "agent" ? `/agent/${groupId}` : `/groups/${groupId}`, params));
       }}
       options={[
         { value: "agent", label: "Agent 工作台", icon: <ApiOutlined /> },

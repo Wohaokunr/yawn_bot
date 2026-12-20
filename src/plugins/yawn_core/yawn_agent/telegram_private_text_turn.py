@@ -204,6 +204,23 @@ async def _run_text_turn(  # noqa: PLR0913
         return TelegramTextTurnResult(notice=_UNAVAILABLE, suggest_retry=True)
 
 
+def _guarded_completion(
+    complete: TelegramCompletion,
+    current: Callable[[], Awaitable[bool]],
+) -> TelegramCompletion:
+    async def complete_if_current(
+        messages: list[ChatCompletionMessageParam],
+        tools: list[ChatCompletionToolParam],
+        *,
+        tool_choice: str,
+    ) -> ChatCompletionMessage | None:
+        if not await current():
+            return None
+        return await complete(messages, tools, tool_choice=tool_choice)
+
+    return complete_if_current
+
+
 async def run_telegram_scheduled_turn(  # noqa: PLR0913 - explicit scoped capability
     key: TelegramTextHistoryKey,
     firing: Firing,
@@ -237,16 +254,7 @@ async def run_telegram_scheduled_turn(  # noqa: PLR0913 - explicit scoped capabi
     if not await current():
         return None
 
-    async def complete_if_current(
-        messages: list[ChatCompletionMessageParam],
-        tools: list[ChatCompletionToolParam],
-        *,
-        tool_choice: str,
-    ) -> ChatCompletionMessage | None:
-        if not await current():
-            return None
-        return await complete(messages, tools, tool_choice=tool_choice)
-
+    complete_if_current = _guarded_completion(complete, current)
     try:
         if use_toolbox:
             reply = await asyncio.wait_for(
@@ -279,16 +287,7 @@ async def run_telegram_handoff_turn(  # noqa: PLR0913 - one confirmed tool
     """Enter the original Agent handoff with only the authorized handoff data."""
     from .private_prompt import PRIVATE_HANDOFF_TURN
 
-    async def complete_if_current(
-        messages: list[ChatCompletionMessageParam],
-        tools: list[ChatCompletionToolParam],
-        *,
-        tool_choice: str,
-    ) -> ChatCompletionMessage | None:
-        if not await current():
-            return None
-        return await complete(messages, tools, tool_choice=tool_choice)
-
+    complete_if_current = _guarded_completion(complete, current)
     if not await current():
         return None
     messages = await _messages(

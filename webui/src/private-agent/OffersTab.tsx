@@ -1,5 +1,5 @@
 import { BellOutlined, BulbOutlined, ClockCircleOutlined, HistoryOutlined, ReloadOutlined, SaveOutlined, SendOutlined, UserOutlined } from "@ant-design/icons";
-import { Alert, App as AntApp, Button, Checkbox, Collapse, Empty, Input, InputNumber, Popconfirm, Segmented, Select, Skeleton, Space, Switch, Tag, Typography } from "antd";
+import { Alert, App as AntApp, Button, Checkbox, Collapse, Empty, Input, InputNumber, Popconfirm, Segmented, Skeleton, Space, Switch, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import { privateApi, type OfferCandidate, type OfferKind, type OfferLogRow, type OfferSettings, type OfferUserDetail, type OfferUserRow } from "./private-api";

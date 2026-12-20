@@ -1,5 +1,15 @@
 export type SessionRole = "admin" | "guest" | "user";
 
+export type Platform = "qq" | "telegram";
+export type GameId = "werewolf" | "rpg";
+
+export interface LoginOptions {
+  user: boolean;
+  guest: boolean;
+  telegram: boolean;
+  rememberDays: number;
+}
+
 export interface SessionCapabilities {
   adminConsole: boolean;
   adminWrite: boolean;
@@ -13,6 +23,10 @@ export interface AuthSessionData {
   authenticated: true;
   role: SessionRole;
   csrfToken: string;
+  sessionKey: string;
+  platforms?: Platform[];
+  features?: Record<string, { group: string[]; private: string[] }>;
+  games?: GameId[];
   expiresAt: number;
   capabilities: SessionCapabilities;
   /** 个人账号会话的 QQ 号 */
@@ -41,4 +55,23 @@ export interface LoginInfo {
   device: string;
   activeCount: number;
   previous: LoginRecord | null;
+}
+
+export const SESSION_CHANNEL = "yawnbot.auth.changed";
+
+// 同一页收发共用一个频道对象，避免登录成功后收到自己的消息并丢失当前链接。
+let channel: BroadcastChannel | undefined;
+
+export function watchSessionChanges(onChange: () => void) {
+  if (!window.BroadcastChannel) return;
+  channel = new BroadcastChannel(SESSION_CHANNEL);
+  channel.onmessage = onChange;
+  return () => {
+    channel?.close();
+    channel = undefined;
+  };
+}
+
+export function notifySessionChange() {
+  channel?.postMessage(null);
 }

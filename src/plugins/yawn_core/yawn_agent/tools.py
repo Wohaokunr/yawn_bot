@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0912,PLR0913,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,PLR0915,PLR2004
+# ruff: noqa: E501, I001, TID252, PLR0912, PLR0913, PLR0917, C901, TRY003, TRY301, PLR0915
 """群聊 Agent 的严格工具 schema 与 OneBot 执行器。"""
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ from .tool_args import (
 )
 from .tool_execution import NativeGroupReader, ToolExecutionContext, ToolExecutionResult, ToolHandlerResult
 from .tool_handlers import dispatch_tool
-from .tool_support import _compact_onebot_message, _jsonable, _tool_result_limit
+from .tool_support import _jsonable, _tool_result_limit
 from .tool_router import (
     MAX_TOOL_ROUNDS,
     dialogue_tool_round_limit,
@@ -224,6 +224,7 @@ def build_tool_schemas(
         _TOOL_DEFINITIONS if native_group is None
         else (*_TOOL_DEFINITIONS, *NATIVE_PROPOSAL_TOOLS)
     )
+    native_names = native_group.tools if native_group else None
     for definition in definitions:
         if definition.name in NATIVE_PROPOSAL_TOOL_NAMES and (
             native_group is None
@@ -231,7 +232,7 @@ def build_tool_schemas(
             or not port.propose_only
         ):
             continue
-        if native_group is not None and definition.name not in native_group.tools:
+        if native_names is not None and definition.name not in native_names:
             continue
         if include_names is not None and definition.name not in include_names:
             continue
@@ -346,7 +347,6 @@ async def _discover_tools_for_actor(
     capabilities: BotGroupCapabilities,
     actor_can_manage: bool | None = None,
     privileged_allowlist: set[str] | frozenset[str] | None = None,
-    eligible_names: frozenset[str] | None = None,
     native_group: NativeGroupReader | None = None,
 ) -> dict[str, Any]:
     """Discover eligible tools without preloading their schemas.
@@ -355,14 +355,15 @@ async def _discover_tools_for_actor(
     computed them. Controlled discovery still upgrades bot capabilities lazily.
     """
 
-    if actor_can_manage is None:
+    eligible_names = await native_group.visible_tools() if native_group else None
+    if actor_can_manage is None and native_group is None:
         actor_can_manage = bool(
             actor_user_id is not None
             and await user_can_manage_group(bot, group_id, actor_user_id)
         )
     allow_admin_tools = bool(actor_can_manage)
     effective_capabilities = capabilities
-    if allow_admin_tools and not capabilities.can_manage:
+    if native_group is None and allow_admin_tools and not capabilities.can_manage:
         effective_capabilities = await probe_group_capabilities(bot, group_id)
 
     allowlist = set(privileged_allowlist or ())
@@ -871,7 +872,6 @@ async def _dispatch_authorized(
             session=runtime_context.session,
             capabilities=runtime_context.capabilities,
             actor_can_manage=runtime_context.actor_can_manage,
-            eligible_names=await reader.visible_tools() if reader is not None else None,
             native_group=reader,
             privileged_allowlist=(
                 set(runtime_context.privileged_allowlist)

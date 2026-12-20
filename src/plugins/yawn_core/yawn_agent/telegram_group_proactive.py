@@ -56,12 +56,12 @@ if TYPE_CHECKING:
 
     from .conversation import ConversationBatch
 
-_FOLLOWUP_FLAG = "TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION"
-_FLAG = "TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION"
+FOLLOWUP_FLAG = "TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION"
+INTERJECTION_FLAG = "TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION"
 _PROBE_SECONDS = 60
 _MAX_PROBED_ROOMS = 64
-_DAILY_CAP = 3
-_MIN_GAP = timedelta(minutes=10)
+DAILY_CAP = 3
+MIN_GAP = timedelta(minutes=10)
 _MAX_TEXT = 4000
 _probes: OrderedDict[tuple[int, int], float] = OrderedDict()
 
@@ -87,8 +87,8 @@ def _day_count(config: GroupAgentConfig, now: datetime) -> int:
 
 
 def _native_limit(config: GroupAgentConfig, now: datetime) -> bool:
-    return _day_count(config, now) < min(config.daily_limit, _DAILY_CAP) and (
-        config.last_proactive_at is None or now - config.last_proactive_at >= _MIN_GAP
+    return _day_count(config, now) < min(config.daily_limit, DAILY_CAP) and (
+        config.last_proactive_at is None or now - config.last_proactive_at >= MIN_GAP
     )
 
 
@@ -97,12 +97,16 @@ def _short_enabled(
 ) -> bool:
     adapter = bot.adapter
     return (
-        os.getenv(_FOLLOWUP_FLAG) == "1"
+        os.getenv(FOLLOWUP_FLAG) == "1"
         and config.proactive_enabled
         and config.short_conversation_enabled
         and isinstance(adapter, Adapter)
         and adapter.allows_group_context(bot, event.chat.id)
     )
+
+
+def followup_limit(config: GroupAgentConfig | None) -> int:
+    return min(2, persona_behavior(config).max_followup_bot_turns)
 
 
 def start_native_short_conversation(
@@ -112,7 +116,7 @@ def start_native_short_conversation(
     canonical_bot: int,
     config: GroupAgentConfig,
 ) -> None:
-    cap = min(2, persona_behavior(config).max_followup_bot_turns)
+    cap = followup_limit(config)
     if cap > 1 and _short_enabled(bot, event, config):
         mark_bot_reply(
             canonical_bot, group, topic=None, source="telegram", max_bot_turns=cap
@@ -223,7 +227,7 @@ async def consider_active_interjection(  # noqa: C901, PLR0911 - independent nat
                 bot, event, admission[3]
             )
         return (
-            os.environ.get(_FLAG) == "1"
+            os.environ.get(INTERJECTION_FLAG) == "1"
             and isinstance(adapter, Adapter)
             and adapter.allows_group_context(bot, event.chat.id)
         )
@@ -279,7 +283,7 @@ async def consider_active_interjection(  # noqa: C901, PLR0911 - independent nat
                 if config is None or not (
                     _native_limit(config, now)
                     if batch is None
-                    else _day_count(config, now) < min(config.daily_limit, _DAILY_CAP)
+                    else _day_count(config, now) < min(config.daily_limit, DAILY_CAP)
                 ):
                     return
                 if batch is None and not await _active_window(

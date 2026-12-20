@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import math
 import time
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -627,30 +626,30 @@ def decay_amount(points: int, last_active: date | None, today: date, record: dic
     return max(min(amount, points - floor), 0)
 
 
-async def run_decay(session: Any, *, now: datetime) -> dict[int, int]:
-    """所有人结算一次衰减。不提交事务。返回 {user_id: 掉了多少}。"""
+async def run_decay(session: Any, *, now: datetime, platforms: list[str] | None = None) -> dict[int, int]:
+    """按平台结算衰减，定时任务默认覆盖全部账号。不提交事务。返回 {user_id: 掉了多少}。"""
 
     from sqlalchemy import select
 
     from . import affinity
     from .data_models.bot_user import BotUser
-    from .data_models.identity import QQ, user_identity
 
     pol = load_policy()
     if not (pol.enabled and pol.decay.enabled) or affinity.ledger_known_missing():
         return {}
     today = now.date()
 
-    rows = (await session.scalars(select(BotUser).where(BotUser.affinity > 0))).all()
+    query = select(BotUser).where(BotUser.affinity > 0)
+    if platforms is not None:
+        query = query.where(BotUser.platform.in_(platforms))
+    rows = (await session.scalars(query)).all()
     if not rows:
         return {}
     active = await last_active_days(session, [int(user.user_id) for user in rows])
     result: dict[int, int] = {}
     for user in rows:
         uid, points = int(user.user_id), int(user.affinity or 0)
-        # QQ 保留旧文件名（含迁移前的负数 ID）。非 QQ 使用真实的平台内 ID。
-        files = nullcontext() if user.platform == QQ else store.user_files(uid, user_identity(user))
-        with files:
+        with store.account_files(user):
             record = store.load(uid) if store.exists(uid) else store.empty_record()
             amount = decay_amount(points, active.get(uid), today, record, pol)
             if amount <= 0:

@@ -1,5 +1,6 @@
 // 狼人杀管理台的纯逻辑：阶段/角色/死因字典、局势推算、事件筛选与计票汇总。
 // 不依赖 React，便于单测；未知的阶段、角色、死因一律原样兜底显示。
+import { formatTime } from "../time";
 import type { WwEvent, WwGame, WwPlayer } from "./types";
 
 // ── 阶段 ──────────────────────────────────────────────
@@ -17,6 +18,7 @@ export interface PhaseInfo {
 const PHASES: Record<string, Omit<PhaseInfo, "key">> = {
   SIGNUP: { label: "报名中", stage: "signup", hint: "等待玩家报名，满员或房主发车后开局" },
   DEALING: { label: "发牌中", stage: "signup", hint: "正在私聊下发身份卡" },
+  NIGHT: { label: "夜晚", stage: "night", hint: "夜间行动中" },
   NIGHT_HALFBLOOD: { label: "混血儿认主", stage: "night", hint: "首夜混血儿率先睁眼选择主人" },
   NIGHT_GUARD: { label: "守卫守人", stage: "night", hint: "守卫选择今晚守护的玩家" },
   NIGHT_WOLVES: { label: "狼人行动", stage: "night", hint: "狼队讨论并选择刀口" },
@@ -55,14 +57,14 @@ export function phaseInfo(phase: string | null | undefined, fallbackLabel?: stri
   return { key, label: fallbackLabel || key || "未知阶段", stage, hint: "" };
 }
 
-export const STAGE_META: Record<WwStage, { label: string; tone: string; icon: string }> = {
-  signup: { label: "报名", tone: "blue", icon: "📝" },
-  night: { label: "黑夜", tone: "night", icon: "🌙" },
-  dawn: { label: "天亮", tone: "orange", icon: "🌅" },
-  sheriff: { label: "警长竞选", tone: "gold", icon: "⭐" },
-  day: { label: "白天发言", tone: "green", icon: "☀️" },
-  vote: { label: "投票", tone: "red", icon: "🗳️" },
-  ended: { label: "结束", tone: "gray", icon: "🏁" },
+export const STAGE_META: Record<WwStage, { label: string; tone: string }> = {
+  signup: { label: "报名", tone: "blue" },
+  night: { label: "黑夜", tone: "night" },
+  dawn: { label: "天亮", tone: "orange" },
+  sheriff: { label: "竞选", tone: "gold" },
+  day: { label: "发言", tone: "green" },
+  vote: { label: "投票", tone: "red" },
+  ended: { label: "结束", tone: "gray" },
 };
 
 /** 一局的主流程：用于卡片与观战室顶部的进度条 */
@@ -76,26 +78,26 @@ export function isNight(phase: string | null | undefined): boolean {
 
 export interface RoleInfo {
   role: string;
-  icon: string;
+  mark: string;
   faction: "wolf" | "good";
   kind: "wolf" | "god" | "villager" | "third";
 }
 
 const ROLES: Record<string, Omit<RoleInfo, "role">> = {
-  狼人: { icon: "🐺", faction: "wolf", kind: "wolf" },
-  狼王: { icon: "👑", faction: "wolf", kind: "wolf" },
-  白狼王: { icon: "🤍", faction: "wolf", kind: "wolf" },
-  隐狼: { icon: "🫥", faction: "wolf", kind: "wolf" },
-  村民: { icon: "🧑‍🌾", faction: "good", kind: "villager" },
-  混血儿: { icon: "🧬", faction: "good", kind: "villager" },
-  预言家: { icon: "🔮", faction: "good", kind: "god" },
-  女巫: { icon: "🧪", faction: "good", kind: "god" },
-  猎人: { icon: "🏹", faction: "good", kind: "god" },
-  白痴: { icon: "🤪", faction: "good", kind: "god" },
-  守卫: { icon: "🛡️", faction: "good", kind: "god" },
-  骑士: { icon: "⚔️", faction: "good", kind: "god" },
-  禁言长老: { icon: "🤐", faction: "good", kind: "god" },
-  守墓人: { icon: "🪦", faction: "good", kind: "god" },
+  狼人: { mark: "狼", faction: "wolf", kind: "wolf" },
+  狼王: { mark: "王", faction: "wolf", kind: "wolf" },
+  白狼王: { mark: "白", faction: "wolf", kind: "wolf" },
+  隐狼: { mark: "隐", faction: "wolf", kind: "wolf" },
+  村民: { mark: "民", faction: "good", kind: "villager" },
+  混血儿: { mark: "混", faction: "good", kind: "villager" },
+  预言家: { mark: "预", faction: "good", kind: "god" },
+  女巫: { mark: "巫", faction: "good", kind: "god" },
+  猎人: { mark: "猎", faction: "good", kind: "god" },
+  白痴: { mark: "愚", faction: "good", kind: "god" },
+  守卫: { mark: "守", faction: "good", kind: "god" },
+  骑士: { mark: "骑", faction: "good", kind: "god" },
+  禁言长老: { mark: "禁", faction: "good", kind: "god" },
+  守墓人: { mark: "墓", faction: "good", kind: "god" },
 };
 
 export function roleInfo(role: string | null | undefined, faction?: string | null): RoleInfo {
@@ -103,7 +105,7 @@ export function roleInfo(role: string | null | undefined, faction?: string | nul
   const known = ROLES[name];
   if (known) return { role: name, ...known };
   const isWolf = faction === "wolf" || name.includes("狼");
-  return { role: name || "未知", icon: isWolf ? "🐺" : "❔", faction: isWolf ? "wolf" : "good", kind: isWolf ? "wolf" : "villager" };
+  return { role: name || "未知", mark: name.slice(0, 1) || "?", faction: isWolf ? "wolf" : "good", kind: isWolf ? "wolf" : "villager" };
 }
 
 export function factionLabel(faction: string | null | undefined): string {
@@ -112,21 +114,21 @@ export function factionLabel(faction: string | null | undefined): string {
   return "未知阵营";
 }
 
-export const DEATH_CAUSE: Record<string, { label: string; icon: string }> = {
-  WOLF_KILL: { label: "夜晚遇袭", icon: "🐺" },
-  WITCH_POISON: { label: "女巫毒杀", icon: "🧪" },
-  VOTED: { label: "放逐出局", icon: "🗳️" },
-  HUNTER_SHOT: { label: "猎人开枪", icon: "🏹" },
-  SELF_DETONATION: { label: "狼人自爆", icon: "💥" },
-  KNIGHT_KILL: { label: "骑士决斗", icon: "⚔️" },
-  KNIGHT_DEATH: { label: "决斗殉身", icon: "🩸" },
-  WOLF_KING_SHOT: { label: "狼王开枪", icon: "👑" },
-  WHITE_WOLF_KING_BOOM: { label: "白狼王自爆带人", icon: "💥" },
+const DEATH_CAUSE: Record<string, string> = {
+  WOLF_KILL: "夜晚遇袭",
+  WITCH_POISON: "女巫毒杀",
+  VOTED: "放逐出局",
+  HUNTER_SHOT: "猎人开枪",
+  SELF_DETONATION: "狼人自爆",
+  KNIGHT_KILL: "骑士决斗",
+  KNIGHT_DEATH: "决斗殉身",
+  WOLF_KING_SHOT: "狼王开枪",
+  WHITE_WOLF_KING_BOOM: "白狼王自爆带人",
 };
 
 export function deathLabel(cause: string | null | undefined): string {
   if (!cause) return "出局";
-  return DEATH_CAUSE[cause]?.label ?? cause;
+  return DEATH_CAUSE[cause] ?? cause;
 }
 
 // ── 事件 ──────────────────────────────────────────────
@@ -355,9 +357,12 @@ export function phaseElapsed(startedAt: string | null | undefined, now: number):
 }
 
 /** 剩余秒数：优先用引擎给的精确值，否则用阶段开始时间 + 配置窗口估算 */
-export function phaseCountdown(game: WwGame, timeouts: Record<string, number> | undefined, now: number): { remaining: number; total: number | null; estimated: boolean } | null {
+export function phaseCountdown(game: WwGame, timeouts: Record<string, number> | undefined, now: number, updatedAt = now): { remaining: number; total: number | null; estimated: boolean } | null {
   const total = timeouts?.[game.phase ?? ""] ?? null;
-  if (typeof game.phaseRemaining === "number") return { remaining: Math.max(0, Math.round(game.phaseRemaining)), total, estimated: false };
+  if (typeof game.phaseRemaining === "number") {
+    const elapsed = Math.max(0, Math.floor((now - updatedAt) / 1000));
+    return { remaining: Math.max(0, Math.round(game.phaseRemaining) - elapsed), total, estimated: false };
+  }
   const elapsed = phaseElapsed(game.phaseStartedAt, now);
   if (elapsed === null || !total) return null;
   return { remaining: Math.max(0, total - elapsed), total, estimated: true };
@@ -396,23 +401,13 @@ export function seatPosition(seat: number, total: number, radius = 42): { x: num
   return { x: 50 + radius * Math.cos(angle), y: 50 + radius * Math.sin(angle) };
 }
 
-/** 时间线用的短时间：同一天只显示时分秒 */
 export function clockTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString("zh-CN", { hour12: false });
+  return formatTime(value).slice(11) || "—";
 }
 
-/** 列表用的紧凑日期：今年省略年份 */
 export function shortDateTime(value: string | null | undefined, now = Date.now()): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const day = `${date.getMonth() + 1}/${date.getDate()}`;
-  return `${sameYear ? "" : `${date.getFullYear()}/`}${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const time = formatTime(value);
+  return time.slice(time.slice(0, 4) === formatTime(now).slice(0, 4) ? 5 : 0, 16);
 }
 
 /** 每日统计补齐没有对局的日子，柱状图才能看出空档 */

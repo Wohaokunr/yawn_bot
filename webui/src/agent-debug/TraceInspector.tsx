@@ -40,7 +40,7 @@ export function TraceInspector({
   groupId: string;
   traces: ExecutionTracesState;
   stats: AgentExecutionTraceStats | null;
-  onReplay: (trace: AgentExecutionTrace) => void;
+  onReplay?: (trace: AgentExecutionTrace) => void;
   onCompare: (traceId: string) => void;
 }): React.JSX.Element {
   const trace = traces.selectedTrace;
@@ -60,7 +60,7 @@ export function TraceInspector({
     loading={traces.detailLoading}
     starred={traces.starred.includes(trace.traceId)}
     onToggleStar={() => traces.toggleStar(trace.traceId)}
-    onReplay={() => onReplay(trace)}
+    onReplay={onReplay ? () => onReplay(trace) : undefined}
     onCompare={() => onCompare(trace.traceId)}
   />;
 }
@@ -81,7 +81,7 @@ function TraceDetail({
   loading: boolean;
   starred: boolean;
   onToggleStar: () => void;
-  onReplay: () => void;
+  onReplay?: () => void;
   onCompare: () => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
@@ -136,9 +136,9 @@ function TraceDetail({
         <Tooltip title={starred ? "取消收藏" : "收藏这条 Trace"}>
           <Button aria-label={starred ? "取消收藏" : "收藏"} icon={starred ? <StarFilled className="dbg-star-on" /> : <StarOutlined />} onClick={onToggleStar} />
         </Tooltip>
-        <Tooltip title={canReplay ? "把这条 Trace 的触发消息带进模拟实验室" : "这条 Trace 没有可回放的消息"}>
+        {onReplay && <Tooltip title={canReplay ? "把这条 Trace 的触发消息带进模拟实验室" : "这条 Trace 没有可回放的消息"}>
           <Button icon={<PlayCircleOutlined />} disabled={!canReplay} onClick={onReplay}>回放</Button>
-        </Tooltip>
+        </Tooltip>}
         <Tooltip title="和另一条 Trace 并排对比">
           <Button icon={<DiffOutlined />} onClick={onCompare}>对比</Button>
         </Tooltip>

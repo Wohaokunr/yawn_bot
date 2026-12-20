@@ -31,21 +31,8 @@ class MediaContextProjection:
     content_blocks: list[dict[str, Any]]
     resolutions: list[MediaResolution]
 
-    @property
-    def has_visual_blocks(self) -> bool:
-        return any(item.block is not None for item in self.resolutions)
-
 
 _HINT_HISTORY_MAX_MINUTES = 15
-
-
-def query_requests_historical_media(
-    query_text: str | None, *, media_hint: bool = False
-) -> bool:
-    """兼容旧调用；历史图片是否绑定不再看字面，只看路由模型的 ``media_hint``。"""
-
-    del query_text
-    return bool(media_hint)
 
 
 def _recent_image_history_ids(
@@ -294,8 +281,8 @@ def _trace_media_selection(
             "媒体候选选择",
             status="success",
             output={
-                "effective_query_preview": effective.text[:320],
-                "media_requested": effective.media_requested,
+                "effective_query_preview": effective.primary[:320],
+                "media_requested": effective.media_binding,
                 "router_media_hint": media_hint,
                 "effective_turn_message_ids": list(effective.message_ids),
                 "effective_turn_media_ids": list(effective.media_message_ids),
@@ -348,7 +335,7 @@ async def resolve_media_context(
         media_hint=media_hint,
         actor_user_id=actor_user_id,
     )
-    if effective.media_requested:
+    if effective.media_binding:
         preferred_history_ids = list(effective.media_message_ids)
         history_ids = preferred_history_ids or _recent_image_history_ids(
             selected_history
@@ -648,7 +635,6 @@ __all__ = [
     "project_context_for_llm",
     "project_tool_result_media",
     "public_media_diagnostics",
-    "query_requests_historical_media",
     "resolve_media_context",
     "strip_internal_media_metadata",
 ]

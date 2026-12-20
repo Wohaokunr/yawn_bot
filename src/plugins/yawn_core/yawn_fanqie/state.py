@@ -184,8 +184,9 @@ async def _enqueue(job_id: int) -> bool:
         return True
 
 
+@get_driver().on_bot_connect
 async def _fill_waiting_queue() -> None:
-    """从数据库补入仍排队的任务，避免启动时超过队列容量的任务悬挂。"""
+    """补入可投递平台的任务。无配置反连的 QQ 在首次上线后才进入范围。"""
 
     if _queue is None:
         return
@@ -193,7 +194,7 @@ async def _fill_waiting_queue() -> None:
         async with get_session() as session:
             result = await session.execute(
                 select(FanqieJob.id)
-                .where(FanqieJob.status == "queued")
+                .where(FanqieJob.status == "queued", FanqieJob.platform_scope())
                 .order_by(FanqieJob.id)
                 .limit(config.fanqie_queue_max)
             )
@@ -945,10 +946,9 @@ async def delete_job(
         if job is None or (selection and not selection.matches(job)):
             logger.debug(f"番茄任务删除跳过：job_id={job_id} reason=missing")
             return False
-        if selection and (
-            job.status not in {"completed", "cancelled", "failed"}
-            or (job.output_path and not selection.owns_file(job.output_path))
-        ):
+        if job.status not in {"completed", "cancelled", "failed"}:
+            return False
+        if selection and job.output_path and not selection.owns_file(job.output_path):
             return False
         if job.output_path:
             path = _owned_path(job.output_path)

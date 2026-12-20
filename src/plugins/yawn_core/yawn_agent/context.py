@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0912,PLR0913,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,RUF046,DTZ005
+# ruff: noqa: E501, PLR0912, PLR0913, C901, ARG001, RUF046
 """群聊 Agent 上下文和活跃度计算。"""
 
 from __future__ import annotations
@@ -104,6 +104,18 @@ class CurrentTurn:
         if self.truncated:
             payload["truncated"] = True
         return payload
+
+
+def turn_prompt_payload(current_turn: CurrentTurn | dict[str, Any] | None) -> dict[str, Any]:
+    if current_turn is None:
+        return {}
+    if isinstance(current_turn, dict):
+        return dict(current_turn)
+    prompt_dict = getattr(current_turn, "prompt_dict", None)
+    if callable(prompt_dict):
+        value = prompt_dict()
+        return dict(value) if isinstance(value, dict) else {}
+    return {}
 
 
 def build_current_turn(
@@ -361,4 +373,5 @@ __all__ = [
     "now_beijing",
     "topic_break_before",
     "trim_context_messages",
+    "turn_prompt_payload",
 ]

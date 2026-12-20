@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0911,PLR0912,PLR0913,PLR0915,PLR0917,PLR2004,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,PLW0603,FAST002
+# ruff: noqa: E501, I001, TID252, PLR0912, PLR0913, PLR0915, PLR0917, C901, ARG001, FAST002
 """狼人杀 / 跑团子插件的对局管理端点。
 
 实时对局读取子插件进程内注册表（一群一局、单进程部署前提下的
@@ -16,111 +16,39 @@ from enum import Enum
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot import get_plugin_config, logger
 from nonebot_plugin_orm import get_session
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import String, func, or_, select
 
 from ..data_models.bot_group import BotGroup
+from ..game_registry import game_module
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok, page_params
 from .hub import hub
 from .service import iso, page_meta
-from ..replay import load_replay  # noqa: TID252
+from ..replay import load_replay
 
 router = APIRouter(prefix=API_PATH)
 
-_ww_state_module: Any = None
-_ww_state_resolved = False
-_ww_game_log_module: Any = None
-_ww_game_log_resolved = False
-_rpg_state_module: Any = None
-_rpg_state_resolved = False
-_rpg_engine_module: Any = None
-_rpg_engine_resolved = False
-_rpg_config_instance: Any = None
-_rpg_config_resolved = False
-
 
 def _werewolf_game_log() -> Any | None:
-    """延迟解析狼人杀可视化事件日志模块；子插件缺失时返回 None。
-
-    仅在解析成功后缓存；失败不落缓存，子插件随后加载成功时下次
-    调用即可自动恢复（与前端提示语义一致）。
-    """
-    global _ww_game_log_module, _ww_game_log_resolved
-    if not _ww_game_log_resolved:
-        try:
-            from ..yawn_werewolf import game_log as module  # pyright: ignore[reportMissingImports]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"狼人杀子插件不可用，事件日志降级：{exc}")
-            return None
-        _ww_game_log_module = module
-        _ww_game_log_resolved = True
-    return _ww_game_log_module
+    return game_module("werewolf", "game_log")
 
 
 def _werewolf_state() -> Any | None:
-    """延迟解析狼人杀状态模块；子插件缺失或损坏时返回 None。
-
-    仅在解析成功后缓存，失败下次重试（同 ``_werewolf_game_log``）。
-    """
-    global _ww_state_module, _ww_state_resolved
-    if not _ww_state_resolved:
-        try:
-            from ..yawn_werewolf import state as module  # pyright: ignore[reportMissingImports]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"狼人杀子插件不可用，对局监控降级：{exc}")
-            return None
-        _ww_state_module = module
-        _ww_state_resolved = True
-    return _ww_state_module
+    return game_module("werewolf", "state")
 
 
 def _rpg_state() -> Any | None:
-    """延迟解析跑团状态模块；子插件缺失或损坏时返回 None。
-
-    仅在解析成功后缓存，失败下次重试（同 ``_werewolf_state``）。
-    """
-    global _rpg_state_module, _rpg_state_resolved
-    if not _rpg_state_resolved:
-        try:
-            from ..yawn_rpg import state as module  # pyright: ignore[reportMissingImports]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"跑团子插件不可用，对局监控降级：{exc}")
-            return None
-        _rpg_state_module = module
-        _rpg_state_resolved = True
-    return _rpg_state_module
+    return game_module("rpg", "state")
 
 
 def _rpg_engine() -> Any | None:
-    """延迟解析跑团引擎投影/行动模块，失败时保持 WebUI 可用。"""
-    global _rpg_engine_module, _rpg_engine_resolved
-    if not _rpg_engine_resolved:
-        try:
-            from ..yawn_rpg import engine as module  # pyright: ignore[reportMissingImports]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"跑团引擎不可用，对局详情降级：{exc}")
-            return None
-        _rpg_engine_module = module
-        _rpg_engine_resolved = True
-    return _rpg_engine_module
+    return game_module("rpg", "engine")
 
 
 def _rpg_config() -> Any | None:
-    """延迟读取跑团配置；子插件不可用时返回 None。"""
-    global _rpg_config_instance, _rpg_config_resolved
-    if not _rpg_config_resolved:
-        try:
-            from ..yawn_rpg.config import Config  # pyright: ignore[reportMissingImports]
-
-            _rpg_config_instance = get_plugin_config(Config)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"跑团子插件不可用，行动配置降级：{exc}")
-            return None
-        _rpg_config_resolved = True
-    return _rpg_config_instance
+    return getattr(game_module("rpg"), "config", None)
 
 
 class RpgActionSubmit(BaseModel):
@@ -197,14 +125,16 @@ def _worker_alive(game: Any) -> bool:
 # ── 实时对局快照（只读内存） ───────────────────────────────
 
 
-def _ww_live_game(state: Any, game: Any) -> dict[str, Any]:
-    """狼人杀单局快照：完整信息（含身份），前端负责默认遮蔽。
+def _public_ww_phase(phase: str | None) -> str | None:
+    return "NIGHT" if phase and phase.startswith("NIGHT_") else phase
 
-    新字段一律 ``getattr`` 容错读取：玩法子插件演进（房规、阶段截止时间等）
-    与管理台各自合并时，任一方先上线都不应让快照报错。
-    """
+
+def _ww_live_game(state: Any, game: Any, *, reveal: bool = False) -> dict[str, Any]:
+    """投屏时不下发身份、夜间子阶段或仍在等待的私人行动。"""
+    phase = _enum_value(game.phase)
+    remaining = getattr(state, "phase_remaining", None)
     silenced_seat = getattr(game, "silenced_seat", None)
-    role_requests = getattr(game, "role_requests", None) or {}
+    role_requests = (getattr(game, "role_requests", None) or {}) if reveal else {}
     players = [
         {
             "seat": player.seat,
@@ -213,21 +143,20 @@ def _ww_live_game(state: Any, game: Any) -> dict[str, Any]:
             "isAi": player.is_ai,
             "alive": player.alive,
             "isSheriff": player.is_sheriff,
-            "role": _enum_value(player.role),
-            "faction": _enum_value(player.faction),
+            "role": _enum_value(player.role) if reveal else None,
+            "faction": _enum_value(player.faction) if reveal else None,
             "deathRound": player.death_round,
-            "deathCause": _enum_value(player.death_cause),
-            # 以下为管理员上帝视角的细节状态，前端在“显示身份”关闭时遮蔽
+            "deathCause": _enum_value(player.death_cause) if reveal else None,
             "dmOk": getattr(player, "dm_ok", True),
             "canVote": getattr(player, "can_vote", True),
-            "idiotRevealed": getattr(player, "idiot_revealed", False),
+            "idiotRevealed": reveal and getattr(player, "idiot_revealed", False),
             "sheriffCandidate": getattr(player, "sheriff_candidate", False),
-            "ownerSeat": getattr(player, "owner_seat", None),
-            "saveUsed": getattr(player, "save_used", False),
-            "poisonUsed": getattr(player, "poison_used", False),
+            "ownerSeat": getattr(player, "owner_seat", None) if reveal else None,
+            "saveUsed": reveal and getattr(player, "save_used", False),
+            "poisonUsed": reveal and getattr(player, "poison_used", False),
             "silenced": silenced_seat is not None and player.seat == silenced_seat,
             "requestedRole": _enum_value(role_requests.get(player.user_id)),
-            "pendingAction": _ww_pending_kind(game, player.user_id),
+            "pendingAction": _ww_pending_kind(game, player.user_id) if reveal else None,
         }
         for player in sorted(game.players, key=lambda p: p.seat)
     ]
@@ -244,8 +173,8 @@ def _ww_live_game(state: Any, game: Any) -> dict[str, Any]:
         "groupId": game.group_id,
         "hostUserId": game.host_user_id,
         "board": game.board,
-        "phase": _enum_value(game.phase),
-        "phaseLabel": _WW_PHASE_LABELS.get(_enum_value(game.phase) or "", ""),
+        "phase": phase if reveal else _public_ww_phase(phase),
+        "phaseLabel": _WW_PHASE_LABELS.get(phase or "", ""),
         "roundNo": game.round_no,
         "currentSpeaker": game.current_speaker,
         "signupCount": len(game.signup_user_ids),
@@ -263,7 +192,7 @@ def _ww_live_game(state: Any, game: Any) -> dict[str, Any]:
         "voteTargets": list(getattr(game, "vote_targets", None) or []),
         "voteExclude": list(getattr(game, "vote_exclude", None) or []),
         "eventLogId": getattr(game, "event_log_id", None),
-        "phaseRemaining": _ww_phase_remaining(state, game),
+        "phaseRemaining": remaining(game) if remaining else None,
         "phaseStartedAt": _ww_phase_started_at(game.group_id),
         "rules": _ww_rules(game),
     }
@@ -278,34 +207,13 @@ def _ww_pending_kind(game: Any, user_id: int) -> str | None:
     return None
 
 
-def _ww_phase_remaining(state: Any, game: Any) -> float | None:
-    """当前阶段剩余秒数；玩法子插件提供 ``phase_remaining`` 时才有值。"""
-    func = getattr(state, "phase_remaining", None)
-    if not callable(func):
-        return None
-    try:
-        value: Any = func(game)
-    except Exception:  # noqa: BLE001
-        return None
-    if value is None:
-        return None
-    try:
-        return max(0.0, round(float(value), 1))
-    except (TypeError, ValueError):
-        return None
-
-
 def _ww_phase_started_at(group_id: int) -> str | None:
     """最近一次阶段切换的时间（取可视化事件日志里最后一条 phase 事件）。"""
     game_log = _werewolf_game_log()
     if game_log is None:
         return None
-    try:
-        events = game_log.events(group_id)
-    except Exception:  # noqa: BLE001
-        return None
-    for event in reversed(events):
-        if event.type == "phase":
+    for event in reversed(game_log.events(group_id)):
+        if event.type == game_log.TYPE_PHASE:
             return event.ts
     return None
 
@@ -374,7 +282,7 @@ def _rpg_live_game(state: Any, game: Any) -> dict[str, Any]:
     }
 
 
-def _rpg_action_snapshot(  # noqa: PLR0913
+def _rpg_action_snapshot(
     kind: Any,
     user_id: int,
     *,
@@ -479,11 +387,18 @@ async def _group_names(group_ids: set[int]) -> dict[int, str | None]:
 
 
 @router.get("/games/live")
-async def get_live_games(_session: AdminReadSession) -> dict[str, Any]:
-    ww = _werewolf_state()
-    rpg = _rpg_state()
+async def get_live_games(
+    _session: AdminReadSession,
+    *,
+    kind: Literal["werewolf", "rpg"] | None = None,
+    reveal: bool = False,
+) -> dict[str, Any]:
+    ww = _werewolf_state() if kind in (None, "werewolf") else None
+    rpg = _rpg_state() if kind in (None, "rpg") else None
     ww_games = (
-        [_ww_live_game(ww, game) for game in ww.all_games()] if ww is not None else []
+        [_ww_live_game(ww, game, reveal=reveal) for game in ww.all_games()]
+        if ww is not None
+        else []
     )
     rpg_games = (
         [_rpg_live_game(rpg, game) for game in rpg.all_games()]
@@ -514,12 +429,23 @@ def _require_live_game(state: Any, kind: str, group_id: int) -> Any:
     return game
 
 
-@router.post("/games/werewolf/{group_id}/stop")
-async def stop_werewolf_game(group_id: int, _session: AdminWriteSession) -> dict[str, Any]:
+def _ww_room(group_id: int, match: str | None) -> tuple[Any, Any]:
     state = _werewolf_state()
-    if state is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载")
     game = _require_live_game(state, "狼人杀", group_id)
+    if match is not None and match != game.event_log_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "该群已开始新对局，请返回列表查看"
+        )
+    return state, game
+
+
+@router.post("/games/werewolf/{group_id}/stop")
+async def stop_werewolf_game(
+    group_id: int,
+    _session: AdminWriteSession,
+    match: str,
+) -> dict[str, Any]:
+    state, game = _ww_room(group_id, match)
     _spawn_background(state.stop_game(game))
     await hub.notify_change("werewolf_game", str(group_id))
     return ok({"stopping": True})
@@ -529,21 +455,34 @@ async def stop_werewolf_game(group_id: int, _session: AdminWriteSession) -> dict
 async def get_werewolf_game_events(
     group_id: int,
     _session: AdminReadSession,
+    *,
     after_seq: int = Query(default=0, ge=0),
+    match: str | None = None,
+    reveal: bool = False,
 ) -> dict[str, Any]:
-    """可视化对局详情：实时快照 + 内存事件日志（支持 afterSeq 增量）。"""
-    state = _werewolf_state()
-    if state is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "狼人杀子插件未加载")
-    game = _require_live_game(state, "狼人杀", group_id)
-    game_log = _werewolf_game_log()
-    events = (
-        [event.as_dict() for event in game_log.events(group_id, after_seq)]
-        if game_log is not None
-        else []
+    """增量游标与对局绑定。隐藏私人事件时同样推进序号。"""
+    state, game = _ww_room(group_id, match)
+    log = _werewolf_game_log()
+    events = []
+    if log is not None:
+        for event in log.events(group_id, after_seq):
+            if not reveal and event.type in {log.TYPE_AI_DECISION, log.TYPE_AI_SPEECH}:
+                continue
+            row = event.as_dict()
+            if not reveal:
+                row["phase"] = _public_ww_phase(event.phase)
+                if event.type == log.TYPE_PHASE:
+                    row["text"] = _public_ww_phase(event.text)
+                if event.type == log.TYPE_DEATH:
+                    row["extra"] = {}
+            events.append(row)
+    return ok(
+        {
+            "game": _ww_live_game(state, game, reveal=reveal),
+            "events": events,
+            "lastSeq": log.last_seq(group_id) if log else 0,
+        }
     )
-    snapshot = _ww_live_game(state, game)
-    return ok({"game": snapshot, "events": events})
 
 
 @router.post("/games/rpg/{group_id}/stop")

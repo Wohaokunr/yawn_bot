@@ -564,25 +564,6 @@ def record_phase_change(
             _phase_starts[key] = (new_value, timestamp)
 
 
-def finish_game_phase(
-    game_kind: str,
-    game_id: str,
-    *,
-    now: float | None = None,
-) -> None:
-    """清理未经过 ENDED 阶段切换的异常/取消对局账本。"""
-
-    kind = _token(game_kind)
-    if kind is None or not isinstance(game_id, str) or not game_id:
-        return
-    timestamp = time.perf_counter() if now is None else float(now)
-    with _lock:
-        current = _phase_starts.pop((kind, game_id), None)
-        if current is not None:
-            phase_value, started = current
-            _observe_phase_locked(kind, phase_value, timestamp - started)
-
-
 def _observe_phase_locked(game_kind: str, phase: str, elapsed: float) -> None:
     labels = {"game_kind": game_kind, "phase": phase}
     normalized = _labels(labels)
@@ -792,7 +773,6 @@ def reset_metrics_for_tests() -> None:
 
 __all__ = [
     "ai_health_snapshot",
-    "finish_game_phase",
     "increment_counter",
     "observe_histogram",
     "record_agent_capability_probe",

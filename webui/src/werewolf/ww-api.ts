@@ -24,8 +24,9 @@ function qs(params: Record<string, string | number | null | undefined>): string 
 
 export const wwApi = {
   meta: () => api<WwMeta>("/games/werewolf/meta").then((r) => r.data),
-  events: (groupId: number, afterSeq = 0) => api<WwGameDetail>(`/games/werewolf/${groupId}/events${qs({ after_seq: afterSeq || null })}`).then((r) => r.data),
-  stop: (groupId: number) => api(`/games/werewolf/${groupId}/stop`, { method: "POST" }),
+  events: (groupId: number, afterSeq: number, match: string | null, reveal: boolean, signal: AbortSignal) =>
+    api<WwGameDetail>(`/games/werewolf/${groupId}/events${qs({ after_seq: afterSeq || null, match, reveal: reveal ? 1 : null })}`, { signal }).then((r) => r.data),
+  stop: (groupId: number, match: string) => api(`/games/werewolf/${groupId}/stop${qs({ match })}`, { method: "POST" }),
   history: (query: HistoryQuery) => api<WwHistoryGame[]>(`/games/werewolf/history${qs({
     page: query.page,
     pageSize: query.pageSize,

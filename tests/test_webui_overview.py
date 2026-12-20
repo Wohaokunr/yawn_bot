@@ -23,6 +23,9 @@ if str(PROJECT_ROOT) not in sys.path:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
+privacy = importlib.import_module(
+    "src.plugins.yawn_core.data_models.agent_memory"
+).AgentPrivacy
 service = importlib.import_module("src.plugins.yawn_core.webui.service")
 metrics = importlib.import_module("src.plugins.yawn_core.metrics")
 
@@ -116,6 +119,9 @@ async def test_cached_db_stats_reuses_result_within_ttl(
     assert len(calls) == 2
     assert third["activity"]["messages24h"] == 2
 
+    monkeypatch.setattr(service, "active_platforms", lambda: ["qq", "telegram"])
+    assert (await service._cached_db_stats(NOW))["activity"]["messages24h"] == 3
+
 
 @pytest.mark.asyncio
 async def test_db_stats_aggregates_activity_memory_and_jobs(
@@ -126,6 +132,7 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
         bot_group_models.BotGroup.__table__,
         config_models.GroupAgentConfig.__table__,
         message_models.GroupAgentMessage.__table__,
+        privacy.__table__,
         reminder_models.ScheduledReminder.__table__,
     ]
     async with engine.begin() as connection:
@@ -168,6 +175,7 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
                     group_id=100,
                     user_id=1,
                     normalized_text="a",
+                    expires_at=NOW + timedelta(days=1),
                     received_at=NOW - timedelta(hours=23),
                 ),
                 message_models.GroupAgentMessage(
@@ -176,6 +184,7 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
                     group_id=100,
                     user_id=1,
                     normalized_text="b",
+                    expires_at=NOW + timedelta(days=1),
                     received_at=NOW - timedelta(hours=25),
                 ),
                 message_models.GroupAgentMessage(
@@ -184,6 +193,17 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
                     group_id=200,
                     user_id=2,
                     normalized_text="c",
+                    expires_at=NOW + timedelta(days=1),
+                    received_at=NOW - timedelta(minutes=5),
+                ),
+                privacy(group_id=100, user_id=7, opted_out=True),
+                message_models.GroupAgentMessage(
+                    bot_id=9,
+                    message_id=4,
+                    group_id=100,
+                    user_id=7,
+                    normalized_text="opted out",
+                    expires_at=NOW + timedelta(days=1),
                     received_at=NOW - timedelta(minutes=5),
                 ),
                 reminder_models.ScheduledReminder(
@@ -221,6 +241,9 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
 
     activity = stats["activity"]
     assert activity["messages24h"] == 2
+    assert activity["byPlatform"]["qq"]["messages24h"] == 2
+    assert sum(bucket["members"] + bucket["bot"] for bucket in activity["hourly"]) == 2
+    assert all("normalized_text" not in bucket for bucket in activity["hourly"])
     assert activity["activeGroups24h"] == 2
     assert activity["agentResponseGroups24h"] == 1
     assert activity["proactiveToday"] == 3
@@ -241,6 +264,15 @@ async def test_db_stats_aggregates_activity_memory_and_jobs(
     assert stats["games"]["endedToday"] == {"rpg": None, "werewolf": None}
     assert stats["jobs"]["fanqie"] == {"available": False, "byStatus": {}}
 
+    monkeypatch.setattr(service, "active_platforms", lambda: ["telegram"])
+    scoped = await service._db_stats(NOW)
+    assert scoped["activity"]["messages24h"] == 0 and scoped["activity"]["hourly"] == []
+    assert scoped["memory"] == {
+        "recentError": None,
+        "failingGroups": 0,
+        "rebuildRequired": 0,
+    }
+    assert scoped["jobs"]["reminderErrors"] == 0
     await engine.dispose()
 
 
@@ -256,6 +288,7 @@ async def test_overview_payload_keeps_legacy_fields_and_adds_stats(
         config_models.GroupAgentConfig.__table__,
         group_feature_models.GroupFeature.__table__,
         message_models.GroupAgentMessage.__table__,
+        privacy.__table__,
         reminder_models.ScheduledReminder.__table__,
     ]
     async with engine.begin() as connection:
@@ -294,6 +327,30 @@ async def test_overview_payload_keeps_legacy_fields_and_adds_stats(
     assert stats["games"]["live"]["rpg"] == {"available": True, "count": 0}
     assert stats["uptime"]["uptimeSeconds"] >= 0
 
+    # 单个平台的突发操作不应挤掉其他平台的近期记录。
+    monkeypatch.setattr(service, "active_platforms", lambda: ["qq", "telegram"])
+    async with factory() as db:
+        db.add(bot_group_models.BotGroup(group_id=1, group_name="群一"))
+        db.add(bot_group_models.BotGroup(
+            group_id=-1, platform="telegram", platform_id="-900", group_name="群二"
+        ))
+        for group_id in [-1, *([1] * 6)]:
+            db.add(audit_models.AgentAudit(
+                group_id=group_id, tool_name="example", result="success",
+                arguments={"raw": "not-for-overview"},
+            ))
+        await db.commit()
+    recent = (await service.overview())["recentAgentActions"]
+    assert [action["platform"] for action in recent] == ["qq"] * 5 + ["telegram"]
+    assert recent[-1]["groupName"] == "群二"
+    assert all(
+        "arguments" not in action and "detail" not in action for action in recent
+    )
+    monkeypatch.setattr(service, "active_platforms", lambda: ["telegram"])
+    scoped = await service.overview()
+    assert scoped["counts"]["groups"] == 1 and "qq" not in scoped["platformCounts"]
+    assert scoped["recentAgentActions"] == recent[-1:]
+
     await engine.dispose()
 
 
@@ -305,7 +362,10 @@ async def test_agent_diagnostics_uses_runtime_defaults_without_persisted_config(
         async def get(self, _model: object, _group_id: int) -> None:
             return None
 
-    async def fake_memory_status(_session: object, group_id: int) -> dict[str, object]:
+    async def fake_memory_status(
+        _session: object, group_id: int, *, platform: str
+    ) -> dict[str, object]:
+        assert platform == "qq"
         return {
             "groupId": str(group_id),
             "pendingMessages": 0,
@@ -386,7 +446,10 @@ async def test_agent_diagnostics_proactive_switch_gates_interject_subfeature(
                 return config
             return None
 
-    async def fake_memory_status(_session: object, group_id: int) -> dict[str, object]:
+    async def fake_memory_status(
+        _session: object, group_id: int, *, platform: str
+    ) -> dict[str, object]:
+        assert platform == "qq"
         return {
             "groupId": str(group_id),
             "runtimeEnabled": True,
@@ -445,12 +508,15 @@ async def test_agent_diagnostics_master_switch_suppresses_secondary_blockers(
             return None
 
     async def fake_runtime_enabled(
-        _session: object, _group_id: int, *, config: object | None = None
+        _session: object, _group_id: int, *, config: object | None = None, platform: str
     ) -> bool:
-        _ = config
+        assert config is None and platform == "qq"
         return False
 
-    async def fake_memory_status(_session: object, group_id: int) -> dict[str, object]:
+    async def fake_memory_status(
+        _session: object, group_id: int, *, platform: str
+    ) -> dict[str, object]:
+        assert platform == "qq"
         return {
             "groupId": str(group_id),
             "runtimeEnabled": False,

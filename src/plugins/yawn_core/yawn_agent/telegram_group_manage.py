@@ -722,7 +722,7 @@ async def confirm(
 # The model can create a preview only. Only a new human update, bound to the exact
 # receipt and original actor, can confirm it. Separate from QQ chat-state counters.
 _model_pending: dict[tuple[str, int, int], tuple[int, _Preview]] = {}
-_MODEL_COMMANDS = {
+MODEL_COMMANDS = {
     "set_group_name": "/群改名",
     "mute_member": "/群禁言",
     "unmute_member": "/群解禁",
@@ -768,7 +768,7 @@ def _model_request(  # noqa: C901 - one argument contract per native action
             raise ValueError("未指定文字。")
     elif name == "kick_member" and args.get("reject_add_request"):
         raise ValueError("不能禁止重新加入。")
-    request = _from_command(bot, event, _MODEL_COMMANDS[name], argument)
+    request = _from_command(bot, event, MODEL_COMMANDS[name], argument)
     if name == "recall_message" and (
         not request.native_target or args.get("message_id") != request.native_message
     ):

@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0911,PLR0912,PLR0913,PLR0915,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,TC002,PLR2004,RUF022
+# ruff: noqa: E501, I001, TID252, PLR0911, PLR0912, PLR0915, C901, TRY003, ARG001, FBT001, RUF001, PLR2004, RUF022
 """群聊 Agent 配置和记忆管理命令。"""
 
 import json
@@ -9,14 +9,12 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegme
 from nonebot.matcher import Matcher
 from nonebot.params import ArgPlainText, CommandArg
 from nonebot_plugin_orm import async_scoped_session
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from ..command_definition import build_matcher  # noqa: TID252
+from ..command_definition import build_matcher
 from ..command_ux import (
     permission_required,
     scope_required,
-    temporary_failure,
     validation_failed,
 )
 from .command_definitions import COMMAND_BY_NAME

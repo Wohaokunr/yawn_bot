@@ -2,9 +2,9 @@
 // 关系图谱的视觉与交互，不进入生产构建（vite build 默认只打包 index.html）。
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { ConfigProvider, theme } from "antd";
-import zhCN from "antd/locale/zh_CN";
-import "@fontsource/zcool-kuaile/400.css";
+import { ThemeProvider } from "./theme";
+import "./theme-anime.css";
+import "./theme-dark.css";
 import "./styles.css";
 import "./relations/relations.css";
 import { RelationGraphView } from "./relation-graph";
@@ -98,16 +98,7 @@ const mockGraph: AgentRelationGraph = {
 function PreviewApp(): React.JSX.Element {
   return (
     <div style={{ padding: "24px", maxWidth: 1400, margin: "0 auto" }}>
-      <h1
-        style={{
-          fontFamily: '"ZCOOL KuaiLe", "PingFang SC", "Microsoft YaHei", sans-serif',
-          color: "#d63f71",
-          fontSize: 24,
-          margin: "0 0 16px",
-        }}
-      >
-        🌸 关系图谱预览（开发页）
-      </h1>
+      <h1>关系图谱预览（开发页）</h1>
       <RelationGraphView
         graph={mockGraph}
         typeFilter=""
@@ -120,30 +111,8 @@ function PreviewApp(): React.JSX.Element {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <ConfigProvider
-      locale={zhCN}
-      theme={{
-        algorithm: theme.defaultAlgorithm,
-        token: {
-          colorPrimary: "#f2608d",
-          colorInfo: "#5b9df6",
-          colorSuccess: "#34c896",
-          colorWarning: "#f6a94a",
-          colorError: "#ff6b7d",
-          colorTextBase: "#53414c",
-          colorBgLayout: "transparent",
-          colorBorder: "#f3cdd9",
-          colorBorderSecondary: "#fbe4ec",
-          borderRadius: 14,
-          fontFamily:
-            '-apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif',
-        },
-        components: {
-          Button: { borderRadius: 999, borderRadiusLG: 999, controlHeight: 36, fontWeight: 600 },
-        },
-      }}
-    >
+    <ThemeProvider>
       <PreviewApp />
-    </ConfigProvider>
+    </ThemeProvider>
   </React.StrictMode>,
 );

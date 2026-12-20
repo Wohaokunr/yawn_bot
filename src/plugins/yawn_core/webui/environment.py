@@ -17,11 +17,15 @@ import tempfile
 import time
 from io import StringIO
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import dotenv_values
+from nonebot.adapters.onebot.v11.config import Config as OneBotConfig
 
+from src.plugins.yawn_core.platform.runtime import active_platforms
+from src.yawn_runtime import GAME_PACKS, deployment
 from src.yawn_telegram_webhook import webhook_origin
 
 from .environment_schema import (
@@ -39,6 +43,7 @@ EXAMPLE_PATH = PROJECT_ROOT / ".env.example"
 # 完整配置目录随代码打包；.env.example 只保留最小可运行配置，且不进 Docker 镜像
 CATALOG_PATH = Path(__file__).with_name("environment_catalog.dotenv")
 
+_WRITE_LOCK = Lock()
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _ASSIGNMENT_RE = re.compile(
     r"^\s*(?:export\s+)?(?P<key>[A-Z][A-Z0-9_]*)\s*=\s*(?P<value>.*)$"
@@ -65,12 +70,15 @@ _SECRET_SUFFIXES = {
 _SECRET_PARTS = {"SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"}
 # JSON Bot 列表内含 token，代理字符串也可能内嵌用户名与密码。
 _SECRET_FIELDS = {
+    "ONEBOT_V11_API_ROOTS",
+    "ONEBOT_V11_WS_URLS",
     "PROXY",
     "TELEGRAM_BOTS",
     "TELEGRAM_GROUP_CAPTURE_TARGET",
     "TELEGRAM_PROXY",
     "TELEGRAM_SELF_CHECK_GROUP_IDS",
     "TELEGRAM_WEBHOOK_URL",
+    "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT",
 }
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\d*\.\d+)$")
@@ -439,6 +447,16 @@ def _field_spec(item: dict[str, Any], current: str | None) -> dict[str, Any]:
 def _value_issue(key: str, value: str | None, spec: dict[str, Any]) -> str | None:
     if value is None:
         return None
+    if key in {"ONEBOT_V11_WS_URLS", "ONEBOT_V11_API_ROOTS"}:
+        try:
+            OneBotConfig.model_validate({key.lower(): json.loads(value)})
+        except ValueError:
+            return (
+                "请填写 WebSocket 地址数组"
+                if key.endswith("_URLS")
+                else "请填写账号到 API 地址的映射"
+            )
+        return None
     return validate_value(
         key,
         value,
@@ -510,7 +528,7 @@ def _diagnostics(
             "AI 对话、Agent、KP 等功能会走降级。请在「模型与提供商」里填写。",
             ["AI_API_KEY"],
         )
-    if not effective("ONEBOT_V11_ACCESS_TOKEN"):
+    if "qq" in active_platforms() and not effective("ONEBOT_V11_ACCESS_TOKEN"):
         add(
             "info",
             "OneBot 访问令牌未配置",
@@ -551,6 +569,57 @@ def _diagnostics(
     return result
 
 
+def deployment_settings() -> dict[str, Any]:
+    """只返回部署选择。与环境编辑共用版本号、外部覆盖规则和写路径。"""
+    from src.plugins.yawn_core import get_sub_plugin_load_report
+
+    version = _file_version()
+    root = _parsed_values(ENV_PATH)
+    _, _, overlay = _environment_values(root)
+    mode, source = _effective_value("YAWN_PLATFORMS", root, overlay, "auto")
+    driver, driver_source = _effective_value("DRIVER", root, overlay, "~fastapi")
+    token, token_source = _effective_value("ONEBOT_V11_ACCESS_TOKEN", root, overlay)
+    locked = {"process", "environment"}
+    can_extend = driver_source not in locked and driver in (
+        "~fastapi",
+        "~fastapi+~websockets",
+    )
+    states = {
+        item.module_name.rsplit(".", 1)[-1]: item.state
+        for item in get_sub_plugin_load_report()
+    }
+    games = []
+    for key, name in GAME_PACKS.items():
+        field = f"YAWN_GAME_{key.upper()}"
+        value, origin = _effective_value(field, root, overlay, "true")
+        games.append({
+            "id": key,
+            "name": name,
+            "key": field,
+            "state": states.get(f"yawn_{key}", "missing"),
+            "enabled": deployment().includes_game(key),
+            "selected": _truthy(value),
+            "locked": origin in locked,
+        })
+    return {
+        "version": version,
+        "mode": deployment().yawn_platforms,
+        "selectedMode": mode,
+        "httpClient": _telegram_drivers(driver)[0],
+        "suggestedDriver": f"{driver}+~httpx" if can_extend else None,
+        "qq": {
+            "token": bool(token),
+            "tokenLocked": token_source in locked,
+            "ws": _effective_value("ONEBOT_V11_WS_URLS", root, overlay)[0]
+            not in (None, "", "[]"),
+            "api": _effective_value("ONEBOT_V11_API_ROOTS", root, overlay)[0]
+            not in (None, "", "{}"),
+        },
+        "locked": source in locked,
+        "games": games,
+    }
+
+
 def pending_restart() -> bool:
     try:
         return ENV_PATH.resolve().stat().st_mtime > PROCESS_STARTED_AT + 1
@@ -566,9 +635,9 @@ def _telegram_drivers(driver: str | None) -> tuple[bool, bool]:
     # NoneBot resolves the first term as a Driver and later terms as mixins.
     base, *mixins = (driver or "").split("+")
     fastapi = {"~fastapi", "nonebot.drivers.fastapi"}
-    httpx = {"~httpx", "nonebot.drivers.httpx"}
+    clients = {"~httpx", "nonebot.drivers.httpx", "~aiohttp", "nonebot.drivers.aiohttp"}
     return (
-        any(part.removesuffix(":Mixin") in httpx for part in mixins),
+        any(part.removesuffix(":Mixin") in clients for part in mixins),
         base.removesuffix(":Driver") in fastapi,
     )
 
@@ -913,20 +982,23 @@ def _validate_not_locked_out(candidate: str) -> None:
         )
 
 
-def _validate_single_webhook_candidate(root: dict[str, str | None]) -> None:
-    """The general env editor must not activate an unprovisioned single webhook."""
+def _validate_telegram_candidate(root: dict[str, str | None]) -> None:
+    """仅对将要注册的 Telegram 连接检查启动条件。"""
     _, _, overlay = _environment_values(root)
-    mode, _ = _effective_value("TELEGRAM_BOT_MODE", root, overlay, "polling")
-    if mode != "webhook":
+    if _effective_value("YAWN_PLATFORMS", root, overlay)[0] == "qq":
         return
     token, _ = _effective_value("TELEGRAM_BOT_TOKEN", root, overlay)
-    if not (token and token.strip()):
-        return  # An inactive single bot registers no webhook (including on disable).
     legacy, _ = _effective_value("TELEGRAM_BOTS", root, overlay)
-    if legacy and not re.fullmatch(r"\s*\[\s*\]\s*", legacy):
-        return  # Arrays use their existing upstream configuration, not BOT_MODE.
-    url, _ = _effective_value("TELEGRAM_WEBHOOK_URL", root, overlay)
+    multiple = legacy and not re.fullmatch(r"\s*\[\s*\]\s*", legacy)
+    if not multiple and not (token and token.strip()):
+        return
     driver, _ = _effective_value("DRIVER", root, overlay, "~fastapi")
+    if driver in ("~fastapi", "~fastapi+~websockets"):
+        raise EnvironmentValidationError("启用 Telegram 需在 DRIVER 中追加 +~httpx")
+    mode, _ = _effective_value("TELEGRAM_BOT_MODE", root, overlay, "polling")
+    if multiple or mode != "webhook":
+        return
+    url, _ = _effective_value("TELEGRAM_WEBHOOK_URL", root, overlay)
     if not webhook_origin(url) or not all(_telegram_drivers(driver)):
         raise EnvironmentValidationError("Webhook 需先在部署端配置 HTTPS 源站和驱动")
 
@@ -973,13 +1045,14 @@ def update_environment(
         _validate_not_locked_out(candidate)
     parsed = dict(dotenv_values(stream=StringIO(candidate)))
     activation_keys = {
+        "YAWN_PLATFORMS",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_BOT_MODE",
         "TELEGRAM_BOTS",
         "DRIVER",
     }
     if activation_keys.intersection(key for key, _ in changes):
-        _validate_single_webhook_candidate(parsed)
+        _validate_telegram_candidate(parsed)
     for key, value in changes:
         if value is None:
             if key in parsed:
@@ -1004,16 +1077,18 @@ def update_environment(
             os.fsync(handle.fileno())
             temp_path = Path(handle.name)
         _copy_ownership(target, temp_path)
-        if _file_version() != expected_version:
-            raise EnvironmentConflictError
-        temp_path.replace(target)
-        temp_path = None
+        # 多个面板入口通过不同工作线程写同一文件，校验版本与替换必须串行。
+        with _WRITE_LOCK:
+            if _file_version() != expected_version:
+                raise EnvironmentConflictError
+            temp_path.replace(target)
+            temp_path = None
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
 
     return {
-        "version": _file_version(),
+        "version": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
         "restartRequired": True,
         "updatedKeys": [key for key, _value in changes],
     }

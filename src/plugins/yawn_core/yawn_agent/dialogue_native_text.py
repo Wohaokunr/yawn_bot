@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import time
 from contextlib import AsyncExitStack, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from src.plugins.yawn_core import deepseek
 from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
 
 from . import dialogue as shared
@@ -18,16 +17,12 @@ from .schedule_wake import (
     scheduled_wake,
     wake_prompt_payload,
 )
-from .telegram_group_schedule_wake import (
-    SCHEDULED_EXPLICIT_BINDINGS,
-    scheduled_read_plan,
-)
 from .tool_registry import CRITICAL_TOOLS
 from .tool_router import has_explicit_critical_intent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from contextlib import AbstractAsyncContextManager
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
     from typing import Any
 
     from .context import CurrentTurn
@@ -35,10 +30,20 @@ if TYPE_CHECKING:
     from .tool_execution import NativeGroupReader
 
 
+@dataclass(frozen=True, slots=True)
+class NativeTextPlatform:
+    """平台负责模型上下文和定时授权，公共回合不导入具体适配器。"""
+
+    label: str
+    model_scope: Callable[[], AbstractContextManager[None]]
+    allows_wake_tools: Callable[[str, NativeGroupReader | None], bool]
+
+
 async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and context ports
     config: GroupAgentConfig,
     current: CurrentTurn,
     *,
+    platform: NativeTextPlatform,
     bot_id: int,
     allowed: Callable[[], Awaitable[bool]],
     send: Callable[[str], Awaitable[None]],
@@ -50,23 +55,11 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
     group_id = int(config.group_id)
     if current.trigger == WAKE_TRIGGER_SOURCE:
         wake = current_wake()
-        explicit = scheduled_read_plan(current.content)
-        names = explicit.names if explicit else frozenset()
         if (
             wake is None or wake.group_id != group_id
             or wake.creator_user_id != current.user_id
             or current.message_id is not None
-            or bool(names) != (group_reader is not None)
-            or (
-                group_reader is not None
-                and (
-                    not names or group_reader.tools != names
-                    or set(group_reader.bindings) != names & SCHEDULED_EXPLICIT_BINDINGS
-                    or any(
-                        port.propose_only for port in group_reader.bindings.values()
-                    )
-                )
-            )
+            or not platform.allows_wake_tools(current.content, group_reader)
         ):
             return
     async with (
@@ -74,11 +67,7 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
         tool_session() as session,
         AsyncExitStack() as stack,
     ):
-        stack.enter_context(
-            deepseek.dialogue_turn(
-                "telegram", enabled=deepseek.config.deepseek_telegram_group
-            )
-        )
+        stack.enter_context(platform.model_scope())
         if not await allowed():
             return
         if group_reader is not None:
@@ -86,7 +75,7 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
                 group_reader = None
             elif session is not None:
                 live_config = await session.get(GroupAgentConfig, group_id)
-                if live_config is None:
+                if live_config is None or not live_config.enabled:
                     return
                 config = live_config
         normalized = shared.NormalizedMessage(
@@ -96,7 +85,7 @@ async def process_native_group_text(  # noqa: C901, PLR0913 - explicit text and 
         context = (
             await load_context(model)
             if load_context
-            else {"group": {"name": "Telegram"}}
+            else {"group": {"name": platform.label}}
         )
         if load_context is not None and not await allowed():
             return
@@ -195,6 +184,7 @@ async def run_native_scheduled_group_text(  # noqa: PLR0913 - scoped delivery po
     wake: ScheduledWake,
     instruction: str,
     *,
+    platform: NativeTextPlatform,
     bot_id: int,
     allowed: Callable[[], Awaitable[bool]],
     send: Callable[[str], Awaitable[None]],
@@ -204,7 +194,7 @@ async def run_native_scheduled_group_text(  # noqa: PLR0913 - scoped delivery po
     """Deliver one authorized text-only group wake through the original Agent turn.
 
     The caller owns the scheduler lease and native membership/target check. This
-    port neither creates a Telegram event nor records a synthetic user message.
+    port neither creates an adapter event nor records a synthetic user message.
     """
     if not config.enabled or int(config.group_id) != wake.group_id:
         return
@@ -221,7 +211,7 @@ async def run_native_scheduled_group_text(  # noqa: PLR0913 - scoped delivery po
 
     async def load_wake_context(model: str) -> dict[str, Any]:
         if load_context is None:
-            return {"group": {"name": "Telegram"}}
+            return {"group": {"name": platform.label}}
         return await load_context(model, current)
 
     # The text-only transport does not claim delivery of native mentions.
@@ -232,7 +222,12 @@ async def run_native_scheduled_group_text(  # noqa: PLR0913 - scoped delivery po
     )
     with scheduled_wake(native_wake):
         await process_native_group_text(
-            config, current, bot_id=bot_id, allowed=allowed, send=guarded_send,
+            config,
+            current,
+            platform=platform,
+            bot_id=bot_id,
+            allowed=allowed,
+            send=guarded_send,
             load_context=load_wake_context if load_context is not None else None,
             group_reader=group_reader,
         )

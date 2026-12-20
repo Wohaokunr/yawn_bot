@@ -14,14 +14,18 @@ import {
   Popconfirm,
   Space,
   Switch,
-  Table,
+  Empty,
+  Segmented,
+  Skeleton,
   Tag,
   Typography,
 } from "antd";
-import { useCallback, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { platformName, platformScope, scopeLink, useWorkspace } from "./workspace";
+import { PlatformIdentity, PlatformLabel } from "./directory/components";
+import { useState } from "react";
 import { api } from "./api";
-import { formatTime, PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
-import type { GroupSummary } from "./types";
+import { formatTime, PageHeader, QueryErrorAlert, TablePagination, useApiQuery } from "./shared";
 
 const { Paragraph, Text, Title } = Typography;
 
@@ -37,29 +41,57 @@ interface GuestAccessCredential extends GuestAccessPolicy {
   credential: string;
 }
 
-interface GuestAccessGroup extends GroupSummary {
+interface GuestAccessGroup {
+  groupId: string;
+  groupName: string | null;
+  platform: string;
+  lastActiveAt: string | null;
+  memberCount: number;
   guestAllowed: boolean;
 }
 
 export function GuestAccessPage(): React.JSX.Element {
   const { message } = AntdApp.useApp();
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
+  const [params, setParams] = useSearchParams();
+  const { platforms = [] } = useWorkspace();
+  const platform = platformScope(platforms, params.get("platform"));
+  const specific = params.get("groupId");
+  const search = params.get("group") ?? "";
+  const allowedFilter = params.get("allowed") ?? "";
+  const filter = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (key === "group") next.delete("groupId");
+    setParams(next, { replace: true });
+    setPage(1);
+  };
+  const loginUrl = new URL("/webui/?login=guest", window.location.origin).href;
   const [policySaving, setPolicySaving] = useState(false);
   const [credentialSaving, setCredentialSaving] = useState(false);
   const [savingGroup, setSavingGroup] = useState("");
   const [oneTimeCredential, setOneTimeCredential] = useState("");
 
-  const loadPolicy = useCallback(() => api<GuestAccessPolicy>("/guest-access").then((r) => r.data), []);
-  const policy = useApiQuery(loadPolicy, { resources: ["guest_access"] });
+  const policy = useApiQuery({
+    queryKey: ["guest-access"],
+    invalidation: { resources: ["guest_access"] },
+    fetcher: (signal) => api<GuestAccessPolicy>("/guest-access", { signal }).then((r) => r.data),
+  });
 
-  const loadGroups = useCallback(
-    () => api<GuestAccessGroup[]>(
-      `/guest-access/groups?page=${page}&pageSize=20&search=${encodeURIComponent(search)}`,
-    ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
-    [page, search],
-  );
-  const groups = useApiQuery(loadGroups, { resources: ["guest_access"] });
+  const groups = useApiQuery({
+    queryKey: ["guest-access-groups", page, platform, allowedFilter, specific, search],
+    keepPreviousData: false,
+    invalidation: { resources: ["guest_access"] },
+    fetcher: async (signal) => {
+      const query = new URLSearchParams({ page: String(page), search });
+      if (platform) query.set("platform", platform);
+      if (allowedFilter) query.set("allowed", allowedFilter);
+      if (specific) query.set("groupId", specific);
+      const { data, meta } = await api<GuestAccessGroup[]>("/guest-access/groups?" + query, { signal });
+      return { rows: data, total: meta.total ?? 0 };
+    },
+  });
 
   const setEnabled = async (enabled: boolean) => {
     setPolicySaving(true);
@@ -98,7 +130,8 @@ export function GuestAccessPage(): React.JSX.Element {
         method: "PATCH",
         body: JSON.stringify({ allowed }),
       });
-      groups.reload();
+      if (allowedFilter && page > 1 && groups.data?.rows.length === 1) setPage(page - 1);
+      else groups.reload();
       policy.reload();
     } catch (reason) {
       void message.error(reason instanceof Error ? reason.message : "修改群授权失败");
@@ -112,7 +145,7 @@ export function GuestAccessPage(): React.JSX.Element {
   return <>
     <PageHeader
       title="访客访问"
-      subtitle="用独立访问码开放指定群聊的只读数据；不会复用或暴露运维 Token"
+      subtitle="访客可以查阅所选群的记忆、成员画像和关系。访问码与运维凭据分开管理。"
       onRefresh={() => { policy.reload(); groups.reload(); }}
       refreshing={policy.refreshing || groups.refreshing}
       status={current && (
@@ -133,7 +166,7 @@ export function GuestAccessPage(): React.JSX.Element {
                 <Title level={4} style={{ margin: 0 }}>访问总开关</Title>
               </Space>
               <Text type="secondary">
-                关闭会立即撤销所有访客 Session；再次开启时，关闭前的 Session 也不会恢复。
+                关闭将撤销全部访客会话。重新开启后，访客需要再次登录。
               </Text>
               <Space wrap>
                 <Tag>凭据版本 v{current?.credentialVersion ?? 0}</Tag>
@@ -173,12 +206,15 @@ export function GuestAccessPage(): React.JSX.Element {
               </Tag>
             </Space>
             <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              访问码由高熵随机数生成，数据库只保存 SHA-256 摘要。明文只在生成或轮换成功后显示一次。
+              访问码只显示一次。登录链接不含访问码，请将两者分开提供给访客。
             </Paragraph>
+            {current?.enabled && current.credentialConfigured && (
+              <Text copyable={{ text: loginUrl, tooltips: ["复制访客登录链接", "已复制"] }}>访客登录链接</Text>
+            )}
             {current?.credentialConfigured ? (
               <Popconfirm
                 title="轮换访客访问码？"
-                description="旧访问码不能再登录，现有访客 Session 也会立即失效。"
+                description="旧访问码与现有访客会话将立即失效。"
                 okText="确认轮换"
                 cancelText="取消"
                 onConfirm={() => void rotateCredential()}
@@ -195,55 +231,51 @@ export function GuestAccessPage(): React.JSX.Element {
       </div>}
 
     <Card
+      className="guest-group-settings"
       title={<Space><TeamOutlined />开放群聊</Space>}
       extra={(
         <Input.Search
-          placeholder="搜索群名或群号"
+          key={specific || search}
+          defaultValue={specific || search}
+          aria-label="搜索授权群"
+          maxLength={120}
+          placeholder="搜索群名或编号"
           allowClear
-          onSearch={(value) => {
-            setSearch(value);
-            setPage(1);
-          }}
+          onSearch={(value) => filter("group", value.trim())}
         />
       )}
     >
-      {groups.error && !groups.data
-        ? <QueryErrorAlert error={groups.error} onRetry={groups.reload} />
-        : <Table
-          rowKey="groupId"
-          loading={groups.loading}
-          dataSource={groups.data?.rows ?? []}
-          pagination={{
-            current: page,
-            pageSize: 20,
-            total: groups.data?.total ?? 0,
-            showSizeChanger: false,
-            onChange: setPage,
-          }}
-          columns={[
-            {
-              title: "群聊",
-              render: (_, row: GuestAccessGroup) => <>
-                <Text strong>{row.groupName || "未命名群"}</Text>
-                <br />
-                <Text type="secondary" copyable>{row.groupId}</Text>
-              </>,
-            },
-            { title: "成员", dataIndex: "memberCount", width: 100 },
-            { title: "最近活跃", dataIndex: "lastActiveAt", render: formatTime, width: 190 },
-            {
-              title: "允许访客查看",
-              width: 150,
-              render: (_, row: GuestAccessGroup) => (
-                <Switch
-                  checked={row.guestAllowed}
-                  loading={savingGroup === row.groupId}
-                  onChange={(checked) => void setGroupAllowed(row.groupId, checked)}
-                />
-              ),
-            },
-          ]}
-        />}
+      <Flex justify="space-between" align="center" gap={10} wrap>
+        {platforms.length > 1 && <Segmented aria-label="授权平台" value={platform}
+          onChange={(value) => filter("platform", String(value))}
+          options={[{ label: "全部", value: "" }, ...platforms.map((value) => ({ value, label: platformName(value) }))]} />}
+        <Segmented aria-label="开放状态" value={allowedFilter} onChange={(value) => filter("allowed", String(value))}
+          options={[{ label: "全部群", value: "" }, { label: "已开放", value: "true" }, { label: "未开放", value: "false" }]} />
+        {specific && <Button type="link" size="small" onClick={() => filter("group", "")}>取消指定群</Button>}
+      </Flex>
+      {groups.error ? <QueryErrorAlert error={groups.error} onRetry={groups.reload} />
+        : !groups.data ? <Skeleton active /> : groups.data.rows.length === 0 ? <Empty description="没有符合条件的群聊" />
+        : <div className="grant-list">
+          {groups.data.rows.map((row) => <article key={row.groupId}>
+            <Link to={scopeLink("/groups/" + row.groupId, platform)}>
+              <PlatformIdentity platform={row.platform} name={row.groupName || row.groupId} last={row.lastActiveAt} />
+              <span><strong>{row.groupName || "未命名群"}</strong>
+                <small><PlatformLabel platform={row.platform} /> · {row.groupId} · {row.memberCount} 人</small>
+              </span>
+            </Link>
+            <time>最近活跃 {formatTime(row.lastActiveAt)}</time>
+            <div>{current?.enabled && row.guestAllowed &&
+              <Text copyable={{
+                text: new URL(`/webui/guest/${row.groupId}?login=guest`, loginUrl).href,
+                tooltips: ["复制此群访客链接", "已复制"],
+              }}>访客链接</Text>}</div>
+            <Switch aria-label={"允许访客查看 " + (row.groupName || row.groupId)}
+              checkedChildren="开放" unCheckedChildren="关闭" disabled={!!savingGroup || groups.stale}
+              checked={row.guestAllowed} loading={savingGroup === row.groupId}
+              onChange={(checked) => void setGroupAllowed(row.groupId, checked)} />
+          </article>)}
+          <TablePagination current={page} total={groups.data.total} onChange={setPage} />
+        </div>}
     </Card>
 
     <Modal

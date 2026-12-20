@@ -32,6 +32,7 @@ export interface WwGame extends Omit<WerewolfLiveGame, "players" | "signup"> {
 }
 
 export interface WwGameDetail {
+  lastSeq: number;
   game: WwGame;
   events: WwEvent[];
 }

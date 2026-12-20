@@ -346,7 +346,7 @@ Agent 发给模型的每一段文字都在 `yawn_agent/prompt_sections.py` 里�
 
 ## Agent 代码沙箱
 
-Agent 可以在一个独立、无网络的 Python 容器里运行代码：数据分析、画图、生成表格/文本文件、作曲（WAV/MIDI）。部署和隔离细节见 [sandbox/README.md](../../sandbox/README.md)。
+Agent 在独立容器中运行代码，支持数据分析、画图、生成表格或文本文件、作曲（WAV/MIDI）。QQ 群默认关闭联网，QQ 私聊默认允许联网。实际可用性取决于执行器的网络连接和隔离状态。管理台控制台使用执行器的默认联网策略。部署和隔离细节见 [sandbox/README.md](../../sandbox/README.md)。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|

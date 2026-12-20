@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -277,14 +278,14 @@ async def test_private_sticker_budget_and_counting(monkeypatch) -> None:
 async def test_computer_uses_user_workspace_and_private_quota(fake_client) -> None:
     policy.save_settings(policy.SandboxSettings(private_daily_runs=1))
     assert computer.workspace_for_user(USER) == f"p{USER}"
-    result = await computer.run_code(USER, {"code": "print(42)", "language": "python"})
+    result = await computer.execute_computer_tool("run_code", {"code": "print(42)", "language": "python"}, USER)
     assert ("run", f"p{USER}") in fake_client.calls
     assert result["runs_left_today"] == 0
     assert "[图片:sandbox:" in result["next"]
     assert policy.private_usage(USER)["used"] == 1
     assert policy.private_usage(USER + 1)["used"] == 0
     with pytest.raises(tool_args.ToolError):
-        await computer.run_code(USER, {"code": "print(1)"}, rerun=True)
+        await computer.execute_computer_tool("run_code", {"code": "print(1)"}, USER, rerun=True)
 
 
 @pytest.mark.asyncio
@@ -355,7 +356,7 @@ def _worker_script(monkeypatch, replies: list[Any], seen: list[list[dict]] | Non
         if seen is not None:
             seen.append([dict(m) for m in messages])
         item = queue.pop(0) if queue else None
-        if callable(item):
+        if inspect.iscoroutinefunction(item):
             item = await item()
         return SimpleNamespace(message=item, outcome="success" if item else "error")
 

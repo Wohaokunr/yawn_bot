@@ -31,6 +31,7 @@ export interface GroupsSummary {
 }
 
 export interface GroupDetail {
+  platform: string;
   groupId: string;
   groupName?: string | null;
   firstSeenAt?: string | null;
@@ -136,6 +137,7 @@ export interface Membership {
 }
 
 export interface UserProfile {
+  platform: string;
   userId: string;
   nickname?: string | null;
   firstInteractionAt: string | null;

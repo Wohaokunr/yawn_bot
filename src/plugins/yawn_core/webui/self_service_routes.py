@@ -28,7 +28,6 @@ from ..data_models.user_group import UserGroup
 from ..permission import FEATURE_REGISTRY
 from ..superuser import superuser_full_access
 from ..yawn_agent import private_persona
-from ..yawn_agent.config_store import get_or_create_config
 from ..yawn_agent.conversation import close_group_conversations
 from ..yawn_agent.persona import PersonaCard, persona_preset_payloads
 from .auth import (
@@ -158,6 +157,7 @@ async def change_password(
         {
             "account": account.as_dict(),
             "csrfToken": new_session.csrf_token,
+            "sessionKey": new_session.actor_fingerprint,
             "expiresAt": new_session.expires_at,
         }
     )
@@ -353,13 +353,6 @@ async def patch_my_group_feature(
     async with get_session() as db:
         await ensure_group_manager(db, group_id, user_id, write=True)
         await set_group_feature(db, group_id, feature, body.override)
-        if feature == "group_agent":
-            agent_config = await get_or_create_config(db, group_id)
-            if agent_config is None:
-                raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE, "Agent 配置暂时不可用"
-                )
-            agent_config.enabled = body.override is not False
         await db.commit()
         rows = await group_feature_rows(db, group_id)
     if feature == "group_agent" and body.override is False:

@@ -613,7 +613,7 @@ export function relationsToCsv(
   nameOf: (userId: string) => string,
   includeAdminFields: boolean,
 ): string {
-  const header = ["主体QQ", "主体", "类型", "客体QQ", "客体", "置信度", "备注", "最后见到"];
+  const header = ["主体编号", "主体", "类型", "客体编号", "客体", "置信度", "备注", "最后见到"];
   if (includeAdminFields) header.push("来源", "证据数");
   const rows = edges.map((edge) => {
     const row: unknown[] = [edge.subjectUserId, nameOf(edge.subjectUserId), edge.type, edge.objectUserId, nameOf(edge.objectUserId), edge.confidence.toFixed(2), edge.note, edge.lastSeenAt ?? ""];

@@ -143,7 +143,6 @@ logger.info("统一管理面板模块已加载")
 
 # ── 常量 ────────────────────────────────────────────────
 
-_PREVIEW_CHAR_LIMIT = 80
 _MIN_DELETE_PARTS = 2
 _MIN_ADMIN_DELETE_PARTS = 3
 _MIN_GLOBAL_CMD_PARTS = 3

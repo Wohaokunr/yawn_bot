@@ -2,15 +2,23 @@
 // 右侧时间线 / 投票 / 玩家 / AI 四个标签；事件按 afterSeq 增量拉取。
 import {
   ArrowLeftOutlined,
+  AudioMutedOutlined,
+  AudioOutlined,
   CopyOutlined,
+  MoonOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  ReloadOutlined,
+  StarFilled,
   StopOutlined,
+  SunOutlined,
 } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Empty, Popconfirm, Progress, Skeleton, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../api";
+import { scopeLink } from "../workspace";
+import { useVisiblePolling } from "../shared";
 import type { WwEvent, WwGame, WwMeta, WwPlayer } from "./types";
 import { EventFeed } from "./EventFeed";
 import { AiPanel, PlayersPanel, VotesPanel } from "./RoomPanels";
@@ -26,7 +34,6 @@ import {
   outlook,
   phaseCountdown,
   phaseElapsed,
-  phaseInfo,
   publicPhaseInfo,
   roleInfo,
   ruleText,
@@ -53,48 +60,51 @@ interface RoomState {
   updatedAt: number | null;
 }
 
-/** 观战数据：首次全量，之后按最后一条 seq 增量；页面隐藏或手动暂停时不拉 */
-function useRoomData(groupId: number, paused: boolean): RoomState & { reload: () => void } {
-  const [state, setState] = useState<RoomState>({ game: null, events: [], error: "", gone: false, updatedAt: null });
-  const lastSeq = useRef(0);
-  const inflight = useRef(false);
-  const tick = useCallback(async (force = false) => {
-    if (inflight.current || (!force && document.hidden)) return;
-    inflight.current = true;
+const EMPTY_ROOM: RoomState = { game: null, events: [], error: "", gone: false, updatedAt: null };
+
+// 换局或切换可见性时重建房间，游标始终取服务端序号（可能跳过了私密事件）。
+function useRoomData(groupId: number, match: string | null, reveal: boolean, paused: boolean) {
+  const [state, setState] = useState<RoomState>(EMPTY_ROOM);
+  const cursor = useRef({ seq: 0, match });
+  const inflight = useRef<AbortController | null>(null);
+  const tick = useCallback(async () => {
+    if (inflight.current) return;
+    const controller = new AbortController();
+    inflight.current = controller;
     try {
-      const data = await wwApi.events(groupId, lastSeq.current);
-      setState((current) => {
-        const events = mergeEvents(current.events, data.events);
-        lastSeq.current = events.length ? events[events.length - 1].seq : 0;
-        return { game: data.game, events, error: "", gone: false, updatedAt: Date.now() };
-      });
+      const data = await wwApi.events(groupId, cursor.current.seq, cursor.current.match, reveal, controller.signal);
+      if (controller.signal.aborted) return;
+      cursor.current = { seq: data.lastSeq, match: data.game.eventLogId ?? null };
+      const updatedAt = Date.now();
+      setState((current) => ({
+        game: data.game, events: mergeEvents(current.events, data.events), error: "", gone: false, updatedAt,
+      }));
     } catch (reason) {
-      const gone = reason instanceof ApiError && reason.status === 404;
-      setState((current) => ({ ...current, gone, error: gone ? "" : reason instanceof Error ? reason.message : "加载失败" }));
+      if (controller.signal.aborted) return;
+      if (reason instanceof ApiError && (reason.status === 404 || reason.status === 409)) {
+        setState({ ...EMPTY_ROOM, gone: true });
+      } else {
+        setState((current) => ({ ...current, error: reason instanceof Error ? reason.message : "加载失败" }));
+      }
     } finally {
-      inflight.current = false;
+      if (inflight.current === controller) inflight.current = null;
     }
-  }, [groupId]);
+  }, [groupId, reveal]);
   useEffect(() => {
-    lastSeq.current = 0;
-    setState({ game: null, events: [], error: "", gone: false, updatedAt: null });
-    void tick(true);
-  }, [groupId, tick]);
-  useEffect(() => {
-    if (paused || state.gone) return undefined;
-    const timer = window.setInterval(() => { void tick(); }, ROOM_POLL_MS);
-    const onVisible = () => { if (!document.hidden) void tick(); };
-    document.addEventListener("visibilitychange", onVisible);
+    void tick();
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      inflight.current?.abort();
+      inflight.current = null;
     };
-  }, [paused, state.gone, tick]);
-  return { ...state, reload: () => { void tick(true); } };
+  }, [tick]);
+  useVisiblePolling(tick, paused || state.gone ? null : ROOM_POLL_MS);
+  return { ...state, reload: tick };
 }
 
-export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBack, onStopped, onOpenHistory }: {
+export function GameRoom({ groupId, groupName, match, reveal, meta, tab, seat, onTab, onSeat, onBack, stopping, onStop, onOpenHistory }: {
   groupId: number;
+  groupName?: string | null;
+  match: string | null;
   reveal: boolean;
   meta: WwMeta | null;
   tab: RoomTab;
@@ -102,38 +112,21 @@ export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBa
   onTab: (tab: RoomTab) => void;
   onSeat: (seat: number | null) => void;
   onBack: () => void;
-  onStopped: () => void;
+  stopping: boolean;
+  onStop: (game: WwGame) => Promise<void>;
   onOpenHistory: () => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [paused, setPaused] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [stopping, setStopping] = useState(false);
-  const room = useRoomData(groupId, paused);
+  const room = useRoomData(groupId, match, reveal, paused);
   const game = room.game;
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const stop = async () => {
-    setStopping(true);
-    try {
-      await wwApi.stop(groupId);
-      message.success("已提交强制结束，引擎收尾后对局会从列表消失");
-      onStopped();
-      room.reload();
-    } catch (reason) {
-      message.error(reason instanceof Error ? reason.message : "操作失败");
-    } finally {
-      setStopping(false);
-    }
-  };
+  useVisiblePolling(() => setNow(Date.now()), game ? 1000 : null);
 
   const votes = useMemo(() => voteSummaries(room.events), [room.events]);
 
   // 标签页标题跟随对局，切到别的窗口也能看到进度
-  const titleLabel = game ? `${publicPhaseInfo(game.phase, reveal || game.phase === "ENDED", game.phaseLabel).label} · ${groupTitle(game.groupName, game.groupId)}` : null;
+  const titleLabel = game ? `${publicPhaseInfo(game.phase, reveal, game.phaseLabel).label} · ${groupTitle(groupName ?? game.groupName, game.groupId)}` : null;
   useEffect(() => {
     if (!titleLabel) return undefined;
     const previous = document.title;
@@ -156,7 +149,7 @@ export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBa
   if (!game) {
     return (
       <section className="ww2-room">
-        <RoomBackBar onBack={onBack} title={`群 ${groupId}`} />
+        <RoomBackBar onBack={onBack} title={groupTitle(groupName, groupId)} />
         {room.gone ? <GoneNotice onBack={onBack} onOpenHistory={onOpenHistory} />
           : room.error ? <Alert type="error" showIcon message="加载对局失败" description={room.error} action={<Button size="small" onClick={room.reload}>重试</Button>} />
           : <Skeleton active paragraph={{ rows: 8 }} />}
@@ -164,19 +157,19 @@ export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBa
     );
   }
 
-  const showRole = reveal || game.phase === "ENDED";
   const selected = seat !== null ? game.players.find((player) => player.seat === seat) ?? null : null;
   const alerts = liveAlerts(game, { now, timeouts: meta?.phaseTimeouts });
   return (
     <section className="ww2-room">
-      <RoomBackBar onBack={onBack} title={groupTitle(game.groupName, game.groupId)}>
-        <PhasePill phase={game.phase} label={game.phaseLabel} reveal={showRole} />
+      <RoomBackBar onBack={onBack} title={groupTitle(groupName ?? game.groupName, game.groupId)}>
+        <PhasePill phase={game.phase} label={game.phaseLabel} reveal={reveal} />
         <Tag>{game.board ?? "未选板子"}</Tag>
         <Tag>第 {game.roundNo} 天</Tag>
         {!game.workerAlive && <Tag color="red">引擎已停止</Tag>}
         <Link to={`/groups/${game.groupId}`} className="ww2-room-link">群设置</Link>
         <span className="ww2-grow" />
-        <LiveIndicator paused={paused} gone={room.gone} updatedAt={room.updatedAt} now={now} error={room.error} />
+        <LiveIndicator paused={paused} updatedAt={room.updatedAt} now={now} error={room.error} />
+        <Button size="small" icon={<ReloadOutlined />} onClick={room.reload}>刷新</Button>
         <Tooltip title={paused ? "继续自动刷新" : "暂停自动刷新（方便仔细阅读）"}>
           <Button size="small" icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />} onClick={() => setPaused((value) => !value)}>{paused ? "继续" : "暂停"}</Button>
         </Tooltip>
@@ -185,19 +178,18 @@ export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBa
             <Button size="small" icon={<CopyOutlined />} onClick={() => { void navigator.clipboard?.writeText(game.eventLogId ?? "").then(() => message.success("已复制回放编号"), () => message.info(game.eventLogId ?? "")); }}>回放编号</Button>
           </Tooltip>
         )}
-        <Popconfirm title="强制结束这局狼人杀？" description="与群内 /结束游戏 同一路径，本局不计胜负。" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => { void stop(); }}>
-          <Button size="small" danger icon={<StopOutlined />} loading={stopping} disabled={room.gone}>强制结束</Button>
+        <Popconfirm title="强制结束这局狼人杀？" description="与群内 /结束游戏 同一路径，本局不计胜负。" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={async () => { await onStop(game); await room.reload(); }}>
+          <Button size="small" danger icon={<StopOutlined />} loading={stopping} disabled={!game.eventLogId}>强制结束</Button>
         </Popconfirm>
       </RoomBackBar>
-      {room.gone && <GoneNotice onBack={onBack} onOpenHistory={onOpenHistory} />}
       {alerts.map((alert) => <Alert key={alert.text} className="ww2-gap" type={alert.level} showIcon message={alert.text} />)}
-      <PhaseBanner game={game} meta={meta} now={now} reveal={showRole} />
+      <PhaseBanner game={game} meta={meta} now={now} updatedAt={room.updatedAt ?? now} reveal={reveal} />
       <div className="ww2-room-grid">
         <div className="ww2-room-left">
-          <RoundTable game={game} showRole={showRole} selected={seat} onSelect={(value) => onSeat(value === seat ? null : value)} lastVote={votes[votes.length - 1] ?? null} />
+          <RoundTable game={game} showRole={reveal} selected={seat} onSelect={(value) => onSeat(value === seat ? null : value)} lastVote={votes[votes.length - 1] ?? null} />
           {selected
-            ? <SeatDetail player={selected} game={game} events={room.events} showRole={showRole} onClose={() => onSeat(null)} onFilter={() => onTab("feed")} />
-            : <OutlookCard game={game} showRole={showRole} />}
+            ? <SeatDetail player={selected} game={game} events={room.events} showRole={reveal} onClose={() => onSeat(null)} onFilter={() => onTab("feed")} />
+            : <OutlookCard game={game} showRole={reveal} />}
           {game.rules && Object.keys(game.rules).length > 0 && (
             <div className="ww2-panel">
               <h4>本局房规</h4>
@@ -210,10 +202,10 @@ export function GameRoom({ groupId, reveal, meta, tab, seat, onTab, onSeat, onBa
             activeKey={tab}
             onChange={(key) => onTab(key as RoomTab)}
             items={[
-              { key: "feed", label: `时间线 ${room.events.length}`, children: <EventFeed events={room.events} seat={seat} onSeat={onSeat} players={game.players} showRole={showRole} /> },
-              { key: "votes", label: `投票 ${votes.length}`, children: <VotesPanel votes={votes} players={game.players} showRole={showRole} onSeat={onSeat} /> },
-              { key: "players", label: `玩家 ${game.players.length || game.signupCount}`, children: <PlayersPanel game={game} events={room.events} showRole={showRole} selected={seat} onSeat={onSeat} /> },
-              { key: "ai", label: `AI ${game.aiCount}`, children: showRole
+              { key: "feed", label: `时间线 ${room.events.length}`, children: <EventFeed events={room.events} seat={seat} onSeat={onSeat} players={game.players} showRole={reveal} /> },
+              { key: "votes", label: `投票 ${votes.length}`, children: <VotesPanel votes={votes} players={game.players} showRole={reveal} onSeat={onSeat} /> },
+              { key: "players", label: `玩家 ${game.players.length || game.signupCount}`, children: <PlayersPanel game={game} events={room.events} showRole={reveal} selected={seat} onSeat={onSeat} /> },
+              { key: "ai", label: `AI ${game.aiCount}`, children: reveal
                 ? <AiPanel events={room.events} onSeat={(value) => { onSeat(value); onTab("feed"); }} />
                 : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="AI 的思考过程包含身份和夜间行动，打开右上角“上帝视角”后查看" /> },
             ]}
@@ -240,24 +232,23 @@ function GoneNotice({ onBack, onOpenHistory }: { onBack: () => void; onOpenHisto
       className="ww2-gap"
       type="info"
       showIcon
-      message="这局已经结束并从内存中清理"
-      description="实时时间线只保留在对局期间；终局结果已写入战绩，可在战绩页查看，或用群里播报的回放编号查询公开回放。"
+      title="所选对局已经结束或该群已开新局"
+      description="返回列表选择当前对局，或在战绩中查找已结算的记录。"
       action={<span className="ww2-actions"><Button size="small" onClick={onOpenHistory}>查看战绩</Button><Button size="small" onClick={onBack}>返回</Button></span>}
     />
   );
 }
 
-function LiveIndicator({ paused, gone, updatedAt, now, error }: { paused: boolean; gone: boolean; updatedAt: number | null; now: number; error: string }): React.JSX.Element {
-  if (gone) return <span className="ww2-live is-off">已结束</span>;
+function LiveIndicator({ paused, updatedAt, now, error }: { paused: boolean; updatedAt: number | null; now: number; error: string }): React.JSX.Element {
   if (error) return <Tooltip title={error}><span className="ww2-live is-error">连接异常</span></Tooltip>;
   if (paused) return <span className="ww2-live is-off">已暂停</span>;
   const ago = updatedAt ? Math.max(0, Math.round((now - updatedAt) / 1000)) : null;
   return <span className="ww2-live">实时 · {ago === null ? "连接中" : ago <= 1 ? "刚刚" : `${ago} 秒前`}</span>;
 }
 
-function PhaseBanner({ game, meta, now, reveal }: { game: WwGame; meta: WwMeta | null; now: number; reveal: boolean }): React.JSX.Element {
+function PhaseBanner({ game, meta, now, updatedAt, reveal }: { game: WwGame; meta: WwMeta | null; now: number; updatedAt: number; reveal: boolean }): React.JSX.Element {
   const info = publicPhaseInfo(game.phase, reveal, game.phaseLabel);
-  const countdown = phaseCountdown(game, meta?.phaseTimeouts, now);
+  const countdown = phaseCountdown(game, meta?.phaseTimeouts, now, updatedAt);
   const elapsed = phaseElapsed(game.phaseStartedAt, now);
   const speaker = game.players.find((player) => player.seat === game.currentSpeaker) ?? null;
   const percent = countdown?.total ? Math.round(((countdown.total - countdown.remaining) / countdown.total) * 100) : null;
@@ -266,7 +257,7 @@ function PhaseBanner({ game, meta, now, reveal }: { game: WwGame; meta: WwMeta |
       <div className="ww2-banner-main">
         <strong>{info.label}</strong>
         <span>{info.hint}</span>
-        {speaker && <span className="ww2-banner-speaker">🎤 {speaker.seat} 号 {speaker.name} 正在发言</span>}
+        {speaker && <span className="ww2-banner-speaker"><AudioOutlined /> {speaker.seat} 号 {speaker.name} 正在发言</span>}
         {game.voteTargets && game.voteTargets.length > 0 && info.stage !== "night" && (
           <span>可投：{game.voteTargets.map((value) => `${value}号`).join("、")}{game.voteExclude && game.voteExclude.length > 0 ? ` · 不能投票：${game.voteExclude.map((value) => `${value}号`).join("、")}` : ""}</span>
         )}
@@ -323,11 +314,11 @@ function RoundTable({ game, showRole, selected, onSelect, lastVote }: {
           <button key={player.userId} type="button" className={cls} style={{ left: `${pos.x}%`, top: `${pos.y}%` }} onClick={() => onSelect(player.seat)}
             aria-pressed={player.seat === selected} aria-label={`${player.seat}号 ${player.name}${player.alive ? "" : "，已出局"}`}>
             <span className="ww2-seat-avatar">
-              {showRole ? role.icon : player.name.slice(0, 1) || "?"}
-              <span className="ww2-seat-no">{player.seat}</span>
-              {player.isSheriff && <span className="ww2-seat-badge is-sheriff" title="警长">⭐</span>}
+              {showRole ? role.mark : player.seat}
+              {showRole && <span className="ww2-seat-no">{player.seat}</span>}
+              {player.isSheriff && <span className="ww2-seat-badge is-sheriff" title="警长"><StarFilled /></span>}
               {player.isAi && <span className="ww2-seat-badge is-ai">AI</span>}
-              {player.silenced && <span className="ww2-seat-badge is-silenced" title="今天被禁言/禁票">🤐</span>}
+              {player.silenced && <span className="ww2-seat-badge is-silenced" title="今天被禁言/禁票"><AudioMutedOutlined /></span>}
             </span>
             <span className="ww2-seat-name">{player.name}</span>
             {showRole && <span className="ww2-seat-role">{role.role}</span>}
@@ -337,7 +328,7 @@ function RoundTable({ game, showRole, selected, onSelect, lastVote }: {
         );
       })}
       <div className="ww2-table-center">
-        <span className="ww2-table-icon" aria-hidden="true">{night ? "🌙" : "☀️"}</span>
+        <span className="ww2-table-icon" aria-hidden="true">{night ? <MoonOutlined /> : <SunOutlined />}</span>
         <strong>第 {game.roundNo} 天</strong>
         <span>{night ? "天黑请闭眼" : publicPhaseInfo(game.phase, showRole, game.phaseLabel).label}</span>
         <span className="ww2-muted">存活 {game.aliveCount} / {game.playerCount}</span>
@@ -405,10 +396,11 @@ function SeatDetail({ player, game, events, showRole, onClose, onFilter }: {
   return (
     <div className="ww2-panel ww2-seat-detail">
       <div className="ww2-seat-detail-head">
-        <span className={`ww2-seat-avatar is-lg${showRole ? ` is-${role.faction}` : ""}`}>{showRole ? role.icon : player.name.slice(0, 1)}</span>
+        <span className={`ww2-seat-avatar is-lg${showRole ? ` is-${role.faction}` : ""}`}>{showRole ? role.mark : player.seat}</span>
         <div>
           <strong>{player.seat} 号 · {player.name}</strong>
-          <span className="ww2-muted">{player.isAi ? "AI 玩家" : `QQ ${player.userId}`}</span>
+          {player.isAi ? <span className="ww2-muted">AI 玩家</span>
+            : <Link to={scopeLink("/users?user=" + player.userId, "qq")}>QQ {player.userId} ↗</Link>}
         </div>
         <span className="ww2-grow" />
         <Button size="small" type="text" onClick={onClose} aria-label="关闭座位详情">✕</Button>
@@ -437,8 +429,4 @@ function SeatDetail({ player, game, events, showRole, onClose, onFilter }: {
       </div>
     </div>
   );
-}
-
-export function EmptyRoom(): React.JSX.Element {
-  return <Empty description="选择一局对局开始观战" />;
 }

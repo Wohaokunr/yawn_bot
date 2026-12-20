@@ -1,42 +1,79 @@
-import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { SearchOutlined } from "@ant-design/icons";
+import { Button, Empty, Input, Pagination, Select, Skeleton, Space, Tag, Typography } from "antd";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { hourLabel } from "../activity-chart";
 import { api } from "../api";
+import { MEMORY_ROLE_OPTIONS } from "../agent-meta";
+import { useDebouncedValue } from "../directory/components";
 import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentMessageItem } from "../types";
-import { PLATFORM_OPTIONS, type PlatformFilter } from "../directory/directory-meta";
-import { MEMORY_ROLE_OPTIONS } from "../agent-meta";
-
-const { Text, Paragraph } = Typography;
+import { platformName, scopeLink } from "../workspace";
+import "./memories.css";
 
 export function AgentMessagesPanel({ groupId }: { groupId: string }): React.JSX.Element {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const hour = params.get("messages.hour");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("");
+  const term = useDebouncedValue(search.trim());
   const [role, setRole] = useState("");
   const query = useApiQuery({
-    queryKey: ["agent-messages", groupId, page, search, role, platformFilter],
+    queryKey: ["agent-messages", groupId, hour, page, term, role],
     fetcher: (signal) => api<AgentMessageItem[]>(
-      `/agent/groups/${groupId}/messages?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&role=${role}${platformFilter ? `&platform=${platformFilter}` : ""}`,
+      `/agent/groups/${groupId}/messages?page=${page}&pageSize=20&search=${encodeURIComponent(term)}&role=${role}` +
+        (hour ? "&hour=" + encodeURIComponent(hour) : ""),
       { signal },
     ).then((r) => ({ rows: r.data, total: r.meta.total ?? 0, platform: r.meta.platform })),
+    invalidation: {
+      resources: ["agent_member_data", "agent_group_data"],
+      scope: { groupId },
+    },
   });
 
   const openDebugger = (messageId: string): void => {
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(params);
     next.set("tab", "debug");
     next.set("debug.messageId", messageId);
-    setSearchParams(next, { replace: true });
+    setParams(next);
   };
-
-  const platform = query.stale ? undefined : query.data?.platform;
-  const platformTag = platform === "telegram" ? <Tag color="blue">Telegram</Tag> : platform === "qq" ? <Tag>QQ</Tag> : null;
-  return <Card title={<>短期消息库 {platformTag}</>} extra={<Space wrap><Select aria-label="消息平台" value={platformFilter} options={[...PLATFORM_OPTIONS]} onChange={(value) => { setPlatformFilter(value); setPage(1); }} /><Select value={role} onChange={(value) => { setRole(value); setPage(1); }} options={MEMORY_ROLE_OPTIONS} style={{ width: 120 }} /></Space>}>
-    <Alert type="info" showIcon className="section-alert" message="仅保留 rawRetentionDays 内的原始消息；隐私退出成员的消息不在此展示，到期由整理任务清除。" />
-    <Input.Search className="table-search" placeholder="搜索消息内容或昵称" allowClear onSearch={(v) => { setSearch(v); setPage(1); }} />{
-      query.error && !query.data
-        ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
-        : <Table rowKey="id" loading={query.loading} dataSource={query.data?.rows ?? []} pagination={{ current: page, pageSize: 20, total: query.data?.total ?? 0, showSizeChanger: false, onChange: setPage }} expandable={{ expandedRowRender: (row) => <Paragraph copyable>{row.text}</Paragraph> }} columns={[{ title: "平台", width: 100, render: () => platformTag ?? "—" }, { title: "时间", dataIndex: "receivedAt", render: formatTime, width: 170 }, { title: "成员", render: (_, row: AgentMessageItem) => <>{row.senderName || "—"}<br /><Text type="secondary" copyable>{row.userId}</Text></> }, { title: "角色", dataIndex: "role", width: 90, render: (value: string) => <Tag color={value === "bot" ? "blue" : value === "owner" ? "gold" : value === "admin" ? "cyan" : "default"}>{value}</Tag> }, { title: "内容", dataIndex: "text", ellipsis: true }, { title: "操作", width: 80, render: (_, row: AgentMessageItem) => row.role === "bot" ? null : <Button type="link" size="small" disabled={query.stale} onClick={() => openDebugger(row.messageId)}>调试</Button> }]} />
-    }</Card>;
+  const platform = query.data?.platform;
+  return <section className="memory-archive">
+    <header>
+      <h3>短期消息 <span>{query.data?.total ?? "—"}</span></h3>
+      {platform && <Tag>{platformName(platform)}</Tag>}
+    </header>
+    <small>仅展示保留期内的消息。已退出记忆的成员不会出现在这里。</small>
+    {hour && <div className="message-hour">
+      <time>北京时间 · {hourLabel(hour)} 起 1 小时</time>
+      <Button type="link" size="small" onClick={() => {
+        const next = new URLSearchParams(params);
+        next.delete("messages.hour");
+        setParams(next);
+      }}>全部时段</Button>
+    </div>}
+    <div className="memory-filters">
+      <Input prefix={<SearchOutlined />} placeholder="搜索消息或昵称" aria-label="搜索消息" allowClear value={search}
+        maxLength={120} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      <Select aria-label="消息角色" value={role} onChange={(value) => { setRole(value); setPage(1); }} options={MEMORY_ROLE_OPTIONS} />
+    </div>
+    {query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} />
+      : !query.data ? <Skeleton active /> : query.data.rows.length ? <div className="message-transcript" aria-busy={query.stale}>
+        {query.data.rows.map((row) => <article key={row.id} data-bot={row.role === "bot"}>
+          <header>
+            <Space wrap size={6}>
+              <strong>{row.senderName || row.userId}</strong>
+              <Tag>{MEMORY_ROLE_OPTIONS.find((item) => item.value === row.role)?.label || row.role}</Tag>
+            </Space>
+            <time>{formatTime(row.receivedAt)}</time>
+          </header>
+          <Typography.Paragraph copyable>{row.text}</Typography.Paragraph>
+          {row.role !== "bot" && <Space wrap>
+            <Link to={scopeLink(`/users?user=${row.userId}`, platform || "")}>成员 {row.userId} ↗</Link>
+            {platform === "qq" && <Button size="small" aria-label="调试" disabled={query.stale} onClick={() => openDebugger(row.messageId)}>调试</Button>}
+          </Space>}
+        </article>)}
+      </div> : <Empty description="没有符合条件的消息" />}
+    <Pagination current={page} pageSize={20} total={query.data?.total} hideOnSinglePage showSizeChanger={false} onChange={setPage} />
+  </section>;
 }

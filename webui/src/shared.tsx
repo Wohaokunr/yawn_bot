@@ -1,13 +1,10 @@
 import { ReloadOutlined } from "@ant-design/icons";
-import { Alert, Button, Empty, Flex, Modal, Popconfirm, Space, Table, Tag, Typography } from "antd";
-import type { TablePaginationConfig } from "antd/es/table";
+import { Alert, Button, Empty, Flex, Modal, Pagination, Popconfirm, Space, Tag, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const { Title, Text } = Typography;
 
-export function formatTime(value?: string | null): string {
-  return value ? new Date(value).toLocaleString("zh-CN") : "—";
-}
+export { formatTime } from "./time";
 
 export interface EntityChangeScope {
   groupId?: string | null;
@@ -24,12 +21,6 @@ export interface EntityInvalidation {
   scope?: EntityChangeScope;
 }
 
-function isEntityInvalidation(
-  value: EntityInvalidation | readonly string[],
-): value is EntityInvalidation {
-  return !Array.isArray(value);
-}
-
 function scopeMatches(actual: EntityChangeScope | null | undefined, expected?: EntityChangeScope): boolean {
   if (!expected) return true;
   return Object.entries(expected).every(([key, value]) => {
@@ -40,10 +31,9 @@ function scopeMatches(actual: EntityChangeScope | null | undefined, expected?: E
 
 export function useEntityRefresh(
   callback: () => void,
-  invalidation: EntityInvalidation | readonly string[] = [],
+  invalidation?: EntityInvalidation,
 ): void {
-  const resources = isEntityInvalidation(invalidation) ? invalidation.resources : invalidation;
-  const scope = isEntityInvalidation(invalidation) ? invalidation.scope : undefined;
+  const { resources = [], scope } = invalidation ?? {};
   const resourcesKey = resources.join("\u001f");
   const scopeKey = JSON.stringify(scope ?? null);
   const callbackRef = useRef(callback);
@@ -76,15 +66,41 @@ export interface ApiQuery<T> {
   reload: () => void;
 }
 
+// 页面可见时按间隔刷新；切到后台标签页就暂停，切回来立即补一次。
+export function useVisiblePolling(reload: () => void, intervalMs: number | null): void {
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
+  useEffect(() => {
+    if (intervalMs === null) return undefined;
+    let timer: number | undefined;
+    const start = () => {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => reloadRef.current(), intervalMs);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        reloadRef.current();
+        start();
+      } else {
+        window.clearInterval(timer);
+      }
+    };
+    if (document.visibilityState !== "hidden") start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [intervalMs]);
+}
+
 export interface ApiQueryConfig<T> {
   queryKey: readonly unknown[];
   fetcher: (signal: AbortSignal) => Promise<T>;
   invalidation?: EntityInvalidation;
   keepPreviousData?: boolean;
-}
-
-interface LegacyApiQueryOptions {
-  resources?: readonly string[];
+  pollMs?: number | null;
 }
 
 function isAbortError(reason: unknown): boolean {
@@ -93,25 +109,10 @@ function isAbortError(reason: unknown): boolean {
 
 // 统一取数 Hook：queryKey 决定数据身份，fetcher 接收 AbortSignal；
 // queryKey 变化立即取消旧请求并进入 transitioning，普通 reload/entity.changed 进入 refreshing。
-// 保留旧签名仅供尚未迁移的页面过渡，Agent 管理页使用新配置对象。
-export function useApiQuery<T>(config: ApiQueryConfig<T>): ApiQuery<T>;
-export function useApiQuery<T>(load: () => Promise<T>, options?: LegacyApiQueryOptions): ApiQuery<T>;
-export function useApiQuery<T>(
-  configOrLoad: ApiQueryConfig<T> | (() => Promise<T>),
-  legacyOptions: LegacyApiQueryOptions = {},
-): ApiQuery<T> {
-  const modern = typeof configOrLoad !== "function";
-  const fetcher = modern
-    ? configOrLoad.fetcher
-    : (_signal: AbortSignal) => configOrLoad();
-  const invalidation = modern
-    ? configOrLoad.invalidation
-    : legacyOptions.resources
-      ? { resources: legacyOptions.resources }
-      : undefined;
-  const keepPreviousData = modern ? configOrLoad.keepPreviousData !== false : true;
-  const keyToken: unknown = modern ? JSON.stringify(configOrLoad.queryKey) : configOrLoad;
-
+export function useApiQuery<T>({
+  queryKey, fetcher, invalidation, keepPreviousData = true, pollMs = null,
+}: ApiQueryConfig<T>): ApiQuery<T> {
+  const keyToken = JSON.stringify(queryKey);
   const [data, setData] = useState<T | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -122,14 +123,12 @@ export function useApiQuery<T>(
   const dataRef = useRef<T | null>(null);
   const fetcherRef = useRef(fetcher);
   const controllerRef = useRef<AbortController | null>(null);
-  const generation = useRef(0);
   fetcherRef.current = fetcher;
 
   const run = useCallback((mode: "initial" | "transition" | "refresh") => {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    const ticket = ++generation.current;
     const hasData = dataRef.current !== null;
 
     if (mode === "transition" && hasData) {
@@ -151,7 +150,7 @@ export function useApiQuery<T>(
     setError("");
     fetcherRef.current(controller.signal)
       .then((value) => {
-        if (ticket !== generation.current || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         dataRef.current = value;
         setData(value);
         setError("");
@@ -159,27 +158,26 @@ export function useApiQuery<T>(
         setStale(false);
       })
       .catch((reason: unknown) => {
-        if (ticket !== generation.current || controller.signal.aborted || isAbortError(reason)) return;
+        if (controller.signal.aborted || isAbortError(reason)) return;
         setError(reason instanceof Error ? reason.message : "加载失败");
       })
       .finally(() => {
-        if (ticket !== generation.current) return;
+        if (controller.signal.aborted) return;
         setInitialLoading(false);
         setRefreshing(false);
         setTransitioning(false);
       });
   }, [keepPreviousData]);
 
-  const mounted = useRef(false);
   useEffect(() => {
-    const mode = mounted.current && dataRef.current !== null ? "transition" : "initial";
-    mounted.current = true;
-    run(mode);
+    run(dataRef.current === null ? "initial" : "transition");
     return () => controllerRef.current?.abort();
   }, [keyToken, run]);
 
   const reload = useCallback(() => run(dataRef.current === null ? "initial" : "refresh"), [run]);
-  useEntityRefresh(reload, invalidation ?? []);
+  useEntityRefresh(reload, invalidation);
+  // 上个请求完成后再开始下一轮，慢请求不会被定时刷新反复取消。
+  useVisiblePolling(reload, initialLoading || refreshing || transitioning ? null : pollMs);
 
   return {
     data,
@@ -269,7 +267,7 @@ export function ServerDraftUpdateAlert({
       type="warning"
       showIcon
       className="section-alert"
-      message="服务器配置已更新"
+      title="服务器配置已更新"
       description="检测到服务端版本发生变化。你的未保存草稿已保留，系统没有自动覆盖表单。"
       action={<Space wrap>
         <Popconfirm title="保留草稿并使用服务器新版本作为基线？" description="请先查看差异。之后保存会用当前草稿覆盖对应配置，仍会检查后续版本冲突。" onConfirm={onKeep}>
@@ -320,7 +318,7 @@ export function QueryErrorAlert({ error, onRetry }: { error: string; onRetry: ()
     <Alert
       type="error"
       showIcon
-      message="加载失败"
+      title="加载失败"
       description={error}
       action={<Button size="small" onClick={onRetry}>重试</Button>}
     />
@@ -455,7 +453,5 @@ export function useUnsavedChanges(dirty: boolean): void {
 
 // 少于等于一页时完全隐藏分页；否则只渲染分页条（配合服务端分页表格）。
 export function TablePagination({ current, total, onChange }: { current: number; total: number; onChange: (page: number) => void }): React.JSX.Element {
-  if (total <= 20) return <></>;
-  const pagination: TablePaginationConfig = { current, total, pageSize: 20, showSizeChanger: false, onChange };
-  return <Table rowKey="placeholder" columns={[]} dataSource={[]} showHeader={false} pagination={pagination} className="pagination-only" />;
+  return <Pagination align="end" current={current} total={total} pageSize={20} hideOnSinglePage showSizeChanger={false} onChange={onChange} />;
 }

@@ -1,19 +1,6 @@
-/* ── 深色主题 ─────────────────────────────────────────────
-   由 <html data-theme="dark"> 触发（见 src/theme.tsx；首帧前由 index.html 内联脚本设置）。
-   在 theme-anime.css 之后加载。
-
-   做法：
-   1. 先覆盖 theme-anime.css 的语义变量（--bg / --surface / --ink / --brand-* …），
-      绝大多数页面只用变量，改这里就整体变深；
-   2. 再给仍写死浅色的旧样式逐条补丁（按页面分节）。
-
-   给新页面的约定：颜色只用变量，不写死 #fff；状态色用 --success / --warning / --danger / --info
-   及其 *-bg；确实需要深色专属写法时，在自己的 css 里写 :root[data-theme="dark"] .xxx { … }。
-   浅色取值见 theme-anime.css 的 :root，antd token 见 theme.tsx 的 LIGHT_THEME / DARK_THEME。 */
-
-/* 状态色（浅色取值；theme-anime.css 早于状态色存在，所以放在这里统一声明） */
+/* 状态色和夜间主题。 */
 :root {
-  --success: #16a34a;
+  --success: #00846f;
   --success-bg: #effaf3;
   --warning: #d97706;
   --warning-bg: #fff7e8;
@@ -28,26 +15,30 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --air: url("./art/night-air.webp");
+  --nav-active: #233b58;
+  --aqua: #66e3d8;
+  --aqua-bg: #133639;
 
-  --bg: #141318;
-  --surface: #1d1c22;
-  --surface-muted: #222128;
-  --border: #34323c;
-  --border-soft: #2a2930;
-  --ink: #ecebf1;
-  --ink-secondary: #a9a6b4;
-  --ink-tertiary: #7c7987;
-  --brand: #ec6a9a;
-  --brand-hover: #f08cb1;
-  --brand-active: #f6a9c6;
-  --brand-50: #2c1d25;
-  --brand-100: #3a2230;
-  --brand-200: #5a2c42;
+  --bg: #091323;
+  --surface: #101f33;
+  --surface-muted: #14263c;
+  --border: #2b4057;
+  --border-soft: #203248;
+  --ink: #edf5ff;
+  --ink-secondary: #b3c4d9;
+  --ink-tertiary: #8b9db6;
+  --brand: #ff7753;
+  --brand-hover: #ff9279;
+  --brand-active: #ffa88c;
+  --brand-50: #322329;
+  --brand-100: #462821;
+  --brand-200: #854432;
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
 
-  --success: #34c47a;
+  --success: #52d7b4;
   --success-bg: #15281e;
   --warning: #f0a13a;
   --warning-bg: #2c2214;
@@ -59,12 +50,6 @@
   --purple-bg: #231d38;
   --overlay: rgba(0, 0, 0, 0.6);
 
-  /* 旧样式（styles.css）里仍被引用的浅色令牌 */
-  --sakura-100: #2c1d25;
-  --sakura-200: #3a2230;
-  --sakura-300: #5a2c42;
-  --sakura-400: #c95283;
-  --sakura-500: #e0608f;
   --tomato-100: #2e1c17;
   --tomato-200: #3d241c;
   --tomato-300: #6b3626;
@@ -76,45 +61,20 @@
 }
 
 :root[data-theme="dark"] ::-webkit-scrollbar-thumb {
-  background-color: #3a3842;
+  background-color: #30465f;
 }
 
 :root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
-  background-color: #4a4753;
+  background-color: #495f77;
 }
 
 :root[data-theme="dark"] img {
   color-scheme: normal;
 }
 
-/* ═════ 外壳 ═════ */
-:root[data-theme="dark"] .app-header {
-  background: rgba(20, 19, 24, 0.86) !important;
-  border-bottom-color: var(--border-soft);
-}
-
-/* 登录页右下角的樱花水印：浅色版是淡粉，深色下压暗，免得抢眼 */
-:root[data-theme="dark"] .login-page::before {
-  opacity: 0.1;
-}
-
-/* 本仓库旧样式里的浅色玻璃/渐变一律压平成深色实底 */
-:root[data-theme="dark"] .fq-hero {
-  background: linear-gradient(135deg, #2a1d25 0%, var(--surface) 70%);
-}
-
 /* 沙箱图片预览的透明棋盘格 */
 :root[data-theme="dark"] .sbx-run-file img {
-  background: repeating-conic-gradient(#2a2930 0 25%, #222128 0 50%) 0 0 / 16px 16px;
-}
-
-/* 狼人杀：白天卡片与圆桌改成深色；黑夜本来就是深色，保持原样 */
-:root[data-theme="dark"] .ww2-card.is-night {
-  background: linear-gradient(180deg, #221f33 0%, var(--surface) 55%);
-}
-
-:root[data-theme="dark"] .ww2-table:not(.is-night) {
-  background: radial-gradient(circle at 50% 50%, #26252c 0%, #26252c 38%, #222128 39%, var(--surface) 72%);
+  background: repeating-conic-gradient(#203248 0 25%, #14263c 0 50%) 0 0 / 16px 16px;
 }
 
 /* ═════ 以下由脚本按“同选择器、同属性”从各页面样式里找出写死的浅色，逐条换成变量 ═════ */
@@ -132,26 +92,8 @@
   background: var(--surface-muted);
 }
 
-:root[data-theme="dark"] .persona-paused-alert {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .persona-field-input .ant-input,
-:root[data-theme="dark"] .persona-field-input textarea.ant-input {
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .persona-field-resolved strong {
-  color: var(--brand-active);
-}
-
 :root[data-theme="dark"] .persona-note-soft {
   background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .persona-inherit-flow > div {
-  border-color: var(--border);
-  background: var(--surface);
 }
 
 :root[data-theme="dark"] .persona-trial-run-row {
@@ -179,16 +121,12 @@
 }
 
 :root[data-theme="dark"] .agent-studio-page .ant-select-selector,
-:root[data-theme="dark"] .agent-studio-page .ant-input-number,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input .ant-input,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input textarea.ant-input {
+:root[data-theme="dark"] .agent-studio-page .ant-input-number {
   background: var(--surface) !important;
 }
 
 :root[data-theme="dark"] .agent-studio-page .ant-select-focused .ant-select-selector,
-:root[data-theme="dark"] .agent-studio-page .ant-input-number-focused,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input .ant-input:focus,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input textarea.ant-input:focus {
+:root[data-theme="dark"] .agent-studio-page .ant-input-number-focused {
   background: var(--surface) !important;
 }
 
@@ -196,23 +134,9 @@
   background: var(--brand-50);
 }
 
-:root[data-theme="dark"] .agent-studio-page .persona-field-resolved strong {
-  color: var(--purple);
-}
-
 :root[data-theme="dark"] .agent-studio-page .agent-config-note-soft,
 :root[data-theme="dark"] .agent-studio-page .persona-note-soft {
   background: var(--info-bg);
-}
-
-:root[data-theme="dark"] .agent-studio-page .persona-inherit-flow > div {
-  border-color: var(--border);
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .agent-studio-page .persona-paused-alert {
-  border-color: color-mix(in srgb, var(--info) 38%, transparent);
-  background: var(--surface-muted);
 }
 
 :root[data-theme="dark"] .fq-chip {
@@ -278,15 +202,6 @@
   border-top-color: var(--border-soft);
 }
 
-:root[data-theme="dark"] .env-count-chip {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .env-search .ant-input,
-:root[data-theme="dark"] .env-search .ant-input-group .ant-btn {
-  background: var(--surface);
-}
-
 :root[data-theme="dark"] .env-add-provider {
   background: var(--surface);
 }
@@ -301,43 +216,13 @@
 :root[data-theme="dark"] .agent-studio-page .persona-master-card,
 :root[data-theme="dark"] .agent-studio-page .persona-master-card.is-enabled,
 :root[data-theme="dark"] .agent-studio-page .agent-config-toggle-card,
-:root[data-theme="dark"] .agent-studio-page .agent-config-toggle-card-featured,
-:root[data-theme="dark"] .agent-studio-page .persona-field-card,
-:root[data-theme="dark"] .agent-studio-page .persona-field-card:hover,
-:root[data-theme="dark"] .agent-studio-page .persona-field-card:focus-within,
-:root[data-theme="dark"] .agent-studio-page .persona-inherit-flow > div {
+:root[data-theme="dark"] .agent-studio-page .agent-config-toggle-card-featured {
   background: var(--surface);
 }
 
 :root[data-theme="dark"] .agent-studio-page .ant-select-selector,
-:root[data-theme="dark"] .agent-studio-page .ant-input-number,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input .ant-input,
-:root[data-theme="dark"] .agent-studio-page .persona-field-input textarea.ant-input {
+:root[data-theme="dark"] .agent-studio-page .ant-input-number {
   background: var(--surface) !important;
-}
-
-/* ── layout.css ── */
-:root[data-theme="dark"] .agent-studio-nav-shell {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .agent-studio-nav-button {
-  border-color: var(--border);
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .agent-studio-nav-button:hover {
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .section-nav-item:hover,
-:root[data-theme="dark"] .section-nav-item:focus-visible {
-  background: var(--surface);
-}
-
-:root[data-theme="dark"] .relations-toolbar {
-  border-bottom-color: var(--border-soft);
-  background: var(--surface);
 }
 
 /* ── design-system.css ── */
@@ -516,18 +401,6 @@
   background: var(--surface-muted);
 }
 
-:root[data-theme="dark"] .dir-row.is-open > td {
-  background: var(--surface-muted) !important;
-}
-
-:root[data-theme="dark"] .dir-row-overridden > td {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .dir-dot {
-  background: var(--border);
-}
-
 :root[data-theme="dark"] .dir-rank-index {
   background: var(--surface-muted);
 }
@@ -540,127 +413,6 @@
 :root[data-theme="dark"] .dir-avatar {
   background: var(--brand-50);
   color: var(--brand-active);
-}
-
-/* ── werewolf/werewolf.css ── */
-:root[data-theme="dark"] .ww2-status.is-error {
-  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-pill.is-blue {
-  background: var(--surface-muted);
-  color: var(--info);
-  border-color: color-mix(in srgb, var(--info) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-pill.is-orange {
-  background: var(--warning-bg);
-  color: var(--warning);
-  border-color: color-mix(in srgb, var(--warning) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-pill.is-gold {
-  background: var(--warning-bg);
-  color: var(--warning);
-  border-color: color-mix(in srgb, var(--warning) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-pill.is-green {
-  color: var(--success);
-  border-color: color-mix(in srgb, var(--success) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-pill.is-red {
-  color: var(--brand-active);
-  border-color: var(--brand-200);
-}
-
-:root[data-theme="dark"] .ww2-role.is-wolf {
-  color: var(--brand-active);
-}
-
-:root[data-theme="dark"] .ww2-role.is-good {
-  color: var(--success);
-}
-
-:root[data-theme="dark"] .ww2-ratio-seg.is-gray,
-:root[data-theme="dark"] .ww2-legend i.is-gray {
-  background: var(--border);
-}
-
-:root[data-theme="dark"] .ww2-metric.is-warn {
-  border-color: color-mix(in srgb, var(--warning) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-metric.is-error {
-  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-card.is-broken {
-  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-mini-seat.is-wolf {
-  border-color: var(--brand-200);
-}
-
-:root[data-theme="dark"] .ww2-mini-seat.is-good {
-  border-color: color-mix(in srgb, var(--success) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-seat.is-good .ww2-seat-avatar,
-:root[data-theme="dark"] .ww2-seat-avatar.is-good {
-  border-color: color-mix(in srgb, var(--success) 38%, transparent);
-}
-
-:root[data-theme="dark"] .ww2-seat-votes {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-:root[data-theme="dark"] .ww2-feed-item.is-death {
-  background: var(--surface-muted);
-  border-color: var(--brand-200);
-}
-
-:root[data-theme="dark"] .ww2-feed-item.is-system {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .ww2-type.is-green {
-  color: var(--success);
-}
-
-:root[data-theme="dark"] .ww2-type.is-red {
-  color: var(--brand-active);
-}
-
-:root[data-theme="dark"] .ww2-type.is-gold {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-:root[data-theme="dark"] .ww2-type.is-purple {
-  background: var(--purple-bg);
-  color: var(--purple);
-}
-
-:root[data-theme="dark"] .ww2-type.is-blue {
-  color: var(--info);
-}
-
-:root[data-theme="dark"] .ww2-ai-reply {
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .ww2-team.is-wolf {
-  border-color: var(--brand-200);
-  background: var(--surface-muted);
-}
-
-:root[data-theme="dark"] .ww2-team.is-good {
-  border-color: color-mix(in srgb, var(--success) 38%, transparent);
-  background: var(--surface);
 }
 
 :root[data-theme="dark"] .stat-card .stat-badge.tone-tomato {
@@ -679,7 +431,6 @@
 :root[data-theme="dark"] .ops-ok-banner.ant-alert {
   border-color: color-mix(in srgb, var(--success) 38%, transparent);
 }
-
 
 /* ── 关系图谱（SVG 节点描边写在属性里，用 CSS 覆盖；导出图片仍保持浅色底） ── */
 :root[data-theme="dark"] .rg-node-core > circle,

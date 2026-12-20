@@ -165,7 +165,9 @@ def test_session_signature_depends_on_server_key(
         cookie, _session = auth.create_session()
         assert auth.verify_session(cookie) is not None
         key_file = tmp_path / "k" / "session.key"
-        assert key_file.stat().st_mode & 0o777 == 0o600  # noqa: PLR2004
+        assert len(key_file.read_bytes()) == 32  # noqa: PLR2004
+        if sys.platform != "win32":
+            assert key_file.stat().st_mode & 0o777 == 0o600  # noqa: PLR2004
         # 换一把本地密钥（等同另一台机器），同一个短 Token 签出的 Cookie 无效
         key_file.write_bytes(b"x" * 32)
         auth._server_key.cache_clear()

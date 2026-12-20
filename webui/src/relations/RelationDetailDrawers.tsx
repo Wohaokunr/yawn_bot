@@ -91,7 +91,7 @@ export function EdgeDetailDrawer({
             {!ctx.readOnly && <Descriptions.Item label="来源"><Tag color={RELATION_SOURCE_META[edge.sourceKind]?.color}>{RELATION_SOURCE_META[edge.sourceKind]?.label ?? edge.sourceKind}</Tag></Descriptions.Item>}
             {!ctx.readOnly && <Descriptions.Item label="证据数">{edge.evidenceCount} 次</Descriptions.Item>}
             <Descriptions.Item label="备注">{edge.note || <Text type="secondary">无备注</Text>}</Descriptions.Item>
-            <Descriptions.Item label="QQ"><Text copyable className="rel-mono">{edge.subjectUserId}</Text> → <Text copyable className="rel-mono">{edge.objectUserId}</Text></Descriptions.Item>
+            <Descriptions.Item label="成员编号"><Text copyable className="rel-mono">{edge.subjectUserId}</Text> → <Text copyable className="rel-mono">{edge.objectUserId}</Text></Descriptions.Item>
           </Descriptions>
           {siblings && siblings.length > 0 && (
             <section>

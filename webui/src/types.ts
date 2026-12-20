@@ -1,10 +1,36 @@
 import type { PromptSnapshot, PromptSpan } from "./agent-prompts/prompt-meta";
 
+export interface PlatformBot {
+  account: string;
+  mode: "unknown" | "polling" | "webhook" | "reverse_ws";
+  privacyMode?: string;
+  groupAdmin?: string;
+}
+
+export interface PlatformStatus {
+  platform: string;
+  enabled: boolean;
+  online: boolean;
+  bots: PlatformBot[];
+  lastError: string | null;
+}
+
+export interface PlatformActivity {
+  messages24h: number;
+  activeGroups24h: number;
+  agentResponseGroups24h: number;
+  proactiveToday: number;
+  adminToolToday: number;
+}
+
 export interface Overview {
+  platforms: PlatformStatus[];
+  activePlatforms: import("./auth-session").Platform[];
+  platformCounts: Record<string, { groups: number; users: number; enabledAgents: number }>;
   bots: string[];
-  plugins: { name: string; state: "loaded" | "missing" | "failed"; detail?: string | null }[];
+  plugins: { id?: string; name: string; state: "loaded" | "missing" | "disabled" | "failed"; detail?: string | null }[];
   counts: { groups: number; users: number; enabledAgents: number };
-  recentAgentActions: AgentAudit[];
+  recentAgentActions: Array<Pick<AgentAudit, "id" | "groupId" | "groupName" | "platform" | "toolName" | "result" | "outcome" | "createdAt">>;
   metrics: { counters: unknown[]; histograms: unknown[] };
   stats: OverviewStats;
   generatedAt: string;
@@ -30,12 +56,10 @@ export interface OverviewStats {
     routes: LLMRouteStatus[];
     unconfiguredProviders: string[];
   };
-  activity: {
-    messages24h: number;
-    activeGroups24h: number;
-    agentResponseGroups24h: number;
-    proactiveToday: number;
-    adminToolToday: number;
+  activity: PlatformActivity & {
+    seriesStart: string;
+    hourly: { platform: string; hour: string; members: number; bot: number }[];
+    byPlatform: Record<string, Partial<PlatformActivity>>;
   };
   memory: {
     compactingGroups: number;
@@ -60,6 +84,7 @@ export interface LiveGameCount {
 }
 
 export interface GroupSummary {
+  platform?: string;
   groupId: string;
   groupName?: string | null;
   firstSeenAt: string;
@@ -68,19 +93,11 @@ export interface GroupSummary {
   agentEnabled: boolean;
 }
 
-export interface UserSummary {
-  userId: string;
-  nickname?: string | null;
-  firstInteractionAt: string;
-  lastInteractionAt?: string | null;
-  affinity: number;
-  affinityLevel?: string;
-}
-
 export interface FeatureState {
   key: string;
   name: string;
   override: boolean | null;
+  inherited: boolean;
   effective: boolean;
   source: "default" | "group" | "user" | "global_user" | "agent_config";
 }
@@ -96,6 +113,7 @@ export interface Member {
 }
 
 export interface AgentConfig {
+  limits?: { maxDaily: number; minCooldown: number; privilegedTools: string[] };
   groupId: string;
   enabled: boolean;
   replyTriggerEnabled: boolean;
@@ -211,6 +229,7 @@ export interface AgentToolUsage {
 }
 
 export interface AgentDiagnostics {
+  platform: string;
   groupId: string;
   persona?: { source: string; sourceLabel: string; summary: string };
   tools?: AgentToolQuota;
@@ -254,7 +273,21 @@ export interface AgentDiagnostics {
   generatedAt: string;
 }
 
-export interface AgentCapabilities {
+export type AgentCapabilities = {
+  platform: "telegram";
+  groupId: string;
+  offline: boolean;
+  native: {
+    online: boolean;
+    authorized: boolean;
+    receivers: number;
+    context: boolean;
+    memory: boolean;
+    interjection: boolean;
+    shortConversation: boolean;
+  };
+} | {
+  platform: "qq";
   botId: string | null;
   groupId: string;
   offline: boolean;
@@ -708,6 +741,7 @@ export interface PrivacyItem {
 }
 
 export interface AgentAudit {
+  groupName?: string | null;
   id: string;
   groupId: string;
   platform?: string | null;
@@ -882,11 +916,6 @@ export interface WerewolfGameEvent {
     counts?: Record<string, number>;
     [key: string]: unknown;
   };
-}
-
-export interface WerewolfGameDetail {
-  game: WerewolfLiveGame;
-  events: WerewolfGameEvent[];
 }
 
 export interface RpgLivePlayer {
@@ -1150,7 +1179,7 @@ export interface FanqieRankCategoryGroup {
 export type FanqieJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 export interface FanqieJob {
-  platform?: "qq" | "telegram";
+  platform: "qq" | "telegram";
   id: number;
   bookId: string | null;
   title: string | null;

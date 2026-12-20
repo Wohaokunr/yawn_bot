@@ -26,12 +26,14 @@ from nonebot_plugin_orm import get_session
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from .. import affinity, webui_accounts
 from ..data_models.bot_group import BotGroup
 from ..data_models.chat_message import ChatMessage
 from ..data_models.chat_session import ChatSession
 from ..data_models.user_group import UserGroup
+from ..game_registry import game_module
 from ..private_chat_bridge import PRIVATE_MEMORY_LABELS
 from ..yawn_agent import memory_link, private_memory
 from ..yawn_agent import private_store as store
@@ -842,26 +844,29 @@ def personal_werewolf_stats(
     }
 
 
+async def werewolf_records(db: Any, user_id: int) -> list[tuple[Any, Any]] | None:
+    """战绩和成就共用同一查询。未启用的游戏不能因读取个人页而加载插件。"""
+    models = game_module("werewolf", "models")
+    if models is None:
+        return None
+    player, game = models.WerewolfPlayer, models.WerewolfGame
+    try:
+        rows = await db.execute(
+            select(player, game)
+            .join(game, game.id == player.game_id)
+            .where(player.user_id == user_id, player.is_ai.is_(False))
+        )
+    except SQLAlchemyError:
+        return None
+    return [(p, g) for p, g in rows]
+
+
 @router.get("/games")
 async def my_games(session: UserReadSession) -> dict[str, Any]:
     user_id = _uid(session)
-    try:
-        from ..yawn_werewolf.models import WerewolfGame, WerewolfPlayer
-    except Exception:  # noqa: BLE001 - 狼人杀子插件没加载
-        return ok({"available": False})
     async with get_session() as db:
-        try:
-            rows = (
-                await db.execute(
-                    select(WerewolfPlayer, WerewolfGame)
-                    .join(WerewolfGame, WerewolfGame.id == WerewolfPlayer.game_id)
-                    .where(
-                        WerewolfPlayer.user_id == user_id,
-                        WerewolfPlayer.is_ai.is_(False),
-                    )
-                )
-            ).all()
-        except Exception:  # noqa: BLE001 - 表未迁移
+        rows = await werewolf_records(db, user_id)
+        if rows is None:
             return ok({"available": False})
         group_ids = sorted({int(game.group_id) for _player, game in rows})
         names: dict[int, str | None] = {}
@@ -877,7 +882,7 @@ async def my_games(session: UserReadSession) -> dict[str, Any]:
                 ).all()
             }
     return ok(
-        {"available": True, **personal_werewolf_stats([(p, g) for p, g in rows], names)}
+        {"available": True, **personal_werewolf_stats(rows, names)}
     )
 
 
@@ -975,4 +980,4 @@ async def export_my_data(session: UserReadSession) -> Response:
     )
 
 
-__all__ = ["personal_werewolf_stats", "router"]
+__all__ = ["personal_werewolf_stats", "router", "werewolf_records"]

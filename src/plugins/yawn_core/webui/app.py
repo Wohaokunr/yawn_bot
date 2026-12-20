@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from datetime import datetime
 from typing import Any
@@ -31,7 +32,14 @@ from ..data_models.web_admin_audit import WebAdminAudit
 from .affinity_routes import me_router as affinity_me_router
 from .affinity_routes import router as affinity_router
 from .agent import router as agent_router
+from .agent_bond_routes import router as agent_bond_router
+from .agent_config_routes import router as agent_config_router
+from .agent_memory_routes import router as agent_memory_router
+from .agent_message_routes import router as agent_message_router
+from .agent_persona_routes import router as agent_persona_router
+from .agent_privacy_routes import router as agent_privacy_router
 from .agent_prompt_routes import router as agent_prompt_router
+from .agent_relation_routes import router as agent_relation_router
 from .audits import router as audits_router
 from .auth import Session, verify_session, websocket_session
 from .auth_routes import router as auth_router
@@ -148,6 +156,13 @@ def register(app: FastAPI, *, include_spa: bool = True) -> None:
     app.include_router(users_router)
     app.include_router(affinity_router)
     app.include_router(affinity_me_router)
+    app.include_router(agent_config_router)
+    app.include_router(agent_persona_router)
+    app.include_router(agent_memory_router)
+    app.include_router(agent_relation_router)
+    app.include_router(agent_bond_router)
+    app.include_router(agent_message_router)
+    app.include_router(agent_privacy_router)
     app.include_router(agent_router)
     app.include_router(agent_prompt_router)
     app.include_router(private_offer_router)
@@ -202,6 +217,8 @@ def register(app: FastAPI, *, include_spa: bool = True) -> None:
                     },
                 )
             raise
+        if request.url.path.startswith(API_PATH):
+            response.headers["Cache-Control"] = "no-store"
         if authenticated is not None:
             await _record_request_audit(
                 request_id=request_id,
@@ -221,16 +238,21 @@ def register(app: FastAPI, *, include_spa: bool = True) -> None:
             await websocket.accept()
             await websocket.close(code=4401 if session is None else 4403)
             return
-        await hub.connect(websocket)
+        await hub.connect(websocket, session.session_id)
         try:
             await hub.send(
                 websocket,
                 {"type": "snapshot", "version": 1, "data": await overview()},
             )
-            while True:
+            # 握手后浏览器不会更新连接上的 Cookie。到期后用最新 Cookie 重新握手。
+            while (remaining := session.expires_at - time.time()) > 0:
                 try:
-                    await asyncio.wait_for(websocket.receive_text(), timeout=30)
-                except TimeoutError:
+                    await asyncio.wait_for(
+                        websocket.receive_text(), timeout=min(30, remaining)
+                    )
+                except asyncio.TimeoutError:
+                    if time.time() >= session.expires_at:
+                        break
                     await hub.send(
                         websocket,
                         {
@@ -238,6 +260,7 @@ def register(app: FastAPI, *, include_spa: bool = True) -> None:
                             "data": {"at": datetime.now(BEIJING_TZ).isoformat()},
                         },
                     )
+            await hub.close(websocket, 4000)
         except WebSocketDisconnect:
             pass
         finally:

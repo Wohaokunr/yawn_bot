@@ -244,7 +244,7 @@ export const meApi = {
   resetPersona: () => api<PersonaWriteResult>("/me/persona/reset", json("POST")).then((r) => r.data),
   undoPersona: () => api<PersonaWriteResult>("/me/persona/undo", json("POST")).then((r) => r.data),
   changePassword: (currentPassword: string, newPassword: string) =>
-    api<{ account: MyAccount; csrfToken: string; expiresAt: number }>("/me/password", json("POST", { currentPassword, newPassword })).then((r) => r.data),
+    api<{ account: MyAccount; csrfToken: string; sessionKey: string; expiresAt: number }>("/me/password", json("POST", { currentPassword, newPassword })).then((r) => r.data),
   manage: (groupId: string) => api<ManageStatus>(`/me/groups/${encodeURIComponent(groupId)}/manage`).then((r) => r.data),
   manageMembers: (groupId: string, query = "", refresh = false) =>
     api<ManageMember[]>(`/me/groups/${encodeURIComponent(groupId)}/manage/members?limit=500&query=${encodeURIComponent(query)}${refresh ? "&refresh=true" : ""}`)

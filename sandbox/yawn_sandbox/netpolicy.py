@@ -27,6 +27,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .config import env_bool
+
 logger = logging.getLogger("yawn_sandbox.net")
 
 CHAIN = "YAWN_SBX"
@@ -46,13 +48,6 @@ PRIVATE_V4 = (
 )
 PRIVATE_V6 = ("::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "::ffff:0:0/96")
 _TIMEOUT = 5
-
-
-def _env_bool(name: str, *, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
-    return raw in {"1", "true", "yes", "on"}
 
 
 def default_route() -> bool:
@@ -81,12 +76,12 @@ class NetPolicy:
         self.uid_base = uid_base
         self.uid_span = uid_span
         # SANDBOX_NETWORK_DEFAULT：Bot 没说（老版本 Bot）时是否放行外网。
-        self.default_allowed = _env_bool("SANDBOX_NETWORK_DEFAULT", default=True)
-        self.block_private = _env_bool("SANDBOX_BLOCK_PRIVATE", default=True)
+        self.default_allowed = env_bool("SANDBOX_NETWORK_DEFAULT", default=True)
+        self.block_private = env_bool("SANDBOX_BLOCK_PRIVATE", default=True)
         self._enabled = (
             enabled
             if enabled is not None
-            else _env_bool("SANDBOX_NETWORK_CONTROL", default=True)
+            else env_bool("SANDBOX_NETWORK_CONTROL", default=True)
         )
         self._run = runner or self._exec
         self._lock = threading.Lock()

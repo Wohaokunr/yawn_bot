@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from nonebot import message as nb_message
@@ -15,6 +15,9 @@ from openai.types.chat import ChatCompletionMessage
 from test_telegram_group_capture import capture_db
 from test_telegram_group_transport import GROUP_ID, _bot, _group_update
 from test_telegram_private_transport import core, request_adapter
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 __all__ = ["capture_db", "core"]
 
@@ -47,7 +50,7 @@ async def test_registered_group_mentions_replies_wake_and_current_admission(  # 
     monkeypatch.setattr(nb_message, "_run_preprocessors", set())
 
     @asynccontextmanager
-    async def session() -> Any:
+    async def session() -> AsyncIterator[Any]:
         yield db
 
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
@@ -184,7 +187,7 @@ async def test_registered_text_history_only_uses_current_telegram_group_and_bot(
     monkeypatch.delenv("TELEGRAM_GROUP_AGENT_CONTEXT", raising=False)
 
     @asynccontextmanager
-    async def session() -> Any:
+    async def session() -> AsyncIterator[Any]:
         yield db
 
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
@@ -330,7 +333,7 @@ async def test_original_group_caption_reaches_shared_inbox_tool(  # noqa: PLR091
     monkeypatch.setenv(media.SANDBOX, "1")
 
     @asynccontextmanager
-    async def session() -> Any:
+    async def session() -> AsyncIterator[Any]:
         yield db
 
     monkeypatch.setattr(telegram_group_dialogue, "get_session", session)
@@ -426,6 +429,9 @@ async def test_scheduled_native_group_text_uses_existing_wake_prompt(
         ScheduledWake,
         current_wake,
     )
+    from src.plugins.yawn_core.yawn_agent.telegram_group_capabilities import (
+        TELEGRAM_TEXT,
+    )
 
     _, db, models, _ = capture_db
     config = await db.get(models["GroupAgentConfig"], -8)
@@ -477,11 +483,17 @@ async def test_scheduled_native_group_text_uses_existing_wake_prompt(
                 None, creator, "小猫", "member", None,
                 "到点给本群读书提示", trigger=WAKE_TRIGGER_SOURCE,
             ),
-            bot_id=31, allowed=allowed, send=send,
+            platform=TELEGRAM_TEXT, bot_id=31, allowed=allowed, send=send,
         )
     else:
         await run_native_scheduled_group_text(
-            config, wake, "到点给本群读书提示", bot_id=31, allowed=allowed, send=send,
+            config,
+            wake,
+            "到点给本群读书提示",
+            platform=TELEGRAM_TEXT,
+            bot_id=31,
+            allowed=allowed,
+            send=send,
         )
     assert bool(observed) == (mode in {"delivered", "revoked"})
     assert sent == (["本次读第 4 章"] if mode == "delivered" else [])

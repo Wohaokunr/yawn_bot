@@ -52,12 +52,7 @@ class PersonaPickBody(_Body):
     id: str = Field(min_length=1, max_length=40)
 
 
-class AccountDisableBody(_Body):
-    disabled: bool
-
-
 __all__ = [
-    "AccountDisableBody",
     "ChangePasswordBody",
     "GroupFeatureBody",
     "LoginAlertBody",

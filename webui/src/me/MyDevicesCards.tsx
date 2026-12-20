@@ -2,7 +2,6 @@
 import { DesktopOutlined, HistoryOutlined, LogoutOutlined, MobileOutlined, WarningOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Card, Empty, Popconfirm, Select, Space, Tag, Typography } from "antd";
 import { useState } from "react";
-import { setCsrfToken } from "../api";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import { meApi, type LoginAlertMode, type MyDevice, type MySecurity } from "./me-api";
 import { formatQqTime } from "./me-meta";
@@ -68,7 +67,6 @@ export function MyDevicesCards({ onLoggedOut, onLogoutAll }: { onLoggedOut: () =
   const logoutOne = (item: MyDevice) => run(item.id, async () => {
     const result = await meApi.logoutDevice(item.id);
     if (result.current) {
-      setCsrfToken("", null);
       onLoggedOut();
       return;
     }

@@ -9,10 +9,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
 
-from .. import affinity
+from .. import affinity, affinity_store
 from ..checkin_service import checkin_overview
-from ..permission import FEATURE_REGISTRY
 from ..platform.identity import Platform
+from ..platform.runtime import selected_platforms
 from ..private_chat_bridge import (
     PRIVATE_MEMORY_LABELS,
     auto_paused,
@@ -27,7 +27,6 @@ from ..private_chat_bridge import (
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok, page_params
 from .directory import (
-    BATCH_LIMIT,
     USER_SORTS,
     existing_users,
     list_users_v2,
@@ -35,7 +34,7 @@ from .directory import (
     users_summary,
 )
 from .hub import hub
-from .route_helpers import require_user
+from .route_helpers import entity_ids, require_feature_scope, require_user
 from .route_models import (
     AffinityAdjustBody,
     FeatureBatchBody,
@@ -80,11 +79,14 @@ async def get_users(
 
 
 @router.get("/users/summary")
-async def get_users_summary(_session: AdminReadSession) -> dict[str, Any]:
+async def get_users_summary(
+    _session: AdminReadSession, platform: Platform | None = None
+) -> dict[str, Any]:
     """用户页状态条：总数、活跃、有覆盖、今日签到、私聊 Agent 暂停人数。"""
 
     async with get_session() as db:
-        return ok(await users_summary(db, len(auto_paused_user_ids())))
+        paused = len(auto_paused_user_ids()) if "qq" in selected_platforms(platform) else 0
+        return ok(await users_summary(db, paused, platform))
 
 
 @router.post("/users/batch/features")
@@ -93,19 +95,7 @@ async def batch_user_feature(
 ) -> dict[str, Any]:
     """给多位用户同时设置同一个私聊功能覆盖（单事务）。"""
 
-    if body.feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
-    user_ids: list[int] = []
-    for item in body.ids:
-        text = str(item).strip()
-        if not text.isdigit():
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"QQ 号格式不对：{text}")
-        if int(text) not in user_ids:
-            user_ids.append(int(text))
-    if len(user_ids) > BATCH_LIMIT:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, f"一次最多处理 {BATCH_LIMIT} 个"
-        )
+    user_ids = entity_ids(body.ids)
     async with get_session() as db:
         found = await existing_users(db, user_ids)
         missing = [str(item) for item in user_ids if item not in found]
@@ -113,6 +103,8 @@ async def batch_user_feature(
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"用户不存在：{'、'.join(missing[:5])}"
             )
+        for platform in set(found.values()):
+            require_feature_scope(body.feature, platform, private=True)
         for user_id in user_ids:
             await set_user_feature(
                 db, user_id, body.feature, body.override, group_id=None
@@ -146,10 +138,9 @@ async def get_global_user_features(
 async def patch_global_user_feature(
     user_id: int, feature: str, body: FeatureOverrideBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    if feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
     async with get_session() as db:
-        await require_user(db, user_id)
+        user = await require_user(db, user_id)
+        require_feature_scope(feature, user.platform, private=True)
         await set_user_feature(db, user_id, feature, body.override, group_id=None)
         await db.commit()
         rows = await user_feature_rows(db, user_id, None)
@@ -220,14 +211,14 @@ async def adjust_user_affinity(
     if body.delta == 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "调整量不能为 0")
     async with get_session() as db:
-        await require_user(db, user_id)
-        change = await affinity.grant(
-            db,
-            user_id,
-            "manual",
-            body.delta,
-            note=body.note.strip() or "管理员调整",
-        )
+        with affinity_store.account_files(await require_user(db, user_id)):
+            change = await affinity.grant(
+                db,
+                user_id,
+                "manual",
+                body.delta,
+                note=body.note.strip() or "管理员调整",
+            )
         if not change.available:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -375,6 +366,14 @@ def _helper_payload(user_id: int) -> dict[str, Any]:
     return payload
 
 
+async def _require_qq_private_user(db: Any, user_id: int) -> None:
+    user = await require_user(db, user_id)
+    if user.platform != Platform.QQ:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "此接口仅管理 QQ 私聊，请到平台连接管理对应平台"
+        )
+
+
 @router.get("/users/{user_id}/private-agent")
 async def get_user_private_agent(
     user_id: int, _session: AdminReadSession
@@ -382,7 +381,7 @@ async def get_user_private_agent(
     """私聊 Agent 对这位用户的状态：是否暂停自动回复、今日轮数、私聊记忆。"""
 
     async with get_session() as db:
-        await require_user(db, user_id)
+        await _require_qq_private_user(db, user_id)
         payload = await _private_agent_payload(db, user_id)
     return ok(payload)
 
@@ -394,7 +393,7 @@ async def patch_user_private_agent(
     """暂停或恢复对这位用户的自动回复（与本人发 /退出、/对话 等价）。"""
 
     async with get_session() as db:
-        await require_user(db, user_id)
+        await _require_qq_private_user(db, user_id)
         set_auto_paused(user_id, paused=body.auto_paused)
         payload = await _private_agent_payload(db, user_id)
     await hub.notify_change("user_private_agent", str(user_id))
@@ -415,7 +414,7 @@ async def cancel_user_private_task(
     except Exception as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "私聊 Agent 没有加载") from exc
     async with get_session() as db:
-        await require_user(db, user_id)
+        await _require_qq_private_user(db, user_id)
         try:
             result = cancel_task(user_id, task_id)
         except ToolError as exc:
@@ -436,7 +435,7 @@ async def delete_user_private_memories(
     if key and key not in PRIVATE_MEMORY_LABELS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "不支持的记忆类别")
     async with get_session() as db:
-        await require_user(db, user_id)
+        await _require_qq_private_user(db, user_id)
         removed = await delete_private_memories(db, user_id, key=key or None)
         await db.commit()
         payload = await _private_agent_payload(db, user_id)

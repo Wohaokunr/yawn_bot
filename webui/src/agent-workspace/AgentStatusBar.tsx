@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { ApiQuery } from "../shared";
 import type { AgentConfig, AgentDiagnostics } from "../types";
-import { relativeTime } from "./polling";
+import { relativeTime } from "../time";
 
 type RuntimeState = { tone: "ok" | "paused" | "error" | "warning"; label: string; detail: string };
 
@@ -45,10 +45,12 @@ function QuotaMeter({ label, used, limit, hint }: { label: string; used: number;
 export function AgentStatusBar({
   groupId,
   diagnosticsQuery,
+  compact = false,
   onNavigate,
 }: {
   groupId: string;
   diagnosticsQuery: ApiQuery<AgentDiagnostics>;
+  compact?: boolean;
   onNavigate: (tab: string) => void;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
@@ -102,7 +104,7 @@ export function AgentStatusBar({
   };
 
   return (
-    <div className={`agent-status-bar is-${state.tone}`}>
+    <div className={`agent-status-bar is-${state.tone}`} data-compact={compact && !conversation.active}>
       <div className="agent-status-main">
         <span className={`agent-status-dot is-${state.tone}`} aria-hidden="true" />
         <div className="agent-status-copy">

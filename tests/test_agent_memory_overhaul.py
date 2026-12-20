@@ -817,7 +817,7 @@ async def test_memory_status_reports_access_and_source_stats() -> None:
             ]
         )
         await session.commit()
-        status = await service.agent_memory_status(session, 100)
+        status = await service.agent_memory_status(session, 100, platform="qq")
     await engine.dispose()
     assert status["countsBySource"] == {"agent": 1, "auto": 1}
     assert status["accessTotal"] == 3

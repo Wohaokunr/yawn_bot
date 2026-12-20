@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -33,7 +34,7 @@ HEALTHY = {
     "accepting_runs": True,
     "packages": [],
     "python": "3.12",
-    "network": {"control": True, "default_allowed": True, "block_private": True, "guarded": True},
+    "network": {"attached": True, "control": True, "default_allowed": True, "block_private": True, "guarded": True},
 }
 
 
@@ -116,13 +117,18 @@ async def test_computer_kits_list_and_open() -> None:
 class _Client:
     codes: list[str] = []
     stdout = ""
+    status = "ok"
     files: list[dict[str, Any]] = []
     networks: list[Any] = []
+
+    async def read_file(self, workspace, path, **kwargs):
+        assert workspace == f"p{USER}"
+        return b"a,b", "application/octet-stream", "table"
 
     async def run(self, workspace, code, **kwargs):
         _Client.codes.append(code)
         _Client.networks.append(kwargs.get("network"))
-        return {"status": "ok", "exit_code": 0, "stdout": _Client.stdout, "files": _Client.files}
+        return {"status": _Client.status, "exit_code": 0, "stdout": _Client.stdout, "files": _Client.files}
 
 
 @pytest.fixture
@@ -130,6 +136,7 @@ def fake_client(monkeypatch):
     _Client.codes = []
     _Client.networks = []
     _Client.files = []
+    _Client.status = "ok"
     _Client.stdout = ""
     monkeypatch.setattr(computer, "SandboxClient", _Client)
     return _Client
@@ -137,6 +144,17 @@ def fake_client(monkeypatch):
 
 def _marked(payload: dict[str, Any], noise: str = "") -> str:
     return f"{noise}\n{kits.MARK}{json.dumps(payload, ensure_ascii=False)}{kits.MARK}\n"
+
+
+@pytest.mark.asyncio
+async def test_private_text_reader_distinguishes_tables_from_workbooks(fake_client) -> None:
+    for file in ("report.xlsx", "report.ods", "report.xlsm"):
+        with pytest.raises(computer.ToolError, match="不是文本文件"):
+            await computer.execute_computer_tool("computer_files", {"action": "read", "path": file}, USER)
+    args = {"action": "read", "path": "sandbox:report.CSV"}
+    result = await computer.execute_computer_tool("computer_files", args, USER)
+    assert result["content"] == "a,b"
+    assert result["ref"] == args["path"]
 
 
 @pytest.mark.asyncio
@@ -152,9 +170,23 @@ async def test_computer_do_runs_capability_and_returns_result(fake_client) -> No
     assert result["files"] and "图片" in result["next"]
     code = fake_client.codes[0]
     assert "from yawnkit.caps import run" in code
-    # 参数经过 schema 规范化（字符串数字转整数、去掉 sandbox: 前缀）
-    assert '\\"width\\": 800' in code and "inbox/a.png" in code and "sandbox:" not in code
+    # 参数经过 schema 规范化（字符串数字转整数，文件引用由读取文件的能力解析）
+    assert '\\"width\\": 800' in code and "sandbox:inbox/a.png" in code
     assert fake_client.networks == [True]
+
+
+@pytest.mark.asyncio
+async def test_kit_keeps_literal_text_and_rejects_failed_run(fake_client) -> None:
+    text = "sandbox:" + kits.MARK + "原文"
+    fake_client.stdout = _marked({"ok": True, "result": {"text": text}})
+    args = {"capability": "dev.encode", "args": {"text": text, "kind": "hex"}}
+    result = await computer.execute_computer_tool("computer_do", args, USER)
+    assert text in fake_client.codes[0]
+    assert result["result"] == {"text": text}
+    fake_client.status = "timeout"
+    failed = await computer.execute_computer_tool("computer_do", args, USER, rerun=True)
+    assert failed["ok"] is False and failed["status"] == "timeout"
+    assert "result" not in failed
 
 
 @pytest.mark.asyncio
@@ -209,13 +241,13 @@ async def test_net_pack_respects_private_network_switch(fake_client) -> None:
         )
     assert caught.value.code == "permission_denied" or "联网" in str(caught.value)
     assert fake_client.codes == []
-    info = await computer.computer_info(USER)
+    info = await computer.execute_computer_tool("computer_files", {"action": "info"}, USER)
     assert info["network"]["online"] is False
 
 
 @pytest.mark.asyncio
 async def test_computer_info_reports_network_and_toolkits() -> None:
-    info = await computer.computer_info(USER)
+    info = await computer.execute_computer_tool("computer_files", {"action": "info"}, USER)
     assert info["network"]["online"] is True
     assert str(len(kits.CAPS)) in info["toolkits"]
     assert any("net.download" in tip for tip in info["tips"])
@@ -225,17 +257,17 @@ def test_generated_code_survives_tricky_strings(tmp_path) -> None:
     """生成的代码在真实解释器里跑：引号、换行、反斜杠、中文都原样传到能力里。"""
 
     tricky = 'a"b\'c\\n\n中文 """ {x}'
-    code = computer._cap_code("dev.encode", {"text": tricky, "kind": "hex"})
+    code = kits.capability_code("dev.encode", {"text": tricky, "kind": "hex"})
     done = subprocess.run(
         [sys.executable, "-c", code],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": str(SANDBOX), "PATH": "/usr/bin:/bin"},
+        env={"PYTHONPATH": str(SANDBOX), "PATH": os.defpath, **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {})},
         check=False,
         timeout=60,
     )
-    parsed = computer._parse_cap_output(done.stdout)
+    parsed = kits.parse_output(done.stdout)
     assert parsed is not None and parsed["ok"], done.stderr
     assert bytes.fromhex(parsed["result"]["text"]).decode() == tricky
 

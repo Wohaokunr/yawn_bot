@@ -268,9 +268,6 @@ class WorkspaceStore:
             and WORKSPACE_ID_PATTERN.fullmatch(entry.name)
         )
 
-    def uid_of(self, workspace_id: str) -> int | None:
-        return self._uids.get(workspace_id)
-
     # ── 安全遍历 ────────────────────────────────────────────────────────────
 
     @contextlib.contextmanager

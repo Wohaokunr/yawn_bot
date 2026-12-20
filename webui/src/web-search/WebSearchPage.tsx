@@ -1,3 +1,4 @@
+import { parseGroupIds } from "../entity-id";
 import {
   ClearOutlined,
   DashboardOutlined,
@@ -43,7 +44,6 @@ import {
   formatYuan,
   monthlyEstimate,
   parseDomainList,
-  parseGroupIds,
   RECENT_STATUS_META,
   scoreLabel,
   validateWebSettings,

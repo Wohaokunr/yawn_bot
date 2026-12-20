@@ -128,6 +128,7 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
     monkeypatch.setattr(runner, "load_settings", lambda: settings)
     monkeypatch.setattr(runner, "group_runs_today", lambda _group: 0)
     monkeypatch.setattr(runner, "record_run_usage", lambda *_args, **_kw: None)
+    monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["telegram"])
     monkeypatch.setattr(native, "get_bots", lambda: {bot.self_id: bot})
     monkeypatch.setenv("TELEGRAM_GROUP_AGENT_DIALOGUE", "1")
     monkeypatch.setenv(

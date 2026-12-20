@@ -184,12 +184,20 @@ export interface SandboxUsage {
   members: SandboxUsageRow[];
   groupLimit: number;
   memberLimit: number;
-  /** 私聊虚拟电脑今日用量（旧后端没有）。 */
-  private?: Array<{ userId: string; runs: number; inboxBytes: number }>;
+  private: Array<{ workspace: string; runs: number; inboxBytes: number }>;
   privateLimit?: number;
 }
 
+export interface ComputerKit {
+  pack: string;
+  title: string;
+  what: string;
+  note?: string;
+  capabilities: { name: string; does: string; args: string; required: string[]; notes: Record<string, string> }[];
+}
+
 export interface SandboxStatus {
+  consoleAvailable: boolean;
   state: SandboxState;
   online: boolean;
   configured: boolean;
@@ -197,7 +205,7 @@ export interface SandboxStatus {
   error: { code: string; message: string } | null;
   health: SandboxHealth | null;
   settings: SandboxSettings;
-  usage: SandboxUsage;
+  usage: { groups: number; groupRuns: number; privateRuns: number };
   /** 旧后端没有这个字段。 */
   inbox?: { enabled: boolean; autoImport: SandboxInboxMode; today: Partial<SandboxInboxSummary> };
 }

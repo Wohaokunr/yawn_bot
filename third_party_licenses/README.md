@@ -51,7 +51,7 @@ This directory is intentionally limited to components where an extra top-level n
 
 ## WebUI dependencies
 
-The production WebUI dependency tree is audited separately. The current production tree contains MIT, ISC and OFL-1.1 packages only. The redistributed ZCOOL KuaiLe font license is copied in `ZCOOL-KuaiLe-OFL-1.1.txt`.
+The production WebUI dependency tree is audited separately. The license for earlier builds that redistributed ZCOOL KuaiLe is retained in `ZCOOL-KuaiLe-OFL-1.1.txt`.
 
 ## Playwright browser payload
 

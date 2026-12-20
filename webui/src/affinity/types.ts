@@ -1,3 +1,5 @@
+import type { Platform } from "../auth-session";
+
 // 好感玩法的接口类型：和后端 webui/affinity_routes.py 的返回形状一一对应。
 // 策略（AffinityPolicy）保持 snake_case，与后端 pydantic 模型和 data/affinity/policy.json 一致。
 
@@ -108,11 +110,14 @@ export interface PerksState {
   nicknameUnlockLevel: string | null;
   interactions: Array<{ word: string; key: string; unlocked: boolean; needLevel: string | null; count: number }>;
   levelHistory: Array<{ level: string; at: string; up: boolean }>;
-  itemLog: Array<{ key: string; action: string; at: string; count?: number; cost?: number; note?: string }>;
+  itemLog: Array<{ key: string; name: string; action: "use" | "admin" | "buy"; at: string; count?: number; cost?: number; note?: string }>;
   bond: BondState;
-  /** 只有管理台返回 */
-  points?: number;
-  lastPrivate?: string | null;
+}
+
+export interface AccountInventory {
+  nickname: string;
+  bag: PerksState["bag"];
+  grantable: Array<{ key: string; name: string }>;
 }
 
 export interface BondSettle {
@@ -193,7 +198,15 @@ export interface PolicyMeta {
 
 export interface PolicyPayload { policy: AffinityPolicy; meta: PolicyMeta; defaults?: AffinityPolicy }
 
+export interface AffinityAccount {
+  userId: string;
+  platform: Platform;
+  nickname: string | null;
+}
+
 export interface AffinityStats {
+  recordsScanned: number;
+  recordsTotal: number;
   available: boolean;
   enabled: boolean;
   users: number;
@@ -201,7 +214,7 @@ export interface AffinityStats {
   distribution: Array<{ level: string; count: number }>;
   sources30d: Array<{ source: string; label: string; total: number }>;
   daily: Array<{ day: string; gained: number; users: number }>;
-  top: Array<{ userId: string; nickname: string | null; level: string; points: number }>;
+  top: Array<AffinityAccount & { level: string; points: number }>;
   gifts: Array<{ key: string; name: string; count: number }>;
   items: Array<{ key: string; name: string; count: number }>;
   nicknames: number;
@@ -212,7 +225,7 @@ export interface AffinityStats {
   bond: {
     badges: Array<{ key: string; name: string; emoji: string; count: number }>;
     moments30d: { up: number; down: number };
-    streakTop: Array<{ userId: string; nickname: string | null; days: number }>;
+    streakTop: Array<AffinityAccount & { days: number }>;
     fortunesToday: number;
     lettersSent: number;
     weeklyDoneThisWeek: number;

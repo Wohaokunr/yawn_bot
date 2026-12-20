@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import { api } from "./api";
 import TelegramPrivateAccess from "./telegram-private-access";
 
@@ -26,14 +27,14 @@ it("shows Telegram pending stickers and approves only the selected entry", async
   });
   const apiMock = vi.mocked(api);
   apiMock.mockResolvedValueOnce({
-    data: { enabled: true, hasMore: false, items: [{ botId: "12", userId: "100", active: true }] },
+    data: { enabled: true, stickerIntake: true, hasMore: false, items: [{ botId: "12", userId: "100", active: true, enrolled: true }] },
     meta: {},
   }).mockResolvedValueOnce({
     data: { platform: "telegram", items: [{ ref: "review-ref", name: "眨眼", tags: ["开心"] }] },
     meta: {},
   }).mockResolvedValueOnce({ data: { approved: true }, meta: {} });
 
-  render(<TelegramPrivateAccess />);
+  render(<MemoryRouter><TelegramPrivateAccess /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "查看 /start 用户" }));
   fireEvent.click(await screen.findByRole("button", { name: "审核表情" }));
   const image = await screen.findByRole("img", { name: "眨眼" });

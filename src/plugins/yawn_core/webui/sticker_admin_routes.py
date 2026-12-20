@@ -43,7 +43,8 @@ from ..yawn_agent.sticker_policy import (
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
-from .stickers import _group_list, _group_names, _pack_payload, _sticker_payload
+from .route_helpers import group_display_names, parse_group_ids
+from .stickers import _pack_payload, _sticker_payload
 
 router = APIRouter(prefix=f"{API_PATH}/stickers")
 _IMAGE_LIMIT = 10 * 1024 * 1024
@@ -97,7 +98,7 @@ async def sticker_insights_view(_session: AdminReadSession, days: int = Query(de
 
     data = sticker_insights.build_insights(days=days)
     ids = {int(row["groupId"]) for row in data.get("groups", []) if str(row.get("groupId", "")).lstrip("-").isdigit()}
-    names = await _group_names({group for group in ids if group > 0})
+    names = await group_display_names({group for group in ids if group > 0})
     for row in data.get("groups", []):
         row["groupName"] = names.get(str(row.get("groupId")))
     return ok(data)
@@ -181,7 +182,7 @@ async def sticker_pack_create(body: PackBody, _session: AdminWriteSession) -> di
         pack = create_pack(
             body.name or "",
             description=body.description or "",
-            groups=_group_list(body.groups or [], "groups"),
+            groups=parse_group_ids(body.groups or [], "groups"),
             enabled=body.enabled is not False,
         )
     except StickerError as exc:
@@ -194,7 +195,7 @@ async def sticker_pack_create(body: PackBody, _session: AdminWriteSession) -> di
 async def sticker_pack_update(pack_id: str, body: PackBody, _session: AdminWriteSession) -> dict[str, Any]:
     fields: dict[str, Any] = body.model_dump(exclude_unset=True)
     if fields.get("groups") is not None:
-        fields["groups"] = _group_list(fields["groups"], "groups")
+        fields["groups"] = parse_group_ids(fields["groups"], "groups")
     try:
         update_pack(pack_id, **fields)
     except StickerError as exc:

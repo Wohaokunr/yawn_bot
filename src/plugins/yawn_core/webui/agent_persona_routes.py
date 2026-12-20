@@ -1,61 +1,16 @@
-# ruff: noqa: F401, TC001, TID252, E501
-"""Split Agent WebUI route module."""
-
+# ruff: noqa: TC001, TID252, E501
+"""Agent 群人设和人设库接口。"""
 
 from __future__ import annotations
 
-import asyncio
-import json
-import time
-from datetime import timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, status
-from nonebot import get_bots, logger
+from fastapi import APIRouter, Header, HTTPException, status
+from nonebot import logger
 from nonebot_plugin_orm import get_session
-from sqlalchemy import BigInteger, cast, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
-from ..data_models.bot_user import BotUser
 from ..data_models.group_agent_config import GroupAgentConfig
-from ..data_models.group_agent_message import GroupAgentMessage
-from ..data_models.user_group import UserGroup
-from ..llm import (
-    ai_config,
-    complete_with_tools_result,
-    resolve_llm_request,
-    resolve_provider,
-)
-from ..yawn_agent.capabilities import (
-    BotGroupCapabilities,
-    capability_runtime_snapshot,
-    clear_group_capability_cache,
-    get_segment_capabilities,
-    probe_group_capabilities,
-    user_can_manage_group,
-)
-from ..yawn_agent.config_store import agent_runtime_enabled, set_agent_runtime_enabled
-from ..yawn_agent.context import build_current_turn, now_beijing, trim_context_messages
-from ..yawn_agent.conversation import close_group_conversations
-from ..yawn_agent.dialogue import _history_message_meta, _load_context
-from ..yawn_agent.emotion import emotion_context_state, emotion_public_state
-from ..yawn_agent.execution_trace import (
-    begin_execution_trace,
-    execution_trace_by_id,
-    finish_execution_trace,
-    recent_execution_trace_summaries,
-    trace_event,
-)
-from ..yawn_agent.memory import (
-    compact_group_memory,
-    delete_group_memories,
-    delete_member_memories,
-    is_memory_compacting,
-    normalize_relation_type,
-    rebuild_group_memories,
-    record_memory_failure,
-)
 from ..yawn_agent.persona import (
     PersonaCard,
     apply_persona_card,
@@ -74,61 +29,26 @@ from ..yawn_agent.persona_library import (
     template_card,
     update_template,
 )
-from ..yawn_agent.proactive import _build_user_prompt, _decide_proactive_reply
-from ..yawn_agent.prompt import PROMPT_VERSION, build_messages
-from ..yawn_agent.tools import (
-    build_tool_schemas,
-    dialogue_tool_round_limit,
-    select_dialogue_message_segment_types,
-    select_dialogue_tool_names,
-    tool_permission_snapshot,
-)
-from .agent_route_helpers import is_guest_view as _is_guest_view
-from .agent_route_helpers import memory_privacy_clauses as _memory_privacy_clauses
 from .config import API_PATH
 from .deps import (
     AdminOrManagerReadSession,
-    AdminReadSession,
     AdminWriteSession,
     GroupAgentReadSession,
     GroupAgentWriteSession,
-    GroupViewSession,
     ok,
-    page_params,
 )
 from .hub import hub
 from .manager_audit import note_manager_change
 from .route_helpers import check_version, optimistic_write_lock, require_group
 from .route_models import (
-    AgentConfigPatch,
-    AgentDebugRunBody,
-    MemoryCreateBody,
-    MemoryPatchBody,
     PersonaApplyTemplateBody,
     PersonaPatch,
     PersonaTemplateCreateBody,
     PersonaTemplatePatchBody,
-    PrivacyPatchBody,
-    RelationCreateBody,
-    RelationPatchBody,
 )
 from .service import (
-    RELATION_GRAPH_LIMIT,
-    agent_diagnostics,
-    agent_memory_status,
-    delete_one_memory,
-    group_feature_rows,
-    iso,
-    load_relation_graph,
-    page_meta,
     persona_content_version,
-    serialize_agent_config,
-    serialize_agent_message,
-    serialize_guest_memory,
-    serialize_guest_relation,
-    serialize_memory,
     serialize_persona,
-    serialize_relation,
 )
 
 router = APIRouter(prefix=API_PATH)
@@ -272,7 +192,9 @@ async def _library_changed(*, global_changed: bool) -> None:
             await refresh_private_library(db)
     except Exception:  # noqa: BLE001
         logger.exception("刷新私聊人设库快照失败(忽略)")
-    await hub.notify_change("agent_persona_library", "global" if global_changed else None)
+    await hub.notify_change(
+        "agent_persona_library", "global" if global_changed else None
+    )
     await hub.notify_change("private_agent_persona", "library")
 
 
@@ -319,7 +241,9 @@ async def create_persona_library_item(
         except PersonaLibraryError as exc:
             raise _library_http_error(exc) from exc
         except IntegrityError as exc:
-            raise HTTPException(status.HTTP_409_CONFLICT, "人设库里已经有同名人设了") from exc
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "人设库里已经有同名人设了"
+            ) from exc
         await db.commit()
         await db.refresh(row)
         result = serialize_template(row)
@@ -350,7 +274,9 @@ async def patch_persona_library_item(
         except PersonaLibraryError as exc:
             raise _library_http_error(exc) from exc
         except IntegrityError as exc:
-            raise HTTPException(status.HTTP_409_CONFLICT, "人设库里已经有同名人设了") from exc
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "人设库里已经有同名人设了"
+            ) from exc
         await db.commit()
         await db.refresh(row)
         result = serialize_template(row)

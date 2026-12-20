@@ -63,7 +63,7 @@ class _ConfigSession:
 
     async def get(self, model: Any, key: Any) -> Any:
         if model.__name__ == "BotGroup":
-            return service.BotGroup(group_id=key, group_name="测试群")
+            return service.BotGroup(group_id=key, group_name="测试群", platform="qq")
         if model is GroupAgentConfig:
             return self.row
         return None
@@ -270,6 +270,9 @@ async def test_broadcast_drops_stalled_client_without_blocking_others(
             self.sent: list[Any] = []
             self.closed: int | None = None
 
+        async def accept(self) -> None:
+            pass
+
         async def send_json(self, payload: Any) -> None:
             if self.stall:
                 await asyncio.Event().wait()
@@ -281,8 +284,8 @@ async def test_broadcast_drops_stalled_client_without_blocking_others(
     hub = hub_module.WebUIHub()
     stalled = _Socket(stall=True)
     healthy = _Socket(stall=False)
-    hub._clients[stalled] = asyncio.Lock()
-    hub._clients[healthy] = asyncio.Lock()
+    await hub.connect(stalled, "stalled")
+    await hub.connect(healthy, "healthy")
 
     await asyncio.wait_for(hub.broadcast({"type": "ping"}), timeout=1)
 

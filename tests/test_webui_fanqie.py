@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-import builtins
+import asyncio
 import importlib
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import nonebot
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 try:
     nonebot.get_driver()
@@ -32,79 +36,80 @@ _MODELS_KEY = "src.plugins.yawn_core.yawn_fanqie.models"
 
 
 def test_resolvers_use_loaded_sub_plugin_modules() -> None:
-    # 与 games 的回归同源：延迟解析必须命中子插件注册进 sys.modules 的
-    # 同一实例，否则页面永远显示"子插件未加载"。
-    assert fanqie._fanqie_state() is sys.modules[_STATE_KEY]
-    assert fanqie._fanqie_provider() is sys.modules[_PROVIDER_KEY]
-    assert fanqie._fanqie_models() is sys.modules[_MODELS_KEY]
-    cfg = fanqie._fanqie_config()
+    package = fanqie._require_fanqie()
+    assert package.state is sys.modules[_STATE_KEY]
+    assert package.provider is sys.modules[_PROVIDER_KEY]
+    assert package.models is sys.modules[_MODELS_KEY]
+    cfg = package.plugin_config
     assert cfg is not None and cfg.fanqie_max_chapters >= 1
 
 
-def test_state_resolver_retry_after_failure() -> None:
-    # 解析失败不得落缓存，否则子插件晚加载后页面无法自动恢复。
-    fanqie._state_resolved = False
-    fanqie._state_module = None
+@pytest.mark.asyncio
+async def test_fanqie_platform_counts_match_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = importlib.import_module("src.plugins.yawn_core.webui.service")
+    models = fanqie._require_fanqie().models
+    runtime = importlib.import_module("src.plugins.yawn_core.platform.runtime")
+    state = sys.modules[_STATE_KEY]
+    engine = create_async_engine("sqlite+aiosqlite://")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(fanqie, "get_session", factory)
+    monkeypatch.setattr(state, "get_session", factory)
+    waiting: asyncio.Queue[int] = asyncio.Queue()
+    monkeypatch.setattr(state, "_queue", waiting)
+    monkeypatch.setattr(state, "_queued_ids", set())
+    monkeypatch.setattr(runtime, "active_platforms", lambda: ["telegram"])
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            real_import = builtins.__import__
-
-            def failing_import(name: str, *args: object, **kwargs: object) -> Any:
-                if "yawn_fanqie" in name:
-                    raise ImportError
-                return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
-
-            patch.setattr(builtins, "__import__", failing_import)
-            assert fanqie._fanqie_state() is None
-            assert fanqie._state_resolved is False
+        async with engine.begin() as conn:
+            for model in (models.FanqieBook, models.FanqieJob):
+                await conn.run_sync(model.__table__.create)
+        async with factory() as db:
+            db.add(models.FanqieBook(id=1, book_id="1", title="书", url=""))
+            accounts = ((123, None), (-123, "45"))
+            for user_id, bot in accounts:
+                db.add(models.FanqieJob(
+                    book_record_id=1, requester_user_id=user_id, telegram_bot_id=bot,
+                    start_chapter=1, end_chapter=2, total_chapters=2, status="queued",
+                ))
+            await db.commit()
+            counts = await service.fanqie_status_counts(db)
+            assert counts["byStatus"] == {"queued": 1}
+        assert (await fanqie.fanqie_status(None))["data"]["active"]["queued"] == 1
+        jobs = await fanqie.list_fanqie_jobs(None, 1, 20, "all", "", "all")
+        assert [row["platform"] for row in jobs["data"]] == ["telegram"]
+        await state._fill_waiting_queue()
+        assert waiting.get_nowait() == jobs["data"][0]["id"]
+        assert waiting.empty()
+        for endpoint in (fanqie.get_fanqie_job, fanqie.cancel_fanqie_job):
+            with pytest.raises(HTTPException) as exc_info:
+                await endpoint(1, None)
+            assert exc_info.value.status_code == 404  # noqa: PLR2004
+        monkeypatch.setattr(runtime, "active_platforms", lambda: ["qq", "telegram"])
+        status = await fanqie.fanqie_status(None)
+        assert status["data"]["active"]["queued"] == len(accounts)
+        assert (await fanqie.fanqie_status(None, "qq"))["data"]["active"]["queued"] == 1
     finally:
-        fanqie._state_resolved = False
-        fanqie._state_module = None
-    assert fanqie._fanqie_state() is sys.modules[_STATE_KEY]
-    assert fanqie._state_resolved is True
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_endpoints_degrade_to_503_when_sub_plugin_missing() -> None:
-    try:
-        with pytest.MonkeyPatch.context() as patch:
-            real_import = builtins.__import__
-
-            def failing_import(name: str, *args: object, **kwargs: object) -> Any:
-                if "yawn_fanqie" in name:
-                    raise ImportError
-                return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
-
-            patch.setattr(builtins, "__import__", failing_import)
-            fanqie._state_resolved = False
-            fanqie._state_module = None
-            fanqie._provider_resolved = False
-            fanqie._provider_module = None
-            fanqie._models_resolved = False
-            fanqie._models_module = None
-            fanqie._config_resolved = False
-            fanqie._config_instance = None
-            # 任务列表走 models、搜索走 provider+config、任务操作走 state，
-            # 三类依赖都必须在子插件缺失时统一降级为 503。
-            for call in (
-                lambda: fanqie.list_fanqie_jobs(
-                    None, page=1, page_size=20, status_filter="all", search=""
-                ),
-                lambda: fanqie.fanqie_search(None, keyword="测试", order="related"),
-                lambda: fanqie.cancel_fanqie_job(1, None),
-            ):
-                with pytest.raises(HTTPException) as exc_info:
-                    await call()
-                assert exc_info.value.status_code == 503  # noqa: PLR2004
-            # status 端点不抛错，只报告 available=False。
-            payload = (await fanqie.fanqie_status(None))["data"]
-            assert payload["available"] is False
-            assert payload["active"] is None
-    finally:
-        fanqie._state_resolved = False
-        fanqie._provider_resolved = False
-        fanqie._models_resolved = False
-        fanqie._config_resolved = False
+    core = importlib.import_module("src.plugins.yawn_core")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(core, "get_sub_plugin_load_report", lambda: ())
+        for call in (
+            lambda: fanqie.list_fanqie_jobs(None, 1, 20, "all", "", "all"),
+            lambda: fanqie.fanqie_search(None, keyword="测试", order="related"),
+            lambda: fanqie.cancel_fanqie_job(1, None),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await call()
+            assert exc_info.value.status_code == 503  # noqa: PLR2004
+        assert (await fanqie.fanqie_status(None))["data"] == {
+            "available": False, "active": None,
+        }
+    assert fanqie._require_fanqie().state is sys.modules[_STATE_KEY]
 
 
 def test_provider_error_mapping() -> None:
@@ -174,7 +179,7 @@ class _FakeProvider:
 
 def _fake_session() -> Any:
     @asynccontextmanager
-    async def factory() -> Any:
+    async def factory() -> AsyncIterator[SimpleNamespace]:
         yield SimpleNamespace()
 
     return factory
@@ -210,14 +215,8 @@ async def test_create_job_reuses_state_entrypoint(
         )
         return 42, None
 
-    fake_state = SimpleNamespace(submit_job=fake_submit_job)
-    fake_provider = SimpleNamespace(FanqieProvider=_FakeProvider)
-    monkeypatch.setattr(fanqie, "_state_module", fake_state)
-    monkeypatch.setattr(fanqie, "_state_resolved", True)
-    monkeypatch.setattr(fanqie, "_provider_module", fake_provider)
-    monkeypatch.setattr(fanqie, "_provider_resolved", True)
-    monkeypatch.setattr(fanqie, "_config_instance", SimpleNamespace())
-    monkeypatch.setattr(fanqie, "_config_resolved", True)
+    monkeypatch.setattr(sys.modules[_STATE_KEY], "submit_job", fake_submit_job)
+    monkeypatch.setattr(sys.modules[_PROVIDER_KEY], "FanqieProvider", _FakeProvider)
     monkeypatch.setattr(fanqie, "get_session", _fake_session())
     monkeypatch.setattr(fanqie, "check_feature_permission", _allow_permission)
 
@@ -247,15 +246,8 @@ async def test_create_job_maps_state_error(monkeypatch: pytest.MonkeyPatch) -> N
     async def failing_submit_job(*_args: Any, **_kwargs: Any) -> tuple[None, str]:
         return None, "单次最多下载 500 章"
 
-    monkeypatch.setattr(
-        fanqie, "_state_module", SimpleNamespace(submit_job=failing_submit_job)
-    )
-    monkeypatch.setattr(fanqie, "_state_resolved", True)
-    provider_stub = SimpleNamespace(FanqieProvider=_FakeProvider)
-    monkeypatch.setattr(fanqie, "_provider_module", provider_stub)
-    monkeypatch.setattr(fanqie, "_provider_resolved", True)
-    monkeypatch.setattr(fanqie, "_config_instance", SimpleNamespace())
-    monkeypatch.setattr(fanqie, "_config_resolved", True)
+    monkeypatch.setattr(sys.modules[_STATE_KEY], "submit_job", failing_submit_job)
+    monkeypatch.setattr(sys.modules[_PROVIDER_KEY], "FanqieProvider", _FakeProvider)
     monkeypatch.setattr(fanqie, "get_session", _fake_session())
     monkeypatch.setattr(fanqie, "check_feature_permission", _allow_permission)
 

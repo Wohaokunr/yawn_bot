@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0912,PLR0913,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100
+# ruff: noqa: E501, I001, TID252, TRY003
 """OneBot action 能力和机器人权限探测。"""
 
 from __future__ import annotations
@@ -83,12 +83,6 @@ class MessageSegmentCapabilities:
         """可以暴露给 LLM 的段类型。"""
 
         return self.supported - self.runtime_unsupported
-
-    def can_expose(self, segment_type: str) -> bool:
-        return segment_type in self.exposed_types
-
-    def is_allowed(self, segment_type: str) -> bool:
-        return segment_type in self.allowed and segment_type not in self.forbidden
 
 
 _CAPABILITY_TTL = 60.0

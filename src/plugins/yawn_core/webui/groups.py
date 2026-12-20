@@ -8,10 +8,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
 
+from ..data_models.group_feature import GroupFeature
 from ..data_models.user_group import UserGroup
-from ..permission import FEATURE_REGISTRY
 from ..platform.identity import Platform
-from ..yawn_agent.config_store import get_or_create_config
 from ..yawn_agent.conversation import close_group_conversations
 from .config import API_PATH
 from .deps import (
@@ -23,7 +22,6 @@ from .deps import (
     page_params,
 )
 from .directory import (
-    BATCH_LIMIT,
     GROUP_SORTS,
     MEMBER_SORTS,
     existing_groups,
@@ -35,9 +33,10 @@ from .directory import (
     list_groups_v2,
     reset_group_features,
     reset_member_features,
+    search_directory,
 )
 from .hub import hub
-from .route_helpers import require_group
+from .route_helpers import entity_ids, require_feature_scope, require_group
 from .route_models import FeatureBatchBody, FeatureOverrideBody, GroupFeatureResetBody
 from .service import (
     get_group,
@@ -50,6 +49,16 @@ from .service import (
 )
 
 router = APIRouter(prefix=API_PATH)
+
+
+@router.get("/directory/search")
+async def directory_search(
+    _session: AdminReadSession,
+    search: str = Query(min_length=1, max_length=120),
+    platform: Platform | None = None,
+) -> dict[str, Any]:
+    async with get_session() as db:
+        return ok(await search_directory(db, search.strip(), platform))
 
 
 @router.get("/groups")
@@ -81,44 +90,13 @@ async def get_groups(
 
 
 @router.get("/groups/summary")
-async def get_groups_summary(_session: AdminReadSession) -> dict[str, Any]:
+async def get_groups_summary(
+    _session: AdminReadSession, platform: Platform | None = None
+) -> dict[str, Any]:
     """群组页状态条：群总数、Agent 开启数、活跃群、有覆盖的群、今日签到。"""
 
     async with get_session() as db:
-        return ok(await groups_summary(db))
-
-
-def _parse_ids(raw: list[str], label: str) -> list[int]:
-    ids: list[int] = []
-    for item in raw:
-        text = str(item).strip()
-        if not text.isdigit():
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{label}格式不对：{text}")
-        value = int(text)
-        if value not in ids:
-            ids.append(value)
-    if len(ids) > BATCH_LIMIT:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, f"一次最多处理 {BATCH_LIMIT} 个"
-        )
-    return ids
-
-
-async def _apply_group_feature(
-    db: Any, group_id: int, feature: str, override: bool | None
-) -> None:
-    """写群功能覆盖；group_agent 同步专用总开关（与单群 PATCH 同语义）。"""
-
-    await set_group_feature(db, group_id, feature, override)
-    if feature == "group_agent":
-        agent_config = await get_or_create_config(db, group_id)
-        if agent_config is None:
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Agent 配置暂时不可用",
-            )
-        # 通用功能的“继承”语义是回到默认开启，因此同时恢复专用总开关。
-        agent_config.enabled = override is not False
+        return ok(await groups_summary(db, platform))
 
 
 async def _notify_group_feature(group_id: int, feature: str) -> None:
@@ -133,9 +111,7 @@ async def batch_group_feature(
 ) -> dict[str, Any]:
     """给多个群同时设置同一个功能覆盖（单事务，不存在的群会被拒绝）。"""
 
-    if body.feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
-    group_ids = _parse_ids(body.ids, "群号")
+    group_ids = entity_ids(body.ids)
     async with get_session() as db:
         found = await existing_groups(db, group_ids)
         missing = [str(item) for item in group_ids if item not in found]
@@ -143,11 +119,16 @@ async def batch_group_feature(
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"群不存在：{'、'.join(missing[:5])}"
             )
+        for platform in set(found.values()):
+            require_feature_scope(body.feature, platform)
         for group_id in group_ids:
-            await _apply_group_feature(db, group_id, body.feature, body.override)
+            await set_group_feature(db, group_id, body.feature, body.override)
         await db.commit()
     for group_id in group_ids:
-        if body.feature == "group_agent" and body.override is False:
+        if body.feature == "group_agent" and (
+            body.override is False
+            or (body.override is None and found[group_id] != Platform.QQ)
+        ):
             close_group_conversations(group_id, reason="WebUI 批量关闭 Agent 总开关")
         await _notify_group_feature(group_id, body.feature)
     return ok({"updated": len(group_ids), "feature": body.feature})
@@ -174,8 +155,6 @@ async def get_guest_groups(
 async def get_group_detail(group_id: int, _session: GroupViewSession) -> dict[str, Any]:
     async with get_session() as db:
         result = await get_group(db, group_id)
-    if result is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "群不存在")
     if _session.role == "guest":
         result = {key: result[key] for key in ("groupId", "groupName", "memberCount")}
     return ok(result)
@@ -214,17 +193,17 @@ async def get_members(
 async def patch_group_feature(
     group_id: int, feature: str, body: FeatureOverrideBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    if feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
     async with get_session() as db:
-        await require_group(db, group_id)
-        await _apply_group_feature(db, group_id, feature, body.override)
+        group = await require_group(db, group_id)
+        require_feature_scope(feature, group.platform)
+        await set_group_feature(db, group_id, feature, body.override)
         await db.commit()
         rows = await group_feature_rows(db, group_id)
-    if feature == "group_agent" and body.override is False:
+    changed = next(row for row in rows if row["key"] == feature)
+    if feature == "group_agent" and not changed["effective"]:
         close_group_conversations(group_id, reason="WebUI 群功能关闭 Agent 总开关")
     await _notify_group_feature(group_id, feature)
-    return ok(next(row for row in rows if row["key"] == feature))
+    return ok(changed)
 
 
 @router.post("/groups/{group_id}/features/reset")
@@ -234,16 +213,18 @@ async def reset_group_feature_overrides(
     """群功能全部恢复继承。默认保留群聊 Agent 总开关，避免误把 Agent 打开。"""
 
     async with get_session() as db:
-        await require_group(db, group_id)
-        removed = await reset_group_features(
-            db, group_id, include_agent=body.include_agent
-        )
+        group = await require_group(db, group_id)
+        removed = await reset_group_features(db, group_id, platform=group.platform)
         if body.include_agent:
-            agent_config = await get_or_create_config(db, group_id)
-            if agent_config is not None:
-                agent_config.enabled = True
+            if await db.get(GroupFeature, (group_id, "group_agent")) is not None:
+                removed.append("group_agent")
+            await set_group_feature(db, group_id, "group_agent", None)
         await db.commit()
         rows = await group_feature_rows(db, group_id)
+    if body.include_agent and not any(
+        r["effective"] for r in rows if r["key"] == "group_agent"
+    ):
+        close_group_conversations(group_id, reason="WebUI 重置 Agent 总开关")
     for feature in removed:
         await _notify_group_feature(group_id, feature)
     if body.include_agent and "group_agent" not in removed:
@@ -258,8 +239,8 @@ async def get_group_overview(
     """群概览：角色分布、活跃成员、签到、连签榜、群好感榜、Agent 状态与覆盖数。"""
 
     async with get_session() as db:
-        await require_group(db, group_id)
-        return ok(await group_overview(db, group_id))
+        group = await require_group(db, group_id)
+        return ok(await group_overview(db, group_id, group.platform))
 
 
 @router.get("/groups/{group_id}/overrides")
@@ -269,8 +250,8 @@ async def get_group_member_overrides(
     """本群全部成员级功能覆盖。"""
 
     async with get_session() as db:
-        await require_group(db, group_id)
-        return ok(await group_member_overrides(db, group_id))
+        group = await require_group(db, group_id)
+        return ok(await group_member_overrides(db, group_id, group.platform))
 
 
 @router.post("/groups/{group_id}/members/batch/features")
@@ -279,11 +260,10 @@ async def batch_member_feature(
 ) -> dict[str, Any]:
     """给本群多个成员同时设置同一个功能覆盖。"""
 
-    if body.feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
-    user_ids = _parse_ids(body.ids, "QQ 号")
+    user_ids = entity_ids(body.ids)
     async with get_session() as db:
-        await require_group(db, group_id)
+        group = await require_group(db, group_id)
+        require_feature_scope(body.feature, group.platform)
         found = await existing_members(db, group_id, user_ids)
         missing = [str(item) for item in user_ids if item not in found]
         if missing:
@@ -323,12 +303,12 @@ async def patch_member_feature(
     body: FeatureOverrideBody,
     _session: AdminWriteSession,
 ) -> dict[str, Any]:
-    if feature not in FEATURE_REGISTRY:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "功能不存在")
     async with get_session() as db:
         membership = await db.get(UserGroup, (group_id, user_id))
         if membership is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "群成员不存在")
+        group = await require_group(db, group_id)
+        require_feature_scope(feature, group.platform)
         await set_user_feature(db, user_id, feature, body.override, group_id=group_id)
         await db.commit()
         rows = await user_feature_rows(db, user_id, group_id)
@@ -348,7 +328,10 @@ async def reset_member_feature_overrides(
         membership = await db.get(UserGroup, (group_id, user_id))
         if membership is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "群成员不存在")
-        removed = await reset_member_features(db, group_id, user_id)
+        group = await require_group(db, group_id)
+        removed = await reset_member_features(
+            db, group_id, user_id, platform=group.platform
+        )
         await db.commit()
         rows = await user_feature_rows(db, user_id, group_id)
     await hub.notify_change(

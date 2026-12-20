@@ -22,15 +22,12 @@ export function EventFeed({ events, seat, onSeat, players, showRole }: {
   const [round, setRound] = useState<number | null>(null);
   const [newestFirst, setNewestFirst] = useState(true);
   const [limit, setLimit] = useState(PAGE);
-  // 没开上帝视角时不展示 AI 思考（里面有身份和刀口），时间线只剩公开信息
-  const visible = useMemo(() => (showRole ? events : events.filter((event) => event.type !== "ai_decision" && event.type !== "ai_speech")), [events, showRole]);
-  const hiddenAi = events.length - visible.length;
-  const counts = useMemo(() => filterCounts(visible), [visible]);
-  const rounds = useMemo(() => [...new Set(visible.map((event) => event.roundNo).filter((value): value is number => value !== null))].sort((a, b) => a - b), [visible]);
+  const counts = useMemo(() => filterCounts(events), [events]);
+  const rounds = useMemo(() => [...new Set(events.map((event) => event.roundNo).filter((value): value is number => value !== null))].sort((a, b) => a - b), [events]);
   const shown = useMemo(() => {
-    const list = filterEvents(visible, { filter, seat, round, text });
+    const list = filterEvents(events, { filter, seat, round, text });
     return newestFirst ? list.slice().reverse() : list;
-  }, [visible, filter, seat, round, text, newestFirst]);
+  }, [events, filter, seat, round, text, newestFirst]);
   const groups = groupByRound(shown.slice(0, limit));
   const anyFilter = filter !== "all" || seat !== null || round !== null || text.trim() !== "";
   return (
@@ -54,7 +51,6 @@ export function EventFeed({ events, seat, onSeat, players, showRole }: {
           {anyFilter && <Button size="small" type="link" onClick={() => { setFilter("all"); setText(""); setRound(null); onSeat(null); }}>清除筛选</Button>}
         </div>
       </div>
-      {hiddenAi > 0 && <div className="ww2-muted">已隐藏 {hiddenAi} 条 AI 思考记录（含身份与夜间行动），打开“上帝视角”后显示。</div>}
       {shown.length === 0 ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={events.length === 0 ? "还没有事件，开局后这里实时滚动" : "没有符合筛选条件的事件"} />
       ) : (
@@ -122,7 +118,7 @@ function FeedBody({ event, showRole }: { event: WwEvent; showRole: boolean }): R
     return (
       <div className="ww2-chip-row">
         <span>{event.text}</span>
-        <Tag color="red" bordered={false}>{deathLabel(event.extra.deathCause)}</Tag>
+        {event.extra.deathCause && <Tag color="red" bordered={false}>{deathLabel(event.extra.deathCause)}</Tag>}
         {event.extra.role && <RoleTag role={event.extra.role} hidden={!showRole} />}
       </div>
     );

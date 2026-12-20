@@ -249,7 +249,7 @@ def _format_agenda_items(
     length = len(lines[0])
     for item in shown[:limit]:
         label = "提醒" if item.kind == "reminder" else "任务"
-        due = _format_deadline(item)
+        due = format_telegram_deadline(item)
         marker = f" #{item.item_id}" if item.kind == "task" else ""
         state = "（已完成）" if item.done else ""
         if item.done_at:
@@ -275,7 +275,7 @@ def _local_due(due: datetime) -> datetime:
         return due
 
 
-def _format_deadline(item: TelegramAgendaItem) -> str:
+def format_telegram_deadline(item: TelegramAgendaItem) -> str:
     if item.due_at is None:
         return ""
     if item.kind == "reminder":
@@ -406,6 +406,7 @@ def _apply_telegram_task_change(  # noqa: C901, PLR0913 - one atomic organizer u
     source_message_id: int | None = None,
     source_chat_id: int | None = None,
     bound_request: bool = False,
+    expected_task: TelegramAgendaItem | None = None,
 ) -> tuple[int, str, dict[str, Any]]:
     local_now = now.astimezone(_BEIJING) if now.tzinfo is not None else now
     changed: tuple[int, str, dict[str, Any]] | None = None
@@ -416,6 +417,8 @@ def _apply_telegram_task_change(  # noqa: C901, PLR0913 - one atomic organizer u
         if items is None:
             msg = "现有日程无法读取，未修改任何内容。"
             raise ToolError(msg, code=ERROR_INVALID_ARGS)
+        if expected_task is not None and expected_task not in items:
+            raise ToolError("待办已变化，请刷新后再试。", code=ERROR_DUPLICATE)
         if bound_request:
             last = record.get("last_bound_todo_message_id", 0)
             if (
@@ -482,6 +485,19 @@ def _apply_telegram_task_change(  # noqa: C901, PLR0913 - one atomic organizer u
         msg = "暂时无法保存待办，请稍后再试。"
         raise ToolError(msg, code=ERROR_UPSTREAM)
     return changed
+
+
+def change_telegram_todo_status(
+    root: Path, scope: TelegramTextHistoryKey, now: datetime, task: TelegramAgendaItem
+) -> None:
+    """按本人确认过的任务快照完成或恢复，不覆盖并发的私聊修改。"""
+    if task.kind != "task":
+        raise ToolError("提醒不能作为待办完成。", code=ERROR_INVALID_ARGS)
+    _apply_telegram_task_change(
+        root, scope, now,
+        {"action": "undo" if task.done else "done", "id": task.item_id},
+        expected_task=task,
+    )
 
 
 def add_telegram_private_todo(  # noqa: PLR0913 - optional native receipt scope

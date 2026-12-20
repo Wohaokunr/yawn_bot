@@ -32,8 +32,6 @@ from .context_budget import estimate_tokens
 from .log import dbg
 
 PERSONA_SCHEMA_VERSION = 3
-# 兼容旧调用方/测试：单个短文本字段的上限。
-MAX_FIELD_LENGTH = 240
 MAX_NAME_LENGTH = 32
 MAX_ALIAS_LENGTH = 16
 MAX_IDENTITY_LENGTH = 160
@@ -933,7 +931,6 @@ def persona_prompt_tokens(persona: dict[str, Any]) -> int:
 
 
 __all__ = [
-    "MAX_FIELD_LENGTH",
     "PERSONA_PRESETS",
     "PERSONA_PROMPT_TOKEN_LIMIT",
     "PERSONA_SCHEMA_VERSION",

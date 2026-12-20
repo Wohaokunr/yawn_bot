@@ -1,12 +1,14 @@
-import { App as AntApp, Spin } from "antd";
+import { App as AntApp, Button, Result, Spin } from "antd";
 import { lazy, useEffect, useRef, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { Shell } from "./app-shell";
-import { api, setCsrfToken } from "./api";
-import type { AuthSessionData, LoginInfo } from "./auth-session";
+import { acceptSession, api, setCsrfToken } from "./api";
+import { notifySessionChange, watchSessionChanges, type AuthSessionData, type LoginInfo } from "./auth-session";
 import { Login } from "./login";
-import { useUiPrefs } from "./me/hub-ui";
+import { allowsPage } from "./nav-config";
+import { resetHubStores, useUiPrefs } from "./me/hub-ui";
 import { OverviewPage } from "./overview";
+import type { Overview } from "./types";
 
 const PlatformStatusPage = lazy(() => import("./platform-status"));
 const GroupsPage = lazy(() =>
@@ -118,13 +120,6 @@ const GuestGroupPage = lazy(() =>
 /** 已登录时每隔多久读一次会话：后端在剩余有效期不到一半时顺延，打开着的页面不会突然掉线。 */
 export const KEEPALIVE_MS = 10 * 60 * 1000;
 
-function keepSessionAlive(): void {
-  api<AuthSessionData>("/auth/session")
-    .then(({ data }) => setCsrfToken(data.csrfToken, data.role))
-    // 401 已由 api() 广播 yawnbot-auth-lost；网络抖动等下一次再试
-    .catch(() => undefined);
-}
-
 /** QQ 账号刚登录时提示一次“上次登录 / 这次是新地点”。 */
 export function loginNoticeText(info: LoginInfo): { title: string; description: string; warn: boolean } | null {
   const previous = info.previous;
@@ -170,43 +165,103 @@ function MeLanding(): React.JSX.Element {
 }
 
 function App(): React.JSX.Element {
+  const navigate = useNavigate();
   const [session, setSession] = useState<AuthSessionData | null | undefined>(undefined);
   const [notice, setNotice] = useState<string | undefined>(undefined);
 
-  useEffect(() => {
-    api<AuthSessionData>("/auth/session")
-      .then(({ data }) => {
-        setCsrfToken(data.csrfToken, data.role);
-        setSession(data);
-      })
-      .catch(() => setSession(null));
+  const [attempt, setAttempt] = useState(0);
+  const [unreachable, setUnreachable] = useState(false);
 
-    const lost = () => {
-      setCsrfToken("", null);
-      setSession((previous) => {
-        // 用着用着掉线（被下线 / 过期 / 改了密码）才提示；首次打开没登录不提示
-        if (previous) setNotice("登录已失效：可能已过期、在别的设备上被下线或改了密码，请重新登录。");
-        return null;
-      });
+  const home = useRef(navigate);
+  home.current = navigate;
+  function clearSession() {
+    setCsrfToken("", null);
+    setSession(null);
+    home.current("/", { replace: true });
+  }
+  function logout() {
+    clearSession();
+    notifySessionChange();
+  }
+  useEffect(() => watchSessionChanges(() => {
+    setCsrfToken("", null);
+    resetHubStores();
+    setSession(undefined);
+    setNotice(undefined);
+    setUnreachable(false);
+    home.current("/", { replace: true });
+    setAttempt((value) => value + 1);
+  }), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const lost = clearSession;
+    const switched = (event: Event) => {
+      const data = (event as CustomEvent<AuthSessionData>).detail;
+      resetHubStores();
+      home.current("/", { replace: true });
+      setCsrfToken(data.csrfToken, data.role, data.sessionKey);
+      setSession(data);
     };
     window.addEventListener("yawnbot-auth-lost", lost);
-    return () => window.removeEventListener("yawnbot-auth-lost", lost);
-  }, []);
-
-  const loggedIn = Boolean(session);
-  useEffect(() => {
-    if (!loggedIn) return undefined;
-    const timer = window.setInterval(keepSessionAlive, KEEPALIVE_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") keepSessionAlive();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("yawnbot-session-changed", switched);
+    api<AuthSessionData>("/auth/session", { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        setCsrfToken(data.csrfToken, data.role, data.sessionKey);
+        setSession(data);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err?.status === 401) setSession(null);
+        else setUnreachable(true);
+      });
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      controller.abort();
+      window.removeEventListener("yawnbot-auth-lost", lost);
+      window.removeEventListener("yawnbot-session-changed", switched);
     };
-  }, [loggedIn]);
+  }, [attempt]);
 
+  useEffect(() => {
+    if (!session) return;
+    const expired = () => setNotice("登录已失效，请重新登录。");
+    const controller = new AbortController();
+    let refreshing = false;
+    const refresh = () => {
+      if (refreshing || document.visibilityState !== "visible") return;
+      refreshing = true;
+      api<AuthSessionData>("/auth/session", { signal: controller.signal })
+        .then(({ data }) => {
+          if (controller.signal.aborted || !acceptSession(data)) return;
+          if (data.platforms?.join() !== session.platforms?.join() || data.games?.join() !== session.games?.join()) {
+            setSession(data);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => { refreshing = false; });
+    };
+    const syncPlatforms = (event: Event) => {
+      const scope = (event as CustomEvent<Overview>).detail.activePlatforms;
+      if (scope && scope.join() !== session.platforms?.join()) refresh();
+    };
+    const timer = window.setInterval(refresh, KEEPALIVE_MS);
+    if (session.role === "admin") window.addEventListener("yawnbot-overview", syncPlatforms);
+    window.addEventListener("yawnbot-auth-lost", expired);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("yawnbot-overview", syncPlatforms);
+      window.removeEventListener("yawnbot-auth-lost", expired);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [session]);
+
+  if (unreachable) {
+    return <div className="center-screen"><Result status="warning" title="暂时连不上 YawnBot"
+      subTitle="尚未读取到登录状态。请检查服务是否已启动。"
+      extra={<Button type="primary" onClick={() => { setUnreachable(false); setAttempt((n) => n + 1); }}>重新连接</Button>} /></div>;
+  }
   if (session === undefined) {
     return <div className="center-screen"><Spin size="large" /></div>;
   }
@@ -215,18 +270,18 @@ function App(): React.JSX.Element {
       <Login
         notice={notice}
         onSuccess={(nextSession) => {
-          setCsrfToken(nextSession.csrfToken, nextSession.role);
+          setCsrfToken(nextSession.csrfToken, nextSession.role, nextSession.sessionKey);
           setNotice(undefined);
           setSession(nextSession);
+          notifySessionChange();
         }}
       />
     );
   }
   if (session.role === "user") {
     // QQ 个人账号：只有“我的空间”，其余路径一律回到 /me（后端同样拒绝越权接口）
-    const logout = () => setSession(null);
     return (
-      <AntApp>
+      <AntApp key={session.sessionKey}>
         <LoginNotice info={session.login} />
         <Routes>
           <Route element={<Shell session={session} onLogout={logout} />}>
@@ -244,7 +299,7 @@ function App(): React.JSX.Element {
             <Route path="me/memory" element={<MyMemoryPage />} />
             <Route path="me/chats" element={<MyChatsPage />} />
             <Route path="me/affinity" element={<MyAffinityPage />} />
-            <Route path="me/games" element={<MyGamesPage />} />
+            {allowsPage(session, "/me/games") && <Route path="me/games" element={<MyGamesPage />} />}
             <Route path="me/persona" element={<MyPersonaPage />} />
             <Route path="me/schedules" element={<MySchedulesPage />} />
             <Route path="me/account" element={<MyAccountPage onLoggedOut={logout} />} />
@@ -256,9 +311,9 @@ function App(): React.JSX.Element {
   }
   if (session.role === "guest") {
     return (
-      <AntApp>
+      <AntApp key={session.sessionKey}>
         <Routes>
-          <Route element={<Shell session={session} onLogout={() => setSession(null)} />}>
+          <Route element={<Shell session={session} onLogout={logout} />}>
             <Route index element={<Navigate to="/guest" replace />} />
             <Route path="guest" element={<GuestGroupsPage />} />
             <Route path="guest/:groupId" element={<GuestGroupPage />} />
@@ -270,9 +325,9 @@ function App(): React.JSX.Element {
   }
 
   return (
-    <AntApp>
+    <AntApp key={session.sessionKey}>
       <Routes>
-        <Route element={<Shell session={session} onLogout={() => setSession(null)} />}>
+        <Route element={<Shell session={session} onLogout={logout} />}>
           <Route index element={<Navigate to="/overview" replace />} />
           <Route path="overview" element={<OverviewPage />} />
           <Route path="platform-status" element={<PlatformStatusPage />} />
@@ -280,8 +335,8 @@ function App(): React.JSX.Element {
           <Route path="groups/:groupId" element={<GroupDetailPage />} />
           <Route path="users" element={<UsersPage />} />
           <Route path="affinity" element={<AffinityAdminPage />} />
-          <Route path="games" element={<GamesPage />} />
-          <Route path="modules" element={<ModulesPage />} />
+          {allowsPage(session, "/games") && <Route path="games" element={<GamesPage />} />}
+          {allowsPage(session, "/modules") && <Route path="modules" element={<ModulesPage />} />}
           <Route path="fanqie" element={<FanqiePage />} />
           <Route path="agent" element={<Navigate to="/groups" replace />} />
           <Route path="agent/:groupId" element={<AgentDetailPage />} />
@@ -292,7 +347,7 @@ function App(): React.JSX.Element {
           <Route path="web-search" element={<WebSearchPage />} />
           <Route path="stickers" element={<StickersPage />} />
           <Route path="schedules" element={<SchedulesPage />} />
-          <Route path="private-agent" element={<PrivateAgentPage />} />
+          {allowsPage(session, "/private-agent") && <Route path="private-agent" element={<PrivateAgentPage />} />}
         </Route>
         <Route path="*" element={<Navigate to="/overview" replace />} />
       </Routes>

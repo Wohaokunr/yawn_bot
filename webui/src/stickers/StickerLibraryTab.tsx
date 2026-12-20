@@ -1,3 +1,4 @@
+import { parseGroupIds } from "../entity-id";
 // 表情包库：筛选/排序/密度都记在 URL 和本机，卡片、编辑框、批量操作、标签整理、导入导出。
 import {
   CheckOutlined,
@@ -21,7 +22,6 @@ import { Alert, App as AntApp, Button, Card, Checkbox, Dropdown, Empty, Input, I
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { updateSearchParams } from "../sandbox/sandbox-meta";
-import { parseGroupIds } from "../web-search/web-search-meta";
 import { JobBanner, useLabelJobs } from "./StickerAiTab";
 import { ImportModal, saveBlob } from "./StickerTransfer";
 import { UploadModal } from "./StickerUpload";

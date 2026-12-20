@@ -79,6 +79,9 @@ describe("fanqieSummary", () => {
 function makeOverviewForIssues(): Overview {
   return {
     bots: ["123"],
+    platforms: [{ platform: "qq", enabled: true, online: true, lastError: null, bots: [{ account: "123", mode: "unknown" }] }],
+    activePlatforms: ["qq"],
+    platformCounts: { qq: { groups: 1, users: 1, enabledAgents: 1 } },
     plugins: [{ name: "Core", state: "loaded", detail: null }],
     counts: { groups: 1, users: 1, enabledAgents: 1 },
     recentAgentActions: [],
@@ -105,6 +108,7 @@ function makeOverviewForIssues(): Overview {
       },
       jobs: { fanqie: { available: true, byStatus: {} }, reminderErrors: 0 },
       activity: {
+        seriesStart: "2026-08-24T00:00:00+08:00", hourly: [], byPlatform: {},
         messages24h: 0,
         activeGroups24h: 0,
         agentResponseGroups24h: 0,
@@ -128,6 +132,7 @@ describe("buildOverviewIssues", () => {
   it("聚合 Bot、Provider、AI、记忆与提醒异常并提供处理入口", () => {
     const overview = makeOverviewForIssues();
     overview.bots = [];
+    overview.platforms[0].online = false;
     overview.stats.ai.byOutcome = [{ outcome: "timeout", count: 2 }];
     overview.stats.ai.health = [{ operation: "agent_proactive", consecutiveFailures: 2, lastFailureOutcome: "timeout" }];
     overview.stats.llm.unconfiguredProviders = ["default"];

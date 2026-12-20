@@ -1,3 +1,4 @@
+import { fileKindMeta } from "./file-kind";
 // 工作区文件预览：图片（可放大）、音视频、文本（行号/JSON 美化/CSV 表格），←/→ 切换上一个/下一个。
 import { CodeOutlined, CopyOutlined, DownloadOutlined, LeftOutlined, RightOutlined } from "@ant-design/icons";
 import { App as AntApp, Button, Drawer, Empty, Segmented, Skeleton, Space, Tag, Tooltip } from "antd";
@@ -6,7 +7,6 @@ import { QueryErrorAlert, useApiQuery } from "../shared";
 import { sandboxApi, sandboxFileUrl } from "./sandbox-api";
 import {
   canPreviewText,
-  fileKindMeta,
   formatBytes,
   formatEpoch,
   inlineMediaKind,
@@ -126,9 +126,10 @@ export function FilePreviewDrawer({
       open={!!file}
       onClose={onClose}
       width="min(880px, 100%)"
+      className="sbx-file-drawer"
       title={file ? (
         <span className="sbx-preview-title">
-          <span aria-hidden="true">{fileKindMeta(file.kind).emoji}</span>
+          <span aria-hidden="true">{fileKindMeta(file.kind).icon}</span>
           <span className="sbx-preview-path">{file.path}</span>
           {isInboxPath(file.path) && <Tag color="magenta">来自群聊</Tag>}
         </span>

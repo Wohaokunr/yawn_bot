@@ -22,7 +22,6 @@ from ..tool_args import (
 )
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 
-FAMILY = "private"
 NAMES = frozenset(["move_to_private", "add_to_my_assistant", "my_private_followups"])
 
 _CODES = {"quota": ERROR_QUOTA, "permission": ERROR_PERMISSION, "not_found": ERROR_INVALID_ARGS}
@@ -158,4 +157,4 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
     raise ValueError(f"未知私聊协作工具: {name}")
 
 
-__all__ = ["FAMILY", "NAMES", "handle"]
+__all__ = ["NAMES", "handle"]

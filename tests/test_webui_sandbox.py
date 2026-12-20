@@ -96,6 +96,46 @@ def test_camelize_keeps_opaque_keys() -> None:
     assert value == {"runId": "x", "byStatus": {"memory_limit": 1}, "nestedList": [{"exitCode": 0}], "all": {"numpy_core": "1"}}
 
 
+def test_kits_are_available_without_runner(api: TestClient) -> None:
+    packs = api.get(f"{BASE}/kits").json()["data"]
+    image = next(pack for pack in packs if pack["pack"] == "image")
+    resize = next(fn for fn in image["capabilities"] if fn["name"] == "image.resize")
+    assert "path" in resize["required"] and "width" in resize["args"]
+
+
+def test_usage_keeps_native_workspace_and_counts_inbox_only(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes, "usage_snapshot", lambda: {
+        "private": {"t12-34--1": 2}, "private_inbox": {"1234": 24}, "groups": {"18": 5}
+    })
+    status = api.get(f"{BASE}/status").json()["data"]
+    assert status["usage"] == {"groups": 1, "privateRuns": 2, "groupRuns": 5}
+    assert api.get(f"{BASE}/usage").json()["data"]["private"] == [
+        {"workspace": "t12-34--1", "runs": 2, "inboxBytes": 0},
+        {"workspace": "p1234", "runs": 0, "inboxBytes": 24},
+    ]
+
+
+def test_console_respects_isolation_and_policy_limits(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    health = {"isolation": {"isolated": False}, "accepting_runs": True}
+
+    async def check(*, refresh: bool = False):
+        return health, None
+
+    async def run(self: Any, workspace: str, code: str, *, limits: dict[str, int], meta: dict[str, Any]) -> dict[str, str]:
+        assert limits["timeout_seconds"] == policy.load_settings().timeout_seconds
+        return {"status": "ok"}
+
+    monkeypatch.setattr(routes, "cached_health", check)
+    monkeypatch.setattr(routes.SandboxClient, "run", run, raising=False)
+    command = {"code": "print(1)", "timeoutSeconds": 90}
+    assert api.get(f"{BASE}/status").json()["data"]["consoleAvailable"] is False
+    assert api.post(f"{BASE}/console/run", json=command).status_code == 409
+    health["isolation"]["isolated"] = True
+    assert api.post(f"{BASE}/console/run", json=command).status_code == 200
+    health["accepting_runs"] = False
+    assert api.post(f"{BASE}/console/run", json=command).status_code == 503
+
+
 def test_status_degrades_when_offline(api: TestClient) -> None:
     response = api.get(f"{BASE}/status")
     assert response.status_code == 200
@@ -159,7 +199,7 @@ def test_settings_roundtrip(api: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "changes",
-    [{"allowedGroups": ["12"]}, {"blockedGroups": ["abc"]}, {"timeoutSeconds": 1000}, {"memoryMb": 1}],
+    [{"allowedGroups": ["0"]}, {"allowedGroups": ["9223372036854775808"]}, {"blockedGroups": ["abc"]}, {"timeoutSeconds": 1000}, {"memoryMb": 1}],
 )
 def test_settings_rejects_invalid(api: TestClient, changes: dict[str, Any]) -> None:
     response = api.put(f"{BASE}/settings", json=_settings(**changes))
@@ -177,9 +217,24 @@ def test_settings_accepts_inbox_fields_and_old_payloads(api: TestClient) -> None
     assert saved.inbox_auto_import == "always" and saved.inbox_types == ["image", "file"]
     old = {key: value for key, value in _settings().items() if not key.startswith("inbox")}
     assert api.put(f"{BASE}/settings", json=old).status_code == 200
-    assert policy.load_settings().inbox_auto_import == "sandbox_turns"
+    assert policy.load_settings().inbox_auto_import == "always"
     assert api.put(f"{BASE}/settings", json=_settings(inboxMaxFileMb=99999)).status_code == 422
     assert api.put(f"{BASE}/settings", json=_settings(inboxTypes=["exe"])).status_code == 422
+
+
+def test_partial_policy_preserves_inbox_and_accepts_storage_keys(api: TestClient) -> None:
+    assert api.put(f"{BASE}/settings", json={"inboxEnabled": False}).status_code == 200
+    updated = api.put(f"{BASE}/settings", json={"allowedGroups": ["-1", "12", " 12 "]})
+    settings = updated.json()["data"]["settings"]
+    assert settings["inboxEnabled"] is False
+    assert settings["allowedGroups"] == ["-1", "12"]
+    assert routes.workspace_group_id("g-1") == "-1"
+    assert routes.workspace_group_id("g001") is None
+    assert routes.workspace_group_id("tggr123") is None
+    assert api.get(f"{BASE}/inbox?group=-1").status_code == 200
+    assert api.get(f"{BASE}/inbox?group=..").status_code == 422
+    assert api.put(f"{BASE}/settings", json={"privateDailyRuns": 7, "memoryMb": 0}).status_code == 422
+    assert policy.load_settings().private_daily_runs != 7
 
 
 def test_settings_private_fields_saved_and_kept_by_old_pages(api: TestClient) -> None:

@@ -1,4 +1,4 @@
-# ruff: noqa: E501, C901, RUF003, PERF203, TRY003
+# ruff: noqa: E501, C901, RUF003, TRY003
 """私聊个人助理工具：笔记、待办、提醒、倒数日、心情、聊天偏好。
 
 数据都在 ``private_store``（每人一个 JSON），只作用于发消息的本人。
@@ -28,9 +28,6 @@ _MMDD_RE = re.compile(r"^(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])$")
 # 提醒最早 1 分钟后、最远一年内；稍后再提醒 1 分钟～1 天。
 MIN_LEAD = timedelta(minutes=1)
 MAX_LEAD = timedelta(days=366)
-REPEATS = ("none", "daily", "weekdays", "weekly")
-REPEAT_LABELS = {"none": "一次", "daily": "每天", "weekdays": "工作日", "weekly": "每周"}
-PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "重要", "normal": "普通", "low": "不急"}
 _PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2}
 MOOD_SCORES = {1: "很差", 2: "不太好", 3: "一般", 4: "不错", 5: "很好"}
@@ -62,20 +59,6 @@ def clean_text(raw: Any, *, limit: int, field: str = "内容") -> str:
 
 def fmt(value: datetime) -> str:
     return value.strftime(TIME_FMT)
-
-
-def parse_time(raw: str) -> datetime:
-    text = str(raw or "").strip().replace("T", " ").replace("/", "-")
-    for pattern in (TIME_FMT, "%Y-%m-%d %H:%M:%S"):
-        try:
-            return datetime.strptime(text, pattern)  # noqa: DTZ007 - 北京时间 naive
-        except ValueError:
-            continue
-    raise ToolError(
-        f"时间「{raw}」看不懂",
-        code=ERROR_INVALID_ARGS,
-        hint="at 用 YYYY-MM-DD HH:MM（北京时间），相对时间用 in_minutes",
-    )
 
 
 def parse_day(raw: str) -> date:
@@ -738,16 +721,6 @@ def in_quiet_hours(prefs: dict[str, Any], now: datetime) -> bool:
     return clock >= start or clock < end
 
 
-def quiet_until(prefs: dict[str, Any], now: datetime) -> datetime:
-    """免打扰结束的时刻（调用方先确认正在免打扰）。"""
-
-    hour, minute = (int(x) for x in str(prefs["quiet_end"]).split(":"))
-    end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if end <= now:
-        end += timedelta(days=1)
-    return end
-
-
 # ── 给提示词的摘要 ───────────────────────────────────────
 
 
@@ -802,8 +775,6 @@ def prompt_digest(record: dict[str, Any], now: datetime) -> dict[str, Any]:
 __all__ = [
     "MOOD_SCORES",
     "PREF_FIELDS",
-    "PRIORITIES",
-    "REPEATS",
     "chat_prefs",
     "clean_text",
     "countdowns",
@@ -812,10 +783,8 @@ __all__ = [
     "mood",
     "next_occurrence",
     "notes",
-    "parse_time",
     "prefs_view",
     "prompt_digest",
-    "quiet_until",
     "reminders",
     "todos",
 ]

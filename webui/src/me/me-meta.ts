@@ -1,3 +1,4 @@
+import { formatTime } from "../time";
 // 个人账号页面的纯逻辑：密码规则（镜像后端 webui_accounts.password_problem）、
 // 人设差异（只提交改了的字段）、群角色文案。
 import type { PersonaCard } from "../types";
@@ -91,8 +92,7 @@ export function personaDiff(
 }
 
 export function formatQqTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  return iso.replace("T", " ").slice(0, 16);
+  return formatTime(iso).slice(0, 16);
 }
 
 // ── 群管代办 ──────────────────────────────────────────────────────────

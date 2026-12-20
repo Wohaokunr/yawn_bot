@@ -1,0 +1,61 @@
+html {
+  color-scheme: light dark;
+  font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif;
+  background: #f1f5f7;
+  color: #101e32;
+  --accent: #ba3216;
+  --line: #2137501a;
+  --panel: #fff;
+  --muted: #52667c;
+}
+body { margin: 0; padding: clamp(14px, 4vw, 56px) 14px; }
+main { max-width: 680px; margin: auto; }
+header { display: flex; align-items: center; gap: 10px; font: italic 900 24px Arial, sans-serif; letter-spacing: -1px; }
+.cover {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin: 24px auto;
+  padding-inline: clamp(18px, 4vw, 36px);
+  min-height: clamp(160px, 34vw, 210px);
+  border-radius: 17px;
+  color: white;
+  background: linear-gradient(95deg, #071322 0%, #081527c9 28%, transparent 65%),
+              url("off-air.webp") right center / auto 124% no-repeat, #071322;
+}
+.cover small { font: bold clamp(10px, 2vw, 12px) monospace; letter-spacing: .08em; color: #94f5eb; }
+h1 { font-size: clamp(27px, 6vw, 40px); margin: 4px 0; letter-spacing: -.04em; }
+h1::after { content: "."; color: #ff572f; }
+h2 { margin: 26px 0 10px; font-size: 20px; }
+p, li { overflow-wrap: anywhere; }
+ul, main > form:not([action$="/logout"]) {
+  padding: 0 18px;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--panel);
+}
+main > form:not([action$="/logout"]) { padding-block: 18px; }
+li, footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; }
+li + li { border-top: 1px solid var(--line); }
+li > div { flex: 1; min-width: min(150px,100%); }
+li small, footer, summary { display: block; font-size: 13px; color: var(--muted); }
+summary { display: list-item; cursor: pointer; padding-block: 10px; }
+footer { display: flex; border-top: 1px solid var(--line); margin-top: 16px; }
+p[role=status], a { color: var(--accent); }
+input, button { box-sizing: border-box; padding: 10px 16px; font: inherit; border-radius: 9px; }
+input { display: block; width: 100%; margin-block: 8px 16px; background: var(--panel); color: inherit; border: 1px solid #8694aa; }
+button { background: #c43719; color: white; border: 0; cursor: pointer; font-weight: 650; }
+button:active { filter: brightness(.86); }
+li button { font-size: 14px; }
+li span, details li, details button, form[action$="/logout"] button { color: var(--muted); }
+details button, form[action$="/logout"] button { background: transparent; border: 1px solid var(--line); }
+main > form { margin-top: 24px; }
+main > form > button { width: 100%; }
+@media (prefers-color-scheme: dark) {
+  html { background: #091421; color: #e5edf7; --panel: #112234; --accent: #ff977d; --muted: #a8bbd3; --line: #b8ceef2e; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  main, details[open] ul { animation: arrive .32s ease-out; }
+  @keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+}

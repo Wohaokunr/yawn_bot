@@ -93,6 +93,7 @@ function TypeQuickPick({ value, onPick }: { value?: string; onPick: (type: strin
 // 编辑器作为受控抽屉：mode=create 时 prefill 生效，mode=edit 时 editing 为当前边。
 export function RelationEditorDrawer({
   groupId,
+  rosterOnly,
   mode,
   open,
   prefill,
@@ -103,6 +104,7 @@ export function RelationEditorDrawer({
   onSaved,
 }: {
   groupId: string;
+  rosterOnly?: boolean;
   mode: "create" | "edit";
   open: boolean;
   prefill?: RelationCreatePrefill;
@@ -167,31 +169,16 @@ export function RelationEditorDrawer({
     };
   }, [mode, open, groupId, subject, object, type]);
 
-  const post = (body: { subjectUserId: number; objectUserId: number; type: string; note: string; confidence: number }) =>
-    api<AgentRelationItem>(`/agent/groups/${groupId}/relations`, { method: "POST", body: JSON.stringify(body) });
-
   const submitCreate = async (values: CreateValues) => {
     if (!values.subjectUserId || !values.objectUserId || !values.type) return;
     setSaving(true);
-    const body = {
-      subjectUserId: Number(values.subjectUserId),
-      objectUserId: Number(values.objectUserId),
-      type: values.type.trim(),
-      note: (values.note ?? "").trim(),
-      confidence: values.confidence,
-    };
     try {
-      await post(body);
-      let reverseNote = "";
-      if (values.alsoReverse) {
-        try {
-          await post({ ...body, subjectUserId: body.objectUserId, objectUserId: body.subjectUserId });
-          reverseNote = "，反向关系也已建立";
-        } catch (error) {
-          reverseNote = error instanceof ApiError && error.status === 409 ? "，反向关系原本就存在" : `，但反向关系失败：${(error as Error).message}`;
-        }
-      }
-      message.success(`关系边已新增${reverseNote}`);
+      const { meta } = await api<AgentRelationItem>(`/agent/groups/${groupId}/relations`, {
+        method: "POST",
+        body: JSON.stringify({ ...values, type: values.type.trim(), note: values.note?.trim() }),
+      });
+      const reverseNote = !values.alsoReverse ? "" : meta.reverseCreated ? "，反向关系也已建立" : "，反向关系已存在";
+      message.success("关系已新增" + reverseNote);
       onSaved();
       if (keepOpen) {
         // 连续录入：保留主体与类型，清空客体与备注，焦点留在抽屉里。
@@ -211,22 +198,17 @@ export function RelationEditorDrawer({
   const submitEdit = async (values: EditValues) => {
     if (!editing) return;
     setSaving(true);
-    const nextType = values.type.trim();
-    const identityChanged = nextType !== editing.type || values.reversed;
     try {
-      if (identityChanged) {
-        const subjectId = values.reversed ? editing.objectUserId : editing.subjectUserId;
-        const objectId = values.reversed ? editing.subjectUserId : editing.objectUserId;
-        await post({ subjectUserId: Number(subjectId), objectUserId: Number(objectId), type: nextType, note: values.note.trim(), confidence: values.confidence });
-        await api(`/agent/groups/${groupId}/relations/${editing.id}`, { method: "DELETE" });
-        message.success("关系边已按新类型/方向重建");
-      } else {
-        await api<AgentRelationItem>(`/agent/groups/${groupId}/relations/${editing.id}`, {
-          method: "PUT",
-          body: JSON.stringify({ note: values.note, confidence: values.confidence }),
-        });
-        message.success("关系边已更新");
-      }
+      await api<AgentRelationItem>(`/agent/groups/${groupId}/relations/${editing.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          type: values.type.trim(),
+          subjectUserId: values.reversed ? editing.objectUserId : editing.subjectUserId,
+          note: values.note,
+          confidence: values.confidence,
+        }),
+      });
+      message.success("关系已更新");
       onSaved();
       onClose();
     } catch (error) {
@@ -276,7 +258,7 @@ export function RelationEditorDrawer({
               loading={saving}
               onClick={() => (mode === "create" ? createForm : editForm).submit()}
             >
-              {mode === "create" ? "新增" : editIdentityChanged ? "重建关系" : "保存"}
+              {mode === "create" ? "新增" : "保存"}
             </Button>
           </Space>
         </div>
@@ -286,7 +268,7 @@ export function RelationEditorDrawer({
         <Form form={createForm} layout="vertical" onFinish={submitCreate} onKeyDown={submitOnCtrlEnter} initialValues={{ confidence: 0.8, alsoReverse: false }}>
           <div className="rel-endpoint-row">
             <Form.Item name="subjectUserId" label="主体" rules={[{ required: true, message: "请选择主体成员" }]}>
-              <MemberPicker groupId={groupId} placeholder="昵称或 QQ" exclude={object} nameOf={nameOf} />
+              <MemberPicker groupId={groupId} rosterOnly={rosterOnly} placeholder="昵称或成员编号" exclude={object} nameOf={nameOf} />
             </Form.Item>
             <Button
               className="rel-swap-btn"
@@ -296,7 +278,7 @@ export function RelationEditorDrawer({
               onClick={() => createForm.setFieldsValue({ subjectUserId: object, objectUserId: subject })}
             />
             <Form.Item name="objectUserId" label="客体" rules={[{ required: true, message: "请选择客体成员" }]}>
-              <MemberPicker groupId={groupId} placeholder="昵称或 QQ" exclude={subject} nameOf={nameOf} />
+              <MemberPicker groupId={groupId} rosterOnly={rosterOnly} placeholder="昵称或成员编号" exclude={subject} nameOf={nameOf} />
             </Form.Item>
           </div>
           <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "请选择或输入类型" }]} extra={<TypeQuickPick value={type} onPick={(picked) => createForm.setFieldsValue({ type: picked, alsoReverse: SYMMETRIC_RELATION_TYPES.has(picked) })} />}>
@@ -350,7 +332,7 @@ export function RelationEditorDrawer({
             />
           </Form.Item>
           {editIdentityChanged && (
-            <Alert className="section-alert" type="info" showIcon message="类型和方向是关系边的身份，保存时会新建一条边并删除原边；证据计数从 1 重新开始。" />
+            <Alert className="section-alert" type="info" showIcon message="更改类型或方向后会标为手工关系，证据从 1 条开始计数。与已有关系冲突时保留原记录。" />
           )}
           <Form.Item name="confidence" label="置信度" rules={[{ required: true }]}>
             <ConfidenceField />

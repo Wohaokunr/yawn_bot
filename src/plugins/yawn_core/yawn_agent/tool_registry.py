@@ -955,7 +955,7 @@ TOOL_DEFINITIONS = (
     ),
     ToolDefinition(
         "run_python",
-        "在本群的代码沙箱里运行一段 Python 3 代码（无网络，限时限内存）；可做计算、数据分析、画图（matplotlib 图自动存成 PNG）、生成 Excel/CSV/音乐。返回输出和新产物的 sandbox: 引用",
+        "在本群的代码沙箱里运行一段 Python 3 代码（限时限内存）；可做计算、数据分析、画图（matplotlib 图自动存成 PNG）、生成 Excel/CSV/音乐。返回输出和新产物的 sandbox: 引用",
         {
             "code": {
                 "type": "string",
@@ -970,11 +970,11 @@ TOOL_DEFINITIONS = (
         permission_level=TOOL_PERMISSION_STATE_WRITE,
         family="sandbox",
         keywords=("运行代码", "跑代码", "跑一下", "执行代码", "python", "Python", "算一下", "计算", "画图", "绘图", "图表", "统计", "数据分析", "表格", "excel", "Excel", "生成文件", "作曲", "写首歌", "生成音乐", "旋律", "midi", "MIDI", "二维码", "词云", "沙箱", "虚拟机"),
-        prerequisites="预装 numpy/pandas/scipy/matplotlib/seaborn/sympy/networkx/pillow/openpyxl/mido/jieba/wordcloud/qrcode 和 yawnkit（music/charts/files）；不能联网、不能 pip install",
+        prerequisites="预装 numpy/pandas/scipy/matplotlib/seaborn/sympy/networkx/pillow/openpyxl/mido/jieba/wordcloud/qrcode 和 yawnkit（music/charts/files）；联网权限见 sandbox_info 的 network",
     ),
     ToolDefinition(
         "run_shell",
-        "在本群的代码沙箱里用 bash 运行终端命令（与 run_python 共用同一个工作区，无网络）；适合 ls/cat/head/tail/grep/find/wc/sort/uniq/jq/unzip 查看和整理文件，也能 python3 xxx.py 跑脚本。返回输出和新产物的 sandbox: 引用",
+        "在本群的代码沙箱里用 bash 运行终端命令（与 run_python 共用工作区和联网权限）；适合 ls/cat/head/tail/grep/find/wc/sort/uniq/jq/unzip 查看和整理文件，也能 python3 xxx.py 跑脚本。返回输出和新产物的 sandbox: 引用",
         {
             "command": {
                 "type": "string",
@@ -989,7 +989,7 @@ TOOL_DEFINITIONS = (
         permission_level=TOOL_PERMISSION_STATE_WRITE,
         family="sandbox",
         keywords=("终端", "命令行", "shell", "bash", "grep", "cat", "ls", "查找文件", "解压", "看看文件", "统计行数", "jq"),
-        prerequisites="和 run_python 同一个群工作区；不能联网、不能 pip/apt 安装；没有 sudo",
+        prerequisites="联网权限见 sandbox_info 的 network，没有 sudo",
     ),
     ToolDefinition(
         "list_sandbox_files",
@@ -1023,7 +1023,7 @@ TOOL_DEFINITIONS = (
     ),
     ToolDefinition(
         "sandbox_info",
-        "查看代码沙箱的状态、预装库、时限与本群/本人今日剩余次数",
+        "查看代码沙箱的运行状态、联网权限、预装库、时限与本群和本人今日剩余次数",
         {},
         family="sandbox",
         keywords=("沙箱状态", "能跑代码吗", "装了什么库", "还能跑几次"),

@@ -494,6 +494,7 @@ async def test_run_decay_only_touches_idle_users(maker):
         (await session.get(BotUser, USER + 1)).affinity = 100
         await session.commit()
     async with maker() as session:
+        assert await perks.run_decay(session, now=DAY, platforms=["telegram"]) == {}
         result = await perks.run_decay(session, now=DAY)
         again = await perks.run_decay(session, now=DAY)
         await session.commit()
@@ -1199,6 +1200,7 @@ def test_admin_stats_user_perks_and_items(web):
     )
     assert granted.status_code == 200, granted.text
     assert store.load(OWNER)["inventory"]["shield"] == 2
+    assert granted.json()["data"]["bag"]["items"][0]["count"] == 2
     assert client.post(
         f"{API}/users/{OWNER}/affinity/items", json={"item": "nope", "count": 1}
     ).status_code in {404, 422}
@@ -1207,6 +1209,69 @@ def test_admin_stats_user_perks_and_items(web):
     assert store.load(OWNER)["nickname"] == ""
     run = client.post(f"{API}/affinity/decay/run").json()["data"]
     assert run["affected"] == 0
+
+
+def test_admin_affinity_uses_mapped_files_and_filters_same_number(web, monkeypatch):
+    routes = importlib.import_module(f"{_PKG}.webui.affinity_routes")
+    users = importlib.import_module(f"{_PKG}.webui.users")
+    monkeypatch.setattr(
+        importlib.import_module(f"{_PKG}.platform.runtime"),
+        "active_platforms",
+        lambda: ["qq", "telegram"],
+    )
+    monkeypatch.setattr(users, "get_session", routes.get_session)
+    uid = -57
+    tg = BotUser(
+        user_id=uid, platform="telegram", platform_id=str(OWNER),
+        affinity=9, nickname="小海",
+    )
+    identity = importlib.import_module(f"{_models}.identity").user_identity(tg)
+
+    async def seed() -> None:
+        async with web["factory"]() as session:
+            session.add(tg)
+            await session.commit()
+
+    asyncio.run(seed())
+    store.update(OWNER, lambda rec: rec.update(nickname="QQ"))
+    with store.user_files(uid, identity):
+        store.update(uid, lambda rec: rec.update(nickname="TG"))
+
+    client = _admin(web)
+    path = f"{API}/users/{uid}/affinity"
+    with store.user_files(uid, identity):
+        before = store.load(uid)
+    inventory = client.get(f"{path}/perks").json()["data"]
+    assert inventory["nickname"] == "TG" and "bond" not in inventory
+    assert "shield" in {item["key"] for item in inventory["grantable"]}
+    with store.user_files(uid, identity):
+        assert store.load(uid) == before
+    assert client.post(f"{path}/items", json={"item": "shield", "count": 2}).is_success
+    assert client.delete(f"{path}/nickname").is_success
+    assert client.post(f"{path}/adjust", json={"delta": 50, "note": "测试"}).is_success
+    with store.user_files(uid, identity):
+        assert store.load(uid)["inventory"]["shield"] >= 2
+        assert store.load(uid)["nickname"] == ""
+    assert not store.exists(uid)
+    assert store.load(OWNER)["nickname"] == "QQ"
+    assert not store.load(OWNER)["inventory"]
+
+    stats = client.get(f"{API}/affinity/stats?platform=telegram").json()["data"]
+    assert stats["users"] == stats["withAffinity"] == 1
+    assert stats["top"][0]["userId"] == str(uid)
+    assert stats["top"][0]["platform"] == "telegram"
+    assert stats["items"]
+    qq = client.get(f"{API}/affinity/stats?platform=qq").json()["data"]
+    assert qq["top"][0]["userId"] == str(OWNER)
+    assert not qq["items"]
+    assert not qq["sources30d"]
+
+    pending = store.users_dir(identity.platform) / f"{OWNER}.pending"
+    pending.write_bytes(b"pending")
+    assert client.get(f"{path}/perks").status_code == 409
+    assert client.delete(f"{path}/nickname").status_code == 409
+    stats = client.get(f"{API}/affinity/stats?platform=telegram").json()["data"]
+    assert stats["recordsScanned"] == 0 and stats["recordsTotal"] == 1
 
 
 def test_affinity_admin_routes_need_admin(web):
@@ -1232,6 +1297,9 @@ def test_me_affinity_play_round_trip(web):
         f"{API}/me/affinity/use", json={"item": "lucky_card", "groupId": None}
     )
     assert used.status_code == 200, used.text
+    logs = used.json()["data"]["state"]["itemLog"]
+    assert [row["action"] for row in logs] == ["use", "buy"]
+    assert all(row["name"] == "签到暴击卡" for row in logs)
     gift = client.post(
         f"{API}/me/affinity/gift",
         json={"gift": "candy", "count": 1, "groupId": str(G_OWNED)},

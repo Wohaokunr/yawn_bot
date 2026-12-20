@@ -12,16 +12,16 @@ import {
   SmileOutlined,
 } from "@ant-design/icons";
 import { Spin } from "antd";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api } from "./api";
+import { platformName } from "./workspace";
 import { AgentCockpit } from "./agent-workspace/AgentCockpit";
 import { AgentStatusBar } from "./agent-workspace/AgentStatusBar";
 import { AGENT_NAV, AGENT_NAV_ORDER, AGENT_TAB_KEYS } from "./agent-workspace/nav";
-import { useVisiblePolling } from "./agent-workspace/polling";
 import { useAgentTabShortcuts } from "./agent-workspace/shortcuts";
 import { GroupWorkspaceSwitch } from "./group-workspace";
-import { PageHeader, useApiQuery } from "./shared";
+import { PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
 import type { AgentDiagnostics } from "./types";
 
 const LazyAgentConfigPanel = lazy(() =>
@@ -90,6 +90,7 @@ function writeAutoRefresh(value: boolean): void {
 }
 
 interface AgentGroupDetail {
+  platform: string;
   groupId: string;
   groupName?: string | null;
   memberCount: number;
@@ -123,10 +124,15 @@ function navBadge(key: string, diagnostics: AgentDiagnostics | null): "error" | 
 
 export function AgentDetailPage(): React.JSX.Element {
   const { groupId = "" } = useParams();
+  return <AgentWorkspace key={groupId} groupId={groupId} />;
+}
+
+function AgentWorkspace({ groupId }: { groupId: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab") ?? "overview";
   const tab = AGENT_TAB_KEYS.has(requestedTab) ? requestedTab : "overview";
   // 访问过的面板保持挂载，切走再回来时草稿、调试基准等本地状态都还在。
+  const nav = useRef<HTMLDivElement>(null);
   const [visited, setVisited] = useState<Set<string>>(() => new Set([tab]));
   const groupQuery = useApiQuery({
     queryKey: ["agent-group-detail", groupId],
@@ -136,19 +142,19 @@ export function AgentDetailPage(): React.JSX.Element {
       scope: { groupId },
     },
   });
+  const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh);
   const diagnosticsQuery = useApiQuery({
+    pollMs: autoRefresh ? DIAGNOSTICS_POLL_MS : null,
     queryKey: ["agent-diagnostics", groupId],
     fetcher: (signal) => api<AgentDiagnostics>(
       `/agent/groups/${groupId}/diagnostics`,
       { signal },
     ).then((response) => response.data),
     invalidation: {
-      resources: ["agent_config", "agent_memory", "agent_group_data"],
+      resources: ["agent_config", "agent_memory", "agent_member_data", "agent_group_data"],
       scope: { groupId },
     },
   });
-  const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh);
-  useVisiblePolling(diagnosticsQuery.reload, autoRefresh ? DIAGNOSTICS_POLL_MS : null);
 
   useEffect(() => {
     if (requestedTab === tab) return;
@@ -160,6 +166,14 @@ export function AgentDetailPage(): React.JSX.Element {
   useEffect(() => {
     setVisited((current) => current.has(tab) ? current : new Set(current).add(tab));
   }, [tab]);
+
+  useEffect(() => {
+    const strip = nav.current;
+    const active = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
+    const distance = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    strip.scrollLeft += distance - (strip.clientWidth - active.offsetWidth) / 2;
+  }, [tab, groupQuery.data?.groupId]);
 
   const navigate = (key: string, extra?: Record<string, string>) => {
     if (!AGENT_TAB_KEYS.has(key)) return;
@@ -174,8 +188,12 @@ export function AgentDetailPage(): React.JSX.Element {
     if (key) navigate(key);
   });
 
-  const groupName = groupQuery.data?.groupName?.trim() || "未命名群";
-  const title = groupQuery.data ? `Agent · ${groupName}（${groupId}）` : `Agent · ${groupId}`;
+  if (groupQuery.error && !groupQuery.data) return <QueryErrorAlert error={groupQuery.error} onRetry={groupQuery.reload} />;
+  if (!groupQuery.data) return <AgentPanelFallback />;
+  const platform = groupQuery.data.platform;
+  const qq = platform === "qq";
+  const groupName = groupQuery.data.groupName?.trim() || "未命名群";
+  const title = "Agent · " + groupName + "（" + groupId + "）";
   const diagnostics = diagnosticsQuery.data;
 
   const panels: Record<string, () => React.ReactNode> = {
@@ -190,14 +208,14 @@ export function AgentDetailPage(): React.JSX.Element {
       }}
       onNavigate={navigate}
     />,
-    config: () => panel(<LazyAgentConfigPanel groupId={groupId} />),
-    persona: () => panel(<LazyPersonaPanel groupId={groupId} />),
+    config: () => panel(<LazyAgentConfigPanel groupId={groupId} platform={platform} />),
+    persona: () => panel(<LazyPersonaPanel groupId={groupId} simulation={qq} />),
     memories: () => panel(<LazyMemoriesPanel groupId={groupId} />),
     profiles: () => panel(<LazyMemberProfilesPanel groupId={groupId} />),
-    relations: () => panel(<LazyRelationsPanel groupId={groupId} />),
-    messages: () => panel(<LazyAgentMessagesPanel groupId={groupId} />),
-    debug: () => panel(<LazyAgentDebugger groupId={groupId} />),
-    prompts: () => panel(<LazyPromptStudio groupId={groupId} />),
+    relations: () => panel(<LazyRelationsPanel groupId={groupId} rosterOnly={!qq} />),
+    messages: () => panel(<LazyAgentMessagesPanel key={searchParams.get("messages.hour")} groupId={groupId} />),
+    debug: () => panel(<LazyAgentDebugger simulation={qq} groupId={groupId} />),
+    prompts: () => panel(<LazyPromptStudio groupId={groupId} simulation={qq} />),
     privacy: () => panel(<LazyPrivacyPanel groupId={groupId} />),
     audit: () => panel(<LazyAgentAuditsPanel groupId={groupId} />),
   };
@@ -205,13 +223,29 @@ export function AgentDetailPage(): React.JSX.Element {
   return <>
     <PageHeader
       title={title}
-      subtitle="群级运行状态、知识、调试与数据治理"
+      subtitle={platformName(platform) + " · " + groupQuery.data.memberCount + " 名成员 · 群级运行状态与数据治理"}
       extra={<GroupWorkspaceSwitch groupId={groupId} active="agent" />}
     />
-    <AgentStatusBar groupId={groupId} diagnosticsQuery={diagnosticsQuery} onNavigate={navigate} />
+    <AgentStatusBar groupId={groupId} diagnosticsQuery={diagnosticsQuery} onNavigate={navigate} compact={tab !== "overview"} />
     <div className="agent-ws">
       <nav className="agent-ws-nav" aria-label="Agent 工作台导航">
-        <div role="tablist" aria-orientation="vertical" className="agent-ws-nav-list">
+        <div ref={nav} role="tablist" aria-label="工作台分区" className="agent-ws-nav-list"
+          onKeyDown={(event) => {
+            const index = AGENT_NAV_ORDER.indexOf(tab);
+            const last = AGENT_NAV_ORDER.length - 1;
+            if (event.altKey || event.ctrlKey || event.metaKey) return;
+            let target: number;
+            switch (event.key) {
+              case "ArrowRight": case "ArrowDown": target = index === last ? 0 : index + 1; break;
+              case "ArrowLeft": case "ArrowUp": target = index === 0 ? last : index - 1; break;
+              case "Home": target = 0; break;
+              case "End": target = last; break;
+              default: return;
+            }
+            event.preventDefault();
+            nav.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus({ preventScroll: true });
+            navigate(AGENT_NAV_ORDER[target]);
+          }}>
           {AGENT_NAV.map((section) => (
             <div key={section.key} className="agent-ws-nav-group">
               <div className="agent-ws-nav-heading">{section.label}</div>
@@ -225,13 +259,14 @@ export function AgentDetailPage(): React.JSX.Element {
                     role="tab"
                     id={`agent-ws-tab-${item.key}`}
                     aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     aria-controls={`agent-ws-panel-${item.key}`}
                     className={`agent-ws-nav-item${active ? " is-active" : ""}`}
                     title={shortcutDigit(item.key) ? `${item.hint}（Alt+${shortcutDigit(item.key)}）` : item.hint}
                     onClick={() => navigate(item.key)}
                   >
                     <span className="agent-ws-nav-icon" aria-hidden="true">{NAV_ICONS[item.key]}</span>
-                    <span className="agent-ws-nav-label">{item.label}</span>
+                    <span className="agent-ws-nav-label">{item.key === "debug" && !qq ? "执行记录" : item.label}</span>
                     {badge && <span className={`agent-ws-nav-badge is-${badge}`} aria-label={badge === "error" ? "有阻塞" : "需要关注"} />}
                   </button>
                 );

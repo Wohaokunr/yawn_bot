@@ -11,7 +11,6 @@ from typing import Any, ClassVar
 
 from . import CapError, cap, clip_list, dest, human, ref, src
 
-ANDROID_NS = "http://schemas.android.com/apk/res/android"
 DANGEROUS = {
     "READ_CONTACTS",
     "WRITE_CONTACTS",

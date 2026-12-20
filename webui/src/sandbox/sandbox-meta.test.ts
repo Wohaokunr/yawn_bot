@@ -1,3 +1,4 @@
+import { parseGroupIds } from "../entity-id";
 import { describe, expect, it } from "vitest";
 import {
   breadcrumbs,
@@ -20,7 +21,6 @@ import {
   formatDuration,
   formatLimit,
   inlineMediaKind,
-  parseGroupList,
   parseSandboxTab,
   relativeEpoch,
   runStatusMeta,
@@ -111,7 +111,10 @@ describe("工作区与状态", () => {
 describe("预览判定", () => {
   it("xlsx 虽是表格但不能当文本预览", () => {
     expect(canPreviewText("data.csv", "table")).toBe(true);
-    expect(canPreviewText("data.XLSX", "table")).toBe(false);
+    expect(canPreviewText("data.TSV", "table")).toBe(true);
+    for (const table of ["data.XLSX", "data.xlsm", "data.ods", "data.parquet"]) {
+      expect(canPreviewText(table, "table")).toBe(false);
+    }
     expect(canPreviewText("chart.svg", "vector")).toBe(true);
     expect(canPreviewText("a.png", "image")).toBe(false);
   });
@@ -140,7 +143,7 @@ describe("URL 参数", () => {
 
 describe("策略校验", () => {
   it("群号列表支持多种分隔符并去重", () => {
-    expect(parseGroupList("123456, 123456\n7890123；abc 12")).toEqual({ ids: ["123456", "7890123"], invalid: ["abc", "12"] });
+    expect(parseGroupIds("123456, 123456\n7890123；abc 12 -1 0 9223372036854775808")).toEqual({ ids: ["123456", "7890123", "12", "-1"], invalid: ["abc", "0", "9223372036854775808"] });
   });
 
   it("默认设置合法", () => {

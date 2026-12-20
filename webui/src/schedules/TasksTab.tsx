@@ -1,3 +1,4 @@
+import { platformName, scopeLink } from "../workspace";
 import {
   CaretRightOutlined,
   DeleteOutlined,
@@ -45,11 +46,16 @@ function NextRun({ task, now }: { task: ScheduleTask; now: string }): React.JSX.
   );
 }
 
+function manualTask(task?: ScheduleTask | null) {
+  return task?.platform !== "telegram" && task?.sourceKind !== "telegram_agent";
+}
+
 function RowActions({ task, onAction, onEdit }: { task: ScheduleTask; onAction: (task: ScheduleTask, action: TaskAction) => void; onEdit: (task: ScheduleTask) => void }): React.JSX.Element {
+  const manual = manualTask(task);
   const open = task.status === "active" || task.status === "paused";
   return (
     <span className="sbx-row-actions" onClick={(event) => event.stopPropagation()}>
-      {open && (
+      {open && manual && (
         <Tooltip title="编辑">
           <Button size="small" type="text" icon={<EditOutlined />} aria-label={`编辑任务 ${task.id}`} onClick={() => onEdit(task)} />
         </Tooltip>
@@ -122,6 +128,7 @@ export function TaskDetailDrawer({
   };
 
   const open = task?.status === "active" || task?.status === "paused";
+  const manual = manualTask(task);
   return (
     <Drawer
       open={taskId !== null}
@@ -131,10 +138,10 @@ export function TaskDetailDrawer({
       className="sch-detail"
       extra={task && (
         <Space wrap>
-          {open && <Button icon={<EditOutlined />} onClick={() => onEdit(task)}>编辑</Button>}
-          <Popconfirm title="现在就执行一次？" description="不影响原来的计划；会真的发到群里。" onConfirm={() => void act("run")} okText="执行" cancelText="算了">
+          {open && manual && <Button icon={<EditOutlined />} onClick={() => onEdit(task)}>编辑</Button>}
+          {manual && <Popconfirm title="现在就执行一次？" description="不影响原来的计划；会真的发到群里。" onConfirm={() => void act("run")} okText="执行" cancelText="算了">
             <Button icon={<CaretRightOutlined />} loading={busy === "run"}>立即执行</Button>
-          </Popconfirm>
+          </Popconfirm>}
           {task.status === "active" && <Button icon={<PauseOutlined />} loading={busy === "pause"} onClick={() => void act("pause")}>暂停</Button>}
           {task.status === "paused" && <Button icon={<CaretRightOutlined />} loading={busy === "resume"} onClick={() => void act("resume")}>恢复</Button>}
           {open ? (
@@ -154,11 +161,18 @@ export function TaskDetailDrawer({
         <>
           {task.status === "paused" && task.statusReason && <Alert className="sbx-gap" type="warning" showIcon message={`已暂停：${task.statusReason}`} />}
           {task.status === "failed" && <Alert className="sbx-gap" type="error" showIcon message={task.statusReason ?? "任务已失败"} />}
-          <Descriptions size="small" column={2} bordered>
+          <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered>
             <Descriptions.Item label="状态"><Tag color={STATUS_META[task.status].color}>{STATUS_META[task.status].label}</Tag></Descriptions.Item>
             <Descriptions.Item label="方式">{MODE_META[task.mode].label}</Descriptions.Item>
-            <Descriptions.Item label="群">{task.groupName ? `${task.groupName}（${task.groupId}）` : task.groupId}</Descriptions.Item>
-            <Descriptions.Item label="创建者">{task.creatorName ?? task.creatorUserId}{task.mentionCreator ? " · 到点 @" : ""}</Descriptions.Item>
+            <Descriptions.Item label="群组">
+              <Link to={scopeLink("/groups/" + task.groupId, task.platform ?? "")}>
+                {task.platform && platformName(task.platform) + " · "}{task.groupName ?? task.groupId}
+              </Link>
+            </Descriptions.Item>
+            <Descriptions.Item label="创建者">
+              <Link to={scopeLink("/users?user=" + task.creatorUserId, task.platform ?? "")}>{task.creatorName ?? task.creatorUserId}</Link>
+              {task.mentionCreator ? " · 到点 @" : ""}
+            </Descriptions.Item>
             {(task.mentionAll || (task.mentionUserIds?.length ?? 0) > 0) && (
               <Descriptions.Item label="到点还 @">
                 {[task.mentionAll ? "全体成员" : null, ...(task.mentionUserIds ?? [])].filter(Boolean).join("、")}
@@ -204,7 +218,7 @@ export function TaskDetailDrawer({
                       {entry.planned && entry.planned !== entry.at && <span className="sbx-muted">（计划 {formatLocal(entry.planned)}）</span>}
                       {entry.late ? <span className="sbx-muted"> · 迟到 {entry.late} 分钟</span> : null}
                       {entry.ms != null && <span className="sbx-muted"> · {formatDurationMs(entry.ms)}</span>}
-                      {entry.trace && <Link to={traceLink(task.groupId, entry.trace)} className="sch-trace-link">执行轨迹</Link>}
+                      {entry.trace && <Link to={scopeLink(traceLink(task.groupId, entry.trace), task.platform ?? "")} className="sch-trace-link">执行轨迹</Link>}
                     </div>
                     {entry.preview && <div className="sch-history-preview">{entry.preview}</div>}
                     {entry.error && <div className="sch-bad">{entry.error}</div>}
@@ -220,16 +234,19 @@ export function TaskDetailDrawer({
 }
 
 export function TasksTab({
+  platform,
   status,
   agentModeAllowed,
   mentionAllWho,
   maxMentionMembers,
 }: {
+  platform: string;
   status: ScheduleStatusData;
   agentModeAllowed: boolean;
   mentionAllWho?: "off" | "admins" | "members";
   maxMentionMembers?: number;
 }): React.JSX.Element {
+  const canCreate = platform !== "telegram";
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const group = searchParams.get("schedules.group") ?? "";
@@ -248,8 +265,8 @@ export function TasksTab({
   const patch = (values: Record<string, string | null>) => setSearchParams(updateSearchParams(searchParams, values), { replace: true });
 
   const tasksQuery = useApiQuery<ScheduleTasksPage>({
-    queryKey: ["schedule-tasks", group, statusFilter, mode, q, page],
-    fetcher: (signal) => scheduleApi.tasks({ group, status: statusFilter === "all" ? "" : statusFilter, mode, q, page, pageSize: PAGE_SIZE }, signal),
+    queryKey: ["schedule-tasks", platform, group, statusFilter, mode, q, page],
+    fetcher: (signal) => scheduleApi.tasks({ platform, group, status: statusFilter === "all" ? "" : statusFilter, mode, q, page, pageSize: PAGE_SIZE }, signal),
     invalidation: { resources: ["schedules"] },
   });
   const data = tasksQuery.data;
@@ -298,34 +315,37 @@ export function TasksTab({
   const columns: ColumnsType<ScheduleTask> = [
     {
       title: "任务",
-      key: "title",
+      key: "title", className: "sch-col-title",
       render: (_, task) => (
         <div className="sch-task-cell">
-          <strong>{task.title}</strong>
+          <button className="sch-link sch-title" type="button" onClick={(event) => {
+            event.stopPropagation();
+            patch({ "schedules.task": String(task.id) });
+          }}>{task.title}</button>
           <span className="sbx-muted">{task.description}</span>
         </div>
       ),
     },
     {
       title: "群",
-      key: "group",
+      key: "group", className: "sch-col-group",
       width: 160,
       render: (_, task) => (
         <div className="sch-task-cell">
-          <span>{task.groupName ?? task.groupId}</span>
+          <span>{task.platform && platformName(task.platform) + " · "}{task.groupName ?? task.groupId}</span>
           <span className="sbx-muted">{task.creatorName ?? task.creatorUserId}</span>
         </div>
       ),
     },
     {
       title: "方式",
-      dataIndex: "mode",
+      dataIndex: "mode", className: "sch-col-mode",
       width: 96,
       render: (value: ScheduleTask["mode"]) => <Tag color={value === "agent" ? "magenta" : "blue"}>{MODE_META[value].label}</Tag>,
     },
     {
       title: "状态",
-      dataIndex: "status",
+      dataIndex: "status", className: "sch-col-status",
       width: 90,
       render: (value: ScheduleTask["status"], task) => (
         <Tooltip title={task.statusReason ?? undefined}>
@@ -333,10 +353,10 @@ export function TasksTab({
         </Tooltip>
       ),
     },
-    { title: "下次执行", key: "next", width: 190, render: (_, task) => <NextRun task={task} now={status.now} /> },
+    { title: "下次执行", key: "next", className: "sch-col-next", width: 190, render: (_, task) => <NextRun task={task} now={status.now} /> },
     {
       title: "上次",
-      key: "last",
+      key: "last", className: "sch-col-last",
       width: 150,
       responsive: ["lg"],
       render: (_, task) => task.lastRunAt ? (
@@ -346,7 +366,7 @@ export function TasksTab({
         </div>
       ) : <span className="sbx-muted">还没执行</span>,
     },
-    { title: "", key: "actions", width: 120, render: (_, task) => <RowActions task={task} onAction={(row, action) => void runAction(row, action)} onEdit={(row) => void openEditor(row)} /> },
+    { title: "", key: "actions", className: "sch-col-actions", width: 120, render: (_, task) => <RowActions task={task} onAction={(row, action) => void runAction(row, action)} onEdit={(row) => void openEditor(row)} /> },
   ];
 
   return (
@@ -368,7 +388,7 @@ export function TasksTab({
           onChange={(event) => setDraftGroup(event.target.value)}
           onPressEnter={() => patch({ "schedules.group": draftGroup.trim() || null, "schedules.page": null })}
           onBlur={() => draftGroup.trim() !== group && patch({ "schedules.group": draftGroup.trim() || null, "schedules.page": null })}
-          placeholder="群号"
+          placeholder="群组 ID"
           style={{ width: 130 }}
           aria-label="按群筛选"
         />
@@ -395,10 +415,10 @@ export function TasksTab({
             <Button danger onClick={() => bulk("delete")}>删除</Button>
           </Space.Compact>
         )}
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => void openEditor(null)}>新建任务</Button>
+        {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={() => void openEditor(null)}>新建任务</Button>}
       </div>
       {tasksQuery.error && <QueryErrorAlert error={tasksQuery.error} onRetry={tasksQuery.reload} />}
-      <Table
+      <Table className="sch-records sch-tasks-table"
         size="middle"
         rowKey="id"
         loading={tasksQuery.loading}
@@ -418,7 +438,7 @@ export function TasksTab({
           emptyText: (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={q || group || mode || statusFilter !== "open" ? "没有符合条件的任务" : "还没有定时任务。群友可以直接对 Bot 说“每天早上 8 点提醒我打卡”，也可以在这里新建。"}
+              description={q || group || mode || statusFilter !== "open" ? "没有符合条件的任务" : canCreate ? "还没有定时任务，可在这里新建 QQ 群任务。" : "Telegram 群内确认的任务会显示在这里。"}
             />
           ),
         }}

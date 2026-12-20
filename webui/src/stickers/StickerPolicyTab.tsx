@@ -1,9 +1,9 @@
+import { isEntityId, parseGroupIds } from "../entity-id";
 // 策略与频率：全局设置、发送节奏、菜单策略、收藏/偷图、AI 标注、回收站、按群单独设置。
 import { DeleteOutlined, PlusOutlined, RobotOutlined, SaveOutlined, UndoOutlined } from "@ant-design/icons";
 import { App as AntApp, Button, Card, Input, InputNumber, Popconfirm, Radio, Segmented, Select, Switch, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { SaveStatus, useUnsavedChanges } from "../shared";
-import { parseGroupIds } from "../web-search/web-search-meta";
 import { errorText } from "./StickerLibraryTab";
 import { stickersApi } from "./stickers-api";
 import {
@@ -99,7 +99,7 @@ function OverridesEditor({ overview, value, error, onChange }: {
   const [open, setOpen] = useState<string | null>(null);
   const known = useMemo(() => {
     const ids = new Set<string>([...Object.keys(overview.groupNames), ...overview.usage.groups.map((row) => row.groupId)]);
-    return [...ids].filter((id) => /^\d{4,12}$/.test(id) && !(id in value)).map((id) => ({ value: id, label: overview.groupNames[id] ? `${overview.groupNames[id]}（${id}）` : id }));
+    return [...ids].filter((id) => isEntityId(id) && !(id in value)).map((id) => ({ value: id, label: overview.groupNames[id] ? `${overview.groupNames[id]}（${id}）` : id }));
   }, [overview, value]);
   const set = (group: string, patch: Partial<GroupOverride>) => onChange({ ...value, [group]: { ...(value[group] ?? emptyOverride()), ...patch } });
   const remove = (group: string) => {
@@ -110,7 +110,7 @@ function OverridesEditor({ overview, value, error, onChange }: {
   };
   const add = () => {
     const group = adding.trim();
-    if (!/^\d{4,12}$/.test(group) || group in value) return;
+    if (!isEntityId(group) || group in value) return;
     onChange({ ...value, [group]: emptyOverride() });
     setOpen(group);
     setAdding("");
@@ -131,7 +131,7 @@ function OverridesEditor({ overview, value, error, onChange }: {
           notFoundContent={null}
           aria-label="要单独设置的群"
         />
-        <Button icon={<PlusOutlined />} disabled={!/^\d{4,12}$/.test(adding.trim()) || adding.trim() in value} onClick={add}>单独设置这个群</Button>
+        <Button icon={<PlusOutlined />} disabled={!isEntityId(adding.trim()) || adding.trim() in value} onClick={add}>单独设置这个群</Button>
       </div>
       {error && <span className="sbx-field-error">{error}</span>}
       <ul className="stk-override-list">

@@ -15,14 +15,16 @@ from collections import Counter
 from pathlib import Path
 
 from history_secret_audit import (
-    DEFAULT_MAX_BLOB_SIZE,
     _ASSIGNMENT_PATTERN,
-    _PLACEHOLDER_MARKERS,
     _SECRET_PATTERNS,
-    _git as _git_bytes,
+    DEFAULT_MAX_BLOB_SIZE,
+    _looks_like_placeholder,
     _object_meta,
     _reachable_objects,
     _sensitive_path_reason,
+)
+from history_secret_audit import (
+    _git as _git_bytes,
 )
 
 
@@ -41,15 +43,6 @@ def _git_bytes_local(*args: str) -> bytes:
         check=True,
         capture_output=True,
     ).stdout
-
-
-def _is_placeholder(value: bytes) -> bool:
-    normalized = value.strip().strip(b"\"'").lower()
-    if not normalized:
-        return True
-    if normalized.startswith((b"${", b"$")):
-        return True
-    return any(marker in normalized for marker in _PLACEHOLDER_MARKERS)
 
 
 def _all_historical_file_paths() -> set[str]:
@@ -105,12 +98,12 @@ def build_plan() -> tuple[list[str], dict[str, int], list[bytes]]:
                 continue
             for match in pattern.finditer(data):
                 candidate = match.group(1) if match.lastindex else match.group(0)
-                if not _is_placeholder(candidate):
+                if not _looks_like_placeholder(candidate):
                     replacements.add(candidate)
 
         for match in _ASSIGNMENT_PATTERN.finditer(data):
             candidate = match.group(1)
-            if not _is_placeholder(candidate):
+            if not _looks_like_placeholder(candidate):
                 replacements.add(candidate)
 
     return sorted(paths), dict(sorted(reasons.items())), sorted(replacements)

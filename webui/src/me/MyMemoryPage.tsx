@@ -1,5 +1,6 @@
 import { BulbOutlined, CopyOutlined, DeleteOutlined, EyeInvisibleOutlined, HistoryOutlined, PlusOutlined, SearchOutlined, ShareAltOutlined, TeamOutlined, UndoOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Checkbox, Empty, Input, Modal, Popconfirm, Select, Skeleton, Switch, Tag, Tooltip, Typography } from "antd";
+import { useWorkspace } from "../workspace";
 import { useEffect, useState } from "react";
 import { PageHeader, QueryErrorAlert } from "../shared";
 import { type MemoryFact, type MemoryState, spaceApi } from "./me-space-api";
@@ -220,14 +221,15 @@ function ForgottenTab({ data, setData }: { data: MemoryState; setData: (next: Me
 
 export function MyMemoryPage(): React.JSX.Element {
   const { query, data, setData } = useResource<MemoryState>(["me", "memory"], () => spaceApi.memory());
+  const { userId } = useWorkspace();
   // 上手清单里“看看 Bot 记得你什么”这一步：来过就算
   useEffect(() => {
     try {
-      window.localStorage.setItem("yawnbot.me.visited.memory", "1");
+      if (userId) window.localStorage.setItem("yawnbot.me.visited.memory." + userId, "1");
     } catch {
       // 存不了就算了
     }
-  }, []);
+  }, [userId]);
   return <div className="me-page">
     <PageHeader title="Bot 记得我" subtitle="看看 Bot 记住了你什么，不想让它记的随时让它忘掉。" onRefresh={query.reload} refreshing={query.refreshing} />
     {query.error && !data && <QueryErrorAlert error={query.error} onRetry={query.reload} />}

@@ -1,3 +1,4 @@
+import { formatTime } from "../time";
 // 「AI 标注与偷图」标签：识图模型状态、标注覆盖率、批量重新标注（进度/取消/逐张结果）、
 // 试一张（不入库）、Bot 偷来的表情包（来源、发图的人、一键审核/删除）。
 import { CloseCircleOutlined, ExperimentOutlined, RobotOutlined, ThunderboltOutlined } from "@ant-design/icons";
@@ -328,7 +329,7 @@ export function AiTab({ overview, onChanged }: { overview: StickerOverview; onCh
             {jobs.map((job) => (
               <li key={job.id}>
                 <span>{describeJob(job)}</span>
-                <span className="sbx-muted">{job.scopeLabel ? `${job.scopeLabel} · ` : ""}{job.modeLabel} · {new Date(job.createdAt).toLocaleTimeString()}{job.retried ? ` · ${job.retried} 张重试过` : ""}</span>
+                <span className="sbx-muted">{job.scopeLabel ? `${job.scopeLabel} · ` : ""}{job.modeLabel} · {formatTime(job.createdAt).slice(11)}{job.retried ? ` · ${job.retried} 张重试过` : ""}</span>
                 {job.status !== "running" && job.failed > 0 && <Button size="small" type="link" disabled={Boolean(running)} onClick={() => void start("retry_failed", job.mode, job.id)}>重试失败的 {job.failed} 张</Button>}
                 <Button size="small" type="link" onClick={() => setOpenJob(job.id)}>逐张结果</Button>
               </li>

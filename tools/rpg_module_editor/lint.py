@@ -92,24 +92,6 @@ class _ReachabilityState:
     npc_facts: set[tuple[str, str]]
 
 
-def _declared_social_flags(data: dict[str, Any]) -> set[str]:
-    """收集社交节点明确声明的运行时 flag 写入目标。"""
-    declared: set[str] = set()
-    for npc in get_list(data, "npcs"):
-        if not isinstance(npc, dict):
-            continue
-        for node in get_list(npc, "social_nodes"):
-            if not isinstance(node, dict):
-                continue
-            for field_name in ("success_flags", "failure_flags"):
-                values = node.get(field_name, [])
-                if isinstance(values, list):
-                    declared.update(
-                        value for value in values if isinstance(value, str) and value
-                    )
-    return declared
-
-
 def _condition_terms(condition: Any) -> Optional[list[tuple[str, str]]]:
     """Parse the runtime condition vocabulary without evaluating it.
 

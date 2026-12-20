@@ -7,7 +7,7 @@
 - Bot 在线时再用 OneBot 实时确认（``yawn_agent.capabilities.user_can_manage_group``），
   结果缓存一小会儿；被撤掉管理员后最多 ``_POSITIVE_TTL`` 秒就看不到了。
 - Bot 不在线时：只读接口按数据库角色放行，写接口一律 503（确认不了身份就不改）。
-- 超级管理员（``SUPERUSER_FULL_ACCESS`` 开着）：Bot 认识的所有群都在范围内，不需要
+- 超级管理员（``SUPERUSER_FULL_ACCESS`` 开着）：Bot 认识的所有 QQ 群都在范围内，不需要
   在群里当群主/管理员，也不需要 Bot 在线确认（身份来自配置）；角色记作 ``superuser``，
   在群里本来就是群主时仍记群主。
 """
@@ -24,6 +24,7 @@ from sqlalchemy import select
 
 from ..data_models.bot_group import BotGroup
 from ..data_models.user_group import UserGroup
+from ..platform.identity import Platform
 from ..platform.qq_bots import get_qq_bots as get_bots
 from ..superuser import SUPERUSER_ROLE, effective_role, superuser_full_access
 
@@ -52,6 +53,7 @@ async def _superuser_rows(db: Any, user_id: int) -> list[tuple[Any, BotGroup]]:
     rows = (
         await db.execute(
             select(BotGroup, UserGroup)
+            .where(BotGroup.platform == Platform.QQ.value)
             .outerjoin(
                 UserGroup,
                 (UserGroup.group_id == BotGroup.group_id)
@@ -83,7 +85,7 @@ async def _superuser_rows(db: Any, user_id: int) -> list[tuple[Any, BotGroup]]:
 async def managed_group_rows(db: Any, user_id: int) -> list[tuple[Any, BotGroup]]:
     """数据库里这位用户是群主/管理员的群（候选，还没实时确认）。
 
-    超级管理员（全权开着）返回 Bot 认识的所有群。
+    超级管理员（全权开着）返回 Bot 认识的所有 QQ 群。
     """
 
     if superuser_full_access(user_id):
@@ -93,6 +95,7 @@ async def managed_group_rows(db: Any, user_id: int) -> list[tuple[Any, BotGroup]
             select(UserGroup, BotGroup)
             .join(BotGroup, BotGroup.group_id == UserGroup.group_id)
             .where(
+                BotGroup.platform == Platform.QQ.value,
                 UserGroup.user_id == user_id,
                 UserGroup.role.in_(MANAGER_ROLES),
             )
@@ -141,14 +144,6 @@ async def live_manager_check(group_id: int, user_id: int) -> bool | None:
     return allowed
 
 
-def forget_live_checks(user_id: int | None = None) -> None:
-    if user_id is None:
-        _live_cache.clear()
-        return
-    for key in [key for key in _live_cache if key[1] == int(user_id)]:
-        _live_cache.pop(key, None)
-
-
 async def ensure_group_manager(
     db: Any, group_id: int, user_id: int, *, write: bool
 ) -> dict[str, Any]:
@@ -159,15 +154,17 @@ async def ensure_group_manager(
 
     denied = HTTPException(status.HTTP_403_FORBIDDEN, "你不是这个群的群主或管理员")
     group = await db.get(BotGroup, group_id)
-    role = await db_role(db, group_id, user_id) if group is not None else None
-    if group is not None and superuser_full_access(user_id):
-        # 超级管理员：Bot 认识的群都能管，写入也不用等 Bot 在线确认
+    if group is None or group.platform != Platform.QQ:
+        raise denied
+    role = await db_role(db, group_id, user_id)
+    if superuser_full_access(user_id):
+        # 超级管理员：Bot 认识的 QQ 群都能管，写入也不用等 Bot 在线确认
         return {
             "role": effective_role(role, user_id),
             "verified": True,
             "superuser": True,
         }
-    if group is None or role not in MANAGER_ROLES:
+    if role not in MANAGER_ROLES:
         raise denied
     live = await live_manager_check(group_id, user_id)
     if live is False:
@@ -189,7 +186,6 @@ __all__ = [
     "SuperuserMembership",
     "db_role",
     "ensure_group_manager",
-    "forget_live_checks",
     "live_manager_check",
     "managed_group_rows",
 ]

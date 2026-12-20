@@ -1,20 +1,39 @@
+import { isEntityId } from "../entity-id";
 // 代码沙箱页的纯逻辑：状态文案、格式化、URL 参数与设置校验。不依赖 React，便于单测。
 import type {
   SandboxDirSummary,
   SandboxFileEntry,
   SandboxFileKind,
+  SandboxHealth,
   SandboxInboxMode,
   SandboxInboxStatus,
-  SandboxInboxType,
   SandboxRunStatus,
   SandboxSettings,
   SandboxState,
 } from "./types";
 
+export function sandboxNetwork(health: SandboxHealth) {
+  const { checks } = health.isolation;
+  const network = health.network;
+  if (checks.networkDisabled || network?.attached === false) {
+    return { ok: true, label: "无网络", detail: "执行器未连接外部网络", consoleHint: "控制台无外网连接" };
+  }
+  if (!network || checks.networkGuarded === undefined) {
+    return { ok: null, label: "联网状态未知", detail: "执行器未报告完整的网络策略", consoleHint: "控制台联网策略未知" };
+  }
+  if (!checks.networkGuarded || !network.guarded || !network.control) {
+    return { ok: false, label: "出网隔离异常", detail: network.error || "执行器未确认出网隔离", consoleHint: "出网隔离异常，请检查执行器" };
+  }
+  return {
+    ok: true, label: "出网受控", detail: "执行器按工作区应用联网策略，禁止访问内网地址",
+    consoleHint: network.defaultAllowed ? "控制台默认允许外网" : "控制台默认禁止外网",
+  };
+}
+
 export const SANDBOX_STATE_META: Record<SandboxState, { label: string; tone: "ok" | "warn" | "error" | "idle"; hint: string }> = {
   ready: { label: "运行中", tone: "ok", hint: "隔离自检通过，群成员可以让 Agent 运行代码" },
   paused: { label: "已暂停", tone: "warn", hint: "沙箱在线，但策略里关闭了总开关" },
-  unsafe: { label: "隔离未通过", tone: "error", hint: "沙箱容器仍有网络或无法降权，已拒绝执行" },
+  unsafe: { label: "隔离未通过", tone: "error", hint: "请检查执行服务的网络隔离、降权与运行策略。" },
   offline: { label: "离线", tone: "error", hint: "Bot 连不上沙箱容器，检查 sandbox 服务是否启动" },
   disabled: { label: "未启用", tone: "idle", hint: "AGENT_SANDBOX_URL 为空，沙箱功能关闭" },
 };
@@ -41,30 +60,8 @@ export function runStatusMeta(status: string): { label: string; color: string } 
   return RUN_STATUS_META[status as SandboxRunStatus] ?? { label: status || "未知", color: "default" };
 }
 
-export const FILE_KIND_META: Record<SandboxFileKind, { label: string; emoji: string }> = {
-  image: { label: "图片", emoji: "🖼️" },
-  vector: { label: "矢量图", emoji: "📐" },
-  audio: { label: "音频", emoji: "🎵" },
-  midi: { label: "MIDI", emoji: "🎹" },
-  video: { label: "视频", emoji: "🎬" },
-  table: { label: "表格", emoji: "📊" },
-  text: { label: "文本", emoji: "📄" },
-  document: { label: "文档", emoji: "📑" },
-  archive: { label: "压缩包", emoji: "📦" },
-  other: { label: "其他", emoji: "📎" },
-};
-
-export function fileKindMeta(kind: string): { label: string; emoji: string } {
-  return FILE_KIND_META[kind as SandboxFileKind] ?? FILE_KIND_META.other;
-}
-
-const BINARY_TABLE_SUFFIXES = [".xlsx", ".xls", ".parquet"];
-
-/** 能否在页面里以文本预览（与后端 preview=1 的判断一致）。 */
 export function canPreviewText(path: string, kind: string): boolean {
-  if (!["text", "table", "vector"].includes(kind)) return false;
-  const lower = path.toLowerCase();
-  return !BINARY_TABLE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+  return kind === "table" ? /\.(csv|tsv)$/i.test(path) : kind === "text" || kind === "vector";
 }
 
 /** 浏览器能直接内联展示的媒体（其余只能下载）。 */
@@ -108,11 +105,7 @@ export function formatUptime(seconds?: number | null): string {
   return `${Math.max(minutes, 0)} 分钟`;
 }
 
-/** runner 的时间戳是 Unix 秒。 */
-export function formatEpoch(seconds?: number | null): string {
-  if (!seconds) return "—";
-  return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });
-}
+export { formatEpoch } from "../time";
 
 export function relativeEpoch(seconds?: number | null, now: number = Date.now()): string {
   if (!seconds) return "—";
@@ -125,7 +118,10 @@ export function relativeEpoch(seconds?: number | null, now: number = Date.now())
 
 export function workspaceLabel(workspace: string, groupName?: string | null): string {
   if (workspace === "admin") return "管理员控制台";
-  const match = /^g(\d+)$/.exec(workspace);
+  if (/^p\d+$/.test(workspace)) return "QQ 私聊 · " + workspace.slice(1);
+  if (workspace.startsWith("tggr")) return "Telegram 群成员 · " + workspace.slice(-8);
+  if (workspace.startsWith("t") && workspace.includes("-")) return "Telegram 私聊 · " + workspace.slice(-8);
+  const match = /^g(-?\d+)$/.exec(workspace);
   if (match) return groupName ? `${groupName}（${match[1]}）` : `群 ${match[1]}`;
   return workspace;
 }
@@ -138,7 +134,7 @@ export function runSourceLabel(source?: string): string {
 
 // ── URL 状态：统一 sandbox.* 前缀，刷新或分享链接时保持上下文 ─────────────
 
-export const SANDBOX_TABS = ["overview", "inbox", "runs", "files", "console", "policy"] as const;
+export const SANDBOX_TABS = ["overview", "inbox", "runs", "files", "console", "kits", "policy"] as const;
 export type SandboxTab = (typeof SANDBOX_TABS)[number];
 
 export function parseSandboxTab(value: string | null): SandboxTab {
@@ -198,21 +194,6 @@ export const SETTING_RANGES: Record<NumericSettingKey, { min: number; max: numbe
   privateFileMb: { min: 16, max: 4096, unit: "MB", label: "代码可写的单个文件" },
 };
 
-const GROUP_ID_RE = /^\d{4,12}$/;
-
-/** 把文本框里的群号（空格/逗号/换行分隔）解析成去重列表，并返回不合法的项。 */
-export function parseGroupList(text: string): { ids: string[]; invalid: string[] } {
-  const ids: string[] = [];
-  const invalid: string[] = [];
-  for (const raw of text.split(/[\s,，、;；]+/)) {
-    const value = raw.trim();
-    if (!value) continue;
-    if (!GROUP_ID_RE.test(value)) invalid.push(value);
-    else if (!ids.includes(value)) ids.push(value);
-  }
-  return { ids, invalid };
-}
-
 export function validateSettings(settings: SandboxSettings): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const [key, range] of Object.entries(SETTING_RANGES)) {
@@ -233,7 +214,7 @@ export function validateSettings(settings: SandboxSettings): Record<string, stri
     errors.inboxMaxFileMb = "单个附件上限不应超过每群每日总量";
   }
   for (const key of ["allowedGroups", "blockedGroups"] as const) {
-    const bad = settings[key].filter((item) => !GROUP_ID_RE.test(item));
+    const bad = settings[key].filter((item) => !isEntityId(item));
     if (bad.length) errors[key] = `不合法的群号：${bad.slice(0, 3).join("、")}`;
   }
   return errors;
@@ -376,13 +357,6 @@ export const INBOX_MODE_META: Record<SandboxInboxMode, { label: string; hint: st
   sandbox_turns: { label: "用到内置电脑时", hint: "工具路由判断这轮要用沙箱时，先把本条消息的附件放进 inbox/（推荐）" },
   always: { label: "每次都放", hint: "沙箱开放的群里，只要有人 @ Agent 并带附件就先放进去，之后随时能处理" },
   off: { label: "只在 Agent 要时", hint: "不自动放；Agent 调用 import_attachments 时才放进去" },
-};
-
-export const INBOX_TYPE_META: Record<SandboxInboxType, { label: string; emoji: string }> = {
-  image: { label: "图片", emoji: "🖼️" },
-  file: { label: "文件", emoji: "📎" },
-  record: { label: "语音", emoji: "🎤" },
-  video: { label: "视频", emoji: "🎬" },
 };
 
 export const INBOX_STATUS_META: Record<SandboxInboxStatus, { label: string; color: string }> = {

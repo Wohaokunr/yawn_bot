@@ -11,7 +11,8 @@ import {
   Tooltip,
   Typography,
 } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { useWorkspace } from "../workspace";
+import { useEffect, useState } from "react";
 import { formatTime } from "../shared";
 import type { FeatureState } from "../types";
 import {
@@ -19,9 +20,9 @@ import {
   activityTone,
   BATCH_LIMIT,
   batchSummary,
+  directoryPlatformLabel,
   FEATURE_LABELS,
   featureMode,
-  inheritedValue,
   modeToOverride,
   overrideCount,
   relativeTime,
@@ -39,6 +40,19 @@ export function useDebouncedValue<T>(value: T, delay = 300): T {
     return () => window.clearTimeout(timer);
   }, [value, delay]);
   return debounced;
+}
+
+export function useDirectorySearch(value: string, onSearch: (term: string) => void) {
+  const [text, setText] = useState(value);
+  const term = useDebouncedValue(text.trim());
+  // 只在输入停顿后提交，后退或清空筛选则以 URL 为准。
+  useEffect(() => {
+    if (term !== value) onSearch(term);
+  }, [term]);
+  useEffect(() => {
+    setText((current) => current.trim() === value ? current : value);
+  }, [value]);
+  return [text, setText] as const;
 }
 
 // 相对时间 + 悬停看绝对时间。
@@ -73,68 +87,51 @@ export function CopyId({ value, label = "号码" }: { value: string; label?: str
   );
 }
 
-export interface StatusChip {
+export function PlatformIdentity({ platform, name, last }: {
+  platform: string; name: string; last?: string | null;
+}) {
+  return <span className="dir-mark" data-platform={platform}>
+    <span aria-hidden>{Array.from(name.trim())[0] || "#"}</span>
+    <ActivityDot value={last} />
+  </span>;
+}
+
+export function PlatformLabel({ platform }: { platform: string }) {
+  return <span className="dir-network" data-platform={platform}>{directoryPlatformLabel(platform)}</span>;
+}
+
+interface DirectoryMetric {
   key: string;
-  label: React.ReactNode;
-  color?: string;
+  label: string;
+  value: number;
   hint?: string;
   onClick?: () => void;
   active?: boolean;
 }
 
-// 页面顶部状态条：沿用代码沙箱的 sbx-status 版式；chip 可点击直接套用筛选。
-export function DirectoryStatusBar({
-  label,
-  title,
-  detail,
-  tone,
-  chips,
-  refreshing,
-  onRefresh,
-}: {
+export function DirectoryStatusBar({ label, title, detail, metrics, refreshing, onRefresh }: {
   label: string;
   title: string;
   detail: string;
-  tone: "ok" | "warn" | "error";
-  chips: StatusChip[];
+  metrics: DirectoryMetric[];
   refreshing: boolean;
   onRefresh: () => void;
-}): React.JSX.Element {
+}) {
   return (
-    <section className={`sbx-status is-${tone} dir-status`} aria-label={label}>
-      <div className="sbx-status-main">
-        <span className={`sbx-dot is-${tone}`} aria-hidden="true" />
-        <div className="sbx-status-copy">
-          <strong>{title}</strong>
-          <span title={detail}>{detail}</span>
-        </div>
+    <section className="dir-status" aria-label={label}>
+      <div className="dir-status-copy">
+        <strong>{title}</strong>
+        <span>{detail}</span>
+        <Button type="text" icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh} aria-label="刷新" />
       </div>
-      <div className="sbx-status-chips">
-        {chips.map((chip) => {
-          const tag = (
-            <Tag
-              key={chip.key}
-              color={chip.active ? "magenta" : chip.color}
-              className={chip.onClick ? "dir-chip is-clickable" : "dir-chip"}
-              onClick={chip.onClick}
-              role={chip.onClick ? "button" : undefined}
-              tabIndex={chip.onClick ? 0 : undefined}
-              aria-pressed={chip.onClick ? Boolean(chip.active) : undefined}
-              onKeyDown={(event) => {
-                if (chip.onClick && (event.key === "Enter" || event.key === " ")) {
-                  event.preventDefault();
-                  chip.onClick();
-                }
-              }}
-            >
-              {chip.label}
-            </Tag>
-          );
-          return chip.hint ? <Tooltip key={chip.key} title={chip.hint}>{tag}</Tooltip> : tag;
+      <div className="dir-metrics">
+        {metrics.map(({ key, label, value, hint, onClick, active }) => {
+          const content = <><span>{label}</span> <strong>{value}</strong></>;
+          const item = onClick
+            ? <button key={key} type="button" aria-pressed={!!active} onClick={onClick}>{content}</button>
+            : <div key={key}>{content}</div>;
+          return hint ? <Tooltip key={key} title={hint}>{item}</Tooltip> : item;
         })}
-      </div>
-      <div className="sbx-status-actions">
-        <Button size="small" icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>刷新</Button>
       </div>
     </section>
   );
@@ -152,7 +149,6 @@ const MODE_OPTIONS = (inherited: boolean) => [
  */
 export function FeatureTable({
   rows,
-  parent,
   onChange,
   onReset,
   resetLabel = "全部恢复继承",
@@ -162,7 +158,6 @@ export function FeatureTable({
   emptyHint,
 }: {
   rows: FeatureState[];
-  parent?: Pick<FeatureState, "key" | "effective">[];
   onChange: (key: string, override: boolean | null) => Promise<void>;
   onReset?: () => Promise<void>;
   resetLabel?: string;
@@ -180,7 +175,7 @@ export function FeatureTable({
     const next = modeToOverride(mode);
     if (next === row.override) return;
     const warning = confirmOff?.[row.key];
-    if (warning && next === false) {
+    if (warning && !(next ?? row.inherited)) {
       const ok = await modal.confirm({ title: `关闭「${row.name}」？`, content: warning, okText: "关闭", okButtonProps: { danger: true } });
       if (!ok) return;
     }
@@ -256,7 +251,7 @@ export function FeatureTable({
                 aria-label={`${row.name} 的设置`}
                 disabled={saving === row.key}
                 value={featureMode(row.override)}
-                options={MODE_OPTIONS(inheritedValue(row.key, parent))}
+                options={MODE_OPTIONS(row.inherited)}
                 onChange={(value) => void change(row, value as FeatureMode)}
               />
             ),
@@ -277,19 +272,24 @@ export function BatchBar({
   noun,
   onApply,
   onClear,
-  excludeFeatures = [],
+  platforms,
+  scope = "group",
 }: {
   count: number;
   noun: string;
   onApply: (feature: string, override: boolean | null) => Promise<void>;
   onClear: () => void;
-  excludeFeatures?: string[];
+  platforms: string[];
+  scope?: "group" | "private";
 }): React.JSX.Element | null {
   const { message } = AntApp.useApp();
-  const [feature, setFeature] = useState<string>();
+  const [selectedFeature, setFeature] = useState<string>();
+  const { features } = useWorkspace();
   const [mode, setMode] = useState<FeatureMode>("off");
   const [busy, setBusy] = useState(false);
-  const options = useMemo(() => FEATURE_OPTIONS.filter((item) => !excludeFeatures.includes(item.value)), [excludeFeatures]);
+  const options = FEATURE_OPTIONS.filter(({ value }) =>
+    platforms.every((key) => features?.[key]?.[scope].includes(value)));
+  const feature = options.find((item) => item.value === selectedFeature)?.value;
   if (count === 0) return null;
   const tooMany = count > BATCH_LIMIT;
   return (

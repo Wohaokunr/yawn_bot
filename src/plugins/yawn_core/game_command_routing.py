@@ -8,6 +8,8 @@ from nonebot import on_command
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent
 from nonebot.rule import Rule
 
+from src.yawn_runtime import GAME_PACKS
+
 from . import game_registry
 from .command_ux import condition_unmet
 
@@ -15,24 +17,6 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from .game_registry import GameKind
-
-NO_ACTIVE_GAME_MESSAGES: dict[str, str] = {
-    "报名": condition_unmet(
-        "当前没有正在报名的玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-    ),
-    "退报名": condition_unmet(
-        "当前没有正在报名的玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-    ),
-    "查看报名": condition_unmet(
-        "当前没有正在报名的玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-    ),
-    "开始游戏": condition_unmet(
-        "当前没有可以开始的玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-    ),
-    "结束游戏": condition_unmet(
-        "当前没有正在进行的玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-    ),
-}
 
 _REGISTERED = False
 
@@ -43,15 +27,6 @@ def game_context_matches(event: MessageEvent, kind: GameKind) -> bool:
     if not isinstance(event, GroupMessageEvent):
         return False
     return game_registry.group_has_game(kind, int(event.group_id))
-
-
-def game_context_rule(kind: GameKind) -> Rule:
-    """构造按群当前玩法互斥匹配的 NoneBot Rule。"""
-
-    def _matches(event: MessageEvent) -> bool:
-        return game_context_matches(event, kind)
-
-    return Rule(_matches)
 
 
 def no_active_game_matches(event: MessageEvent) -> bool:
@@ -71,12 +46,16 @@ def no_active_game_rule() -> Rule:
 def no_active_game_message(command: str) -> str:
     """返回同名短命令在无玩法上下文时的中立提示。"""
 
-    return NO_ACTIVE_GAME_MESSAGES.get(
-        command,
-        condition_unmet(
-            "当前没有活跃玩法", "可使用 /狼人杀 或 /跑团 创建房间。"
-        ),
+    reason = {
+        "开始游戏": "当前没有可以开始的玩法",
+        "结束游戏": "当前没有正在进行的玩法",
+    }.get(command, "当前没有正在报名的玩法")
+    entries = " 或 ".join(
+        f"/{name}"
+        for kind, name in GAME_PACKS.items()
+        if game_registry.game_loaded(kind)
     )
+    return condition_unmet(reason, f"可使用 {entries} 创建房间。")
 
 
 def _register_fallback(

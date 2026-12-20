@@ -28,6 +28,16 @@ _HEALTH_TTL_SECONDS = 15.0
 # 执行请求的 HTTP 超时 = 代码时限 + 排队等待 + 余量。
 _RUN_TIMEOUT_GRACE = 45.0
 _DEFAULT_TIMEOUT = 10.0
+RUN_NOT_STARTED = frozenset({"busy", "rejected"})
+RUN_HISTORY_STATUSES = frozenset({
+    "rejected",
+    "ok", "error", "timeout", "cpu_limit", "memory_limit", "disk_limit",
+    "output_limit", "cancelled", "killed",
+})
+_RUN_TERMINAL = RUN_HISTORY_STATUSES | RUN_NOT_STARTED
+_PRE_RUN_REJECTION = frozenset({
+    "invalid_code", "invalid_language", "invalid_workspace", "not_isolated", "unauthorized",
+})
 
 
 class SandboxError(Exception):
@@ -37,6 +47,10 @@ class SandboxError(Exception):
         super().__init__(message)
         self.code = code
         self.status = status
+
+    @classmethod
+    def uncertain_run(cls) -> SandboxError:
+        return cls("uncertain_run", "没有收到可核实的执行结果。未自动重试，请先查看运行记录。")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +67,13 @@ class SandboxEndpoint:
         if not self.url:
             return "disabled"
         return "unix" if self.url.startswith("unix://") else "tcp"
+
+
+def is_text_file(path: str, kind: str) -> bool:
+    """执行端的 table 类型同时包含纯文本表和二进制工作簿。"""
+    if kind == "table":
+        return path.lower().endswith((".csv", ".tsv"))
+    return kind in {"text", "vector"}
 
 
 def sandbox_endpoint() -> SandboxEndpoint:
@@ -135,12 +156,12 @@ class SandboxClient:
                     headers=headers,
                     params={key: value for key, value in (params or {}).items() if value is not None},
                 )
-        except SandboxError:
-            raise
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise SandboxError("offline", "代码沙箱未运行或无法连接") from exc
         except httpx.TimeoutException as exc:
             raise SandboxError("timeout", "代码沙箱响应超时") from exc
         except (httpx.HTTPError, OSError) as exc:
-            raise SandboxError("offline", "代码沙箱未运行或无法连接") from exc
+            raise SandboxError("transport", "代码沙箱传输中断") from exc
         if response.status_code >= 400:  # noqa: PLR2004
             code = "http_error"
             message = f"代码沙箱返回错误（HTTP {response.status_code}）"
@@ -190,12 +211,23 @@ class SandboxClient:
         if network is not None:
             # 1.2 起 runner 按工作区放行/拦截外网；旧 runner 忽略这个字段。
             body["network"] = network
-        return await self._request(
-            "POST",
-            "/run",
-            json_body=body,
-            timeout=timeout,
-        )
+        try:
+            result = await self._request("POST", "/run", json_body=body, timeout=timeout)
+        except SandboxError as exc:
+            # 只有未连上或执行端明确拒绝时，才能确定代码没有运行。
+            if exc.status is None and exc.code in {"offline", "disabled", "misconfigured"}:
+                raise
+            if exc.status is not None and exc.code in _PRE_RUN_REJECTION:
+                raise
+            raise SandboxError.uncertain_run() from exc
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("status"), str)
+            or result["status"] not in _RUN_TERMINAL
+            or result.get("workspace", workspace) != workspace
+        ):
+            raise SandboxError.uncertain_run()
+        return result
 
     async def runs(self, **filters: Any) -> dict[str, Any]:
         return await self._request("GET", "/runs", params=filters)

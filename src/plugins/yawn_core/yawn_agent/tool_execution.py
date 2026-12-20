@@ -46,6 +46,20 @@ class NativeToolBinding:
         return output
 
 
+async def granted_bindings(
+    candidates: dict[str, NativeToolBinding],
+) -> dict[str, NativeToolBinding]:
+    """同一次筛选只查询一次共享授权，不跨回合、不跨执行缓存。"""
+    grants = {}
+    result = {}
+    for name, binding in candidates.items():
+        if binding.available not in grants:
+            grants[binding.available] = await binding.available()
+        if grants[binding.available]:
+            result[name] = binding
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class NativeGroupReader:
     """Already bound to one platform, Bot and chat; no model-supplied group ID."""
@@ -93,19 +107,13 @@ class NativeGroupReader:
         return self.read_grant is None or await self.read_grant()
 
     async def visible_tools(self) -> frozenset[str]:
-        grants = {}
-        visible = set()
-        for name in self.tools:
-            binding = self.bindings.get(name)
-            grant = binding.available if binding is not None else self.read_grant
-            if name == "discover_tools" or grant is None:
-                visible.add(name)
-                continue
-            if grant not in grants:
-                grants[grant] = await grant()
-            if grants[grant]:
-                visible.add(name)
-        return frozenset(visible)
+        if not await self.allowed():
+            return frozenset()
+        granted = await granted_bindings(self.bindings)
+        reads = self.basic_reads and (
+            self.read_grant is None or await self.read_grant()
+        )
+        return replace(self, bindings=granted, basic_reads=reads).tools
 
     @property
     def actions(self) -> frozenset[str]:
@@ -154,6 +162,15 @@ class ToolExecutionContext:
     # 附件 id → 已入箱的工作区相对路径；与 ledger 一样在复制上下文时共享。
     inbox: dict[str, str] = field(default_factory=dict)
     inbox_attempted: bool = False
+
+    async def actor_is_admin(self) -> bool:
+        if self.actor_can_manage is not None:
+            return self.actor_can_manage
+        if self.actor_user_id is None:
+            return False
+        from .capabilities import user_can_manage_group
+
+        return await user_can_manage_group(self.bot, self.group_id, self.actor_user_id)
 
     def with_capabilities(
         self, capabilities: BotGroupCapabilities

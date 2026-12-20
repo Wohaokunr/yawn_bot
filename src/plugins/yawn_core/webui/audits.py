@@ -13,15 +13,12 @@ from ..data_models.agent_audit import AgentAudit
 from ..data_models.bot_group import BotGroup
 from ..data_models.web_admin_audit import WebAdminAudit
 from ..platform.identity import Platform
-from ..yawn_agent.audit_outcome import AUDIT_FAILURE_RESULTS, audit_results_for
+from ..yawn_agent.audit_outcome import audit_results_for
 from .config import API_PATH
 from .deps import AdminReadSession, ok, page_params
 from .service import page_meta, serialize_agent_audit, serialize_web_audit
 
 router = APIRouter(prefix=API_PATH)
-
-# 失败/跳过/成功等分类口径统一放在 yawn_agent.audit_outcome；这里保留旧名供兼容。
-AGENT_AUDIT_FAILURE_RESULTS = tuple(sorted(AUDIT_FAILURE_RESULTS))
 
 
 @router.get("/agent/audits")
@@ -45,7 +42,7 @@ async def get_agent_audits(
     if platform is not None:
         clauses.append(BotGroup.platform == platform.value)
     base = (
-        select(AgentAudit, BotGroup.platform)
+        select(AgentAudit, BotGroup.platform, BotGroup.group_name)
         .outerjoin(BotGroup, BotGroup.group_id == AgentAudit.group_id)
         .where(*clauses)
     )
@@ -61,7 +58,10 @@ async def get_agent_audits(
             )
         ).all()
     return ok(
-        [{**serialize_agent_audit(row), "platform": source} for row, source in rows],
+        [
+            {**serialize_agent_audit(row), "platform": source, "groupName": name}
+            for row, source, name in rows
+        ],
         page_meta(page, page_size, total),
     )
 

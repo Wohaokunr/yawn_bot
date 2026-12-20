@@ -276,12 +276,16 @@ async def test_native_agent_confirmation_wake_and_manage_without_reminder_id_col
     from src.plugins.yawn_core.yawn_agent import (
         dialogue,
         schedule_runner,
+        schedule_store,
         telegram_group_schedule_wake,
     )
 
     h = harness
     now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc).replace(tzinfo=None)
     monkeypatch.setattr(h.bridge, "now_beijing", lambda: now)
+    monkeypatch.setattr(
+        schedule_store.runtime, "active_platforms", lambda: ["telegram"]
+    )
     monkeypatch.setattr(schedule_runner, "get_session", h.factory)
     monkeypatch.setattr(schedule_runner, "now_beijing", lambda: now)
     monkeypatch.setattr(schedule_runner, "load_settings", h.ScheduleSettings)

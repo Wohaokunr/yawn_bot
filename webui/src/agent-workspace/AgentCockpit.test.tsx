@@ -22,10 +22,11 @@ vi.mock("../api", () => ({
 
 import { AgentDetailPage } from "../agent";
 import { runtimeState } from "./AgentStatusBar";
-import { formatDuration, relativeTime } from "./polling";
+import { formatDuration, relativeTime } from "../time";
 
 function diagnostics(overrides: Partial<AgentDiagnostics["effective"]> = {}, blockers: AgentDiagnostics["blockers"] = []): AgentDiagnostics {
   return {
+    platform: "qq",
     groupId: "1",
     tools: { adminToday: 3, adminLimit: 10, criticalToday: 0, criticalLimit: 2, allowlist: ["mute_member"] },
     pipeline: {
@@ -98,7 +99,7 @@ const activity: AgentActivity = {
     members: index % 3,
     bot: index % 5 === 0 ? 1 : 0,
   })),
-  totals: { members: 23, bot: 5, activeMembers: 4 },
+  totals: { members: 24, bot: 5, activeMembers: 4 },
   topMembers: [{ userId: "42", name: "阿喵", count: 9 }],
   generatedAt: "2026-10-22T12:00:00+08:00",
 };
@@ -156,7 +157,11 @@ beforeEach(() => {
   currentDiagnostics = diagnostics();
   apiMock.mockReset();
   apiMock.mockImplementation((path: string) => {
-    if (path === "/groups/1") return Promise.resolve({ data: { groupId: "1", groupName: "猫窝", memberCount: 9 }, meta: {} });
+    if (path === "/groups/1") return Promise.resolve({ data: { platform: currentDiagnostics.platform, groupId: "1", groupName: "猫窝", memberCount: 9 }, meta: {} });
+    if (path === "/agent/groups/1/capabilities" && currentDiagnostics.platform === "telegram") {
+      return Promise.resolve({ data: { groupId: "1", platform: "telegram", offline: false,
+        native: { online: true, authorized: true, receivers: 1, context: true, memory: false, interjection: false, shortConversation: true } } });
+    }
     if (path === "/agent/groups/1/diagnostics") return Promise.resolve({ data: currentDiagnostics, meta: {} });
     if (path.startsWith("/agent/groups/1/activity")) return Promise.resolve({ data: activity, meta: {} });
     if (path === "/agent/groups/1/execution-traces") return Promise.resolve({ data: traces, meta: {} });
@@ -207,10 +212,20 @@ describe("Agent cockpit", () => {
   it("renders activity, execution pulse and dialogue rhythm", async () => {
     renderPage();
     expect(await screen.findByText("群聊活跃度")).toBeTruthy();
-    expect(await screen.findByRole("img", { name: /成员消息 23 条，Bot 回复 5 条/ })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /成员消息 24 条，Bot 回复 5 条/ })).toBeTruthy();
     expect(await screen.findByText("50%")).toBeTruthy();
     expect(screen.getByText("只 @ 不说话时等 6s 补正文")).toBeTruthy();
     expect(screen.getByText("冷场 15 分钟后以 35% 概率暖场")).toBeTruthy();
+  });
+
+  it("uses native Telegram grants and keeps OneBot-only actions out of the cockpit", async () => {
+    currentDiagnostics.platform = "telegram";
+    renderPage();
+    expect(await screen.findByText("本群对话授权")).toBeVisible();
+    expect(screen.getByText("账号映射")).toBeVisible();
+    expect(screen.queryByText("OneBot 协议能力")).toBeNull();
+    expect(screen.queryByText("模拟一轮对话")).toBeNull();
+    expect(screen.queryByText(/概率暖场/)).toBeNull();
   });
 
   it("explains why idle warmup is paused", async () => {

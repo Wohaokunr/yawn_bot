@@ -143,6 +143,8 @@ describe("AgentConfigPanel regression safety", () => {
 
     await screen.findByText("服务器配置已更新");
     expect(getCount).toBe(2);
+    const patch = apiMock.mock.calls.find(([, init]) => init?.method === "PATCH");
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ dailyLimit: 9, version: "v1" });
     expect((dailyLimit as HTMLInputElement).value).toBe("9");
     expect(screen.getByText("有未保存的修改")).toBeTruthy();
   });

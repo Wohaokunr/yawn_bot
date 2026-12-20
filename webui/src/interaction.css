@@ -1,6 +1,26 @@
-/* 旧样式曾把整块运行配置卡长期提升为合成层；这里明确恢复自动策略。 */
-.agent-config-floating {
-  will-change: auto;
+/* 主题切换沿用台标的斜切方向。主题之外的操作只让变化的内容进场。 */
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root), ::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: none;
+  }
+  ::view-transition-new(root) { animation: switch-air .48s cubic-bezier(.65,0,.2,1) both; }
+  .agent-ws-panel:not([hidden]),
+  .app-content .ant-tabs-tabpane-active,
+  .capability-grid .capability-row {
+    animation: rise-in .22s var(--ease-soft) backwards;
+  }
+  .dir-card tbody > .dir-row:nth-child(-n+8) { animation: directory-in .27s var(--ease-soft) backwards; }
+  .dir-card tbody > .dir-row:nth-child(n+2) { animation-delay: 35ms; }
+  .dir-card tbody > .dir-row:nth-child(n+4) { animation-delay: 65ms; }
+  .dir-card tbody > .dir-row:nth-child(n+6) { animation-delay: 95ms; }
+}
+@keyframes switch-air {
+  from { clip-path: polygon(100% 0, 100% 0, 100% 100%, 135% 100%); }
+  to { clip-path: polygon(-35% 0, 100% 0, 100% 100%, 0 100%); }
+}
+@keyframes directory-in {
+  from { opacity: 0; transform: translateY(5px); }
 }
 
 /* 尊重系统“减少动态效果”设置：停止持续/入场动画，并移除交互位移。 */
@@ -27,23 +47,11 @@
     transition-delay: 0ms !important;
   }
 
-  body {
-    background-attachment: scroll;
-  }
-
-  .petals,
-  .brand-mark::after,
-  .fq-hero-deco {
-    display: none !important;
-  }
-
+  .studio-cover .studio-air,
   .app-content .ant-card:hover,
   .agent-config-floating:hover,
   .agent-studio-page .agent-config-toggle-card:hover,
-  .agent-studio-page .persona-field-card:hover,
-  .agent-studio-page .persona-field-card:focus-within,
   .persona-preset-card:hover,
-  .ww-event:hover,
   .fq-book-card:hover,
   .ant-btn-primary:not(:disabled):hover,
   .ant-btn:not(:disabled):active {
@@ -52,11 +60,5 @@
 
   .fq-book-card:hover .fq-cover::after {
     left: -70% !important;
-  }
-
-  .liquid-glass::before,
-  .app-content .ant-card::before,
-  .env-collapse > .ant-collapse-item::before {
-    opacity: 0 !important;
   }
 }

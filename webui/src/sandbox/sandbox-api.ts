@@ -1,6 +1,7 @@
 // 代码沙箱页的接口封装。上传走原始请求体（后端不依赖 multipart）。
-import { api, getCsrfToken, ApiError } from "../api";
+import { api, ApiError } from "../api";
 import type {
+  ComputerKit,
   SandboxFileListing,
   SandboxInboxPage,
   SandboxPackages,
@@ -31,6 +32,7 @@ const ws = (workspace: string) => encodeURIComponent(workspace);
 export const sandboxApi = {
   status: (refresh = false, signal?: AbortSignal) =>
     api<SandboxStatus>(`${BASE}/status${query({ refresh })}`, { signal }).then((r) => r.data),
+  kits: (signal?: AbortSignal) => api<ComputerKit[]>(BASE + "/kits", { signal }).then((r) => r.data),
   stats: (signal?: AbortSignal) => api<SandboxStats>(`${BASE}/stats`, { signal }).then((r) => r.data),
   packages: (signal?: AbortSignal) => api<SandboxPackages>(`${BASE}/packages`, { signal }).then((r) => r.data),
   runs: (
@@ -101,45 +103,15 @@ export async function uploadSandboxFile(
   file: Blob,
   options: { overwrite?: boolean; onProgress?: (percent: number) => void } = {},
 ): Promise<void> {
-  const url = `/webui/api/v1${BASE}/workspaces/${ws(workspace)}/upload${query({ path, overwrite: options.overwrite === false ? "false" : "true" })}`;
-  const fail = (status: number, message?: string) => {
-    if (status === 401) window.dispatchEvent(new Event("yawnbot-auth-lost"));
-    if (status === 409) throw new UploadConflictError(status, message ?? "同名文件已存在");
-    throw new ApiError(status, message ?? `上传失败 (${status})`);
-  };
-  if (options.onProgress && typeof XMLHttpRequest !== "undefined") {
-    const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", url);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.setRequestHeader("X-CSRF-Token", getCsrfToken());
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) options.onProgress?.(Math.round((event.loaded / event.total) * 100));
-      };
-      xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
-      xhr.onerror = () => reject(new ApiError(0, "网络错误，上传中断"));
-      xhr.send(file);
+  const params = query({ path, overwrite: options.overwrite === false ? "false" : "true" });
+  try {
+    await api(BASE + "/workspaces/" + ws(workspace) + "/upload" + params, {
+      method: "POST", body: file, onProgress: options.onProgress,
     });
-    if (status < 200 || status >= 300) {
-      let message: string | undefined;
-      try {
-        message = (JSON.parse(text) as { error?: { message?: string } }).error?.message;
-      } catch {
-        message = undefined;
-      }
-      fail(status, message);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && error.message !== "登录会话已切换") {
+      throw new UploadConflictError(error.status, error.message);
     }
-    return;
-  }
-  const response = await fetch(url, {
-    method: "POST",
-    body: file,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": getCsrfToken() },
-  });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
-    fail(response.status, payload.error?.message);
+    throw error;
   }
 }

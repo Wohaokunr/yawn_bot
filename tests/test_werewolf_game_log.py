@@ -11,10 +11,13 @@ import importlib
 import sys
 import types
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import nonebot
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = PROJECT_ROOT / "src" / "plugins" / "yawn_core"
@@ -54,7 +57,7 @@ def ww_modules() -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _clean_log(ww_modules: Any) -> None:
+def _clean_log(ww_modules: Any) -> Iterator[None]:
     ww_modules.game_log.reset_for_tests()
     yield
     ww_modules.game_log.reset_for_tests()
@@ -247,3 +250,63 @@ async def test_events_endpoint_snapshot_and_degradation(
     assert (
         exc_info.value.status_code == http_status.HTTP_503_SERVICE_UNAVAILABLE
     )
+
+
+@pytest.mark.asyncio
+async def test_live_views_mask_secrets_and_pin_room(
+    ww_modules: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    games = importlib.import_module("src.plugins.yawn_core.webui.games")
+    mod = ww_modules
+    game = _make_game(mod)
+    group_id = game.group_id
+    game.phase = mod.state.Phase.NIGHT_WITCH
+    game.role_requests[1] = mod.roles.Role.SEER
+    game.signup_user_ids.append(1)
+    monkeypatch.setattr(mod.state, "get_game", lambda _group_id: game)
+    monkeypatch.setattr(games, "_werewolf_state", lambda: mod.state)
+    monkeypatch.setattr(games, "_werewolf_game_log", lambda: mod.game_log)
+    log = mod.game_log
+    log.record(group_id, log.TYPE_PHASE, phase=game.phase, text=game.phase.value)
+    log.record(group_id, log.TYPE_AI_DECISION, text="底牌")
+    log.record(
+        group_id, log.TYPE_DEATH, extra={"role": "狼人", "deathCause": "WOLF_KILL"}
+    )
+
+    page = (await games.get_werewolf_game_events(group_id, None, after_seq=0))["data"]
+    assert page["game"]["players"][0]["role"] is None
+    assert page["game"]["signup"][0].get("requestedRole") is None
+    assert page["game"]["phase"] == "NIGHT"
+    assert not any(
+        word in str(page) for word in ("NIGHT_WITCH", "底牌", "狼人", "WOLF_KILL")
+    )
+    assert page["lastSeq"] == log.last_seq(group_id)
+    full = (
+        await games.get_werewolf_game_events(
+            group_id,
+            None,
+            after_seq=0,
+            reveal=True,
+            match=game.event_log_id,
+        )
+    )["data"]
+    assert full["game"]["players"][0]["role"] == "狼人"
+    assert full["events"][1]["text"] == "底牌"
+    game.phase = mod.state.Phase.ENDED
+    ending = (await games.get_werewolf_game_events(group_id, None, after_seq=0))["data"]
+    assert ending["game"]["players"][0]["role"] is None
+    assert "底牌" not in str(ending)
+    previous = game.event_log_id
+    game = _make_game(mod, group_id=group_id)
+    with pytest.raises(HTTPException) as stale:
+        await games.get_werewolf_game_events(
+            group_id, None, after_seq=1, match=previous
+        )
+    assert stale.value.status_code == 409  # noqa: PLR2004
+    with pytest.raises(HTTPException) as stop:
+        await games.stop_werewolf_game(group_id, None, match=previous)
+    assert stop.value.status_code == 409  # noqa: PLR2004
+    assert game.phase is mod.state.Phase.SIGNUP

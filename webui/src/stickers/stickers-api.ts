@@ -1,5 +1,5 @@
 // 表情包页的接口封装。上传走原始请求体（和代码沙箱上传一样，不依赖 multipart）。
-import { api, ApiError, getCsrfToken } from "../api";
+import { api, apiBlob } from "../api";
 import type {
   ArchiveInfo,
   ImportResult,
@@ -32,19 +32,9 @@ export function stickerImageUrl(sticker: Pick<Sticker, "id" | "updatedAt">): str
   return `/webui/api/v1${BASE}/${encodeURIComponent(sticker.id)}/image${version}`;
 }
 
-async function postRaw<T>(path: string, params: URLSearchParams, file: Blob, fallback: string): Promise<T> {
-  const response = await fetch(`/webui/api/v1${BASE}${path}?${params.toString()}`, {
-    method: "POST",
-    body: file,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": getCsrfToken() },
-  });
-  const payload = (await response.json().catch(() => ({}))) as { data?: T; error?: { message?: string } };
-  if (!response.ok || !payload.data) {
-    if (response.status === 401) window.dispatchEvent(new Event("yawnbot-auth-lost"));
-    throw new ApiError(response.status, payload.error?.message ?? `${fallback} (${response.status})`);
-  }
-  return payload.data;
+async function postRaw<T>(path: string, params: URLSearchParams, file: Blob): Promise<T> {
+  const { data } = await api<T>(BASE + path + "?" + params, { method: "POST", body: file });
+  return data;
 }
 
 /** 上传一张；名字/标签留空且 auto=true 时由识图模型补，识图不可用时名字用 fallback。 */
@@ -60,12 +50,12 @@ export function uploadSticker(
     fallback: meta.fallback ?? "",
   });
   if (meta.pack) params.set("pack", meta.pack);
-  return postRaw<UploadResult>("/upload", params, file, "上传失败");
+  return postRaw<UploadResult>("/upload", params, file);
 }
 
 /** 上传前预览：识图模型会怎么起名打标签（不入库）；库里已有同一张图时带 duplicate。 */
 export function previewLabel(file: Blob, hint = ""): Promise<{ label: StickerLabel; duplicate: { id: string; name: string } | null }> {
-  return postRaw("/label-preview", new URLSearchParams({ hint: hint.slice(0, 60) }), file, "识别失败");
+  return postRaw("/label-preview", new URLSearchParams({ hint: hint.slice(0, 60) }), file);
 }
 
 export const stickersApi = {
@@ -123,26 +113,16 @@ export const stickersApi = {
 
 /** 换一张图（名字、标签、统计都留着）。 */
 export function replaceStickerImage(id: string, file: Blob): Promise<{ sticker: Sticker }> {
-  return postRaw(`/${encodeURIComponent(id)}/replace`, new URLSearchParams(), file, "换图失败");
+  return postRaw(`/${encodeURIComponent(id)}/replace`, new URLSearchParams(), file);
 }
 
 /** 导出成 zip；返回文件内容和里面有几张。 */
 export async function exportStickers(body: { ids?: string[]; pack?: string; includePrivate?: boolean }): Promise<{ blob: Blob; count: number; skipped: number }> {
-  const response = await fetch(`/webui/api/v1${BASE}/export`, {
-    method: "POST",
-    body: JSON.stringify(body),
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": getCsrfToken() },
-  });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string }; detail?: string };
-    if (response.status === 401) window.dispatchEvent(new Event("yawnbot-auth-lost"));
-    throw new ApiError(response.status, payload.error?.message ?? payload.detail ?? `导出失败 (${response.status})`);
-  }
+  const { blob, headers } = await apiBlob(BASE + "/export", { method: "POST", body: JSON.stringify(body) });
   return {
-    blob: await response.blob(),
-    count: Number(response.headers.get("X-Sticker-Count") ?? 0),
-    skipped: Number(response.headers.get("X-Sticker-Skipped") ?? 0),
+    blob,
+    count: Number(headers.get("X-Sticker-Count") ?? 0),
+    skipped: Number(headers.get("X-Sticker-Skipped") ?? 0),
   };
 }
 
@@ -157,5 +137,5 @@ export function importStickers(
     asPending: String(Boolean(options.asPending)),
     keepPrivate: String(Boolean(options.keepPrivate)),
   });
-  return postRaw("/import", params, file, "导入失败");
+  return postRaw("/import", params, file);
 }

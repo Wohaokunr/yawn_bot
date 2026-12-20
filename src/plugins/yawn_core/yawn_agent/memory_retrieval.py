@@ -104,7 +104,7 @@ async def opted_out_user_ids(session: Any, group_id: int) -> set[int]:
     )
 
 
-def _visible_clauses(group_id: int, now: datetime) -> list[Any]:
+def active_group_memory_clauses(group_id: int, now: datetime) -> list[Any]:
     return [
         AgentMemory.group_id == group_id,
         AgentMemory.visibility.in_(("group", "public")),
@@ -132,7 +132,7 @@ async def search_group_memories(  # noqa: PLR0913 - exact receiver is optional o
         matchers.append(AgentMemory.content.contains(term, autoescape=True))
         matchers.append(AgentMemory.memory_key.contains(term, autoescape=True))
     visible = (
-        _visible_clauses(group_id, now)
+        active_group_memory_clauses(group_id, now)
         if receiver is None
         else (
             *receiver.summary_clauses,
@@ -233,6 +233,7 @@ async def evidence_images(
 
 __all__ = [
     "MIN_SEARCH_RELEVANCE",
+    "active_group_memory_clauses",
     "evidence_images",
     "opted_out_user_ids",
     "query_terms",

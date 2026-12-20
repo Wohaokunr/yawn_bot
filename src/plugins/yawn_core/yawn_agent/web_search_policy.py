@@ -27,6 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .context import now_beijing
+from .policy_files import write_policy_json
 from .web_search_client import PRICE_PER_CALL_YUAN, find_api_key
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -133,13 +134,6 @@ class _Store:
     def usage_path() -> Path:
         return STATE_DIR / "usage.json"
 
-    @staticmethod
-    def _write_json(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
     def settings(self) -> WebSearchSettings:
         path = self.settings_path()
         try:
@@ -161,7 +155,7 @@ class _Store:
 
     def save_settings(self, settings: WebSearchSettings) -> WebSearchSettings:
         with self._lock:
-            self._write_json(self.settings_path(), settings.model_dump())
+            write_policy_json(self.settings_path(), settings.model_dump())
             self._settings = settings
             with contextlib.suppress(OSError):
                 self._settings_mtime = self.settings_path().stat().st_mtime
@@ -208,7 +202,7 @@ class _Store:
             for key, value in (totals or {}).items():
                 data["totals"][key] = max(int(data["totals"].get(key, 0)) + value, 0)
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
             return data
 
     def cooldown_remaining(self, key: str, seconds: int) -> float:

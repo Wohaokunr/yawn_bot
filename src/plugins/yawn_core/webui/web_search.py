@@ -14,12 +14,9 @@ import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from nonebot_plugin_orm import get_session
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
-from sqlalchemy import select
 
-from ..data_models.bot_group import BotGroup
 from ..yawn_agent.tool_handlers.web import cache_stats, clear_caches
 from ..yawn_agent.web_search_client import (
     PRICE_PER_CALL_YUAN,
@@ -47,6 +44,7 @@ from ..yawn_agent.web_search_policy import (
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
+from .route_helpers import group_display_names, parse_group_ids, require_entity_id
 
 router = APIRouter(prefix=f"{API_PATH}/web-search")
 _TEST_PREVIEW_CHARS = 4000
@@ -62,21 +60,6 @@ def _settings_payload(settings: WebSearchSettings) -> dict[str, Any]:
     data["allowedGroups"] = [str(item) for item in settings.allowed_groups]
     data["blockedGroups"] = [str(item) for item in settings.blocked_groups]
     return data
-
-
-async def _group_names(group_ids: set[int]) -> dict[str, str]:
-    if not group_ids:
-        return {}
-    try:
-        async with get_session() as session:
-            rows = await session.execute(
-                select(BotGroup.group_id, BotGroup.group_name).where(
-                    BotGroup.group_id.in_(group_ids)
-                )
-            )
-            return {str(group_id): name for group_id, name in rows if name}
-    except Exception:  # noqa: BLE001
-        return {}
 
 
 def _usage_payload(settings: WebSearchSettings) -> dict[str, Any]:
@@ -116,7 +99,7 @@ def _usage_payload(settings: WebSearchSettings) -> dict[str, Any]:
 
 async def _label(rows: list[dict[str, Any]]) -> None:
     ids = {int(row["groupId"]) for row in rows if str(row.get("groupId") or "").isdigit()}
-    names = await _group_names(ids)
+    names = await group_display_names(ids)
     for row in rows:
         row["groupName"] = names.get(str(row.get("groupId") or ""))
 
@@ -181,22 +164,6 @@ class SettingsBody(BaseModel):
     blocked_domains: list[str] = Field(default_factory=list, max_length=200)
 
 
-def _group_list(values: list[str], field: str) -> list[int]:
-    result: list[int] = []
-    for raw in values:
-        text = str(raw).strip()
-        if not text:
-            continue
-        if not text.isdigit() or not 4 <= len(text) <= 12:  # noqa: PLR2004
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, f"{field} 里有不合法的群号：{text[:20]}"
-            )
-        value = int(text)
-        if value not in result:
-            result.append(value)
-    return result
-
-
 @router.get("/settings")
 async def web_search_settings(_session: AdminReadSession) -> dict[str, Any]:
     return ok(
@@ -219,8 +186,8 @@ async def web_search_update_settings(
         settings = WebSearchSettings.model_validate(
             {
                 **body.model_dump(),
-                "allowed_groups": _group_list(body.allowed_groups, "允许的群"),
-                "blocked_groups": _group_list(body.blocked_groups, "禁用的群"),
+                "allowed_groups": parse_group_ids(body.allowed_groups, "允许的群"),
+                "blocked_groups": parse_group_ids(body.blocked_groups, "禁用的群"),
             }
         )
     except ValidationError as exc:
@@ -238,9 +205,9 @@ async def web_search_update_settings(
 async def web_search_recent(
     _session: AdminReadSession,
     limit: int = Query(default=50, ge=1, le=200),
-    group_id: str | None = Query(default=None, alias="groupId", pattern=r"^\d{4,12}$"),
+    group_id: str | None = Query(default=None, alias="groupId"),
 ) -> dict[str, Any]:
-    rows = recent_calls(limit, group_id=int(group_id) if group_id else None)
+    rows = recent_calls(limit, group_id=require_entity_id(group_id) if group_id is not None else None)
     items = [
         {
             "at": row.get("at"),

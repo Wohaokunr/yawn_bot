@@ -1,3 +1,4 @@
+import { parseGroupIds } from "../entity-id";
 // 体检、合集、回收站三个标签页。
 import { DeleteOutlined, EditOutlined, MedicineBoxOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, ToolOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Card, Empty, Input, Modal, Popconfirm, Progress, Skeleton, Switch, Tag, Tooltip } from "antd";
@@ -5,7 +6,6 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import { updateSearchParams } from "../sandbox/sandbox-meta";
-import { parseGroupIds } from "../web-search/web-search-meta";
 import { saveBlob } from "./StickerTransfer";
 import { exportStickers, stickerImageUrl, stickersApi } from "./stickers-api";
 import { cleanName, formatBytes, healthTone, SEVERITY_COLORS, SEVERITY_LABELS, SOURCE_LABELS, trashDaysLeft } from "./stickers-meta";

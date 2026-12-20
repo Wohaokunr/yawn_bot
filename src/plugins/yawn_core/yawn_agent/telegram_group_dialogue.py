@@ -35,7 +35,7 @@ from .group_trigger import EXPLICIT_WAKE_WORDS, decide_explicit_group_trigger
 from .persona import persona_call_names
 from .progress_notice import strip_rhythm_markup
 from .telegram_group_business_tools import addressed_request
-from .telegram_group_capabilities import enabled_group_bindings
+from .telegram_group_capabilities import TELEGRAM_TEXT, enabled_group_bindings
 from .telegram_group_capture import group_agent_admission
 from .telegram_group_context import telegram_group_text_context
 from .telegram_group_file_catalog import file_query, is_catalog_request, named_document
@@ -351,6 +351,7 @@ async def respond_to_native_group_text(  # noqa: C901, PLR0911, PLR0912, PLR0915
         await process_native_group_text(
             config,
             current,
+            platform=TELEGRAM_TEXT,
             bot_id=canonical_bot,
             allowed=within_queue_window,
             send=send,

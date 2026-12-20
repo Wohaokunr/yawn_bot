@@ -199,7 +199,7 @@ def test_live_snapshot_exposes_admin_detail_fields(ww: Any, monkeypatch: pytest.
         phase_remaining=lambda _game: PHASE_LEFT,
     )
     monkeypatch.setattr(ww.games, "_werewolf_game_log", lambda: None)
-    snap = ww.games._ww_live_game(state, game)
+    snap = ww.games._ww_live_game(state, game, reveal=True)
 
     row = snap["players"][0]
     assert row["silenced"] is True

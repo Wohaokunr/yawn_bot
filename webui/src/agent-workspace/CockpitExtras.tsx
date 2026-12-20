@@ -3,9 +3,9 @@ import { useState } from "react";
 import { toolDisplayName } from "../agent-debug/debug-utils";
 import { AUDIT_OUTCOME_META, MEMORY_TYPE_META, auditOutcome, auditOutcomeLabel, memoryTypeLabel } from "../agent-meta";
 import { api } from "../api";
-import { QueryErrorAlert, useApiQuery } from "../shared";
+import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentAudit, AgentDiagnostics, AgentToolUsage, Persona } from "../types";
-import { relativeTime } from "./polling";
+import { relativeTime } from "../time";
 
 const { Text } = Typography;
 
@@ -33,7 +33,7 @@ export function diagnosticsReport(groupLabel: string, data: AgentDiagnostics): s
   const effective = data.effective;
   const lines = [
     `【YawnBot Agent 诊断】${groupLabel}`,
-    `生成时间：${new Date(data.generatedAt).toLocaleString("zh-CN")}`,
+    `生成时间：${formatTime(data.generatedAt)}`,
     `健康分：${healthScore(data)} / 100`,
     `总开关：${effective.enabled ? "开启" : "关闭"} · 叫名唤醒：${effective.explicitWakeupEnabled ? "开" : "关"} · 主动参与：${effective.proactiveEnabled ? "开" : "关"} · 短会话：${effective.shortConversation.enabled ? "开" : "关"}`,
     `主动发言：${effective.proactiveToday}/${effective.dailyLimit}，冷却剩余 ${effective.cooldownRemainingMinutes} 分钟`,

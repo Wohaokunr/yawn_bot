@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App as AntApp } from "antd";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +8,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {
@@ -18,7 +18,8 @@ vi.mock("../api", () => ({
 }));
 
 import type { WwEvent, WwGame, WwMeta } from "./types";
-import { REVEAL_KEY, WerewolfWorkspace } from "./WerewolfWorkspace";
+import { ApiError } from "../api";
+import { WerewolfWorkspace } from "./WerewolfWorkspace";
 
 const meta: WwMeta = {
   defaultBoard: "预女猎白",
@@ -32,7 +33,7 @@ const meta: WwMeta = {
 
 function game(extra: Partial<WwGame> = {}): WwGame {
   return {
-    groupId: 42, groupName: "测试群", hostUserId: 1, board: "预女猎白", phase: "NIGHT_WITCH", phaseLabel: "夜晚", roundNo: 1, currentSpeaker: null,
+    groupId: 42, eventLogId: "match-A", groupName: "测试群", hostUserId: 1, board: "预女猎白", phase: "NIGHT_WITCH", phaseLabel: "夜晚", roundNo: 1, currentSpeaker: null,
     signupCount: 3, playerCount: 3, aiCount: 1, aliveCount: 3, queueDepth: 0, pendingCount: 0, workerAlive: true, signup: [],
     players: [
       { seat: 1, userId: 11, name: "阿梓", isAi: false, alive: true, isSheriff: false, role: "狼人", faction: "wolf", deathRound: null, deathCause: null },
@@ -51,21 +52,26 @@ const events: WwEvent[] = [
 
 function route(path: string) {
   if (path.startsWith("/games/werewolf/meta")) return { data: meta, meta: {} };
-  if (path.startsWith("/games/werewolf/42/events")) return { data: { game: game(), events: path.includes("after_seq") ? [] : events }, meta: {} };
+  if (path.startsWith("/games/werewolf/42/events")) {
+    const visible = path.includes("reveal=1") ? events : events.filter((event) => event.type !== "ai_decision");
+    return { data: { game: game(), events: path.includes("after_seq") ? [] : visible, lastSeq: 5 }, meta: {} };
+  }
   if (path.startsWith("/games/werewolf/history")) return { data: [], meta: { total: 0 } };
   if (path.startsWith("/games/werewolf/stats")) {
     return { data: { totals: { games: 0, finished: 0, unfinished: 0, wolfWins: 0, goodWins: 0, wolfWinRate: null, avgRounds: null, avgPlayers: null, aiSeatShare: null, humanPlayers: 0, groups: 0 }, boards: [], roles: [], deathCauses: [], deathRounds: [], rounds: [], aiVsHuman: { ai: { seats: 0, wins: 0, winRate: null }, human: { seats: 0, wins: 0, winRate: null } }, daily: [], hours: [], groups: [], leaderboard: [], truncated: false, window: { days: 30, board: null, groupId: null } }, meta: {} };
   }
-  if (path.endsWith("/stop")) return { data: { stopping: true }, meta: {} };
+  if (path.endsWith("/stop?match=match-A")) return { data: { stopping: true }, meta: {} };
   throw new Error(`unexpected ${path}`);
 }
 
 function renderAt(url: string, games: WwGame[] = [game()], onChanged = vi.fn()) {
+  function Workspace() {
+    const [reveal, setReveal] = useState(false);
+    return <WerewolfWorkspace games={games} onChanged={onChanged} refreshing={false} reveal={reveal} onReveal={setReveal} />;
+  }
   return render(
     <MemoryRouter initialEntries={[url]}>
-      <AntApp>
-        <WerewolfWorkspace available games={games} onChanged={onChanged} refreshing={false} />
-      </AntApp>
+      <AntApp><Workspace /></AntApp>
     </MemoryRouter>,
   );
 }
@@ -93,11 +99,11 @@ describe("WerewolfWorkspace", () => {
     expect(screen.queryByText("女巫用药")).not.toBeInTheDocument();
   });
 
-  it("打开上帝视角后显示具体夜间环节并记在本机", async () => {
+  it("上帝视角只在当前工作区生效", async () => {
     renderAt("/games");
     fireEvent.click(await screen.findByRole("switch", { name: /上帝视角/ }));
     expect(await screen.findByText("女巫用药")).toBeInTheDocument();
-    expect(window.localStorage.getItem(REVEAL_KEY)).toBe("1");
+    expect(window.localStorage.getItem("yawnbot.ww.reveal")).toBeNull();
   });
 
   it("没有对局时给出开局指引", async () => {
@@ -116,12 +122,15 @@ describe("WerewolfWorkspace", () => {
     renderAt("/games?ww.game=42");
     expect(await screen.findByText("我是预言家")).toBeInTheDocument();
     expect(screen.queryByText("救")).not.toBeInTheDocument();
-    expect(screen.getByText(/已隐藏 1 条 AI 思考记录/)).toBeInTheDocument();
+    expect(state.api.mock.calls.some(([path]) => path.includes("reveal"))).toBe(false);
   });
 
   it("观战室：上帝视角下显示 AI 思考，点座位可筛选", async () => {
-    window.localStorage.setItem(REVEAL_KEY, "1");
+    window.localStorage.setItem("yawnbot.ww.reveal", "1");
     renderAt("/games?ww.game=42");
+    await screen.findByText("我是预言家");
+    expect(screen.queryByText("救")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: /上帝视角/ }));
     expect(await screen.findByText("救")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^2号 栗子/ }));
     await waitFor(() => expect(screen.queryByText("救")).not.toBeInTheDocument());
@@ -130,13 +139,25 @@ describe("WerewolfWorkspace", () => {
     expect(screen.getByText(/2 号 · 栗子/)).toBeInTheDocument();
   });
 
-  it("观战室增量拉取带 after_seq", async () => {
+  it("打开的对局换局后停止显示旧数据，不能再强制结束", async () => {
+    renderAt("/games");
+    fireEvent.click(await screen.findByRole("button", { name: /观战/ }));
+    await screen.findByText("我是预言家");
+    expect(state.api.mock.calls.some(([path]) => path.endsWith("/events?match=match-A"))).toBe(true);
+    state.api.mockRejectedValueOnce(new ApiError(409, "已换局"));
+    fireEvent.click(screen.getByRole("button", { name: /刷新/ }));
+    expect(await screen.findByText(/所选对局已经结束/)).toBeInTheDocument();
+    expect(screen.queryByText("我是预言家")).not.toBeInTheDocument();
+    expect(screen.queryByText("强制结束")).not.toBeInTheDocument();
+  });
+
+  it("观战室增量拉取使用服务端游标并绑定同一对局", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       renderAt("/games?ww.game=42");
       await screen.findByText("我是预言家");
       await vi.advanceTimersByTimeAsync(2600);
-      await waitFor(() => expect(state.api.mock.calls.some(([path]) => String(path).includes("after_seq=3"))).toBe(true));
+      await waitFor(() => expect(state.api.mock.calls.some(([path]) => String(path).includes("after_seq=5&match=match-A"))).toBe(true));
     } finally {
       vi.useRealTimers();
     }

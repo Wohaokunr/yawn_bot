@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0911,PLR0912,PLR0913,PLR0915,PLR0917,C901,SIM117,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,TC003,PLR2004,PERF203,PERF401
+# ruff: noqa: E501, I001, TID252, PLR0911, PLR0912, PLR0913, PLR0915, C901, SIM117, PERF401
 """主动发言双模式：热闹时像真人群友一样插话，冷场时偶尔暖场。"""
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from ..platform.qq_bots import get_qq_bots as get_bots  # noqa: TID252
+from ..platform.qq_bots import get_qq_bots as get_bots
 from ..data_models.agent_audit import AgentAudit
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
@@ -35,7 +35,6 @@ from .group_message_store import (
     telegram_group_compaction_receiver,
 )
 from .conversation import (
-    CONVERSATION_MAX_BOT_TURNS,
     ConversationBatch,
     begin_followup_evaluation,
     close_conversation,
@@ -96,20 +95,11 @@ from .outbound import (
 from .proactive_policy import (
     ProactiveDecision as _ProactiveDecision,
     apply_persona_behavior_to_decision as _apply_persona_behavior_to_decision,
-    _ACTIVE_INTERJECT_PROMPT,
-    _FOLLOWUP_PROMPT,
-    _JSON_PROTOCOL,
-    _MEMORY_USE_PROMPT,
-    _PROACTIVE_SEGMENT_TYPES,
-    _WARMUP_PROMPT,
-    build_user_prompt as _build_user_prompt,
     build_user_prompt_parts as _build_user_prompt_parts,
-    clamp_probability as _clamp_probability,
     decide_proactive_reply as _decide_proactive_reply,
     recent_proactive_lines as _recent_proactive_lines,
     should_proactively_speak,
     skip_backoff_timestamp as _skip_backoff_timestamp,
-    warmup_probability as _warmup_probability,
 )
 
 _PROACTIVE_MIN_MAX_TOKENS = 2048

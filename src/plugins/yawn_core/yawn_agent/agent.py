@@ -1,4 +1,4 @@
-# ruff: noqa: E501,F401,I001,TID252,PLR0912,PLR0913,PLR0917,C901,TRY003,TRY004,TRY300,TRY301,ASYNC240,UP035,PGH004,ANN001,ANN201,ANN202,ARG001,FBT001,FBT002,COM812,RUF001,RUF100,PLR2004,PLR0915
+# ruff: noqa: E501, I001, TID252, PLR0912, C901, PLR2004, PLR0915
 """群聊 Agent 入口：消息监听、触发判定、落库与成员角色同步。
 
 对话主流程（工具循环、多模态降级）在 dialogue.py；配置的
@@ -25,7 +25,8 @@ from .collector import enqueue, ensure_worker
 from .config_store import agent_runtime_enabled, get_or_create_config
 from .context import now_beijing
 from .conversation import observe_member_message
-from .dialogue import contains_word, process_group_message
+from .dialogue import process_group_message
+from .dialogue_support import contains_word
 from .emotion import update_emotion_state
 from .implicit_trigger import remember_engagement, resolve_implicit_trigger
 from .persona import persona_call_names

@@ -248,45 +248,6 @@
 .agent-cockpit-kpis strong.is-danger {
   color: #d9363e;
 }
-.agent-activity-chart {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.agent-activity-axis {
-  stroke: var(--border);
-}
-.agent-activity-members {
-  fill: var(--brand-200);
-}
-.agent-activity-bot {
-  fill: var(--brand);
-}
-.agent-activity-label {
-  fill: var(--ink-tertiary);
-  font-size: 12px;
-}
-.agent-activity-legend {
-  display: flex;
-  gap: 16px;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-.agent-activity-legend i {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 6px;
-  border-radius: 3px;
-  vertical-align: -1px;
-}
-.agent-activity-legend i.is-members {
-  background: var(--brand-200);
-}
-.agent-activity-legend i.is-bot {
-  background: var(--brand);
-}
 .agent-cockpit-top {
   margin-top: 14px;
 }
@@ -401,13 +362,16 @@
     gap: 12px;
   }
   .agent-ws-nav {
-    position: static;
+    top: 0;
+    z-index: 5;
+    min-width: 0;
   }
   .agent-ws-nav-list {
     flex-direction: row;
     gap: 4px;
     padding: 6px;
     overflow-x: auto;
+    scroll-behavior: smooth;
     scrollbar-width: none;
   }
   .agent-ws-nav-group {
@@ -431,6 +395,10 @@
     gap: 12px;
     padding: 12px 14px;
   }
+  .agent-status-bar[data-compact="true"] { padding: 9px 14px; margin-bottom: 10px; }
+  .agent-status-bar[data-compact="true"] :is(.agent-status-meters, .agent-status-session) { display: none; }
+  .agent-status-bar[data-compact="true"] .agent-status-copy { flex-direction: row; gap: 10px; align-items: center; }
+  .agent-status-bar[data-compact="true"] strong { font-size: 13px; white-space: nowrap; }
   .agent-status-meters {
     grid-row: auto;
     gap: 10px;
@@ -531,10 +499,6 @@
 .agent-cockpit-kpis strong.is-small {
   font-size: 15px;
   line-height: 30px;
-}
-.agent-activity-peak {
-  margin-left: auto;
-  color: var(--brand-active);
 }
 .agent-pulse-filter {
   margin-bottom: 8px;

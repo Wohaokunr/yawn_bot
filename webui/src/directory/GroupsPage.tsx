@@ -1,18 +1,19 @@
 import { ApiOutlined, MoreOutlined, SafetyOutlined, SearchOutlined, TeamOutlined } from "@ant-design/icons";
-import { App as AntApp, Badge, Button, Dropdown, Input, Segmented, Select, Skeleton, Space, Table, Tag, Tooltip, Typography } from "antd";
+import { App as AntApp, Button, Dropdown, Input, Select, Skeleton, Space, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useWorkspace } from "../workspace";
 import { AdminEmpty, QueryErrorAlert, useApiQuery } from "../shared";
 import {
   activeFilterCount,
   ACTIVITY_OPTIONS,
-  directoryPlatformLabel,
   PLATFORM_OPTIONS,
   featureLabel,
   GROUP_OVERRIDE_OPTIONS,
   GROUP_SORT_OPTIONS,
   groupDisplayName,
+  groupDirectoryLink,
   groupFiltersToParams,
   groupListQuery,
   parseGroupFilters,
@@ -23,14 +24,15 @@ import type { GroupFilters } from "./directory-meta";
 import { directoryApi } from "./directory-api";
 import type { Paged } from "./directory-api";
 import {
-  ActivityDot,
+  PlatformIdentity,
+  PlatformLabel,
   BatchBar,
   clickableRow,
   CopyId,
   DirectoryStatusBar,
   FilterResetButton,
   RelativeTime,
-  useDebouncedValue,
+  useDirectorySearch,
 } from "./components";
 import type { GroupRow, GroupsSummary } from "./types";
 
@@ -43,12 +45,13 @@ function groupIdLabel(row: GroupRow): string {
 
 export function GroupsPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams();
+  const { platforms } = useWorkspace();
+  const single = platforms?.length === 1;
   const filters = parseGroupFilters(params);
+  if (single) filters.platform = platforms[0];
   const navigate = useNavigate();
   const { message } = AntApp.useApp();
-  const [searchText, setSearchText] = useState(filters.q);
-  const debouncedSearch = useDebouncedValue(searchText.trim());
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<GroupRow[]>([]);
   // Selections may span pages, but never carry into another platform filter.
   useEffect(() => setSelected([]), [filters.platform]);
 
@@ -57,24 +60,17 @@ export function GroupsPage(): React.JSX.Element {
     setParams(updateParams(params, groupFiltersToParams(next)), { replace: true });
   };
 
-  // 输入停顿 300ms 后再写 URL 查询，不用再按回车。
-  useEffect(() => {
-    if (debouncedSearch !== filters.q) setFilters({ q: debouncedSearch });
-    // 只在输入停顿后同步一次，filters 每次渲染都是新对象，不放进依赖。
-  }, [debouncedSearch]);
-  // 浏览器后退改了 URL 时，把输入框同步回来。
-  useEffect(() => {
-    setSearchText((current) => (current.trim() === filters.q ? current : filters.q));
-  }, [filters.q]);
-
+  const [searchText, setSearchText] = useDirectorySearch(filters.q, (q) => setFilters({ q }));
   const query = useApiQuery<Paged<GroupRow>>({
+    keepPreviousData: false,
     queryKey: ["groups", groupListQuery(filters)],
     fetcher: (signal) => directoryApi.groups(groupListQuery(filters), signal),
     invalidation: { resources: RESOURCES },
   });
   const summaryQuery = useApiQuery<GroupsSummary>({
-    queryKey: ["groups-summary"],
-    fetcher: (signal) => directoryApi.groupsSummary(signal),
+    keepPreviousData: false,
+    queryKey: ["groups-summary", filters.platform],
+    fetcher: (signal) => directoryApi.groupsSummary(signal, filters.platform),
     invalidation: { resources: RESOURCES },
   });
   const reloadAll = () => {
@@ -82,24 +78,25 @@ export function GroupsPage(): React.JSX.Element {
     summaryQuery.reload();
   };
   const summary = summaryQuery.data;
-  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", "platform", "agent", "overrides", "active"]);
+  const filterCount = activeFilterCount(filters as unknown as Record<string, unknown>, ["q", ...(single ? [] : ["platform"]), "agent", "overrides", "active"]);
   const resetFilters = () => {
     setSearchText("");
     setParams(updateParams(params, groupFiltersToParams({ sort: filters.sort })), { replace: true });
   };
 
+  const link = (path: string) => groupDirectoryLink(path, params);
   const columns: ColumnsType<GroupRow> = [
     {
       title: "群",
       render: (_, row) => (
         <div className="dir-entity">
-          <ActivityDot value={row.lastActiveAt} />
+          <PlatformIdentity name={groupDisplayName(row)} platform={row.platform} last={row.lastActiveAt} />
           <div className="dir-cell-stack">
-            <Link to={`/groups/${row.groupId}`} className="dir-entity-name">
+            <Link to={link(`/groups/${row.groupId}`)} className="dir-entity-name">
               {groupDisplayName(row)}
             </Link>
             <Space size={6} wrap>
-              <Tag className="dir-mini-tag">{directoryPlatformLabel(row.platform)}</Tag>
+              <PlatformLabel platform={row.platform} />
               <CopyId value={row.groupId} label={groupIdLabel(row)} />
               {row.personaEnabled && <Tag className="dir-mini-tag">人设</Tag>}
               <Tag className="dir-mini-tag dir-xs-only" color={row.agentEnabled ? "green" : undefined}>Agent {row.agentEnabled ? "开" : "关"}</Tag>
@@ -127,10 +124,11 @@ export function GroupsPage(): React.JSX.Element {
       responsive: ["sm"],
       render: (_, row) => (
         <div className="dir-cell-stack">
-          <Tag color={row.agentEnabled ? "green" : "default"}>{row.agentEnabled ? "开启" : "关闭"}</Tag>
-          {row.agentEnabled && (
+          <Link to={link("/agent/" + row.groupId)} className="dir-agent-state" data-active={row.agentEnabled}
+            aria-label={groupDisplayName(row) + " 的 Agent 工作台"}>{row.agentEnabled ? "开启" : "关闭"} ↗</Link>
+          {row.agentEnabled && row.lastAgentAt && (
             <Text type="secondary" className="dir-sub">
-              发言 <RelativeTime value={row.lastAgentAt} empty="还没说过话" />
+              <RelativeTime value={row.lastAgentAt} />
             </Text>
           )}
         </div>
@@ -188,10 +186,10 @@ export function GroupsPage(): React.JSX.Element {
             ],
             onClick: ({ key, domEvent }) => {
               domEvent.stopPropagation();
-              if (key === "agent") navigate(`/agent/${row.groupId}`);
-              else if (key === "members") navigate(`/groups/${row.groupId}?group.tab=members`);
+              if (key === "agent") navigate(link(`/agent/${row.groupId}`));
+              else if (key === "members") navigate(link(`/groups/${row.groupId}?group.tab=members`));
               else if (key === "copy") void navigator.clipboard?.writeText(row.groupId).then(() => message.success(`已复制${groupIdLabel(row)}`));
-              else navigate(`/groups/${row.groupId}`);
+              else navigate(link(`/groups/${row.groupId}`));
             },
           }}
         >
@@ -202,25 +200,24 @@ export function GroupsPage(): React.JSX.Element {
   ];
 
   return (
-    <div className="sbx-page dir-page">
-      <div className="sbx-heading">
-        <h2 className="sbx-title">群组</h2>
-        <p>点开一个群看概览、成员和单独设置；Agent 的人设、记忆与调试在每个群的 Agent 工作台</p>
+    <div className="dir-page dir-catalog" data-kind="groups">
+      <div className="dir-heading">
+        <h2>群组</h2>
+        <p>查看成员与群权限，点击 Agent 状态进入对应工作台。</p>
       </div>
       {summary ? (
         <DirectoryStatusBar
           label="群组状态"
-          tone={summary.total === 0 ? "warn" : "ok"}
-          title={`${summary.total} 个群 · ${summary.members} 个成员身份`}
-          detail={summary.total === 0 ? "Bot 还没在任何群里收到消息" : `24 小时内 ${summary.active24h} 个群有动静，7 天内 ${summary.active7d} 个`}
+        title={`${summary.total} 个群 · ${summary.members} 个成员身份`}
+          detail={summary.total === 0 ? "Bot 还没在任何群里收到消息" : `近 7 天有 ${summary.active7d} 个群活跃`}
           refreshing={summaryQuery.refreshing || query.refreshing}
           onRefresh={reloadAll}
-          chips={[
-            { key: "on", label: `Agent 开启 ${summary.agentEnabled}`, color: "green", active: filters.agent === "on", onClick: () => setFilters({ agent: filters.agent === "on" ? "" : "on" }) },
-            { key: "off", label: `Agent 关闭 ${summary.total - summary.agentEnabled}`, active: filters.agent === "off", onClick: () => setFilters({ agent: filters.agent === "off" ? "" : "off" }) },
-            { key: "active", label: `今日活跃 ${summary.active24h}`, color: "processing", active: filters.active === "24h", onClick: () => setFilters({ active: filters.active === "24h" ? "" : "24h" }) },
-            { key: "overrides", label: `有单独设置 ${summary.withOverrides}`, color: summary.withOverrides ? "orange" : undefined, active: filters.overrides === "any", onClick: () => setFilters({ overrides: filters.overrides === "any" ? "" : "any" }) },
-            { key: "checkins", label: `今日签到 ${summary.checkinsToday}`, hint: "所有群今天签到的人次" },
+          metrics={[
+            { key: "on", label: "Agent 开启", value: summary.agentEnabled, active: filters.agent === "on", onClick: () => setFilters({ agent: filters.agent === "on" ? "" : "on" }) },
+            { key: "off", label: "Agent 关闭", value: summary.total - summary.agentEnabled, active: filters.agent === "off", onClick: () => setFilters({ agent: filters.agent === "off" ? "" : "off" }) },
+            { key: "active", label: "24 小时活跃", value: summary.active24h, active: filters.active === "24h", onClick: () => setFilters({ active: filters.active === "24h" ? "" : "24h" }) },
+            { key: "overrides", label: "有单独设置", value: summary.withOverrides, active: filters.overrides === "any", onClick: () => setFilters({ overrides: filters.overrides === "any" ? "" : "any" }) },
+            { key: "checkins", label: "今日签到", value: summary.checkinsToday, hint: "所有群今天签到的人次" },
           ]}
         />
       ) : summaryQuery.error ? null : <Skeleton.Input active block style={{ height: 64 }} />}
@@ -229,28 +226,19 @@ export function GroupsPage(): React.JSX.Element {
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜群名或编号"
+          placeholder="搜群名、编号或完整平台 ID"
           value={searchText}
           onChange={(event) => setSearchText(event.target.value)}
           className="dir-search"
           aria-label="搜群名或编号"
         />
-        <Select
+        {!single && <Select
           value={filters.platform}
           onChange={(platform) => setFilters({ platform })}
           options={PLATFORM_OPTIONS.map((item) => ({ ...item }))}
           className="dir-select"
           aria-label="按平台筛选"
-        />
-        <Segmented
-          value={filters.agent}
-          onChange={(value) => setFilters({ agent: value as GroupFilters["agent"] })}
-          options={[
-            { value: "", label: "全部" },
-            { value: "on", label: "Agent 开" },
-            { value: "off", label: "Agent 关" },
-          ]}
-        />
+        />}
         <Select
           value={filters.overrides}
           onChange={(value) => setFilters({ overrides: value })}
@@ -274,16 +262,17 @@ export function GroupsPage(): React.JSX.Element {
         />
         <FilterResetButton count={filterCount} onReset={resetFilters} />
         <span className="dir-count">
-          {query.data ? <>共 <Badge count={query.data.total} showZero overflowCount={9999} color="var(--accent, #e4558a)" /> 个</> : null}
+          {query.data ? <>共 <b>{query.data.total}</b> 个</> : null}
         </span>
       </div>
 
       <BatchBar
         count={selected.length}
+        platforms={[...new Set(selected.map((row) => row.platform))]}
         noun="群"
         onClear={() => setSelected([])}
         onApply={async (feature, override) => {
-          await directoryApi.batchGroups(selected, feature, override);
+          await directoryApi.batchGroups(selected.map((row) => row.groupId), feature, override);
           reloadAll();
         }}
       />
@@ -298,12 +287,12 @@ export function GroupsPage(): React.JSX.Element {
               columns={columns}
               dataSource={query.data?.rows ?? []}
               rowSelection={{
-                selectedRowKeys: selected,
-                onChange: (keys) => setSelected(keys.map(String)),
+                selectedRowKeys: selected.map((row) => row.groupId),
+                onChange: (_, rows) => setSelected(rows),
                 preserveSelectedRowKeys: true,
               }}
               rowClassName={() => "dir-row"}
-              onRow={(row) => clickableRow(() => navigate(`/groups/${row.groupId}`), `打开 ${groupDisplayName(row)}`) as React.HTMLAttributes<HTMLTableRowElement>}
+              onRow={(row) => clickableRow(() => navigate(link(`/groups/${row.groupId}`)), `打开 ${groupDisplayName(row)}`) as React.HTMLAttributes<HTMLTableRowElement>}
               locale={{
                 emptyText: filterCount
                   ? <AdminEmpty description="没有符合筛选的群" action={<Button size="small" onClick={resetFilters}>清除筛选</Button>} />

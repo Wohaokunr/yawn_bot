@@ -1,0 +1,37 @@
+.audit-ledger { container: ledger / inline-size; margin-block: 6px 14px; }
+.audit-ledger table { table-layout: fixed; width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.audit-ledger :is(th,td) { padding: 13px 10px; vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+.audit-ledger th { font-size: 12px; color: var(--ink-secondary); background: var(--surface-muted); }
+.audit-ledger th:first-child { width: 17%; }
+.audit-ledger th:nth-child(4) { width: 100px; }
+.audit-ledger tbody tr { border-bottom: 1px solid var(--border-soft); transition: background .18s; }
+.audit-ledger tbody tr:hover { background: var(--surface-muted); }
+.audit-ledger :is(small,time) { color: var(--ink-secondary); font: 12px/1.65 var(--mono); }
+.audit-ledger :is(strong,small,td:last-child a) { display: block; }
+.audit-ledger summary { cursor: pointer; font-weight: 600; color: var(--aqua); }
+.audit-ledger pre { white-space: pre-wrap; margin: 4px 0; padding: 8px; color: var(--ink); background: var(--surface-muted); }
+@container ledger (width < 720px) {
+  .audit-ledger :is(table,tbody) { display: block; }
+  .audit-ledger thead { position: absolute; overflow: hidden; clip-path: inset(100%); width: 1px; height: 1px; }
+  .audit-ledger tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "time result" "action action" "target target" "detail detail";
+    gap: 5px 8px;
+    padding-block: 14px;
+  }
+  .audit-ledger td { padding: 0; }
+  .audit-ledger td:first-child { grid-area: time; }
+  .audit-ledger td:nth-child(2) { grid-area: action; }
+  .audit-ledger td:nth-child(3) { grid-area: target; }
+  .audit-ledger td:nth-child(4) { grid-area: result; }
+  .audit-ledger td:last-child { grid-area: detail; }
+  .audit-ledger td:last-child > small { display: none; }
+  .audit-ledger strong { font-size: 15px; }
+}
+
+@media (max-width: 540px) {
+  .audit-card .ant-card-head-wrapper { flex-wrap: wrap; gap: 6px; padding-block: 12px; }
+  .audit-card .ant-card-head-title { flex-basis: 100%; }
+  .audit-card .ant-card-extra { margin-inline-start: 0; }
+}

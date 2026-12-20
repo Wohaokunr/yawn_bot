@@ -15,7 +15,7 @@ function isTyping(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || Boolean(target.closest("[role='combobox'], .ant-select, .ant-modal"));
 }
 
-export function AgentDebugger({ groupId }: { groupId: string }): React.JSX.Element {
+export function AgentDebugger({ groupId, simulation = true }: { groupId: string; simulation?: boolean }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const traces = useExecutionTraces(groupId);
@@ -27,18 +27,19 @@ export function AgentDebugger({ groupId }: { groupId: string }): React.JSX.Eleme
   const searchRef = useRef<InputRef>(null);
 
   const requestedView = searchParams.get("debug.view");
-  const view: DebugView = requestedView === "lab" || requestedView === "compare"
+  const view: DebugView = requestedView === "compare" || (simulation && requestedView === "lab")
     ? requestedView
-    : requestedView === "trace" ? "trace" : searchParams.get("debug.messageId") ? "lab" : "trace";
+    : simulation && requestedView !== "trace" && searchParams.get("debug.messageId") ? "lab" : "trace";
 
   const setView = useCallback((next: DebugView, extra: Record<string, string> = {}) => {
+    if (!simulation && next === "lab") return;
     const params = new URLSearchParams(searchParams);
     params.set("debug.view", next);
     for (const [key, value] of Object.entries(extra)) {
       if (value) params.set(key, value); else params.delete(key);
     }
     setSearchParams(params, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, simulation]);
 
   const replayTrace = (trace: AgentExecutionTrace): void => {
     const intake = trace.events.find((event) => event.phase === "intake" && typeof event.output?.text_preview === "string");
@@ -116,6 +117,7 @@ export function AgentDebugger({ groupId }: { groupId: string }): React.JSX.Eleme
 
   return <div className="dbg agent-debug-page" ref={rootRef}>
     <DebugHeader
+      simulation={simulation}
       view={view}
       onViewChange={(next) => setView(next)}
       stats={traces.stats}
@@ -126,16 +128,16 @@ export function AgentDebugger({ groupId }: { groupId: string }): React.JSX.Eleme
     />
     <div className="dbg-view" hidden={view !== "trace"}>
       <div className="dbg-trace-layout agent-debug-workbench">
-        <TraceNavigator ref={searchRef} traces={traces} onOpenLab={() => setView("lab")} />
-        <TraceInspector groupId={groupId} traces={traces} stats={traces.stats} onReplay={replayTrace} onCompare={compareTrace} />
+        <TraceNavigator ref={searchRef} traces={traces} onOpenLab={simulation ? () => setView("lab") : undefined} />
+        <TraceInspector groupId={groupId} traces={traces} stats={traces.stats} onReplay={simulation ? replayTrace : undefined} onCompare={compareTrace} />
       </div>
     </div>
-    <div className="dbg-view" hidden={view !== "lab"}>
+    {simulation && <div className="dbg-view" hidden={view !== "lab"}>
       <SimulationLab groupId={groupId} runs={runs} replay={replay} active={view === "lab"} />
-    </div>
+    </div>}
     <div className="dbg-view" hidden={view !== "compare"}>
       {view === "compare" && <TraceCompare groupId={groupId} summaries={traces.summaries} />}
     </div>
-    <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+    <ShortcutHelp simulation={simulation} open={helpOpen} onClose={() => setHelpOpen(false)} />
   </div>;
 }

@@ -1,3 +1,4 @@
+import { parseGroupIds } from "../entity-id";
 import { describe, expect, it } from "vitest";
 import {
   cacheHitRate,
@@ -6,7 +7,6 @@ import {
   monthlyEstimate,
   normalizeDomain,
   parseDomainList,
-  parseGroupIds,
   scoreLabel,
   validateWebSettings,
 } from "./web-search-meta";

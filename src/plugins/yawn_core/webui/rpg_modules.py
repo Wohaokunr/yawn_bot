@@ -1,4 +1,4 @@
-# ruff: noqa: I001,TID252,PLW0603
+# ruff: noqa: TID252
 """跑团模组库 WebUI 只读投影。
 
 模组对象由 RPG 子插件加载并经过 ``ModuleDef`` 校验；本路由只做延迟解析
@@ -15,27 +15,15 @@ import yaml
 from fastapi import APIRouter, HTTPException, status
 from nonebot import logger
 
+from ..game_registry import game_module
 from .config import API_PATH
 from .deps import AdminReadSession, ok
 
 router = APIRouter(prefix=API_PATH)
 
-_schema_module: Any = None
-_schema_resolved = False
-
 
 def _rpg_module_schema() -> Any | None:
-    """延迟解析 RPG schema；失败不缓存，支持子插件晚加载恢复。"""
-    global _schema_module, _schema_resolved
-    if not _schema_resolved:
-        try:
-            from ..yawn_rpg import module_schema as module  # pyright: ignore[reportMissingImports]
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"跑团模组 schema 不可用，模组库降级：{exc}")
-            return None
-        _schema_module = module
-        _schema_resolved = True
-    return _schema_module
+    return game_module("rpg", "module_schema")
 
 
 def _enum_value(value: Any) -> Any:

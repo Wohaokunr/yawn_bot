@@ -26,7 +26,7 @@ def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     return max(minimum, min(value, maximum))
 
 
-def _env_bool(name: str, *, default: bool) -> bool:
+def env_bool(name: str, *, default: bool) -> bool:
     raw = os.environ.get(name, "").strip().lower()
     if not raw:
         return default
@@ -124,7 +124,7 @@ def load_config() -> RunnerConfig:
         uid_span=_env_int("SANDBOX_UID_SPAN", 10000, minimum=16, maximum=1_000_000),
         max_upload_mb=_env_int("SANDBOX_MAX_UPLOAD_MB", 1024, minimum=1, maximum=8192),
         ceilings=ceilings,
-        require_isolation=_env_bool("SANDBOX_REQUIRE_ISOLATION", default=False),
+        require_isolation=env_bool("SANDBOX_REQUIRE_ISOLATION", default=False),
     )
 
 

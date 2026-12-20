@@ -74,6 +74,27 @@ def test_permissions_precede_registry_access(
     assert client.get(PATH).status_code == code
 
 
+@pytest.mark.asyncio
+async def test_auto_scope_keeps_reverse_qq_after_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: tuple[QQAdapter, TelegramAdapter],
+) -> None:
+    from src.plugins.yawn_core.platform import runtime
+
+    qq, tg = adapters
+    tg.adapter_config.telegram_bots = [BotConfig(token="1001:synthetic-private-token")]
+    monkeypatch.setattr(runtime, "get_adapters", routes.get_adapters)
+    monkeypatch.setattr(runtime, "_connected_adapters", set())
+    assert runtime.active_platforms() == ["telegram"]
+    bot = QQBot(qq, "1002")
+    qq.bots[bot.self_id] = bot
+    await runtime._note_connection(bot)
+    assert runtime.active_platforms() == ["qq", "telegram"]
+    qq.bots.clear()
+    assert runtime.active_platforms() == ["qq", "telegram"]
+    assert not runtime.adapter_status(qq)["online"]
+
+
 def _admin(client: TestClient) -> None:
     cookie, _ = auth.create_session()
     client.cookies.set(auth.COOKIE_NAME, cookie)

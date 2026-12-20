@@ -37,6 +37,7 @@ export interface ScheduleTask {
   id: number;
   groupId: string;
   groupName: string | null;
+  platform?: string;
   botId: string | null;
   creatorUserId: string;
   creatorName: string | null;
@@ -106,6 +107,7 @@ export interface ScheduleRunItem extends ScheduleHistoryEntry {
   mode: ScheduleMode;
   groupId: string;
   groupName: string | null;
+  platform?: string;
   /** group：群定时任务；private：某人的私聊提醒（此时 userId 有值、taskId 是提醒编号） */
   channel?: "group" | "private";
   userId?: string;

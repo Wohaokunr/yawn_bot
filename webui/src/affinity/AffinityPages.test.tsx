@@ -23,18 +23,18 @@ const perks = PERKS as unknown as PerksState;
 const policy = POLICY as unknown as PolicyPayload;
 
 const STATS: AffinityStats = {
-  available: true, enabled: true, users: 12, withAffinity: 8,
+  available: true, enabled: true, users: 12, withAffinity: 8, recordsTotal: 6, recordsScanned: 6,
   distribution: policy.meta.levels.map((row, i) => ({ level: row.name, count: 6 - i })),
   sources30d: [{ source: "checkin", label: "签到", total: 120 }, { source: "decay", label: "长期不来往", total: -4 }],
   daily: [{ day: "2026-11-08", gained: 30, users: 5 }, { day: "2026-11-09", gained: 12, users: 3 }],
-  top: [{ userId: "10001", nickname: "小明", level: "熟人", points: 70 }],
+  top: [{ userId: "10001", platform: "qq", nickname: "小明", level: "熟人", points: 70 }],
   gifts: [{ key: "milk_tea", name: "奶茶", count: 3 }],
   items: [{ key: "shield", name: "好感护盾", count: 2 }],
   nicknames: 1, questsDoneToday: 4, activeShields: 1, favoriteToday: "蛋糕", moodToday: "元气满满",
   bond: {
     badges: [{ key: "week_streak", name: "一周之约", emoji: "🔥", count: 3 }],
     moments30d: { up: 5, down: 1 },
-    streakTop: [{ userId: "10001", nickname: "小明", days: 12 }],
+    streakTop: [{ userId: "10001", platform: "qq", nickname: "小明", days: 12 }],
     fortunesToday: 2, lettersSent: 1, weeklyDoneThisWeek: 4,
   },
 };
@@ -89,6 +89,16 @@ describe("好感度管理页", () => {
     await waitFor(() => expect(state.api).toHaveBeenCalledWith("/affinity/policy", expect.objectContaining({ method: "PUT" })));
     const body = JSON.parse(String(state.api.mock.calls.find((call) => call[1]?.method === "PUT")![1].body));
     expect(body.policy.levels).toHaveLength(6);
+  });
+
+  it("按 Telegram 过滤排行并跳转到对应的好感档案", async () => {
+    state.api.mockImplementation((path: string) => path === "/affinity/stats?platform=telegram"
+      ? ok({ ...STATS, top: [{ ...STATS.top[0], platform: "telegram", userId: "-57", nickname: "小海" }] })
+      : ok(policy));
+    renderAt("/affinity?platform=telegram", <AffinityAdminPage />);
+    expect(await screen.findByRole("link", { name: /小海.*Telegram/ })).toHaveAttribute(
+      "href", "/users?user=-57&user.tab=affinity&users.platform=telegram",
+    );
   });
 
   it("羁绊玩法标签能改里程碑，概览显示羁绊统计", async () => {

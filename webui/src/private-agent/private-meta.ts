@@ -31,10 +31,6 @@ export function cleanUserId(value: string | null | undefined): string {
   return /^\d{5,12}$/.test(text) ? text : "";
 }
 
-export function scopeOf(userId: string): PrivateScope {
-  return userId ? "user" : "global";
-}
-
 export function ownOverride(row: PrivateSectionRow, scope: PrivateScope): PromptOverride | null {
   return scope === "user" ? row.userOverride : row.globalOverride;
 }

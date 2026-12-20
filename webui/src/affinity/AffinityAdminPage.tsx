@@ -11,6 +11,7 @@ import {
   Input,
   InputNumber,
   Popconfirm,
+  Segmented,
   Select,
   Skeleton,
   Statistic,
@@ -21,11 +22,12 @@ import {
   Typography,
 } from "antd";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { platformName, platformScope, scopeLink, useWorkspace } from "../workspace";
 import { PageHeader, QueryErrorAlert, SaveStatus, useApiQuery, useUnsavedChanges } from "../shared";
 import { affinityAdminApi } from "./affinity-api";
 import { ITEM_NAMES, itemsText, LEVEL_NUMBER_FIELDS, milestoneRows, policyEqual, toggleUnlock, validatePolicy } from "./affinity-meta";
-import type { AffinityPolicy, AffinityStats, GiftPolicy, LevelPerksPolicy, PolicyMeta, ShopPolicy } from "./types";
+import type { AffinityAccount, AffinityPolicy, AffinityStats, GiftPolicy, LevelPerksPolicy, PolicyMeta, ShopPolicy } from "./types";
 import "./affinity.css";
 
 const { Text } = Typography;
@@ -36,10 +38,16 @@ function pickTab(value: string | null): AffTab {
   return TABS.includes(value as AffTab) ? (value as AffTab) : "overview";
 }
 
-export function StatsView({ stats, onDecay, decaying }: { stats: AffinityStats; onDecay: () => void; decaying: boolean }): React.JSX.Element {
+function profilePath(account: AffinityAccount) {
+  return scopeLink("/users?user=" + encodeURIComponent(account.userId) + "&user.tab=affinity", account.platform);
+}
+
+function StatsView({ stats, scope, onDecay, decaying }: { stats: AffinityStats; scope: string; onDecay: () => void; decaying: boolean }): React.JSX.Element {
   const max = Math.max(1, ...stats.distribution.map((row) => row.count));
   return <div>
     {!stats.available && <Alert type="warning" showIcon message="好感流水表还没迁移" description="执行 nb orm upgrade 之后才有来源统计和衰减。" style={{ marginBottom: 12 }} />}
+    {stats.recordsScanned < stats.recordsTotal && <Alert type="info" showIcon
+      message={"共有 " + stats.recordsTotal + " 份档案，任务、道具和羁绊统计读取了其中 " + stats.recordsScanned + " 份。"} />}
     <div className="aff-admin-stats">
       <Card size="small"><Statistic title="有好感的人" value={stats.withAffinity} suffix={`/ ${stats.users}`} /></Card>
       <Card size="small"><Statistic title="今天完成的任务" value={stats.questsDoneToday} /></Card>
@@ -49,7 +57,7 @@ export function StatsView({ stats, onDecay, decaying }: { stats: AffinityStats; 
       {stats.moodToday && <Card size="small"><Statistic title="Bot 今天的心情" value={stats.moodToday} /></Card>}
       {stats.bond && <Card size="small"><Statistic title="今天抽缘分的人" value={stats.bond.fortunesToday} /></Card>}
     </div>
-    <div className="aff-grid">
+    <div className="aff-grid aff-overview">
       <Card size="small" title="等级分布">
         <ul className="aff-dist">
           {stats.distribution.map((row) => <li key={row.level}><span>{row.level}</span><span className="aff-dist-track"><span className="aff-dist-fill" style={{ width: `${Math.round((row.count / max) * 100)}%` }} /></span><strong>{row.count}</strong></li>)}
@@ -62,17 +70,24 @@ export function StatsView({ stats, onDecay, decaying }: { stats: AffinityStats; 
           </ul>
         )}
       </Card>
-      <Card size="small" title="和 Bot 最熟的人">
-        <Table size="small" rowKey="userId" pagination={false} dataSource={stats.top} locale={{ emptyText: "还没有人" }}
-          columns={[{ title: "QQ", dataIndex: "userId" }, { title: "昵称", dataIndex: "nickname", render: (v: string | null) => v ?? "—" }, { title: "等级", dataIndex: "level", render: (v: string) => <Tag>{v}</Tag> }, { title: "好感", dataIndex: "points", width: 72 }]} />
+      <Card className="aff-ranking" size="small" title="和 Bot 最熟的人">
+        {stats.top.length ? <ol>
+          {stats.top.map((account, index) => <li key={account.userId}>
+            <Link className="aff-profile" to={profilePath(account)}>
+              <small>{String(index + 1).padStart(2, "0")}</small>
+              <span><b>{account.nickname || "未命名用户"}</b><small>{platformName(account.platform)} · {account.userId}</small></span>
+              <span>{account.level}</span><strong>{account.points}</strong>
+            </Link>
+          </li>)}
+        </ol> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有人" />}
       </Card>
-      <Card size="small" title="送礼与道具" extra={<Popconfirm title="现在结算一次衰减？" description="平时每天 4:10 自动跑；只扣长期没有来往的人" onConfirm={onDecay}><Button size="small" loading={decaying}>立刻结算衰减</Button></Popconfirm>}>
+      <Card size="small" title="送礼与道具" className="aff-items-summary" extra={<Popconfirm title={"结算" + (scope ? " " + platformName(scope) + " " : "所有接入平台的") + "好感衰减？"} description="仅影响长期未互动的账号。每天 04:10 的自动结算仍按全局策略执行。" onConfirm={onDecay}><Button size="small" loading={decaying}>立刻结算衰减</Button></Popconfirm>}>
         <Text type="secondary">礼物累计</Text>
         <div className="aff-tags">{stats.gifts.length ? stats.gifts.map((g) => <Tag key={g.key}>{g.name} ×{g.count}</Tag>) : <Text type="secondary">还没人送过</Text>}</div>
         <Text type="secondary">大家背包里的道具</Text>
         <div className="aff-tags">{stats.items.length ? stats.items.map((g) => <Tag key={g.key}>{g.name} ×{g.count}</Tag>) : <Text type="secondary">—</Text>}</div>
       </Card>
-      {stats.bond && <Card size="small" title="羁绊" className="aff-span">
+      {stats.bond && <Card size="small" title="羁绊" className="aff-bond-summary">
         <div className="aff-form-row" style={{ marginBottom: 8 }}>
           <Text>近 30 天心动瞬间 <strong>{stats.bond.moments30d.up}</strong> 次、被冒犯 <strong>{stats.bond.moments30d.down}</strong> 次</Text>
           <Text>本周做完周任务 <strong>{stats.bond.weeklyDoneThisWeek}</strong> 个</Text>
@@ -81,7 +96,7 @@ export function StatsView({ stats, onDecay, decaying }: { stats: AffinityStats; 
         <Text type="secondary">徽章（得到的人数）</Text>
         <div className="aff-admin-bond-grid">{stats.bond.badges.map((b) => <Tag key={b.key}>{b.emoji} {b.name} ×{b.count}</Tag>)}</div>
         <Text type="secondary">连续来往最长的人</Text>
-        <div className="aff-tags">{stats.bond.streakTop.length ? stats.bond.streakTop.map((row) => <Tag key={row.userId}>{row.nickname ?? row.userId} · {row.days} 天</Tag>) : <Text type="secondary">—</Text>}</div>
+        <div className="aff-tags">{stats.bond.streakTop.length ? stats.bond.streakTop.map((row) => <Link key={row.userId} to={profilePath(row)}>{row.nickname || row.userId} · {platformName(row.platform)} · {row.days} 天</Link>) : <Text type="secondary">—</Text>}</div>
       </Card>}
       {stats.daily.length > 0 && <Card size="small" title="近 30 天每天涨了多少" className="aff-span">
         <Table size="small" rowKey="day" pagination={{ pageSize: 10 }} dataSource={[...stats.daily].reverse()} columns={[{ title: "日期", dataIndex: "day" }, { title: "好感合计", dataIndex: "gained" }, { title: "人数", dataIndex: "users" }]} />
@@ -288,8 +303,15 @@ export function AffinityAdminPage(): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [params, setParams] = useSearchParams();
   const tab = pickTab(params.get("aff.tab"));
+  const { platforms = [] } = useWorkspace();
+  const scope = platformScope(platforms, params.get("platform"));
   const policyQuery = useApiQuery({ queryKey: ["affinity", "policy"], fetcher: () => affinityAdminApi.policy() });
-  const statsQuery = useApiQuery({ queryKey: ["affinity", "stats"], fetcher: () => affinityAdminApi.stats() });
+  const statsQuery = useApiQuery({
+    queryKey: ["affinity", "stats", scope],
+    fetcher: (signal) => affinityAdminApi.stats(scope, signal),
+    invalidation: { resources: ["user_affinity"] },
+    keepPreviousData: false,
+  });
   const [draft, setDraft] = useState<AffinityPolicy | null>(null);
   const [saving, setSaving] = useState(false);
   const [decaying, setDecaying] = useState(false);
@@ -331,7 +353,7 @@ export function AffinityAdminPage(): React.JSX.Element {
   const decay = async () => {
     setDecaying(true);
     try {
-      const result = await affinityAdminApi.runDecay();
+      const result = await affinityAdminApi.runDecay(scope);
       message.success(result.affected ? `${result.affected} 人掉了好感（共 ${result.total}）` : "没有人需要衰减");
       statsQuery.reload();
     } catch (reason) {
@@ -343,11 +365,15 @@ export function AffinityAdminPage(): React.JSX.Element {
 
   const editor = !draft || !meta ? <Skeleton active paragraph={{ rows: 8 }} /> : null;
   return <div className="page-stack">
-    <PageHeader title="好感度" subtitle="让好感真正有用：每个等级多给哪些额度、Bot 怎么说话和多主动，礼物、商店、每日/周任务、连续来往、纪念日、徽章和长期不来往的衰减。"
-      onRefresh={() => { policyQuery.reload(); statsQuery.reload(); }} refreshing={policyQuery.refreshing || statsQuery.refreshing}
+    <PageHeader title="好感度" subtitle="按平台查看互动，点昵称打开档案。等级、礼物和羁绊策略对所有平台生效。"
+      onRefresh={() => { if (!dirty) policyQuery.reload(); statsQuery.reload(); }} refreshing={policyQuery.refreshing || statsQuery.refreshing}
       status={draft ? <Tag color={draft.enabled ? "success" : "default"}>{draft.enabled ? "玩法开启" : "玩法关闭"}</Tag> : undefined} />
     {policyQuery.error && !draft && <QueryErrorAlert error={policyQuery.error} onRetry={policyQuery.reload} />}
-    {draft && <div className="aff-save-bar">
+    {tab === "overview" && platforms.length > 1 &&
+      <Segmented aria-label="好感度统计平台" value={scope} disabled={decaying} style={{ alignSelf: "flex-start" }}
+        options={[{ label: "全部", value: "" }, ...platforms.map((value) => ({ value, label: platformName(value) }))]}
+        onChange={(value) => setParams(value ? { platform: String(value) } : {})} />}
+    {draft && (tab !== "overview" || dirty) && <div className="aff-save-bar">
       <label className="aff-form-row"><Switch checked={draft.enabled} onChange={(v) => setDraft({ ...draft, enabled: v })} aria-label="好感玩法总开关" />好感玩法总开关</label>
       <SaveStatus dirty={dirty} saving={saving} />
       {problem && <Tag color="red">{problem}</Tag>}
@@ -357,7 +383,7 @@ export function AffinityAdminPage(): React.JSX.Element {
       <Button type="primary" icon={<SaveOutlined />} disabled={!dirty || Boolean(problem)} loading={saving} onClick={() => void save()}>保存</Button>
     </div>}
     <Tabs activeKey={tab} onChange={(key) => { const next = new URLSearchParams(params); if (key === "overview") next.delete("aff.tab"); else next.set("aff.tab", key); setParams(next, { replace: true }); }} items={[
-      { key: "overview", label: <span><DashboardOutlined /> 概览</span>, children: statsQuery.error && !statsQuery.data ? <QueryErrorAlert error={statsQuery.error} onRetry={statsQuery.reload} /> : statsQuery.data ? <StatsView stats={statsQuery.data} onDecay={() => void decay()} decaying={decaying} /> : <Skeleton active /> },
+      { key: "overview", label: <span><DashboardOutlined /> 概览</span>, children: statsQuery.error && !statsQuery.data ? <QueryErrorAlert error={statsQuery.error} onRetry={statsQuery.reload} /> : statsQuery.data ? <StatsView stats={statsQuery.data} scope={scope} onDecay={() => void decay()} decaying={decaying} /> : <Skeleton active /> },
       { key: "levels", label: <span><HeartOutlined /> 等级权益</span>, children: editor ?? <div className="aff-grid">{draft!.levels.map((level, index) => <LevelEditor key={level.level} level={level} floor={meta!.levels[index]?.floor ?? 0} meta={meta!} onChange={(next) => setDraft({ ...draft!, levels: draft!.levels.map((row, i) => (i === index ? next : row)) })} />)}</div> },
       { key: "economy", label: <span><GiftOutlined /> 礼物与商店</span>, children: editor ?? <EconomyEditor policy={draft!} meta={meta!} onChange={setDraft} /> },
       { key: "rules", label: <span><SettingOutlined /> 任务·衰减·问候</span>, children: editor ?? <RulesEditor policy={draft!} meta={meta!} onChange={setDraft} /> },

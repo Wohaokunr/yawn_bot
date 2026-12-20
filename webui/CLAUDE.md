@@ -23,7 +23,7 @@ CI（`.github/workflows/ci.yml`）对前端跑 test / typecheck / build；仓库
 | `index.html`、`src/main.tsx` | 入口；`dev-preview.html` + `src/dev-preview.tsx` 是无后端的本地预览 |
 | `src/App.tsx` | 路由表：admin、guest、user（QQ 个人账号，只有 `/me/*`）三套路由，按会话角色切换 |
 | `src/nav-config.tsx` | 侧栏与命令面板共用的导航表（新增页面要登记这里；`navForRole`/`homePathForRole` 按角色给导航） |
-| `src/app-shell.tsx`、`src/layout.tsx`、`src/command-palette.tsx` | 外壳、页面框架、⌘K 命令面板 |
+| `src/app-shell.tsx`、`src/command-palette.tsx` | 外壳、页面框架、⌘K 命令面板 |
 | `src/api.ts`、`src/auth-session.ts`、`src/types.ts` | 统一 `fetch('/webui/api/v1…')`（CSRF、错误信封）、`/stream` WebSocket、会话、共享类型 |
 | `src/shared.tsx` | 通用组件与格式化 helper |
 | 样式 | `design-system.css`（设计 token）、`layout.css`、`interaction.css`、`theme-anime.css`（浅色语义变量 `--bg/--surface/--ink/--brand-*`）、`theme-dark.css`（深色覆盖 + 状态色 `--success/--warning/--danger/--info/--purple` 及 `*-bg`）、`styles.css`、`glass.ts` |

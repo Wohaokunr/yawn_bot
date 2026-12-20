@@ -3,7 +3,7 @@
 [![CI](https://github.com/Wohaokunr/yawn_bot/actions/workflows/ci.yml/badge.svg)](https://github.com/Wohaokunr/yawn_bot/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-YawnBot 是一个基于 **NoneBot2 + OneBot V11** 的 QQ 机器人项目，包含群聊 Agent、RPG 跑团、狼人杀、番茄小说下载、签到/提醒、权限与管理 WebUI 等能力。项目使用 SQLite 持久化业务数据，并保持与具体 QQ 协议实现解耦：NapCat、Lagrange 等只需要按 OneBot V11 接入即可。
+YawnBot 基于 **NoneBot2**，可单独接入 QQ 或 Telegram，也可在同一进程运行两个平台。QQ 通过 OneBot V11 对接 NapCat、Lagrange 等实现。WebUI 统一管理平台、权限、群聊 Agent、虚拟电脑和可选游戏，业务数据使用 SQLite。游戏目前面向 QQ 群。新部署示例只打包狼人杀，跑团已停止维护。
 
 > **项目状态：0.x / 快速开发中。** 在 1.0 之前，配置、数据库 migration 和部分插件内部 API 仍可能变化。生产升级前请备份 `data/` 并阅读 Release Notes。
 
@@ -60,7 +60,13 @@ YawnBot 不把 QQ 客户端实现打进自身镜像，也不要求某个固定 O
 ```bash
 git clone https://github.com/Wohaokunr/yawn_bot.git
 cd yawn_bot
-cp .env.example .env
+mkdir -p config
+cp .env.example config/.env
+# Linux 上允许容器用户写入该目录，用于面板原子替换配置文件。
+sudo chgrp 10001 config config/.env
+chmod 2770 config
+chmod 660 config/.env
+printf 'YAWN_GAME_PACKS=werewolf\n' > .env
 ```
 
 Windows PowerShell：
@@ -68,28 +74,28 @@ Windows PowerShell：
 ```powershell
 git clone https://github.com/Wohaokunr/yawn_bot.git
 cd yawn_bot
-Copy-Item .env.example .env
+New-Item -ItemType Directory -Path config
+Copy-Item .env.example config/.env
+Set-Content -Path .env -Value 'YAWN_GAME_PACKS=werewolf' -Encoding ascii
 ```
 
-打开 `.env`，至少修改：
+以上是全新克隆的步骤。升级已有部署时请保留根目录 `.env`。该文件仍由 Compose 读取，同名键优先并显示为外部覆盖。希望通过面板管理的应用设置可以移到 `config/.env`，从根文件中移除对应键后重建容器。源码直接启动仍使用根目录 `.env`。
+
+打开 `config/.env`，使用 QQ 时请填写以下设置。
 
 ```dotenv
 SUPERUSERS=["你的QQ号"]
 ONEBOT_V11_ACCESS_TOKEN=换成随机且独立的Token
 ```
 
-首次部署不要求 AI Key；最小模板已默认关闭 RPG/狼人杀 AI。
+首次部署不要求 AI Key。使用面板时设置 `WEBUI_ENABLED=true` 和独立的 `WEBUI_ADMIN_TOKEN`，访问 `/webui/`。进入「平台连接 → 管理平台接入」切换平台，在「游戏中心」启停内置 QQ 玩法。保存以后需要重启 Bot，进行中的对局应先结束。新模板默认关闭两个游戏。没有添加这两项的旧配置保留原有启用状态。
 
-### 可选：Compose 启用 Telegram（不需要 NapCat）
+### 平台与可选游戏包
 
-即使不接 QQ，也应设置独立随机的 OneBot token；不需要超管时用 `SUPERUSERS=[]`。
-在本机的 `.env` 中设 `DRIVER=~fastapi+~httpx`，填入测试 Bot 的
-`TELEGRAM_BOT_TOKEN`，并保持 `TELEGRAM_BOTS=[]`。若已有非空的旧版
-`TELEGRAM_BOTS` 列表，该列表优先。不要提交、打印或分享真实 Token；
-首次构建后，更改配置用 `docker compose up -d yawnbot` 重新创建服务，再私聊
-`/yawn_ping` 验证。只运行根目录的 Compose 即可，不要启动 NapCat 的
-独立 Compose 文件。Telegram 保持可选：令牌和列表都留空便不会启动轮询。
-生产库应先在隔离副本完成迁移演练；测试 Bot 不要与其他轮询实例共用。
+- `YAWN_PLATFORMS=auto` 会监听 QQ 反向连接并依据已配置连接显示入口。`qq` 或 `telegram` 只注册对应适配器，`both` 固定显示双平台。
+- 只用 Telegram 时，在 `config/.env` 设置 `YAWN_PLATFORMS=telegram`，配置 `TELEGRAM_BOT_TOKEN`，保持 `DRIVER=~fastapi+~httpx`，在根目录 `.env` 设置 `YAWN_GAME_PACKS=none`。无需 NapCat。已有 `TELEGRAM_BOTS` 非空列表优先。可用私聊 `/yawn_ping` 验证。不同长轮询实例请使用不同的测试 Bot。
+- 根目录 `.env` 中的 `YAWN_GAME_PACKS` 控制镜像内容，支持 `all`、`none`、`werewolf`、`rpg`。变更后执行 `docker compose up -d --build`。已打包的游戏由 `config/.env` 中的 `YAWN_GAME_WEREWOLF` 和 `YAWN_GAME_RPG` 分别启用。未打包的玩法需要重新构建镜像。迁移和历史数据保留。
+- 面板保存的应用配置由入口脚本在重启时重新读取。根 `.env` 中的外部覆盖变更需要执行 `docker compose up -d yawnbot` 重建服务。令牌只存本机，勿提交到仓库。
 
 ### 3. 一条命令构建
 
@@ -163,7 +169,7 @@ ws://yawnbot:8080/onebot/v11/ws
 ```
 
 OneBot 端的 access token 必须与 YawnBot 使用的 `ONEBOT_V11_ACCESS_TOKEN` 一致。
-手工/开发部署仍可直接写在 `.env`；生产 bootstrap 会把它迁移或自动生成到
+手工 Compose 部署写在 `config/.env`，源码启动写在根目录 `.env`。生产 bootstrap 会把它迁移或自动生成到
 `/opt/yawnbot/onebot.env`，YawnBot 与 NapCat 共用这一份专用凭据文件。
 
 ### 首次启动 NapCat Docker
@@ -176,7 +182,7 @@ NapCat 使用独立的 `deploy/napcat/compose.yaml`，不会进入 YawnBot Relea
 docker network inspect yawnbot-internal >/dev/null 2>&1 || docker network create yawnbot-internal
 cd deploy/napcat
 cp .env.example .env
-python render-yawnbot-config.py --env-file ../../.env --output yawnbot-onebot.json
+python render-yawnbot-config.py --env-file ../../config/.env --output yawnbot-onebot.json
 docker compose up -d
 ```
 
@@ -229,7 +235,7 @@ Compose，bootstrap 会优先复用其 QQ/config/plugins bind mount，避免丢�
 
 ## WebUI
 
-WebUI 默认关闭。Docker 镜像已经包含构建好的前端，只需要在 `.env` 增加：
+WebUI 默认关闭。Docker 镜像已经包含构建好的前端。手工 Compose 部署请在 `config/.env` 中启用，源码部署请修改项目根目录 `.env`。
 
 ```dotenv
 WEBUI_ENABLED=true
@@ -307,7 +313,7 @@ uv run playwright install chromium
 uv run nb run
 ```
 
-启动阶段会直接报告子插件加载状态。WebUI 已开启但前端缺失会快速失败；番茄搜索缺少 Chromium 会在启动日志给出安装命令。
+启动阶段会报告子插件加载状态。前端产物缺失时只跳过 WebUI，并在启动日志里给出构建命令。番茄搜索缺少 Chromium 时，日志会给出安装命令。
 
 ---
 

@@ -1,13 +1,12 @@
+import { fileKindMeta } from "./file-kind";
 import { CopyOutlined, DownloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { Alert, App as AntApp, Button, Descriptions, Drawer, Empty, Input, Select, Skeleton, Table, Tag, Tooltip, Typography } from "antd";
-import type { ColumnsType } from "antd/es/table";
-import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Alert, App as AntApp, Button, Descriptions, Drawer, Empty, Input, Select, Skeleton, Tag, Typography } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import { ActiveRunsTable } from "./OverviewTab";
 import { sandboxApi, sandboxFileUrl } from "./sandbox-api";
 import {
-  fileKindMeta,
   formatBytes,
   formatDuration,
   formatEpoch,
@@ -58,7 +57,9 @@ export function RunFiles({ workspace, files }: { workspace: string; files: Sandb
             {media === "audio" && <audio controls preload="none" src={sandboxFileUrl(workspace, file.path)} />}
             {media === "video" && <video controls preload="none" src={sandboxFileUrl(workspace, file.path)} />}
             <figcaption>
-              <span>{kind.emoji} {file.path}</span>
+              <Link to={"/sandbox?" + new URLSearchParams({
+                "sandbox.tab": "files", "sandbox.ws": workspace, "sandbox.file": file.path,
+              })}>{kind.icon} {file.path}</Link>
               <small>{formatBytes(file.size)}{file.created === false ? " · 修改" : ""}</small>
               <a href={sandboxFileUrl(workspace, file.path, true)} aria-label={`下载 ${file.path}`}><DownloadOutlined /></a>
             </figcaption>
@@ -82,9 +83,13 @@ function RunDetailDrawer({ runId, onClose }: { runId: string | null; onClose: ()
       {query.error && <QueryErrorAlert error={query.error} onRetry={query.reload} />}
       {!detail ? <Skeleton active loading={query.loading} /> : (
         <>
-          <Descriptions size="small" column={2} bordered>
+          <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered>
             <Descriptions.Item label="状态"><Tag color={meta?.color}>{meta?.label}</Tag>{detail.exitCode != null && <span className="sbx-muted">退出码 {detail.exitCode}</span>}{detail.signal && <span className="sbx-muted"> {detail.signal}</span>}</Descriptions.Item>
-            <Descriptions.Item label="工作区">{workspaceLabel(detail.workspace, detail.groupName)}</Descriptions.Item>
+            <Descriptions.Item label="工作区">
+              <Link to={"/sandbox?sandbox.tab=files&sandbox.ws=" + encodeURIComponent(detail.workspace)}>
+                {workspaceLabel(detail.workspace, detail.groupName)} ↗
+              </Link>
+            </Descriptions.Item>
             <Descriptions.Item label="开始">{formatEpoch(detail.startedAt)}</Descriptions.Item>
             <Descriptions.Item label="来源">{runSourceLabel(detail.meta.source)}{detail.meta.userId ? ` · 成员 ${detail.meta.userId}` : ""}</Descriptions.Item>
             <Descriptions.Item label="耗时">{formatDuration(detail.durationMs)}{detail.queueMs > 50 ? `（排队 ${formatDuration(detail.queueMs)}）` : ""}</Descriptions.Item>
@@ -111,7 +116,7 @@ function RunDetailDrawer({ runId, onClose }: { runId: string | null; onClose: ()
   );
 }
 
-export function RunsTab({ online }: { online: boolean }): React.JSX.Element {
+export function RunsTab(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const workspace = searchParams.get("sandbox.ws") ?? "";
   const statusFilter = searchParams.get("sandbox.status") ?? "";
@@ -121,76 +126,48 @@ export function RunsTab({ online }: { online: boolean }): React.JSX.Element {
   const [pages, setPages] = useState<SandboxRunSummary[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const loadingPage = useRef<AbortController | null>(null);
+  const { message } = AntApp.useApp();
 
   useEffect(() => setDraftQ(q), [q]);
   const patch = (values: Record<string, string | null>) => setSearchParams(updateSearchParams(searchParams, values), { replace: true });
 
-  const runsQuery = useApiQuery<SandboxRunsPage | null>({
-    queryKey: ["sandbox-runs", workspace, statusFilter, q, online],
-    fetcher: (signal) => (online ? sandboxApi.runs({ workspace, status: statusFilter, q, limit: 50 }, signal) : Promise.resolve(null)),
+  const runsQuery = useApiQuery<SandboxRunsPage>({
+    queryKey: ["sandbox-runs", workspace, statusFilter, q],
+    keepPreviousData: false,
+    fetcher: (signal) => sandboxApi.runs({ workspace, status: statusFilter, q, limit: 50 }, signal),
     invalidation: { resources: ["sandbox"] },
   });
   const workspacesQuery = useApiQuery<SandboxWorkspace[]>({
-    queryKey: ["sandbox-workspaces", online],
-    fetcher: (signal) => (online ? sandboxApi.workspaces(signal) : Promise.resolve([])),
+    queryKey: ["sandbox-workspaces"],
+    fetcher: (signal) => sandboxApi.workspaces(signal),
   });
 
   // 新的第一页到来时丢掉“加载更多”累积的旧页。
   useEffect(() => {
     setPages([]);
     setCursor(runsQuery.data?.nextBefore ?? null);
+    setLoadingMore(false);
+    return () => loadingPage.current?.abort();
   }, [runsQuery.data]);
 
-  const rows = useMemo(() => [...(runsQuery.data?.items ?? []), ...pages], [runsQuery.data, pages]);
-
+  const rows = runsQuery.data ? [...runsQuery.data.items, ...pages] : [];
   const loadMore = async () => {
-    if (cursor == null) return;
+    if (cursor == null || loadingMore) return;
+    const controller = new AbortController();
+    loadingPage.current = controller;
     setLoadingMore(true);
     try {
-      const next = await sandboxApi.runs({ workspace, status: statusFilter, q, before: cursor, limit: 50 });
+      const next = await sandboxApi.runs({ workspace, status: statusFilter, q, before: cursor, limit: 50 }, controller.signal);
+      if (controller.signal.aborted) return;
       setPages((current) => [...current, ...next.items]);
       setCursor(next.nextBefore);
+    } catch (reason) {
+      if (!controller.signal.aborted) message.error(reason instanceof Error ? reason.message : "读取历史失败");
     } finally {
-      setLoadingMore(false);
+      if (!controller.signal.aborted) setLoadingMore(false);
     }
   };
-
-  const columns: ColumnsType<SandboxRunSummary> = [
-    {
-      title: "时间",
-      dataIndex: "startedAt",
-      width: 130,
-      render: (value: number) => <Tooltip title={formatEpoch(value)}>{relativeEpoch(value)}</Tooltip>,
-    },
-    { title: "工作区", dataIndex: "workspace", width: 180, ellipsis: true, render: (value: string, row) => workspaceLabel(value, row.groupName) },
-    {
-      title: "代码",
-      dataIndex: "preview",
-      ellipsis: true,
-      render: (value: string, row) => (
-        <div className="sbx-run-preview">
-          <code>{value || "（空）"}</code>
-          <small>{runSourceLabel(row.meta.source)}{row.meta.purpose ? ` · ${row.meta.purpose}` : ""} · {row.codeLines} 行</small>
-        </div>
-      ),
-    },
-    {
-      title: "结果",
-      dataIndex: "status",
-      width: 110,
-      render: (value: string, row) => {
-        const meta = runStatusMeta(value);
-        return <Tooltip title={row.message || undefined}><Tag color={meta.color}>{meta.label}</Tag></Tooltip>;
-      },
-    },
-    { title: "耗时", dataIndex: "durationMs", width: 90, render: (value: number) => formatDuration(value) },
-    { title: "内存", dataIndex: "maxRssKb", width: 90, render: (value: number) => formatBytes(value * 1024) },
-    { title: "产物", dataIndex: "fileCount", width: 70, render: (value: number) => (value ? <Tag>{value}</Tag> : <span className="sbx-muted">—</span>) },
-  ];
-
-  if (!online) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="沙箱离线，运行历史保存在沙箱容器里，恢复连接后可查看" />;
-  }
 
   return (
     <div className="sbx-runs">
@@ -234,17 +211,30 @@ export function RunsTab({ online }: { online: boolean }): React.JSX.Element {
           <ActiveRunsTable runs={runsQuery.data?.active ?? []} onCancelled={runsQuery.reload} />
         </div>
       )}
-      <Table
-        size="small"
-        rowKey="runId"
-        loading={runsQuery.loading}
-        columns={columns}
-        dataSource={rows}
-        pagination={false}
-        rowClassName={(row) => (row.status === "ok" ? "" : "sbx-row-failed")}
-        onRow={(row) => ({ onClick: () => patch({ "sandbox.run": row.runId }), style: { cursor: "pointer" } })}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={q || statusFilter || workspace ? "没有符合条件的执行" : "还没有人运行过代码"} /> }}
-      />
+      {!runsQuery.data ? runsQuery.loading && <Skeleton active /> : !rows.length
+        ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={q || statusFilter || workspace ? "没有符合条件的执行" : "还没有人运行过代码"} />
+        : <div className="sbx-run-log">
+          {rows.map((row) => {
+            const meta = runStatusMeta(row.status);
+            return <button type="button" key={row.runId} data-failed={row.status !== "ok"}
+              onClick={() => patch({ "sandbox.run": row.runId })}>
+              <span className="sbx-run-origin">
+                <strong>{workspaceLabel(row.workspace, row.groupName)}</strong>
+                <time title={formatEpoch(row.startedAt)}>{relativeEpoch(row.startedAt)}</time>
+              </span>
+              <span className="sbx-run-preview">
+                <code>{row.preview || "（空）"}</code>
+                <small>{runSourceLabel(row.meta.source)}{row.meta.purpose && " · " + row.meta.purpose} · {row.codeLines} 行</small>
+              </span>
+              <span className="sbx-run-status" title={row.message}><Tag color={meta.color}>{meta.label}</Tag></span>
+              <span className="sbx-run-figures">
+                <span>耗时 {formatDuration(row.durationMs)}</span>
+                <span>内存 {formatBytes(row.maxRssKb * 1024)}</span>
+                <span>产物 {row.fileCount}</span>
+              </span>
+            </button>;
+          })}
+        </div>}
       {cursor != null && (
         <div className="sbx-load-more">
           <Button onClick={() => void loadMore()} loading={loadingMore}>加载更早的记录</Button>

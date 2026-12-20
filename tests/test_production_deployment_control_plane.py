@@ -227,7 +227,7 @@ class ProductionDeploymentControlPlaneTests(unittest.TestCase):
             "COPY --chown=10001:10001 --from=python-builder /app/.venv /app/.venv",
             dockerfile,
         )
-        self.assertIn("COPY --chown=10001:10001 src ./src", dockerfile)
+        self.assertIn("COPY --chown=10001:10001 --from=bot-sources /src ./src", dockerfile)
         self.assertIn(
             "COPY --chown=10001:10001 data/nonebot_plugin_orm/migrations "
             "/opt/yawnbot/migrations",
@@ -239,7 +239,7 @@ class ProductionDeploymentControlPlaneTests(unittest.TestCase):
             dockerfile,
         )
 
-        source_copy = dockerfile.index("COPY --chown=10001:10001 src ./src")
+        source_copy = dockerfile.index("COPY --chown=10001:10001 --from=bot-sources /src ./src")
         self.assertNotIn("\nRUN ", dockerfile[source_copy:])
 
     def test_browser_sidecar_is_profiled_and_not_publicly_exposed(self) -> None:

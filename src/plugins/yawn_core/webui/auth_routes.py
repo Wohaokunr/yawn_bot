@@ -4,12 +4,21 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from nonebot import logger
+from nonebot_plugin_orm import get_session
+from sqlalchemy.exc import SQLAlchemyError
+
+from src.yawn_runtime import GAME_PACKS
 
 from .. import webui_accounts, webui_devices
+from ..game_registry import game_loaded
+from ..permission import managed_features
+from ..platform.runtime import active_platforms
+from ..yawn_agent.telegram_web_login import telegram_space_address
 from .auth import (
     Session,
     check_admin_token,
@@ -24,16 +33,36 @@ from .auth import (
     set_session_cookie,
 )
 from .config import API_PATH, BASE_PATH, COOKIE_NAME, config
-from .deps import AuthenticatedSession, AuthenticatedWriteSession, ok
-from .guest_access import authenticate_guest_credential
+from .deps import (
+    AuthenticatedSession,
+    AuthenticatedWriteSession,
+    ok,
+    user_login_enabled,
+)
+from .guest_access import authenticate_guest_credential, get_config
+from .hub import hub
 from .route_models import LoginBody
 from .user_account_models import UserLoginBody, UserSetupBody
 
 router = APIRouter(prefix=API_PATH)
 
 
-def _set_session_cookie(response: Response, cookie: str, session: Session) -> None:
-    set_session_cookie(response, cookie, session)
+@router.get("/auth/options")
+async def login_options() -> dict[str, Any]:
+    """公开登录入口，不返回账号、适配器详情或授权范围。"""
+    platforms = active_platforms()
+    try:
+        async with get_session() as db:
+            policy = await get_config(db)
+            guest = bool(policy and policy.enabled and policy.credential_hash)
+    except SQLAlchemyError:
+        guest = False
+    return ok({
+        "user": user_login_enabled(),
+        "telegram": "telegram" in platforms and telegram_space_address() is not None,
+        "guest": guest,
+        "rememberDays": config.webui_remember_days,
+    })
 
 
 def _session_payload(session: Session) -> dict[str, Any]:
@@ -42,6 +71,7 @@ def _session_payload(session: Session) -> dict[str, Any]:
         "authenticated": True,
         "role": session.role,
         "csrfToken": session.csrf_token,
+        "sessionKey": session.actor_fingerprint,
         "expiresAt": session.expires_at,
         "remember": session.remember,
         "rememberDays": config.webui_remember_days,
@@ -53,6 +83,18 @@ def _session_payload(session: Session) -> dict[str, Any]:
             "selfService": session.role == "user",
         },
     }
+    if is_admin:
+        platforms = active_platforms()
+        payload["platforms"] = platforms
+        payload["features"] = {
+            key: {
+                "group": list(managed_features(key)),
+                "private": list(managed_features(key, private=True)),
+            }
+            for key in platforms
+        }
+    if session.role != "guest":
+        payload["games"] = [key for key in GAME_PACKS if game_loaded(key)]
     if session.role == "user" and session.user_id is not None:
         payload["userId"] = str(session.user_id)
     return payload
@@ -89,7 +131,7 @@ def _record_user_failure(ip_key: str, account_key: str) -> None:
 
 
 def _require_user_login_enabled() -> None:
-    if not config.webui_user_login_enabled:
+    if not user_login_enabled():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "个人账号登录当前未开启")
 
 
@@ -142,7 +184,7 @@ def _start_user_session(
         method=method,
     )
     _schedule_login_alert(user_id, event)
-    _set_session_cookie(response, cookie, session)
+    set_session_cookie(response, cookie, session)
     payload = _session_payload(session)
     # 给刚登录的页面看一眼“上次登录”和“这次是不是新地点”
     payload["login"] = {
@@ -167,7 +209,7 @@ async def login(
     if not check_admin_token(key, body.token):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token 不正确")
     cookie, session = create_session(role="admin", remember=body.remember)
-    _set_session_cookie(response, cookie, session)
+    set_session_cookie(response, cookie, session)
     return ok(_session_payload(session))
 
 
@@ -193,7 +235,7 @@ async def guest_login(
         credential_version=policy.credential_version,
         remember=body.remember,
     )
-    _set_session_cookie(response, cookie, session)
+    set_session_cookie(response, cookie, session)
     return ok(_session_payload(session))
 
 
@@ -253,8 +295,13 @@ async def user_setup(
 async def logout(
     response: Response, session: AuthenticatedWriteSession
 ) -> dict[str, Any]:
-    if session.role == "user" and session.user_id is not None:
-        webui_devices.forget_session(session.user_id, session.session_id)
+    # 续签保留会话 ID，旧 Cookie 退出时也要覆盖刚签出的较长有效期。
+    webui_devices.forget_session(
+        session.user_id, session.session_id,
+        expires_at=max(session.expires_at, int(time.time()) + session.lifetime_seconds),
+    )
+    if session.role == "admin":
+        await hub.close_session(session.session_id)
     response.delete_cookie(COOKIE_NAME, path=BASE_PATH)
     return ok({"authenticated": False})
 
@@ -271,7 +318,7 @@ async def get_auth_session(
     renewed = renew(session)
     if renewed is not None:
         cookie, session = renewed
-        _set_session_cookie(response, cookie, session)
+        set_session_cookie(response, cookie, session)
         if session.role == "user" and session.user_id is not None:
             webui_devices.check_session(
                 session.user_id,

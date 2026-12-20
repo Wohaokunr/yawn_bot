@@ -347,7 +347,7 @@ def reconstruct_effective_current_turn(
         focus_user_ids=[actor_user_id],
         query_text="",
     )
-    if not (historical.used_history and historical.media_requested and historical.text):
+    if not (historical.used_history and historical.media_binding and historical.primary):
         return current_turn
     return _replace_turn_effective(
         current_turn,

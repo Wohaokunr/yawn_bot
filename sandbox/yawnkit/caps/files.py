@@ -12,8 +12,6 @@ from typing import Any
 
 from . import CapError, cap, clip_list, clip_text, dest, human, read_text, ref, src
 
-_HIDDEN = (".pylib",)
-
 
 def _walk(root: Path) -> list[Path]:
     return sorted(

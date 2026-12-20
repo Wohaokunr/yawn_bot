@@ -23,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
+privacy = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory").AgentPrivacy
 service = importlib.import_module("src.plugins.yawn_core.webui.service")
 agent_routes = importlib.import_module("src.plugins.yawn_core.webui.agent")
 message_models = importlib.import_module(
@@ -39,7 +40,7 @@ async def test_agent_activity_buckets_members_and_bot_by_hour() -> None:
         await connection.run_sync(
             lambda sync_connection: message_models.GroupAgentMessage.metadata.create_all(
                 sync_connection,
-                tables=[message_models.GroupAgentMessage.__table__],
+                tables=[message_models.GroupAgentMessage.__table__, privacy.__table__],
             )
         )
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -62,6 +63,7 @@ async def test_agent_activity_buckets_members_and_bot_by_hour() -> None:
             role=role,
             normalized_text="x",
             received_at=received_at,
+            expires_at=received_at + timedelta(hours=4),
         )
 
     async with factory() as session:
@@ -74,6 +76,9 @@ async def test_agent_activity_buckets_members_and_bot_by_hour() -> None:
                 # 窗口外与其它群的消息不计入。
                 message(5, 1, NOW - timedelta(hours=30)),
                 message(6, 3, NOW - timedelta(minutes=1), group_id=200),
+                message(7, 4, NOW - timedelta(hours=5), name="已过期"),
+                message(8, 5, NOW - timedelta(minutes=5), name="已退出"),
+                privacy(group_id=100, user_id=5, opted_out=True),
             ]
         )
         await session.commit()
@@ -129,7 +134,10 @@ async def test_agent_diagnostics_reports_tool_quota_and_pipeline(
     async def fake_runtime_enabled(*_args: object, **_kwargs: object) -> bool:
         return True
 
-    async def fake_memory_status(_session: object, group_id: int) -> dict[str, object]:
+    async def fake_memory_status(
+        _session: object, group_id: int, *, platform: str
+    ) -> dict[str, object]:
+        assert platform == "qq"
         return {"rebuildRequired": False, "consecutiveFailures": 0}
 
     routes = [
@@ -312,7 +320,10 @@ async def test_agent_diagnostics_reports_paused_idle_warmup(
     async def fake_runtime_enabled(*_args: object, **_kwargs: object) -> bool:
         return True
 
-    async def fake_memory_status(_session: object, group_id: int) -> dict[str, object]:
+    async def fake_memory_status(
+        _session: object, group_id: int, *, platform: str
+    ) -> dict[str, object]:
+        assert platform == "qq"
         return {"rebuildRequired": False, "consecutiveFailures": 0}
 
     async def fake_warmup_state(_session: object, _group_id: int, now: datetime) -> object:

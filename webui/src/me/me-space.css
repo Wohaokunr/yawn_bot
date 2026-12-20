@@ -575,11 +575,6 @@ h3.me-today-head {
   box-shadow: var(--shadow-md);
 }
 
-.me-form-dirty {
-  margin-inline-end: auto;
-  font-size: 13px;
-}
-
 @media (max-width: 767px) {
   .me-form-actions.is-dirty {
     bottom: calc(68px + env(safe-area-inset-bottom));

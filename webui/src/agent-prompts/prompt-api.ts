@@ -39,7 +39,7 @@ export async function saveOverride(
 ): Promise<{ revision: number }> {
   const payload = {
     ...body,
-    groupId: body.scope === "group" ? Number(body.groupId) : undefined,
+    groupId: body.scope === "group" ? body.groupId : undefined,
   };
   return (await api<{ revision: number }>(`/agent/prompts/sections/${encodeURIComponent(sectionId)}`, { method: "PUT", body: JSON.stringify(payload) })).data;
 }
@@ -61,7 +61,7 @@ export async function bulkApply(body: {
   expectedRevision: number;
   replaceScope?: boolean;
 }): Promise<{ revision: number; changed: number }> {
-  const payload = { ...body, groupId: body.scope === "group" ? Number(body.groupId) : undefined };
+  const payload = { ...body, groupId: body.scope === "group" ? body.groupId : undefined };
   return (await api<{ revision: number; changed: number }>("/agent/prompts/bulk", { method: "POST", body: JSON.stringify(payload) })).data;
 }
 

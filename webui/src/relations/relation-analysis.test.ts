@@ -233,7 +233,7 @@ describe("分布与过滤", () => {
 
   it("CSV 带 BOM、转义并防公式注入", () => {
     const csv = relationsToCsv([edge("1", "2", "好友", { note: '=HYPERLINK("x"),"引号"' })], (id) => (id === "1" ? "甲,乙" : "丙"), true);
-    expect(csv.startsWith("﻿主体QQ,主体,类型")).toBe(true);
+    expect(csv.startsWith("﻿主体编号,主体,类型")).toBe(true);
     expect(csv).toContain('"甲,乙"');
     expect(csv).toContain(`"'=HYPERLINK(""x""),""引号"""`);
     expect(csv.trimEnd().split("\r\n")[0]).toContain("来源,证据数");

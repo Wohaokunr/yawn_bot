@@ -13,6 +13,7 @@ from fastapi import Depends, HTTPException, Request, status
 from nonebot_plugin_orm import get_session
 
 from .. import webui_accounts, webui_devices
+from ..platform.runtime import active_platforms
 from .auth import Session, client_ip, require_csrf, require_session
 from .config import config
 from .guest_access import guest_group_is_allowed, guest_session_is_current
@@ -23,13 +24,17 @@ def ok(data: Any, meta: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"data": data, "meta": meta or {}}
 
 
+def user_login_enabled() -> bool:
+    return config.webui_user_login_enabled and "qq" in active_platforms()
+
+
 def user_session_is_current(session: Session, request: Request | None = None) -> bool:
     """个人账号会话：功能开着、账号还在且没停用、密码没改过（版本号对得上），
     而且这台设备没有被单独下线。"""
 
     if session.role != "user" or session.user_id is None:
         return False
-    if not config.webui_user_login_enabled:
+    if not user_login_enabled():
         return False
     current = webui_accounts.session_version(session.user_id)
     if current is None or current != session.credential_version:

@@ -3,9 +3,10 @@ import { Empty, Input, Skeleton, Tag, Typography } from "antd";
 import type { InputRef } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { USER_NAV } from "../nav-config";
+import { useWorkspace } from "../workspace";
+import { USER_NAV, allowsPage } from "../nav-config";
 import { PageHeader, QueryErrorAlert } from "../shared";
-import { Highlight } from "./hub-ui";
+import { Highlight, useRecentSearches } from "./hub-ui";
 import { hubApi, type SearchResult } from "./me-hub-api";
 import { MeSection } from "./space-ui";
 import "./me.css";
@@ -24,27 +25,6 @@ const KIND_ICON: Record<string, React.ReactNode> = {
   chats: <CommentOutlined />,
 };
 
-const RECENT_KEY = "yawnbot.me.search.recent";
-
-function readRecent(): string[] {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
-    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string").slice(0, 8) : [];
-  } catch {
-    return [];
-  }
-}
-
-function pushRecent(term: string): string[] {
-  const next = [term, ...readRecent().filter((item) => item !== term)].slice(0, 8);
-  try {
-    window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-  } catch {
-    // 存不了就不记
-  }
-  return next;
-}
-
 export function MySearchPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -53,7 +33,9 @@ export function MySearchPage(): React.JSX.Element {
   const [result, setResult] = useState<SearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [recent, setRecent] = useState<string[]>(readRecent);
+  const { recent, remember, clear } = useRecentSearches();
+  const workspace = useWorkspace();
+  const [retry, setRetry] = useState(0);
   const [kind, setKind] = useState<string>("all");
   const input = useRef<InputRef>(null);
 
@@ -76,23 +58,26 @@ export function MySearchPage(): React.JSX.Element {
   useEffect(() => {
     if (!q) {
       setResult(null);
+      setLoading(false);
       setError("");
       return undefined;
     }
     let alive = true;
+    setResult(null);
+    setError("");
     setLoading(true);
     hubApi.search(q)
-      .then((data) => { if (alive) { setResult(data); setError(""); setKind("all"); if (data.total > 0) setRecent(pushRecent(q)); } })
+      .then((data) => { if (alive) { setResult(data); setError(""); setKind("all"); if (data.total > 0) remember(q); } })
       .catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : String(reason)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [q]);
+  }, [q, retry]);
 
   const pages = useMemo(() => {
     const needle = q.toLowerCase();
     if (!needle) return [];
-    return USER_NAV.filter((entry) => entry.key !== "/me/search" && `${entry.label} ${entry.description} ${entry.keywords ?? ""}`.toLowerCase().includes(needle));
-  }, [q]);
+    return USER_NAV.filter((entry) => allowsPage(workspace, entry.key) && entry.key !== "/me/search" && `${entry.label} ${entry.description} ${entry.keywords ?? ""}`.toLowerCase().includes(needle));
+  }, [q, workspace]);
   const groups = (result?.groups ?? []).filter((group) => kind === "all" || group.kind === kind);
 
   return <div className="me-page">
@@ -106,17 +91,17 @@ export function MySearchPage(): React.JSX.Element {
       maxLength={40}
       value={draft}
       onChange={(event) => setDraft(event.target.value)}
-      onPressEnter={() => { const first = groups[0]?.items[0]; if (first) navigate(first.to); }}
+      onPressEnter={() => { const first = groups[0]?.items[0]; if (first && draft.trim() === q) navigate(first.to); }}
       aria-label="搜索我的东西"
       className="me-search-input"
     />
-    {error && <QueryErrorAlert error={error} onRetry={() => setParams(new URLSearchParams(params), { replace: true })} />}
+    {error && <QueryErrorAlert error={error} onRetry={() => setRetry((n) => n + 1)} />}
     {!q && (
-      <MeSection title="最近搜过" hint="只记在这台设备上">
+      <MeSection title="最近搜过" hint="仅保留到本次退出或刷新">
         {recent.length === 0 ? <Text type="secondary" className="me-hint">还没搜过。也可以在任何页面按 / 直接来这里。</Text> : (
           <div className="me-chip-row">
             {recent.map((term) => <Tag key={term} className="me-clickable-tag" onClick={() => setDraft(term)}>{term}</Tag>)}
-            <Tag className="me-clickable-tag" onClick={() => { try { window.localStorage.removeItem(RECENT_KEY); } catch { /* 忽略 */ } setRecent([]); }}>清空</Tag>
+            <Tag className="me-clickable-tag" onClick={clear}>清空</Tag>
           </div>
         )}
       </MeSection>

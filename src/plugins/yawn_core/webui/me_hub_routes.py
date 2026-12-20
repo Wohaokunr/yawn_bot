@@ -58,7 +58,6 @@ router = APIRouter(prefix=f"{API_PATH}/me")
 
 MAX_WEB_CHECKIN_GROUPS = 30
 _SEARCH_PER_KIND = 8
-_OPEN_TASK = {"queued", "running", "blocked"}
 
 
 class _Body(BaseModel):
@@ -914,23 +913,12 @@ def build_achievements(
 
 
 async def _werewolf_metrics(db: Any, user_id: int) -> dict[str, int]:
-    try:
-        from ..yawn_werewolf.models import WerewolfGame, WerewolfPlayer
+    from .me_insight_routes import personal_werewolf_stats, werewolf_records
 
-        rows = (
-            await db.execute(
-                select(WerewolfPlayer, WerewolfGame)
-                .join(WerewolfGame, WerewolfGame.id == WerewolfPlayer.game_id)
-                .where(
-                    WerewolfPlayer.user_id == user_id, WerewolfPlayer.is_ai.is_(False)
-                )
-            )
-        ).all()
-    except Exception:  # noqa: BLE001 - 没装狼人杀或表没迁移
+    rows = await werewolf_records(db, user_id)
+    if rows is None:
         return {}
-    from .me_insight_routes import personal_werewolf_stats
-
-    stats = personal_werewolf_stats([(p, g) for p, g in rows], {})
+    stats = personal_werewolf_stats(rows, {})
     return {
         "wwGames": int(stats["finished"]),
         "wwWins": int(stats["wins"]),

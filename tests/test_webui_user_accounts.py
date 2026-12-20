@@ -123,7 +123,8 @@ def test_store_never_contains_plaintext_and_is_private(tmp_path):
     raw = accounts.ACCOUNTS_PATH.read_text(encoding="utf-8")
     assert GOOD_PASSWORD not in raw
     assert code not in raw
-    assert oct(accounts.ACCOUNTS_PATH.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(accounts.ACCOUNTS_PATH.stat().st_mode & 0o777) == "0o600"
     data = json.loads(raw)
     assert data["accounts"][str(OWNER)]["credential_version"] == 1
 
@@ -779,6 +780,7 @@ async def test_onboarding_capture_cancel_media_failures_and_expiry(_onboarding):
     commands.arm_password_capture(OWNER)
     media = await commands.consume_capture_message(OWNER, GOOD_PASSWORD, has_media=True)
     assert media.done is False and not accounts.password_hash_for(OWNER)
+    last = media
     for _ in range(commands.CAPTURE_MAX_FAILURES - 1):
         last = await commands.consume_capture_message(OWNER, "short")
     assert last.done is True and not commands.capture_pending(OWNER)
@@ -904,7 +906,8 @@ def test_register_flags_new_location_and_alert_modes():
     assert [item["newLocation"] for item in history] == [True, False, False]
     raw = devices.DEVICES_PATH.read_text(encoding="utf-8")
     assert "sid-a" not in raw  # 只存哈希
-    assert oct(devices.DEVICES_PATH.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(devices.DEVICES_PATH.stat().st_mode & 0o777) == "0o600"
     # 过期的设备不再算在线
     assert devices.list_devices(OWNER, now=20_000) == []
 

@@ -39,7 +39,7 @@ const { Text, Paragraph } = Typography;
  * 群人设。``manager`` 为群管理员（个人账号）视图：人设库只能“用于本群”，不能存库/改库/设全局；
  * 不提供草稿试演（试演会展示完整提示词，里面有群成员画像，不对群管理员开放）。
  */
-export function PersonaPanel({ groupId, manager = false }: { groupId: string; manager?: boolean }): React.JSX.Element {
+export function PersonaPanel({ groupId, manager = false, simulation = true }: { groupId: string; manager?: boolean; simulation?: boolean }): React.JSX.Element {
   const { message, modal } = AntApp.useApp();
   const [form] = Form.useForm<PersonaFormValues>();
   const [saving, setSaving] = useState(false);
@@ -63,7 +63,7 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
     invalidation: { resources: ["agent_persona"], scope: { groupId } },
   });
   // 全局人设在人设库里变化时，跟随全局的群实际生效的人设也随之变化。
-  useEntityRefresh(query.reload, ["agent_persona_library"]);
+  useEntityRefresh(query.reload, { resources: ["agent_persona_library"] });
   useUnsavedChanges(dirty);
 
   const serverState = useDraftSafeServerData(query.data, dirty, (value) => {
@@ -239,11 +239,11 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
 
         <section className="persona-config-hero agent-studio-hero liquid-glass agent-config-floating">
           <div className="persona-config-hero-copy">
-            <div className="persona-config-eyebrow">PERSONA STUDIO · V3</div>
+            <div className="persona-config-eyebrow">PERSONA STUDIO</div>
             <div className="persona-config-title-row">
               <div>
                 <h2>当前群人设</h2>
-                <p>选一个模板或从人设库套用，再改名字、自称、口癖和几个档位。事实、隐私、权限与工具安全不属于人设，始终由系统策略强制执行。</p>
+                <p>从模板或人设库开始，调整称呼、语气和参与习惯。</p>
               </div>
               <SaveStatus dirty={dirty} saving={saving} />
             </div>
@@ -259,10 +259,10 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
             <div className="persona-master-copy">
               <div className="persona-master-label">生效模式</div>
               <div className="persona-master-title">{mode === "custom" ? "使用当前群自定义" : "跟随全局人设"}</div>
-              <div className="persona-master-description">切换为“跟随全局”不会删除当前草稿；再次切回自定义时可以继续编辑。恢复默认会真正清空当前群人设。</div>
+              <div className="persona-master-description">跟随全局会保留本群草稿。恢复全局会清空本群自定义人设。</div>
             </div>
             <Form.Item name="mode" noStyle>
-              <Segmented options={[{ value: "inherit", label: "跟随全局" }, { value: "custom", label: "当前群自定义" }]} />
+              <Segmented block options={[{ value: "inherit", label: "跟随全局" }, { value: "custom", label: "当前群自定义" }]} />
             </Form.Item>
           </div>
         </section>
@@ -273,7 +273,7 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
             type="info"
             showIcon
             message={`当前群正在使用：${data.globalLabel}（${data.globalSummary}）`}
-            description="你仍然可以编辑和试演下面的草稿；只有切换到“当前群自定义”并保存后，草稿才会参与真实群聊。全局人设在下方人设库里设置。"
+            description="可继续编辑草稿。切换到“当前群自定义”并保存后，草稿才会参与真实群聊。"
           />
         )}
 
@@ -371,7 +371,7 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
               />
             </section>
 
-            {!manager && (
+            {!manager && simulation && (
             <section className="persona-config-section persona-trial-section liquid-glass agent-config-floating">
               <div className="persona-config-section-head">
                 <div><div className="persona-config-section-kicker">TRY IT</div><h3>未保存草稿试演</h3><p>直接用当前表单草稿调用同一套 Agent Debug。不会保存人设、不会执行工具、不会发 QQ、不会写记忆或主动状态。</p></div>
@@ -472,7 +472,7 @@ export function PersonaPanel({ groupId, manager = false }: { groupId: string; ma
           </aside>
         </div>
 
-        <div className="persona-config-savebar liquid-glass agent-config-floating">
+        <div className="persona-config-savebar agent-config-floating" data-dirty={dirty}>
           <div className="persona-save-state">
             <strong>{dirty ? "当前人设有未保存草稿" : "人设配置已同步"}</strong>
             <span>{dirty ? draftSummary : data.summary}</span>

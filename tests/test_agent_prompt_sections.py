@@ -577,22 +577,23 @@ async def test_routes_put_reject_conflict_and_delete() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_group_checks")
-async def test_route_bulk_export_and_status() -> None:
+@pytest.mark.parametrize("group_id", [GROUP, -9007199254740993])
+async def test_route_bulk_export_and_status(group_id: int) -> None:
     bulk = route_models.PromptBulkBody.model_validate(
         {
             "scope": "group",
-            "groupId": GROUP,
+            "groupId": str(group_id),
             "confirmSafety": True,
             "changes": [{"sectionId": "safety.honesty", "mode": "disable"}],
         }
     )
     result = await prompt_routes.bulk_prompt_overrides(bulk, SESSION)
     assert result["data"]["changed"] == 1
-    exported = await prompt_routes.export_prompt_overrides(SESSION, "group", GROUP)
+    exported = await prompt_routes.export_prompt_overrides(SESSION, "group", group_id)
     assert list(exported["data"]["overrides"]) == ["safety.honesty"]
     status = await prompt_routes.get_prompt_status(SESSION)
     assert status["data"]["capture"]["perTrace"] == capture.MAX_SNAPSHOTS_PER_TRACE
-    assert status["data"]["scopes"] == {str(GROUP): 1}
+    assert status["data"]["scopes"] == {str(group_id): 1}
 
 
 @pytest.mark.asyncio

@@ -416,7 +416,8 @@ def test_telegram_tokens_are_masked_in_environment_snapshot(
     env_path.write_text(
         "TELEGRAM_BOT_TOKEN=123:synthetic-single\n"
         'TELEGRAM_BOTS=[{"token":"234:synthetic-list"}]\n'
-        "TELEGRAM_PROXY=http://proxy-user:synthetic-proxy@localhost:8765\n",
+        "TELEGRAM_PROXY=http://proxy-user:synthetic-proxy@localhost:8765\n"
+        "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT=12:955:-10010\n",
         encoding="utf-8",
     )
     for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOTS", "TELEGRAM_PROXY"):
@@ -430,6 +431,7 @@ def test_telegram_tokens_are_masked_in_environment_snapshot(
     assert "synthetic-single" not in str(snapshot)
     assert "synthetic-list" not in str(snapshot)
     assert "synthetic-proxy" not in str(snapshot)
+    assert "12:955:-10010" not in str(snapshot)
 
 
 @pytest.fixture
@@ -483,6 +485,7 @@ def test_telegram_editor_permissions(
         )
         client.cookies.set(auth.COOKIE_NAME, cookie)
         headers["X-CSRF-Token"] = session.csrf_token
+    assert client.get("/webui/api/v1/deployment").status_code == status
     assert client.get(_TG_SETTINGS).status_code == status
     response = client.patch(
         _TG_SETTINGS, headers=headers, json={"version": "a" * 64, "disable": True}
@@ -833,3 +836,46 @@ def test_generic_editor_cannot_unmask_unprovisioned_single_bot(
     )
     assert reply.status_code == 422  # noqa: PLR2004
     assert "+~httpx" in path.read_text()
+
+
+def test_deployment_tracks_pending_changes_and_hides_connection_credentials(
+    telegram_editor: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, path = telegram_editor
+    headers = _admin_csrf(client)
+    monkeypatch.delenv("YAWN_PLATFORMS", raising=False)
+    monkeypatch.setenv("ONEBOT_V11_ACCESS_TOKEN", "secret-access")
+    monkeypatch.setenv("YAWN_GAME_WEREWOLF", "false")
+    path.write_text(
+        'YAWN_PLATFORMS=qq\nDRIVER=~fastapi+~websockets\n'
+        'ONEBOT_V11_WS_URLS=["wss://example.test/ws?token=secret-ws"]\n'
+        'ONEBOT_V11_API_ROOTS={"1":"https://example.test/secret-root"}\n'
+        'TELEGRAM_BOT_TOKEN=808:fixture\nYAWN_GAME_RPG=true\n'
+    )
+    endpoint = "/webui/api/v1/deployment"
+    env = "/webui/api/v1/environment"
+    response = client.get(endpoint)
+    assert "secret-" not in response.text and "fixture" not in response.text
+    assert "secret-" not in client.get(env).text
+    data = response.json()["data"]
+    assert data["qq"] == {"token": True, "tokenLocked": True, "ws": True, "api": True}
+    assert data["selectedMode"] == "qq" and not data["httpClient"]
+    assert data["suggestedDriver"] == "~fastapi+~websockets+~httpx"
+    games = {pack["id"]: pack for pack in data["games"]}
+    assert games["werewolf"]["locked"] and not games["werewolf"]["selected"]
+    assert games["rpg"]["selected"]
+    changes = [{"key": "YAWN_PLATFORMS", "value": "both"}]
+    patch = {"version": data["version"], "changes": changes}
+    assert client.patch(env, headers=headers, json=patch).status_code == 422  # noqa: PLR2004
+    changes.append({"key": "DRIVER", "value": data["suggestedDriver"]})
+    assert client.patch(env, headers=headers, json=patch).is_success
+    assert client.patch(env, headers=headers, json=patch).status_code == 409  # noqa: PLR2004
+    updated = client.get(endpoint).json()["data"]
+    assert updated["selectedMode"] == "both" and updated["httpClient"]
+    assert updated["mode"] == data["mode"] and updated["version"] != data["version"]
+    patch = {"version": updated["version"], "changes": [
+        {"key": "ONEBOT_V11_WS_URLS", "value": '["https://example.test/secret-invalid"]'}
+    ]}
+    response = client.patch(env, headers=headers, json=patch)
+    assert response.status_code == 422 and "secret-invalid" not in response.text  # noqa: PLR2004
+    assert "secret-ws" in path.read_text()

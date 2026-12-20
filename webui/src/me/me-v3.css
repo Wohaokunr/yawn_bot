@@ -1153,15 +1153,6 @@ button.me-cal-cell:focus-visible {
   margin-inline-end: 4px;
 }
 
-.me-day-divider {
-  align-self: center;
-  padding: 1px 10px;
-  border-radius: 10px;
-  background: var(--surface-muted);
-  color: var(--ink-tertiary);
-  font-size: 11px;
-}
-
 /* ── 好感与签到 3.0 ───────────────────────────────────────────── */
 .me-checkin-hero {
   display: flex;

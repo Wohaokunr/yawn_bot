@@ -19,7 +19,6 @@ from src.plugins.yawn_core.command_identity import command_storage_ids
 from src.plugins.yawn_core.data_models.agent_memory import AgentPrivacy
 from src.plugins.yawn_core.data_models.bot_user import BotUser
 from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
-from src.plugins.yawn_core.data_models.group_feature import GroupFeature
 from src.plugins.yawn_core.data_models.user_group import UserGroup
 from src.plugins.yawn_core.permission import check_feature_permission
 from src.plugins.yawn_core.platform.command import CommandActor
@@ -188,11 +187,11 @@ async def group_agent_identity_admission(
     if group is None or group >= 0:
         return None
     config = await session.get(GroupAgentConfig, group)
-    feature = await session.get(GroupFeature, (group, "group_agent"))
     if (
         config is None
-        or feature is None
-        or not await agent_runtime_enabled(session, group, config=config)
+        or not await agent_runtime_enabled(
+            session, group, config=config, platform=Platform.TELEGRAM
+        )
         or not await _allowed_member(session, group, user)
     ):
         return None

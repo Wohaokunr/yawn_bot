@@ -493,13 +493,6 @@ def capture_pending(user_id: int, *, now: float | None = None) -> bool:
         return True
 
 
-def capture_seconds_left(user_id: int, *, now: float | None = None) -> int:
-    current = time.time() if now is None else now
-    with _CAPTURE_LOCK:
-        item = _CAPTURES.get(int(user_id))
-    return max(int(item.expires_at - current), 0) if item else 0
-
-
 def arm_password_capture(user_id: int, *, now: float | None = None) -> int:
     """开（或续）一次收密码的窗口，返回有效秒数。"""
 

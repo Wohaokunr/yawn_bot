@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {
     status: number;
     constructor(status: number, message: string) {
@@ -18,6 +17,7 @@ vi.mock("../api", () => ({
 }));
 
 import { SchedulesPage } from "./SchedulesPage";
+import { Workspace } from "../workspace";
 import type { ScheduleSettings, ScheduleStatusData, ScheduleTask, ScheduleTaskDetail } from "./types";
 
 const settings: ScheduleSettings = {
@@ -121,7 +121,7 @@ function renderPage(search = ""): void {
       <MemoryRouter initialEntries={[`/schedules${search}`]}>
         <LocationProbe />
         <Routes>
-          <Route path="schedules" element={<SchedulesPage />} />
+          <Route path="schedules" element={<Workspace.Provider value={{ platforms: ["qq", "telegram"] }}><SchedulesPage /></Workspace.Provider>} />
         </Routes>
       </MemoryRouter>
     </AntApp>,
@@ -166,9 +166,30 @@ describe("SchedulesPage", () => {
     renderPage();
     expect(await screen.findByText("定时任务 · 运行中")).toBeTruthy();
     expect(screen.getByText(/下一个：10月26日 周一 09:00（40 分钟后）/)).toBeTruthy();
-    expect(screen.getByText("今日失败 1")).toBeTruthy();
+    expect(screen.getByText("全平台今日失败 1")).toBeTruthy();
     expect(await screen.findByText("每天 09:00、15:00")).toBeTruthy();
     expect(state.api.mock.calls.some(([path]) => String(path).startsWith("/schedules/tasks?status=open"))).toBe(true);
+  });
+
+  it("切换到 Telegram 后取消旧群过滤，不提供 QQ 专属操作", async () => {
+    mockApi((path) => {
+      if (path === "/schedules/status?platform=telegram") return Promise.resolve({ data: status({ upcoming: [] }) });
+      if (path.startsWith("/schedules/tasks?platform=telegram")) {
+        return Promise.resolve({ data: { ready: true, items: [], total: 0, page: 1, pageSize: 20 } });
+      }
+      if (path.startsWith("/schedules/runs?")) return Promise.resolve({ data: { ready: true, items: [] } });
+      return undefined;
+    });
+    renderPage("?schedules.group=123456");
+    expect(await screen.findByText("新建任务")).toBeTruthy();
+    fireEvent.click(screen.getByText("Telegram"));
+    expect(await screen.findByText("Telegram 群内确认的任务会显示在这里。")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("?platform=telegram");
+    expect(screen.queryByText("新建任务")).toBeNull();
+    expect(screen.queryByText("私聊提醒")).toBeNull();
+    fireEvent.click(screen.getByText("运行记录"));
+    await waitFor(() => expect(state.api.mock.calls.some(([path]) =>
+      String(path).startsWith("/schedules/runs?platform=telegram&channel=group"))).toBe(true));
   });
 
   it("未迁移时提示执行 nb orm upgrade", async () => {

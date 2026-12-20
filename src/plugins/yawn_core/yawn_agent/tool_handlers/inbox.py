@@ -22,7 +22,6 @@ from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 from ..tool_support import _tool_result_limit
 from .sandbox import _require_open
 
-FAMILY = "sandbox"
 NAMES = frozenset(["import_attachments", "list_chat_attachments", "import_group_file"])
 _MAX_IDS = 20
 
@@ -219,4 +218,4 @@ async def auto_import_for_run(context: ToolExecutionContext) -> dict[str, Any] |
     }
 
 
-__all__ = ["FAMILY", "NAMES", "auto_import_for_run", "handle"]
+__all__ = ["NAMES", "auto_import_for_run", "handle"]

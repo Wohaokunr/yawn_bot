@@ -28,14 +28,16 @@ import {
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { platformName, scopeLink } from "../workspace";
 import { GroupWorkspaceSwitch } from "../group-workspace";
 import { AdminEmpty, PageHeader, QueryErrorAlert, useApiQuery } from "../shared";
 import {
   activeFilterCount,
   ACTIVITY_OPTIONS,
   groupDisplayName,
+  groupDirectoryLink,
   groupOverridesByMember,
   memberDisplayName,
   memberFiltersToParams,
@@ -61,7 +63,7 @@ import {
   Metric,
   RelativeTime,
   RoleTag,
-  useDebouncedValue,
+  useDirectorySearch,
 } from "./components";
 import { UserProfileDrawer } from "./UserProfileDrawer";
 import type { GroupDetail, GroupOverview, MemberOverride, MemberRow } from "./types";
@@ -96,6 +98,7 @@ export function GroupDetailPage(): React.JSX.Element {
       : <Skeleton active />;
   }
   const overrideTotal = overridesQuery.data?.length ?? 0;
+  const directory = groupDirectoryLink("/groups", params);
   const groupOverrideTotal = group.features.filter((row) => row.override !== null).length;
 
   return (
@@ -106,8 +109,14 @@ export function GroupDetailPage(): React.JSX.Element {
         extra={<GroupWorkspaceSwitch groupId={group.groupId} active="access" />}
       />
       <div className="dir-group-meta">
-        <CopyId value={group.groupId} label="群号" />
+        {directory === "/groups"
+          ? <Link to={scopeLink(directory, group.platform)}>{platformName(group.platform)} 群组</Link>
+          : <Link to={directory}>返回群组列表</Link>}
+        <CopyId value={group.groupId} label={group.platform === "qq" ? "群号" : "内部编号"} />
         <span>{group.memberCount} 名成员</span>
+        <Link to={scopeLink("/schedules?schedules.group=" + group.groupId, group.platform)}>定时任务 ↗</Link>
+        {group.platform === "qq" && <Link to={"/sandbox?sandbox.tab=files&sandbox.ws=g" + group.groupId}>工作区 ↗</Link>}
+        <Link to={scopeLink("/guest-access?groupId=" + group.groupId, group.platform)}>访客授权 ↗</Link>
         <span>最近活跃 <RelativeTime value={group.lastActiveAt} /></span>
         {group.firstSeenAt && <span>首次见到 <RelativeTime value={group.firstSeenAt} /></span>}
       </div>
@@ -122,7 +131,7 @@ export function GroupDetailPage(): React.JSX.Element {
             label: <span><AppstoreOutlined /> 群功能 {groupOverrideTotal > 0 && <Badge count={groupOverrideTotal} size="small" color="orange" />}</span>,
             children: <FeaturesTab group={group} onSaved={() => { groupQuery.reload(); overridesQuery.reload(); }} />,
           },
-          { key: "members", label: <span><TeamOutlined /> 成员</span>, children: <MembersTab groupId={groupId} onOpenUser={setUser} /> },
+          { key: "members", label: <span><TeamOutlined /> 成员</span>, children: <MembersTab key={groupId} platform={group.platform} groupId={groupId} onOpenUser={setUser} /> },
           {
             key: "overrides",
             label: <span><SafetyOutlined /> 覆盖一览 {overrideTotal > 0 && <Badge count={overrideTotal} size="small" color="purple" />}</span>,
@@ -133,7 +142,6 @@ export function GroupDetailPage(): React.JSX.Element {
       <UserProfileDrawer
         userId={openUser}
         groupId={groupId}
-        groupFeatures={group.features}
         onChanged={overridesQuery.reload}
         onClose={() => setUser(null)}
       />
@@ -144,6 +152,8 @@ export function GroupDetailPage(): React.JSX.Element {
 // ── 概览 ──────────────────────────────────────────────────────
 
 function OverviewTab({ group, onOpenUser, onTab }: { group: GroupDetail; onOpenUser: (userId: string) => void; onTab: (tab: GroupTab) => void }): React.JSX.Element {
+  const [params] = useSearchParams();
+  const agentLink = (tab = "") => groupDirectoryLink("/agent/" + group.groupId + (tab ? "?tab=" + tab : ""), params);
   const query = useApiQuery<GroupOverview>({
     queryKey: ["group-overview", group.groupId],
     fetcher: (signal) => directoryApi.groupOverview(group.groupId, signal),
@@ -171,51 +181,48 @@ function OverviewTab({ group, onOpenUser, onTab }: { group: GroupDetail; onOpenU
           hint={<button type="button" className="dir-link" onClick={() => onTab("overrides")}>群 {data.overrides.group} · {data.overrides.membersWithOverrides} 位成员 {data.overrides.member} 条</button>}
         />
       </div>
-      <div className="sbx-grid dir-overview-grid">
-        <Card size="small" title="Agent" extra={<Link to={`/agent/${group.groupId}`}><ApiOutlined /> 去工作台</Link>}>
+      <div className="dir-overview-grid">
+        <Card className="dir-agent-card" size="small" title="Agent" extra={<Link to={agentLink()}><ApiOutlined /> 去工作台</Link>}>
           <Space direction="vertical" size={6} style={{ width: "100%" }}>
             <Space wrap>
               <Tag color={data.agent.enabled ? "green" : "default"}>{data.agent.enabled ? "开启" : "关闭"}</Tag>
-              {data.agent.personaEnabled && <Tag color="magenta">人设已启用</Tag>}
-              {data.agent.enabled && <Tag>{data.agent.proactiveEnabled ? "会主动接话" : "只在被叫时回复"}</Tag>}
+              {data.agent.personaEnabled && <Tag color="cyan">人设已启用</Tag>}
+              {group.platform === "qq" && data.agent.enabled && <Tag>{data.agent.proactiveEnabled ? "会主动接话" : "只在被叫时回复"}</Tag>}
             </Space>
             <Text type="secondary">最近发言：<RelativeTime value={data.agent.lastAgentAt} empty="还没说过话" /></Text>
-            {data.agent.dailyLimit !== null && <Text type="secondary">每日主动上限 {data.agent.dailyLimit} 次</Text>}
-            {!data.agent.configured && <Text type="secondary">还没有保存过 Agent 配置，使用默认值</Text>}
+            {group.platform === "qq" && data.agent.dailyLimit !== null && <Text type="secondary">每日主动上限 {data.agent.dailyLimit} 次</Text>}
+            {!data.agent.configured && <Text type="secondary">{group.platform === "qq" ? "使用默认配置" : "请在本群显式开启 Agent，并在平台连接中授权。"}</Text>}
           </Space>
+          <nav className="dir-agent-links" aria-label="本群 Agent">
+            <Link to={agentLink("config")}>运行配置</Link>
+            <Link to={agentLink("memories")}>记忆</Link>
+            <Link to={agentLink("audit")}>操作记录</Link>
+          </nav>
         </Card>
-        <Card size="small" title="角色分布">
+        <Card size="small" title="角色分布" extra={<button type="button" className="dir-link" onClick={() => onTab("members")}>全部成员</button>}>
           {roles.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有成员" /> : (
             <div className="dir-bars">
               {roles.map(([role, count]) => (
                 <div key={role} className="dir-bar-row">
                   <span>{roleMeta(role).label}</span>
-                  <Progress percent={percent(count, group.memberCount)} size="small" strokeColor="var(--accent, #e4558a)" format={() => count} />
+                  <Progress percent={percent(count, group.memberCount)} size="small" strokeColor="var(--aqua)" format={() => count} />
                 </div>
               ))}
             </div>
           )}
         </Card>
-        <Card size="small" title="最近出现" extra={<button type="button" className="dir-link" onClick={() => onTab("members")}>全部成员</button>}>
-          <RankList
-            empty="还没有人说过话"
-            rows={data.recentMembers.map((row) => ({ key: row.userId, name: row.name, extra: <RelativeTime value={row.lastSeenAt} />, tag: row.role !== "member" ? <RoleTag role={row.role} /> : null }))}
-            onOpen={onOpenUser}
-          />
-        </Card>
-        <Card size="small" title="连签榜">
-          <RankList
-            empty="还没有人在连签"
-            rows={data.checkins.streakTop.map((row) => ({ key: row.userId, name: row.name, extra: `${row.streakDays} 天`, tag: row.checkedToday ? <Tag color="success">今日已签</Tag> : <Tag>今日未签</Tag> }))}
-            onOpen={onOpenUser}
-          />
-        </Card>
-        <Card size="small" title="群好感榜">
-          <RankList
-            empty="还没有人有群好感"
-            rows={data.affinityTop.map((row) => ({ key: row.userId, name: row.name, extra: row.groupAffinity }))}
-            onOpen={onOpenUser}
-          />
+        <Card size="small" className="dir-member-trends">
+          <Tabs size="small" items={[
+            { key: "recent", label: "最近出现", children:
+              <RankList empty="还没有人说过话" onOpen={onOpenUser}
+                rows={data.recentMembers.map((row) => ({ key: row.userId, name: row.name, extra: <RelativeTime value={row.lastSeenAt} />, tag: row.role !== "member" ? <RoleTag role={row.role} /> : null }))} /> },
+            { key: "streak", label: "连签榜", children:
+              <RankList empty="还没有人在连签" onOpen={onOpenUser}
+                rows={data.checkins.streakTop.map((row) => ({ key: row.userId, name: row.name, extra: `${row.streakDays} 天`, tag: row.checkedToday ? <Tag color="success">今日已签</Tag> : <Tag>今日未签</Tag> }))} /> },
+            { key: "affinity", label: "群好感榜", children:
+              <RankList empty="还没有人有群好感" onOpen={onOpenUser}
+                rows={data.affinityTop.map((row) => ({ key: row.userId, name: row.name, extra: row.groupAffinity }))} /> },
+          ]} />
         </Card>
       </div>
     </div>
@@ -223,7 +230,7 @@ function OverviewTab({ group, onOpenUser, onTab }: { group: GroupDetail; onOpenU
 }
 
 function RankList({ rows, empty, onOpen }: { rows: { key: string; name: string; extra: React.ReactNode; tag?: React.ReactNode }[]; empty: string; onOpen: (key: string) => void }): React.JSX.Element {
-  if (rows.length === 0) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} />;
+  if (rows.length === 0) return <p className="dir-rank-empty">{empty}</p>;
   return (
     <ol className="dir-rank">
       {rows.map((row, index) => (
@@ -272,20 +279,15 @@ function FeaturesTab({ group, onSaved }: { group: GroupDetail; onSaved: () => vo
 
 // ── 成员 ──────────────────────────────────────────────────────
 
-function MembersTab({ groupId, onOpenUser }: { groupId: string; onOpenUser: (userId: string) => void }): React.JSX.Element {
+function MembersTab({ platform, groupId, onOpenUser }: { platform: string; groupId: string; onOpenUser: (userId: string) => void }): React.JSX.Element {
   const [params, setParams] = useSearchParams();
   const filters = parseMemberFilters(params);
-  const [searchText, setSearchText] = useState(filters.q);
-  const debounced = useDebouncedValue(searchText.trim());
   const [selected, setSelected] = useState<string[]>([]);
   const setFilters = (patch: Partial<MemberFilters>, resetPage = true) => {
     const next = { ...filters, ...patch, page: resetPage ? 1 : patch.page ?? filters.page };
     setParams(updateParams(params, memberFiltersToParams(next)), { replace: true });
   };
-  useEffect(() => {
-    if (debounced !== filters.q) setFilters({ q: debounced });
-    // 只在输入停顿后同步一次，filters 每次渲染都是新对象，不放进依赖。
-  }, [debounced]);
+  const [searchText, setSearchText] = useDirectorySearch(filters.q, (q) => setFilters({ q }));
 
   const query = useApiQuery<Paged<MemberRow>>({
     queryKey: ["group-members", groupId, memberListQuery(filters)],
@@ -306,13 +308,13 @@ function MembersTab({ groupId, onOpenUser }: { groupId: string; onOpenUser: (use
           <ActivityDot value={row.lastSeenAt} />
           <div className="dir-cell-stack">
             <Space size={6} wrap>
-              <button type="button" className="dir-link dir-entity-name" onClick={() => onOpenUser(row.userId)}>{memberDisplayName(row)}</button>
+              <button type="button" className="dir-link dir-entity-name" onClick={() => onOpenUser(row.userId)}>{memberDisplayName(row, platform)}</button>
               {row.title && <Tag className="dir-mini-tag" color="magenta">{row.title}</Tag>}
               {!row.active && <Tag className="dir-mini-tag">已不在群</Tag>}
             </Space>
             <Space size={6}>
-              <CopyId value={row.userId} label="QQ" />
-              {row.groupNickname && row.nickname && row.groupNickname !== row.nickname && <Text type="secondary" className="dir-sub">QQ 昵称 {row.nickname}</Text>}
+              <CopyId value={row.userId} label={platform === "qq" ? "QQ" : "内部编号"} />
+              {row.groupNickname && row.nickname && row.groupNickname !== row.nickname && <Text type="secondary" className="dir-sub">账号昵称 {row.nickname}</Text>}
             </Space>
           </div>
         </div>
@@ -347,7 +349,7 @@ function MembersTab({ groupId, onOpenUser }: { groupId: string; onOpenUser: (use
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜昵称、群名片或 QQ"
+          placeholder="搜昵称、群名片、编号或平台 ID"
           value={searchText}
           onChange={(event) => setSearchText(event.target.value)}
           className="dir-search"
@@ -380,6 +382,7 @@ function MembersTab({ groupId, onOpenUser }: { groupId: string; onOpenUser: (use
       </div>
       <BatchBar
         count={selected.length}
+        platforms={[platform]}
         noun="成员"
         onClear={() => setSelected([])}
         onApply={async (feature, override) => {
@@ -397,7 +400,7 @@ function MembersTab({ groupId, onOpenUser }: { groupId: string; onOpenUser: (use
             columns={columns}
             rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys.map(String)), preserveSelectedRowKeys: true }}
             rowClassName={() => "dir-row"}
-            onRow={(row) => clickableRow(() => onOpenUser(row.userId), `打开 ${memberDisplayName(row)} 的档案`) as React.HTMLAttributes<HTMLTableRowElement>}
+            onRow={(row) => clickableRow(() => onOpenUser(row.userId), `打开 ${memberDisplayName(row, platform)} 的档案`) as React.HTMLAttributes<HTMLTableRowElement>}
             locale={{
               emptyText: filterCount
                 ? <AdminEmpty description="没有符合筛选的成员" action={<Button size="small" onClick={resetFilters}>清除筛选</Button>} />
@@ -431,6 +434,7 @@ function OverridesTab({
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [busy, setBusy] = useState("");
   const [view, setView] = useState<"feature" | "member">("feature");
   const rows = useMemo(() => query.data ?? [], [query.data]);
@@ -459,7 +463,7 @@ function OverridesTab({
       <Card>
         <AdminEmpty
           description="本群没有成员级单独设置，所有人都跟随群功能"
-          action={<Button size="small" onClick={() => navigate(`/groups/${groupId}?group.tab=members`)}>去成员列表</Button>}
+          action={<Button size="small" onClick={() => navigate(groupDirectoryLink(`/groups/${groupId}?group.tab=members`, params))}>去成员列表</Button>}
         />
       </Card>
     );

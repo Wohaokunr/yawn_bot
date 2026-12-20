@@ -29,7 +29,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import type { ReactNode } from "react";
-import type { SessionRole } from "./auth-session";
+import type { AuthSessionData, SessionRole } from "./auth-session";
 
 // 侧栏与命令面板共用同一份导航表，避免两处入口不同步。
 export interface NavEntry {
@@ -45,7 +45,7 @@ export interface NavEntry {
 export const ADMIN_NAV: NavEntry[] = [
   { key: "/overview", label: "运行概览", icon: <DashboardOutlined />, group: "运行监控", description: "Bot、AI 与任务的健康状况", keywords: "overview dashboard 首页 状态" },
   { key: "/platform-status", label: "平台连接", icon: <GlobalOutlined />, group: "运行监控", description: "查看 QQ 和 Telegram 的在线状态、账号与连接方式", keywords: "platform qq telegram bot 平台 连接 在线" },
-  { key: "/sandbox", label: "代码沙箱", icon: <CodeOutlined />, group: "运行监控", description: "Agent 的内置电脑：群聊附件收件箱、运行记录、工作区文件与限额", keywords: "sandbox python 虚拟机 内置电脑 代码 运行 vm 附件 图片 文件 语音 inbox 收件箱" },
+  { key: "/sandbox", label: "虚拟电脑", icon: <CodeOutlined />, group: "运行监控", description: "Agent 的内置电脑：群聊附件收件箱、运行记录、工作区文件与限额", keywords: "代码沙箱 sandbox python 虚拟机 内置电脑 代码 运行 vm 附件 图片 文件 语音 inbox 收件箱" },
   { key: "/web-search", label: "网页搜索", icon: <GlobalOutlined />, group: "运行监控", description: "Agent 的 DeepSeek 联网搜索：开放范围、次数预算、费用与最近调用", keywords: "web search 搜索 联网 上网 deepseek 网页 新闻 费用 预算" },
   { key: "/stickers", label: "表情包", icon: <SmileOutlined />, group: "运行监控", description: "Agent 的表情包库：上传、打标签、审核群友收藏，发送频率与菜单预览", keywords: "sticker emoji 表情 表情包 斗图 贴图 收藏 meme reaction" },
   { key: "/schedules", label: "定时任务", icon: <FieldTimeOutlined />, group: "运行监控", description: "Agent 的提醒与定时工作：任务、运行记录、免打扰与限额", keywords: "schedule cron timer 定时 提醒 闹钟 循环 每天 每周 唤醒 任务" },
@@ -54,7 +54,7 @@ export const ADMIN_NAV: NavEntry[] = [
   { key: "/users", label: "用户", icon: <UserOutlined />, group: "群组与用户", description: "用户档案：好感签到、所在群、私聊功能与私聊 Agent", keywords: "user 用户 好感 签到 私聊 全局用户" },
   { key: "/affinity", label: "好感度", icon: <HeartOutlined />, group: "群组与用户", description: "好感等级权益、礼物/商店/任务规则、衰减与关怀、全站统计", keywords: "affinity 好感 等级 权益 礼物 商店 兑换 任务 衰减 关怀 称呼 互动" },
   { key: "/private-agent", label: "私聊 Agent", icon: <MessageOutlined />, group: "群组与用户", description: "私聊提示词注册表（全局 / 某位用户）、每用户人设、最近请求与主动提议", keywords: "private agent 私聊 提示词 prompt 人设 persona 每用户 注册表 请求 抓取 主动 提议 offer 打扰" },
-  { key: "/games", label: "对局中心", icon: <CrownOutlined />, group: "游戏与内容", description: "狼人杀与跑团实时对局", keywords: "game werewolf rpg 狼人杀 跑团" },
+  { key: "/games", label: "游戏中心", icon: <CrownOutlined />, group: "游戏与内容", description: "查看游戏包、启停狼人杀、管理对局", keywords: "game werewolf 狼人杀 观战" },
   { key: "/modules", label: "模组库", icon: <BookOutlined />, group: "游戏与内容", description: "跑团剧本模组", keywords: "module 模组 剧本" },
   { key: "/fanqie", label: "番茄小说", icon: <ReadOutlined />, group: "游戏与内容", description: "小说搜索与推送任务", keywords: "fanqie novel 小说" },
   { key: "/guest-access", label: "访客访问", icon: <KeyOutlined />, group: "系统设置", description: "访客访问码与可见群", keywords: "guest 访客" },
@@ -85,6 +85,14 @@ export const USER_NAV: NavEntry[] = [
   { key: "/me/account", label: "账号与数据", icon: <LockOutlined />, group: "账号", description: "改密码、登录设备、显示偏好、导出和清空我的数据", keywords: "password 密码 安全 退出 设备 导出 数据 export 隐私 显示 字号 紧凑 清空" },
 ];
 
+export function allowsPage(session: Pick<AuthSessionData, "platforms" | "games">, path: string): boolean {
+  const qq = session.platforms?.includes("qq") ?? true;
+  if (path === "/modules") return qq && (session.games?.includes("rpg") ?? true);
+  if (path === "/me/games") return session.games?.includes("werewolf") ?? true;
+  if (path === "/private-agent" || path === "/games") return qq;
+  return true;
+}
+
 export function navForRole(role: SessionRole): NavEntry[] {
   if (role === "guest") return GUEST_NAV;
   if (role === "user") return USER_NAV;
@@ -100,15 +108,13 @@ export function homePathForRole(role: SessionRole): string {
 // Agent 工作台属于“群组”这个入口，侧栏高亮跟随群组。
 const NAV_ALIASES: Record<string, string> = { "/agent": "/groups" };
 
-/** 第二个参数兼容旧的 isGuest 布尔值。 */
-export function selectedNavKey(pathname: string, role: boolean | SessionRole): string {
-  const resolved: SessionRole = role === true ? "guest" : role === false ? "admin" : role;
-  if (resolved === "user") {
+export function selectedNavKey(pathname: string, role: SessionRole): string {
+  if (role === "user") {
     // /me/groups/<群号> 属于“我在的群”；其余二级页各自高亮，未知路径回到主页
     const second = pathname.split("/")[2] ?? "";
     return USER_NAV.some((entry) => entry.key === `/me/${second}`) ? `/me/${second}` : "/me";
   }
-  const root = `/${pathname.split("/")[1] || homePathForRole(resolved).slice(1)}`;
+  const root = `/${pathname.split("/")[1] || homePathForRole(role).slice(1)}`;
   return NAV_ALIASES[root] ?? root;
 }
 

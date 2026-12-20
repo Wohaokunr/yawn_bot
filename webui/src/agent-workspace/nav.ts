@@ -54,15 +54,3 @@ export const AGENT_NAV: AgentNavSection[] = [
 export const AGENT_NAV_ORDER = AGENT_NAV.flatMap((section) => section.items.map((item) => item.key));
 
 export const AGENT_TAB_KEYS = new Set(AGENT_NAV_ORDER);
-
-export const AGENT_SECTION_BY_TAB: Record<string, AgentSectionKey> = Object.fromEntries(
-  AGENT_NAV.flatMap((section) => section.items.map((item) => [item.key, section.key])),
-);
-
-export function agentTabLabel(key: string): string {
-  for (const section of AGENT_NAV) {
-    const item = section.items.find((entry) => entry.key === key);
-    if (item) return item.label;
-  }
-  return key;
-}

@@ -9,6 +9,7 @@ import { MoonOutlined, SunOutlined, DesktopOutlined } from "@ant-design/icons";
 import { Button, ConfigProvider, Dropdown, Tooltip, theme } from "antd";
 import type { MenuProps, ThemeConfig } from "antd";
 import zhCN from "antd/locale/zh_CN";
+import { flushSync } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -28,12 +29,12 @@ const SHARED_TOKEN = {
   borderRadiusLG: 12,
   fontFamily: FONT_FAMILY,
   fontSize: 14,
-  controlHeight: 34,
+  controlHeight: 36,
 };
 
 const SHARED_COMPONENTS = {
   Card: { borderRadius: 12, borderRadiusLG: 12, headerFontSize: 15, headerHeight: 52, bodyPadding: 20 },
-  Button: { borderRadius: 8, borderRadiusLG: 10, controlHeight: 34, controlHeightLG: 40, fontWeight: 500, primaryShadow: "none", defaultShadow: "none", dangerShadow: "none" },
+  Button: { borderRadius: 8, borderRadiusLG: 10, controlHeight: 36, controlHeightLG: 42, fontWeight: 580, primaryShadow: "none", defaultShadow: "none", dangerShadow: "none" },
   Menu: { itemBg: "transparent", itemBorderRadius: 8, activeBarBorderWidth: 0, itemMarginInline: 10, itemHeight: 38, groupTitleFontSize: 12 },
   Table: { headerSplitColor: "transparent", cellPaddingBlock: 12 },
   Tabs: { horizontalItemGutter: 24, titleFontSize: 14 },
@@ -44,35 +45,36 @@ export const LIGHT_THEME: ThemeConfig = {
   algorithm: theme.defaultAlgorithm,
   token: {
     ...SHARED_TOKEN,
-    colorPrimary: "#e14d84",
+    colorPrimary: "#d53d1e",
     colorInfo: "#3b82f6",
-    colorSuccess: "#16a34a",
+    colorSuccess: "#00846f",
     colorWarning: "#d97706",
     colorError: "#dc2626",
-    colorTextBase: "#1b1d23",
-    colorLink: "#c93d72",
-    colorLinkHover: "#e14d84",
+    colorTextBase: "#101e32",
+    colorLink: "#be3015",
+    colorLinkHover: "#d53d1e",
     colorBgLayout: "transparent",
-    colorTextSecondary: "#5d6270",
-    colorTextTertiary: "#8d93a0",
-    colorBorder: "#e3e5ea",
-    colorBorderSecondary: "#eef0f3",
+    colorTextSecondary: "#4c6076",
+    colorTextTertiary: "#68798e",
+    colorTextPlaceholder: "#697b8d",
+    colorBorder: "#dce2e9",
+    colorBorderSecondary: "#e8edf2",
   },
   components: {
     Layout: { siderBg: "#ffffff", headerBg: "rgba(255, 255, 255, 0.88)", bodyBg: "transparent" },
     Menu: {
       ...SHARED_COMPONENTS.Menu,
-      itemColor: "#5d6270",
-      itemHoverBg: "#f2f3f6",
-      itemHoverColor: "#1b1d23",
-      itemSelectedBg: "#fdf1f5",
-      itemSelectedColor: "#b8336a",
+      itemColor: "#4c6076",
+      itemHoverBg: "#f1f4f7",
+      itemHoverColor: "#101e32",
+      itemSelectedBg: "#fff2eb",
+      itemSelectedColor: "#b83118",
     },
-    Card: { ...SHARED_COMPONENTS.Card, colorBorderSecondary: "#eef0f3", boxShadowTertiary: "0 1px 2px rgba(24, 20, 34, 0.04)" },
-    Table: { ...SHARED_COMPONENTS.Table, headerBg: "#f8f9fb", headerColor: "#5d6270", rowHoverBg: "#f8f9fb", borderColor: "#eef0f3" },
-    Tabs: { inkBarColor: "#e14d84", itemSelectedColor: "#b8336a", itemHoverColor: "#e14d84" },
+    Card: { ...SHARED_COMPONENTS.Card, colorBorderSecondary: "#e8edf2", boxShadowTertiary: "0 1px 2px rgba(24, 20, 34, 0.04)" },
+    Table: { ...SHARED_COMPONENTS.Table, headerBg: "#f5f7fa", headerColor: "#4c6076", rowHoverBg: "#f5f7fa", borderColor: "#e8edf2" },
+    Tabs: { inkBarColor: "#d53d1e", itemSelectedColor: "#b83118", itemHoverColor: "#d53d1e" },
     // colorBgLayout 设成了透明（页面底色由 CSS 给），Segmented 的轨道默认取它，会变成“看不见的分段”，这里显式给底色
-    Segmented: { trackBg: "#eef0f3", itemSelectedBg: "#ffffff", itemColor: "#5d6270", itemHoverColor: "#1b1d23", itemHoverBg: "rgba(0, 0, 0, 0.04)" },
+    Segmented: { trackBg: "#e8edf2", itemSelectedBg: "#ffffff", itemColor: "#4c6076", itemHoverColor: "#101e32", itemHoverBg: "rgba(0, 0, 0, 0.04)" },
     Button: SHARED_COMPONENTS.Button,
   },
 };
@@ -82,36 +84,40 @@ export const DARK_THEME: ThemeConfig = {
   algorithm: theme.darkAlgorithm,
   token: {
     ...SHARED_TOKEN,
-    colorPrimary: "#ec6a9a",
+    colorPrimary: "#ff7753",
+    colorPrimaryText: "#ffa88c",
+    colorTextLightSolid: "#0b1728",
     colorInfo: "#60a5fa",
-    colorSuccess: "#34c47a",
+    colorSuccess: "#52d7b4",
     colorWarning: "#f0a13a",
     colorError: "#f06a6a",
-    colorTextBase: "#ecebf1",
-    colorLink: "#f08cb1",
-    colorLinkHover: "#f6a9c6",
-    colorBgBase: "#141318",
-    colorBgContainer: "#1d1c22",
-    colorBgElevated: "#25242b",
+    colorTextBase: "#edf5ff",
+    colorTextPlaceholder: "#94aac3",
+    colorTextDisabled: "#8191a7",
+    colorLink: "#ff9279",
+    colorLinkHover: "#ffa88c",
+    colorBgBase: "#091323",
+    colorBgContainer: "#101f33",
+    colorBgElevated: "#1a2c43",
     colorBgLayout: "transparent",
-    colorBorder: "#34323c",
-    colorBorderSecondary: "#2a2930",
+    colorBorder: "#2b4057",
+    colorBorderSecondary: "#203248",
   },
   components: {
-    Layout: { siderBg: "#1a191f", headerBg: "rgba(20, 19, 24, 0.86)", bodyBg: "transparent" },
+    Layout: { siderBg: "#101f33", headerBg: "rgba(9, 19, 35, 0.86)", bodyBg: "transparent" },
     Menu: {
       ...SHARED_COMPONENTS.Menu,
-      itemColor: "#a9a6b4",
-      itemHoverBg: "#26252c",
-      itemHoverColor: "#ecebf1",
-      itemSelectedBg: "#3a2230",
-      itemSelectedColor: "#f6a9c6",
+      itemColor: "#b3c4d9",
+      itemHoverBg: "#14263c",
+      itemHoverColor: "#edf5ff",
+      itemSelectedBg: "#462821",
+      itemSelectedColor: "#ffa88c",
       darkItemBg: "transparent",
     },
-    Card: { ...SHARED_COMPONENTS.Card, colorBorderSecondary: "#2a2930", boxShadowTertiary: "0 1px 2px rgba(0, 0, 0, 0.3)" },
-    Table: { ...SHARED_COMPONENTS.Table, headerBg: "#222128", headerColor: "#a9a6b4", rowHoverBg: "#232229", borderColor: "#2a2930" },
-    Tabs: { inkBarColor: "#ec6a9a", itemSelectedColor: "#f6a9c6", itemHoverColor: "#f08cb1" },
-    Segmented: { trackBg: "#25242b", itemSelectedBg: "#3a3842", itemColor: "#a9a6b4", itemHoverColor: "#ecebf1", itemHoverBg: "rgba(255, 255, 255, 0.06)" },
+    Card: { ...SHARED_COMPONENTS.Card, colorBorderSecondary: "#203248", boxShadowTertiary: "0 1px 2px rgba(0, 0, 0, 0.3)" },
+    Table: { ...SHARED_COMPONENTS.Table, headerBg: "#14263c", headerColor: "#b3c4d9", rowHoverBg: "#162c44", borderColor: "#203248" },
+    Tabs: { inkBarColor: "#ff7753", itemSelectedColor: "#ffa88c", itemHoverColor: "#ff9279" },
+    Segmented: { trackBg: "#1a2c43", itemSelectedBg: "#30465f", itemColor: "#b3c4d9", itemHoverColor: "#edf5ff", itemHoverBg: "rgba(255, 255, 255, 0.06)" },
     Button: SHARED_COMPONENTS.Button,
   },
 };
@@ -149,7 +155,7 @@ export function applyThemeToDocument(resolved: ResolvedTheme): void {
   root.dataset.theme = resolved;
   root.style.colorScheme = resolved;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", resolved === "dark" ? "#141318" : "#f5f6f8");
+  if (meta) meta.setAttribute("content", resolved === "dark" ? "#091323" : "#f1f4f7");
 }
 
 interface ThemeContextValue {
@@ -192,8 +198,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setMode = useCallback((next: ThemeMode) => {
     writeThemeMode(next);
-    setModeState(next);
-  }, []);
+    if (document.startViewTransition && resolveTheme(next, prefersDark) !== resolved
+      && window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+      document.startViewTransition(() => flushSync(() => setModeState(next)));
+    } else {
+      setModeState(next);
+    }
+  }, [prefersDark, resolved]);
 
   const value = useMemo(() => ({ mode, resolved, setMode }), [mode, resolved, setMode]);
 

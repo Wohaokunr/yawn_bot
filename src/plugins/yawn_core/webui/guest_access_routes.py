@@ -3,15 +3,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
-from sqlalchemy import select
 
-from ..data_models.bot_group import BotGroup
 from ..data_models.guest_access import GuestGroupAccess
 from ..data_models.timeutil import beijing_now
+from ..platform.identity import Platform
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok, page_params
 from .guest_access import (
@@ -22,8 +21,9 @@ from .guest_access import (
     policy_snapshot,
 )
 from .hub import hub
-from .route_models import GuestAccessPatch, GuestGroupAccessPatch
-from .service import list_groups, page_meta
+from .route_helpers import require_group
+from .route_models import EntityId, GuestAccessPatch, GuestGroupAccessPatch
+from .service import iso, list_guest_groups, page_meta
 
 router = APIRouter(prefix=API_PATH)
 
@@ -34,7 +34,7 @@ def _serialize_policy(snapshot: Any) -> dict[str, Any]:
         "credentialConfigured": snapshot.credential_configured,
         "credentialVersion": snapshot.credential_version,
         "authorizedGroupCount": snapshot.authorized_group_count,
-        "updatedAt": snapshot.updated_at.isoformat() if snapshot.updated_at else None,
+        "updatedAt": iso(snapshot.updated_at),
     }
 
 
@@ -78,50 +78,35 @@ async def rotate_guest_credential(_session: AdminWriteSession) -> dict[str, Any]
 
 
 @router.get("/guest-access/groups")
-async def get_guest_access_groups(
+async def get_guest_access_groups(  # noqa: PLR0913 - directory query parameters
     _session: AdminReadSession,
+    *,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     search: str = Query(default="", max_length=120),
+    platform: Platform | None = None,
+    allowed: bool | None = None,
+    group_id: Annotated[EntityId | None, Query(alias="groupId")] = None,
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
     async with get_session() as db:
-        rows, total = await list_groups(
-            db,
-            page=page,
-            page_size=page_size,
-            search=search.strip(),
+        rows, total = await list_guest_groups(
+            db, page=page, page_size=page_size, search=search.strip(), manage=True,
+            platform=platform, allowed=allowed, group_id=group_id,
         )
-        group_ids = [int(row["groupId"]) for row in rows]
-        allowed: set[int] = set()
-        if group_ids:
-            allowed = {
-                int(group_id)
-                for group_id in (
-                    await db.execute(
-                        select(GuestGroupAccess.group_id).where(
-                            GuestGroupAccess.group_id.in_(group_ids)
-                        )
-                    )
-                ).scalars()
-            }
-    return ok(
-        [{**row, "guestAllowed": int(row["groupId"]) in allowed} for row in rows],
-        page_meta(page, page_size, total),
-    )
+    return ok(rows, page_meta(page, page_size, total))
 
 
 @router.patch("/guest-access/groups/{group_id}")
 async def patch_guest_access_group(
-    group_id: int,
+    group_id: EntityId,
     body: GuestGroupAccessPatch,
     _session: AdminWriteSession,
 ) -> dict[str, Any]:
     async with get_session() as db:
-        if await db.get(BotGroup, group_id) is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "群聊不存在")
         row = await db.get(GuestGroupAccess, group_id)
         if body.allowed:
+            await require_group(db, group_id)
             if row is None:
                 db.add(GuestGroupAccess(group_id=group_id, updated_at=beijing_now()))
             else:

@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .context import now_beijing
+from .policy_files import write_policy_json
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 STATE_DIR = PROJECT_ROOT / "data" / "agent_schedule"
@@ -148,13 +149,6 @@ class _Store:
     def usage_path() -> Path:
         return STATE_DIR / "usage.json"
 
-    @staticmethod
-    def _write_json(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
     def settings(self) -> ScheduleSettings:
         path = self.settings_path()
         try:
@@ -176,7 +170,7 @@ class _Store:
 
     def save_settings(self, settings: ScheduleSettings) -> ScheduleSettings:
         with self._lock:
-            self._write_json(self.settings_path(), settings.model_dump())
+            write_policy_json(self.settings_path(), settings.model_dump())
             self._settings = settings
             with contextlib.suppress(OSError):
                 self._settings_mtime = self.settings_path().stat().st_mtime
@@ -213,7 +207,7 @@ class _Store:
                 data["groups"][key] = int(data["groups"].get(key, 0)) + 1
             data["results"][result] = int(data["results"].get(result, 0)) + 1
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
 
 
 _store = _Store()

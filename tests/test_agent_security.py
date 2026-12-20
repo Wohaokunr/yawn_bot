@@ -89,8 +89,8 @@ async def test_ordinary_dialogue_tool_routing_does_not_probe_onebot(
     async def forbidden_probe(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError
 
-    monkeypatch.setattr(dialogue, "user_can_manage_group", forbidden_probe)
-    monkeypatch.setattr(dialogue, "probe_group_capabilities", forbidden_probe)
+    monkeypatch.setattr(capabilities, "user_can_manage_group", forbidden_probe)
+    monkeypatch.setattr(capabilities, "probe_group_capabilities", forbidden_probe)
 
     caps, allow_admin, tool_names, source = (
         await dialogue._resolve_turn_tool_capabilities(
@@ -492,6 +492,7 @@ async def test_discover_tools_only_returns_currently_exposable_tools(
     async def no_audit(*_args: object, **_kwargs: object) -> None:
         return None
 
+    monkeypatch.setenv("AGENT_SANDBOX_URL", "")
     monkeypatch.setattr(tools, "probe_group_capabilities", probe)
     monkeypatch.setattr(tools, "_audit", no_audit)
     result = await tools.execute_tool(
@@ -1292,6 +1293,7 @@ async def test_disallowed_media_url_uses_local_onebot_fallback(
     def safe_roots() -> tuple[Path, ...]:
         return (tmp_path.resolve(),)
 
+    monkeypatch.setattr(media.ai_config, "agent_remote_media_enabled", False)
     monkeypatch.setattr(media, "_allowed_hosts", frozenset)
     monkeypatch.setattr(media, "_safe_roots", safe_roots)
     blocks, captions, digests = await media.prepare_image_inputs(
@@ -1351,6 +1353,7 @@ async def test_default_qq_image_cdn_is_materialized_for_multimodal_model(
 
     from src.plugins.yawn_core.llm import LLMRoutingConfig
 
+    monkeypatch.setattr(media.ai_config, "agent_remote_media_enabled", False)
     default_hosts = LLMRoutingConfig().agent_media_allowed_hosts
     monkeypatch.setattr(media.ai_config, "agent_media_allowed_hosts", default_hosts)
     assert media._url_allowed(image_url)

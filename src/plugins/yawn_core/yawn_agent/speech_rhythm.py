@@ -29,7 +29,6 @@ RHYTHM_BLOCK = "block"
 RHYTHM_SPLIT = "split"
 RHYTHM_BURST = "burst"
 RHYTHM_POP = "pop"
-RHYTHMS = frozenset({RHYTHM_AUTO, RHYTHM_BLOCK, RHYTHM_SPLIT, RHYTHM_BURST, RHYTHM_POP})
 RHYTHM_LABELS: dict[str, str] = {
     RHYTHM_AUTO: "自动",
     RHYTHM_BLOCK: "整段",
@@ -60,7 +59,6 @@ SPLIT_MODE_MARKED = "marked"
 SPLIT_MODE_OFF = "off"
 SPLIT_MODES = frozenset({SPLIT_MODE_AUTO, SPLIT_MODE_MARKED, SPLIT_MODE_OFF})
 
-PART_MARKER = "|||"
 # 以前是 3：模型写了四条也会被并成三条，条数天然往 3 堆（三段式）。
 DEFAULT_MAX_PARTS = 4
 MAX_SPLIT_PARTS = 4
@@ -900,12 +898,8 @@ def rhythm_mix_instruction(counts: list[int] | tuple[int, ...]) -> str:
     )
 
 
-TOOL_RHYTHM_HINT = "text 里用 ||| 把要分开发的部分隔开会依次发成多条，rhythm 可选 block/split/burst/pop"
-
 __all__ = [
     "BREAK_SEGMENT_TYPE",
-    "PART_MARKER",
-    "RHYTHMS",
     "RHYTHM_AUTO",
     "RHYTHM_BLOCK",
     "RHYTHM_BURST",
@@ -915,7 +909,6 @@ __all__ = [
     "SAME_COUNT_STREAK",
     "SPLIT_MODES",
     "SPLIT_STREAK",
-    "TOOL_RHYTHM_HINT",
     "RhythmMarkup",
     "RhythmPlan",
     "RhythmSettings",

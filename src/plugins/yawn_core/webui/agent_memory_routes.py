@@ -1,104 +1,62 @@
-# ruff: noqa: F401, FAST002, PLR0913, PLR0917, TC001, TID252
-"""Split Agent WebUI route module."""
+# ruff: noqa: FAST002, PLR0913, PLR0917, TC001, TID252
+"""Agent 群记忆和成员画像接口。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import time
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Query, status
-from nonebot import get_bots, logger
+from fastapi import APIRouter, HTTPException, Query, status
+from nonebot import logger
 from nonebot_plugin_orm import get_session
-from sqlalchemy import BigInteger, cast, exists, func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
-from ..data_models.bot_group import BotGroup
+from ..data_models.agent_memory import AgentMemory, AgentRelation
 from ..data_models.bot_user import BotUser
-from ..data_models.group_agent_config import GroupAgentConfig
-from ..data_models.group_agent_message import GroupAgentMessage
 from ..data_models.user_group import UserGroup
-from ..llm import (
-    ai_config,
-    complete_with_tools_result,
-    resolve_llm_request,
-    resolve_provider,
-)
-from ..platform.identity import Platform
-from ..yawn_agent.capabilities import (
-    BotGroupCapabilities,
-    capability_runtime_snapshot,
-    clear_group_capability_cache,
-    get_segment_capabilities,
-    probe_group_capabilities,
-    user_can_manage_group,
-)
-from ..yawn_agent.config_store import agent_runtime_enabled, set_agent_runtime_enabled
-from ..yawn_agent.context import build_current_turn, now_beijing, trim_context_messages
-from ..yawn_agent.conversation import close_group_conversations
-from ..yawn_agent.dialogue import _history_message_meta, _load_context
-from ..yawn_agent.emotion import emotion_context_state, emotion_public_state
-from ..yawn_agent.execution_trace import (
-    begin_execution_trace,
-    execution_trace_by_id,
-    finish_execution_trace,
-    recent_execution_trace_summaries,
-    trace_event,
-)
+from ..yawn_agent.context import now_beijing
 from ..yawn_agent.memory import (
     compact_group_memory_backlog,
     delete_group_memories,
     delete_member_memories,
     is_memory_compacting,
-    normalize_relation_type,
     rebuild_group_memories,
     record_memory_failure,
 )
 from ..yawn_agent.memory_hygiene import looks_like_instruction
-from ..yawn_agent.proactive import _build_user_prompt, _decide_proactive_reply
-from ..yawn_agent.prompt import PROMPT_VERSION, build_messages
-from ..yawn_agent.tools import (
-    build_tool_schemas,
-    dialogue_tool_round_limit,
-    select_dialogue_message_segment_types,
-    select_dialogue_tool_names,
-    tool_permission_snapshot,
+from ..yawn_agent.memory_retrieval import opted_out_user_ids
+from .agent_route_helpers import (
+    check_group_members,
+    is_guest_view,
+    visible_memory_clauses,
+    visible_relation_clauses,
 )
-from .agent_route_helpers import is_guest_view as _is_guest_view
-from .agent_route_helpers import memory_privacy_clauses as _memory_privacy_clauses
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, GroupViewSession, ok, page_params
 from .hub import hub
-from .route_helpers import check_version, optimistic_write_lock, require_group
+from .route_helpers import (
+    check_version,
+    optimistic_write_lock,
+    require_group,
+    search_clause,
+)
 from .route_models import (
-    AgentConfigPatch,
-    AgentDebugRunBody,
+    EntityId,
     MemoryCreateBody,
     MemoryPatchBody,
-    PersonaPatch,
-    PrivacyPatchBody,
-    RelationCreateBody,
-    RelationPatchBody,
 )
 from .service import (
     RELATION_GRAPH_LIMIT,
-    agent_diagnostics,
     agent_memory_status,
     delete_one_memory,
-    group_feature_rows,
     iso,
-    load_relation_graph,
+    load_visible_memory,
     memory_version,
     page_meta,
-    serialize_agent_config,
-    serialize_agent_message,
     serialize_guest_memory,
-    serialize_guest_relation,
     serialize_memory,
-    serialize_persona,
     serialize_relation,
 )
 
@@ -128,20 +86,16 @@ async def get_memories(
     page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
     search: str = Query(default="", max_length=120),
     memory_type: str = Query(default="", alias="type", max_length=24),
-    subject_user_id: int | None = Query(default=None, alias="subjectUserId"),
+    subject_user_id: EntityId | None = Query(default=None, alias="subjectUserId"),
     platform_filter: Annotated[
         Literal["qq", "telegram"] | None, Query(alias="platform")
     ] = None,
 ) -> dict[str, Any]:
-    guest_view = _is_guest_view(_session)
+    guest_view = is_guest_view(_session)
     if guest_view and platform_filter is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "访客视图不支持平台筛选。")
     page, page_size = page_params(page, page_size)
-    clauses = [
-        AgentMemory.group_id == group_id,
-        AgentMemory.visibility.in_(("group", "public")),
-        (AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now_beijing())),
-    ]
+    clauses: list[Any] = []
     if search:
         pattern = f"%{search}%"
         clauses.append(
@@ -158,20 +112,8 @@ async def get_memories(
         platform = (await require_group(db, group_id)).platform
         if platform_filter is not None and platform != platform_filter:
             return ok([], {**page_meta(page, page_size, 0), "platform": platform})
-        opted_out = set(
-            (
-                await db.execute(
-                    select(AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id == group_id,
-                        AgentPrivacy.opted_out.is_(True),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if opted_out:
-            clauses.extend(_memory_privacy_clauses(opted_out))
+        opted_out = await opted_out_user_ids(db, group_id)
+        clauses.extend(visible_memory_clauses(group_id, opted_out))
         total = int(
             await db.scalar(
                 select(func.count()).select_from(AgentMemory).where(*clauses)
@@ -203,139 +145,102 @@ _SUBJECT_MEMORY_TYPES = ("profile", "core", "manual")
 
 @router.get("/agent/groups/{group_id}/memories/subjects")
 async def get_memory_subjects(
-    group_id: int, _session: GroupViewSession
+    group_id: int,
+    _session: GroupViewSession,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, alias="pageSize", ge=1, le=100),
+    search: str = Query(default="", max_length=120),
+    subject: int | None = Query(default=None, alias="subjectUserId"),
 ) -> dict[str, Any]:
+    page, page_size = page_params(page, page_size)
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = set(
-            (
-                await db.execute(
-                    select(AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id == group_id,
-                        AgentPrivacy.opted_out.is_(True),
-                    )
-                )
+        opted_out = await opted_out_user_ids(db, group_id)
+        # 过滤和按成员聚合都必须早于分页。
+        latest = func.max(AgentMemory.updated_at)
+        statement = (
+            select(
+                AgentMemory.subject_user_id,
+                BotUser.nickname,
+                UserGroup.group_nickname,
+                latest,
+                *(
+                    func.count(case((AgentMemory.memory_type == kind, 1)))
+                    for kind in _SUBJECT_MEMORY_TYPES
+                ),
             )
-            .scalars()
-            .all()
-        )
-        clauses = [
-            AgentMemory.group_id == group_id,
-            AgentMemory.subject_user_id != 0,
-            AgentMemory.memory_type.in_(_SUBJECT_MEMORY_TYPES),
-            AgentMemory.visibility.in_(("group", "public")),
-            (
-                AgentMemory.expires_at.is_(None)
-                | (AgentMemory.expires_at >= now_beijing())
-            ),
-        ]
-        if opted_out:
-            clauses.extend(_memory_privacy_clauses(opted_out))
-        rows = list(
-            (
-                await db.execute(
-                    select(AgentMemory)
-                    .where(*clauses)
-                    .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
-                    .limit(RELATION_GRAPH_LIMIT)
-                )
+            .select_from(AgentMemory)
+            .outerjoin(
+                UserGroup,
+                (UserGroup.group_id == group_id)
+                & (UserGroup.user_id == AgentMemory.subject_user_id),
             )
-            .scalars()
-            .all()
+            .outerjoin(BotUser, BotUser.user_id == UserGroup.user_id)
+            .where(
+                *visible_memory_clauses(group_id, opted_out),
+                AgentMemory.subject_user_id != 0,
+                AgentMemory.memory_type.in_(_SUBJECT_MEMORY_TYPES),
+            )
+            .group_by(
+                AgentMemory.subject_user_id, BotUser.nickname, UserGroup.group_nickname
+            )
         )
-        # rows 按 updated_at 降序：首次见到某成员即其最新更新时间，dict 保持
-        # 插入序使结果天然按最近更新排列，与图谱端点的 Python 聚合模式一致。
-        subjects: dict[int, dict[str, Any]] = {}
-        for row in rows:
-            user_id = int(row.subject_user_id)
-            entry = subjects.get(user_id)
-            if entry is None:
-                entry = {
+        if subject is not None:
+            statement = statement.where(AgentMemory.subject_user_id == subject)
+        clause = search_clause(
+            search,
+            UserGroup.group_nickname,
+            BotUser.nickname,
+            AgentMemory.subject_user_id,
+        )
+        if clause is not None:
+            statement = statement.where(clause)
+        total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+        rows = await db.execute(
+            statement.order_by(latest.desc(), func.max(AgentMemory.id).desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return ok(
+            [
+                {
                     "userId": str(user_id),
-                    "counts": dict.fromkeys(_SUBJECT_MEMORY_TYPES, 0),
-                    "total": 0,
-                    "updatedAt": iso(row.updated_at),
+                    "nickname": nickname or "",
+                    "groupNickname": group_nickname,
+                    "counts": dict(zip(_SUBJECT_MEMORY_TYPES, counts, strict=True)),
+                    "total": sum(counts),
+                    "updatedAt": iso(updated_at),
                 }
-                subjects[user_id] = entry
-            entry["counts"][row.memory_type] += 1
-            entry["total"] += 1
-        # 昵称联接走全群成员表（同图谱端点），避免大 in_ 参数；退群残留回退空昵称。
-        member_rows = list(
-            (
-                await db.execute(
-                    select(UserGroup, BotUser)
-                    .join(BotUser, BotUser.user_id == UserGroup.user_id)
-                    .where(UserGroup.group_id == group_id)
-                    .order_by(UserGroup.user_id)
-                    .limit(RELATION_GRAPH_LIMIT)
-                )
-            ).all()
+                for user_id, nickname, group_nickname, updated_at, *counts in rows
+            ],
+            page_meta(page, page_size, int(total or 0)),
         )
-        member_names: dict[int, tuple[str, str | None]] = {
-            int(user.user_id): (user.nickname, membership.group_nickname)
-            for membership, user in member_rows
-        }
-        result = []
-        for user_id, entry in subjects.items():
-            nickname, group_nickname = member_names.get(user_id, ("", None))
-            result.append(
-                {**entry, "nickname": nickname, "groupNickname": group_nickname}
-            )
-    return ok(result)
 
 
 @router.get("/agent/groups/{group_id}/memories/export")
 async def export_memories(group_id: int, _session: AdminReadSession) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = set(
-            (
-                await db.execute(
-                    select(AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id == group_id,
-                        AgentPrivacy.opted_out.is_(True),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        clauses = [
-            AgentMemory.group_id == group_id,
-            AgentMemory.visibility.in_(("group", "public")),
-            (
-                AgentMemory.expires_at.is_(None)
-                | (AgentMemory.expires_at >= now_beijing())
-            ),
-            *_memory_privacy_clauses(opted_out),
-        ]
+        opted_out = await opted_out_user_ids(db, group_id)
         rows = list(
             (
                 await db.execute(
                     select(AgentMemory)
-                    .where(*clauses)
+                    .where(*visible_memory_clauses(group_id, opted_out))
                     .order_by(AgentMemory.id)
-                    .limit(5000)
+                    .limit(RELATION_GRAPH_LIMIT)
                 )
             )
             .scalars()
             .all()
         )
-        relation_clauses = [AgentRelation.group_id == group_id]
-        if opted_out:
-            relation_clauses.extend(
-                (
-                    AgentRelation.subject_user_id.not_in(opted_out),
-                    AgentRelation.object_user_id.not_in(opted_out),
-                )
-            )
         relation_rows = list(
             (
                 await db.execute(
                     select(AgentRelation)
-                    .where(*relation_clauses)
+                    .where(*visible_relation_clauses(group_id, opted_out))
                     .order_by(AgentRelation.id)
-                    .limit(5000)
+                    .limit(RELATION_GRAPH_LIMIT)
                 )
             )
             .scalars()
@@ -355,8 +260,8 @@ async def get_memory_status(
     group_id: int, _session: AdminReadSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
-        return ok(await agent_memory_status(db, group_id))
+        group = await require_group(db, group_id)
+        return ok(await agent_memory_status(db, group_id, platform=group.platform))
 
 
 async def _run_manual_compact(group_id: int) -> None:
@@ -430,43 +335,6 @@ async def trigger_memory_rebuild(
     return ok({"started": True, "rebuild": True})
 
 
-async def _check_memory_members(db: Any, group: BotGroup, member_ids: set[int]) -> None:
-    if group.platform != Platform.TELEGRAM.value:
-        if any(user_id < 0 for user_id in member_ids):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT, "QQ 成员标识必须为正整数"
-            )
-        return
-    if not member_ids:
-        return
-
-    opted_out = exists().where(
-        AgentPrivacy.group_id == group.group_id,
-        AgentPrivacy.user_id == UserGroup.user_id,
-        AgentPrivacy.opted_out.is_(True),
-    )
-    eligible = set(
-        (
-            await db.scalars(
-                select(UserGroup.user_id)
-                .join(BotUser, BotUser.user_id == UserGroup.user_id)
-                .where(
-                    UserGroup.group_id == group.group_id,
-                    UserGroup.user_id.in_(member_ids),
-                    UserGroup.is_active.is_(True),
-                    BotUser.platform == group.platform,
-                    ~opted_out,
-                )
-            )
-        ).all()
-    )
-    if eligible != member_ids:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "只可关联本群当前的 Telegram 成员，已隐私退出的成员不可关联",
-        )
-
-
 @router.post("/agent/groups/{group_id}/memories")
 async def create_memory(
     group_id: int, body: MemoryCreateBody, _session: AdminWriteSession
@@ -477,7 +345,7 @@ async def create_memory(
         member_ids = set(body.related_user_ids)
         if body.subject_user_id is not None:
             member_ids.add(body.subject_user_id)
-        await _check_memory_members(db, group, member_ids)
+        await check_group_members(db, group, member_ids)
         now = now_beijing()
         expires_at = (
             now + timedelta(days=body.expires_in_days)
@@ -522,13 +390,7 @@ async def update_memory(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "没有可更新的字段")
     async with optimistic_write_lock, get_session() as db:
         await require_group(db, group_id)
-        row = await db.scalar(
-            select(AgentMemory).where(
-                AgentMemory.group_id == group_id,
-                AgentMemory.id == memory_id,
-                AgentMemory.visibility != "internal",
-            )
-        )
+        row = await load_visible_memory(db, group_id, memory_id)
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "记忆不存在")
         check_version(row, body.version, version_of=memory_version)
@@ -573,7 +435,7 @@ async def delete_memory(
 
 @router.delete("/agent/groups/{group_id}/members/{user_id}/data")
 async def delete_member_agent_data(
-    group_id: int, user_id: int, _session: AdminWriteSession
+    group_id: int, user_id: EntityId, _session: AdminWriteSession
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)

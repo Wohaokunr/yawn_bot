@@ -142,7 +142,7 @@ describe("PrivateAgentPanel", () => {
   });
 
   it("显示状态与记忆，关掉开关时发 PATCH 暂停", async () => {
-    state.api.mockImplementation((path: string, init?: RequestInit) => {
+    state.api.mockImplementation((_path: string, init?: RequestInit) => {
       if (init?.method === "PATCH") return Promise.resolve({ data: privateAgent({ autoPaused: true }), meta: {} });
       return Promise.resolve({ data: privateAgent(), meta: {} });
     });

@@ -31,7 +31,7 @@ function traceVisualStatus(trace: AgentExecutionTraceSummary): { label: string; 
 
 export const TraceNavigator = forwardRef<InputRef, {
   traces: ExecutionTracesState;
-  onOpenLab: () => void;
+  onOpenLab?: () => void;
 }>(function TraceNavigator({ traces, onOpenLab }, searchRef) {
   const [showFilters, setShowFilters] = useState(() => Boolean(traces.filters.mode || traces.filters.triggerSource || traces.filters.actorUserId));
   const counts = useMemo(() => statusFilterCounts(traces.summaries), [traces.summaries]);
@@ -157,9 +157,9 @@ export const TraceNavigator = forwardRef<InputRef, {
           ? <Skeleton active paragraph={{ rows: 6 }} />
           : traces.visibleSummaries.length === 0
             ? <AdminEmpty
-              description={traces.summaries.length === 0 ? "暂无真实执行 Trace。让 Agent 处理一条触发消息，或者先在实验室模拟一轮。" : "没有符合当前筛选的 Trace"}
+              description={traces.summaries.length === 0 ? "暂无执行记录。Agent 处理群消息后，记录会出现在这里。" : "没有符合当前筛选的 Trace"}
               action={traces.summaries.length === 0
-                ? <Button type="primary" onClick={onOpenLab}>去模拟一轮</Button>
+                ? onOpenLab && <Button type="primary" onClick={onOpenLab}>去模拟一轮</Button>
                 : <Button onClick={traces.clearFilters}>清除筛选</Button>}
             />
             : <div role="listbox" aria-label="Trace" className="dbg-nav-items">

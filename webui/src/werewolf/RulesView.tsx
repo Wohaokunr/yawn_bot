@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { QueryErrorAlert } from "../shared";
 import type { WwBoard, WwMeta } from "./types";
-import { configRows, configValueText, formatDuration, phaseInfo, roleInfo, STAGE_META } from "./ww-meta";
+import { configRows, configValueText, formatDuration, phaseInfo, roleInfo } from "./ww-meta";
 import { RatioBar } from "./WwBits";
 
 const { Text } = Typography;
@@ -63,7 +63,7 @@ function BoardCard({ board, onOpen }: { board: WwBoard; onOpen?: () => void }): 
             <span><i className="is-villager" />民 {composition.villagers}</span>
           </div>
           <div className="ww2-chip-row">
-            {composition.roles.map((row) => <span key={row.role} className={`ww2-role is-${row.faction}`}>{roleInfo(row.role, row.faction).icon}{row.role} × {row.count}</span>)}
+            {composition.roles.map((row) => <span key={row.role} className={`ww2-role is-${row.faction}`}>{row.role} × {row.count}</span>)}
           </div>
         </>
       )}
@@ -91,7 +91,7 @@ function RoleGallery({ meta }: { meta: WwMeta }): React.JSX.Element {
         {roles.map((role) => (
           <article key={role.role} className={`ww2-panel ww2-role-card is-${role.faction}`}>
             <header>
-              <span className="ww2-role-icon" aria-hidden="true">{roleInfo(role.role, role.faction).icon}</span>
+              <span className="ww2-role-icon" aria-hidden="true">{roleInfo(role.role, role.faction).mark}</span>
               <div>
                 <h4>{role.role}</h4>
                 <span className="ww2-muted">{role.faction === "wolf" ? "狼人阵营" : role.isGod ? "好人 · 神职" : "好人 · 平民"}</span>
@@ -120,7 +120,7 @@ function TimingPanel({ meta }: { meta: WwMeta }): React.JSX.Element {
         <h4>每个阶段的窗口</h4>
         <p className="ww2-muted">收到有效行动会提前结束；夜晚角色缺席时也会随机等待一段时间，避免泄露身份。</p>
         <Table size="small" rowKey="phase" pagination={false} dataSource={phases} columns={[
-          { title: "环节", render: (_, row) => <>{STAGE_META[row.info.stage].icon} {row.info.label}</> },
+          { title: "环节", render: (_, row) => row.info.label },
           { title: "说明", render: (_, row) => <Text type="secondary">{row.info.hint}</Text> },
           { title: "时长", width: 110, render: (_, row) => formatDuration(row.seconds) },
         ]} />

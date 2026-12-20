@@ -52,7 +52,6 @@ from .sandbox_policy import (
 )
 
 INBOX_DIR = "inbox"
-INBOX_REF_PREFIX = f"sandbox:{INBOX_DIR}/"
 _MB = 1024 * 1024
 DEFAULT_INBOX_HOSTS = "gchat.qpic.cn,multimedia.nt.qq.com.cn,*.qq.com,*.qq.com.cn,*.qpic.cn"
 _FETCH_TIMEOUT = 45.0

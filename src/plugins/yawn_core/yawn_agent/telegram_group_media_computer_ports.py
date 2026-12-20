@@ -23,6 +23,7 @@ from src.yawn_telegram_adapter import Adapter
 from . import sandbox_policy
 from .sandbox_client import SandboxClient, SandboxError
 from .sandbox_inbox import Attachment as InboxAttachment
+from .sandbox_output import read_workspace_file
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
 from .schedule_wake import in_scheduled_wake
 from .telegram_group_file_catalog import (
@@ -42,7 +43,6 @@ from .tool_handlers.sandbox import (
     ScopedGroupPython,
     delete_workspace_file,
     list_workspace_files,
-    read_workspace_file,
     run_scoped_group_python,
 )
 from .tool_support import _tool_result_limit
@@ -104,9 +104,7 @@ def _deletion_path(
     if not raw.isprintable():
         return None
     try:
-        return parse_sandbox_ref(
-            SANDBOX_REF_PREFIX + raw.removeprefix(SANDBOX_REF_PREFIX)
-        )
+        return parse_sandbox_ref(raw)
     except ValueError:
         return None
 
@@ -190,7 +188,7 @@ async def run_group_file_kit(  # noqa: C901, PLR0913 - exact room and actor
     """Reuse the QQ kit and group quota; never run scheduled caller-supplied code."""
     from secrets import token_hex
 
-    from .private_computer import _cap_code, _parse_cap_output
+    from .computer_kits import capability_code, parse_output
     from .telegram_group_schedule_wake import TELEGRAM_GROUP_SCHEDULE_FILES
     from .telegram_private_background_tasks import (
         approved_telegram_file_kit,
@@ -230,19 +228,16 @@ async def run_group_file_kit(  # noqa: C901, PLR0913 - exact room and actor
             return False
         return await authorized()
 
-    code = _cap_code(capability, {
-        **kit["args"], "path": kit["args"]["path"].removeprefix(SANDBOX_REF_PREFIX),
-        "output": output,
-    })
+    code = capability_code(capability, {**kit["args"], "output": output})
     try:
         result = await run_scoped_group_python(
             code, context, ScopedGroupPython(client, workspace, execution_current),
         )
     except ToolError as error:
-        if error.code == ERROR_PERMISSION:
-            return "disabled"
+        return "disabled" if error.code == ERROR_PERMISSION else "not_sent"
+    if not result.result.get("ok"):
         return "not_sent"
-    detail = _parse_cap_output(str(result.result.get("stdout") or ""))
+    detail = parse_output(str(result.result.get("stdout") or ""))
     if not detail or detail.get("ok") is not True:
         return "not_sent"
     if not await execution_current():

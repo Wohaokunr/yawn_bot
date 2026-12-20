@@ -91,7 +91,7 @@ Apache-2.0 只覆盖 YawnBot Contributors 有权许可的仓库内容，不会�
 
 当前仓库检索未发现直接跟踪的 `.ttf`、`.svg` 或 `.webp` 文件；`.png/.jpg` 文本检索命中主要来自测试字符串。这个结果只用于缩小复核范围，**不能替代对实际 tracked tree 和依赖许可证的最终审计**。
 
-WebUI 通过 `@fontsource/zcool-kuaile` 再分发 ZCOOL KuaiLe 字体；其 OFL-1.1 copyright/license 文本已记录在 `THIRD_PARTY_NOTICES.md`，并随 Docker runtime image 一起复制。Python/npm 其他依赖仍按各自许可证发布，不因 YawnBot 使用 Apache-2.0 而改变。若项目未来 vendoring 第三方源码或静态资源，需要同步维护 NOTICE/third-party attribution。
+WebUI 已改用系统字体。早期版本再分发过 ZCOOL KuaiLe，其 OFL-1.1 copyright/license 文本已记录在 `THIRD_PARTY_NOTICES.md`，并随 Docker runtime image 一起复制。Python/npm 其他依赖仍按各自许可证发布，不因 YawnBot 使用 Apache-2.0 而改变。若项目未来 vendoring 第三方源码或静态资源，需要同步维护 NOTICE/third-party attribution。
 
 ## 6. 社区治理文件（阻断项）
 

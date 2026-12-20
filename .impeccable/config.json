@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "webui/src/theme-anime.css"
+        ],
+        "createdAt": "2026-11-07T15:06:44.179Z",
+        "reason": "Claude triage: L205 is the 3px selected-state bar on the sidebar menu item (.admin-menu .ant-menu-item-selected::before), not a card side-border; predates this session"
+      }
+    ]
+  }
+}

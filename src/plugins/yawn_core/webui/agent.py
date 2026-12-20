@@ -1,5 +1,5 @@
 # ruff: noqa: C901, FAST002, PLR0912, PLR0915, TC001, TID252
-"""Agent configuration, memory, privacy, relation and message endpoints."""
+"""Agent 运行诊断、执行轨迹和调试接口。"""
 
 from __future__ import annotations
 
@@ -12,10 +12,8 @@ from fastapi import APIRouter, HTTPException, Query, status
 from nonebot import logger
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from ..data_models.agent_audit import AgentAudit
-from ..data_models.agent_memory import AgentPrivacy
 from ..data_models.bot_user import BotUser
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
@@ -26,6 +24,7 @@ from ..llm import (
     resolve_llm_request,
     resolve_provider,
 )
+from ..platform.identity import Platform
 from ..platform.qq_bots import get_qq_bots as get_bots
 from ..yawn_agent import prompt_capture
 from ..yawn_agent.capabilities import (
@@ -52,6 +51,7 @@ from ..yawn_agent.execution_trace import (
     recent_execution_trace_summaries,
     trace_event,
 )
+from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from ..yawn_agent.persona import (
     effective_persona_card,
     persona_behavior,
@@ -62,14 +62,15 @@ from ..yawn_agent.persona import (
     resolve_persona_draft,
     resolve_persona_source,
 )
-from ..yawn_agent.proactive import (
-    _build_user_prompt,
-    _build_user_prompt_parts,
-    _decide_proactive_reply,
+from ..yawn_agent.proactive_policy import (
+    build_user_prompt,
+    build_user_prompt_parts,
+    decide_proactive_reply,
 )
 from ..yawn_agent.prompt import PROMPT_VERSION, build_prompt
 from ..yawn_agent.prompt_sections import use_draft_overrides
 from ..yawn_agent.speech_runtime import rhythm_preview
+from ..yawn_agent.telegram_group_capabilities import telegram_group_status
 from ..yawn_agent.tools import (
     build_tool_schemas,
     dialogue_tool_round_limit,
@@ -77,34 +78,11 @@ from ..yawn_agent.tools import (
     select_dialogue_tool_names,
     tool_permission_snapshot,
 )
-from . import (
-    agent_bond_routes as _agent_bond_routes,
-)
-from . import (
-    agent_config_routes as _agent_config_routes,
-)
-from . import (
-    agent_memory_routes as _agent_memory_routes,
-)
-from . import (
-    agent_message_routes as _agent_message_routes,
-)
-from . import (
-    agent_persona_routes as _agent_persona_routes,
-)
-from . import (
-    agent_privacy_routes as _agent_privacy_routes,
-)
-from . import (
-    agent_relation_routes as _agent_relation_routes,
-)
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
-from .route_helpers import check_version, require_group
-from .route_models import (
-    AgentDebugRunBody,
-)
+from .route_helpers import require_group
+from .route_models import AgentDebugRunBody
 from .service import (
     agent_activity,
     agent_diagnostics,
@@ -112,64 +90,24 @@ from .service import (
     serialize_agent_audit,
 )
 
-
-def _sync_split_route_runtime(module: Any) -> None:
-    """保持旧 ``webui.agent`` monkeypatch 入口对直接函数调用仍然有效。"""
-
-    module.get_session = get_session
-    module.require_group = require_group
-    module.check_version = check_version
-    module.hub = hub
-    module.now_beijing = now_beijing
-    module.IntegrityError = IntegrityError
-
-
-async def get_memory_subjects(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    _sync_split_route_runtime(_agent_memory_routes)
-    return await _agent_memory_routes.get_memory_subjects(*args, **kwargs)
-
-
-async def get_relation_graph(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    _sync_split_route_runtime(_agent_relation_routes)
-    return await _agent_relation_routes.get_relation_graph(*args, **kwargs)
-
-
-async def create_relation(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    _sync_split_route_runtime(_agent_relation_routes)
-    return await _agent_relation_routes.create_relation(*args, **kwargs)
-
-
-async def update_relation(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    _sync_split_route_runtime(_agent_relation_routes)
-    return await _agent_relation_routes.update_relation(*args, **kwargs)
-
-
-router = APIRouter()
-_debug_router = APIRouter(prefix=API_PATH)
+router = APIRouter(prefix=API_PATH)
 _AGENT_DEBUG_RUNS = asyncio.Semaphore(2)
 _DEBUG_HISTORY_LIMIT = 40
 _DEBUG_MEMORY_LIMIT = 30
 _DEBUG_RELATION_LIMIT = 20
 _DEBUG_TIMEOUT_SECONDS = 30.0
-_SUBJECT_MEMORY_TYPES = _agent_memory_routes._SUBJECT_MEMORY_TYPES
 
 
-
-
-
-
-
-
-@_debug_router.get("/agent/groups/{group_id}/diagnostics")
+@router.get("/agent/groups/{group_id}/diagnostics")
 async def get_agent_diagnostics(
     group_id: int, _session: AdminReadSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
-        return ok(await agent_diagnostics(db, group_id))
+        group = await require_group(db, group_id)
+        return ok(await agent_diagnostics(db, group_id, group=group))
 
 
-@_debug_router.get("/agent/groups/{group_id}/activity")
+@router.get("/agent/groups/{group_id}/activity")
 async def get_agent_activity(
     group_id: int,
     _session: AdminReadSession,
@@ -182,7 +120,7 @@ async def get_agent_activity(
         return ok(await agent_activity(db, group_id, now=now_beijing(), hours=hours))
 
 
-@_debug_router.get("/agent/groups/{group_id}/tool-usage")
+@router.get("/agent/groups/{group_id}/tool-usage")
 async def get_agent_tool_usage(
     group_id: int,
     _session: AdminReadSession,
@@ -195,7 +133,7 @@ async def get_agent_tool_usage(
         return ok(await agent_tool_usage(db, group_id, now=now_beijing(), days=days))
 
 
-@_debug_router.post("/agent/groups/{group_id}/conversation/close")
+@router.post("/agent/groups/{group_id}/conversation/close")
 async def close_agent_conversation(
     group_id: int, _session: AdminWriteSession
 ) -> dict[str, Any]:
@@ -208,38 +146,55 @@ async def close_agent_conversation(
     return ok({"groupId": str(group_id), "closed": closed})
 
 
-@_debug_router.get("/agent/groups/{group_id}/capabilities")
+@router.get("/agent/groups/{group_id}/capabilities")
 async def get_agent_capabilities(
     group_id: int, _session: AdminReadSession
 ) -> dict[str, Any]:
+    return ok(await _group_capabilities(group_id, refresh=False))
+
+
+async def _group_capabilities(group_id: int, *, refresh: bool) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
-    bots = _debug_bots()
-    if not bots:
-        return ok(
-            {
-                "botId": None,
-                "groupId": str(group_id),
-                "offline": True,
-                "action": {
-                    "cached": False,
-                    "role": "offline",
-                    "canManage": False,
-                    "actions": [],
-                    "degraded": True,
-                    "lastError": "bot_offline",
-                    "probedAt": None,
-                    "cacheRemainingSeconds": 0,
-                },
-                "segments": [],
+        group = await require_group(db, group_id)
+        base = {"groupId": str(group_id), "platform": group.platform}
+        if group.platform == Platform.TELEGRAM:
+            native = await telegram_group_status(db, group.platform_id)
+            return {
+                **base,
+                "offline": not native["online"],
+                "native": {**native, "receivers": len(native["receivers"])},
             }
-        )
-    bot = bots[0]
-    await probe_group_capabilities(bot, group_id)
-    return ok({"offline": False, **capability_runtime_snapshot(bot, group_id)})
+        if group.platform != Platform.QQ:
+            raise HTTPException(status.HTTP_409_CONFLICT, "此平台尚未接入群能力查询")
+        bots = _debug_bots()
+        if not bots:
+            if refresh:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Bot 当前离线，无法重新探测能力"
+                )
+            return {
+                **base, "botId": None, "offline": True, "segments": [],
+                "action": {
+                    "cached": False, "role": "offline", "canManage": False,
+                    "actions": [], "degraded": True, "lastError": "bot_offline",
+                    "probedAt": None, "cacheRemainingSeconds": 0,
+                },
+            }
+        bot = bots[0]
+        if len(bots) > 1:
+            recent = await db.scalar(
+                select(GroupAgentMessage.bot_id)
+                .where(GroupAgentMessage.group_id == group_id)
+                .order_by(GroupAgentMessage.id.desc()).limit(1)
+            )
+            bot = next((item for item in bots if item.self_id == str(recent)), bot)
+    if refresh:
+        clear_group_capability_cache(bot, group_id)
+    await probe_group_capabilities(bot, group_id, refresh=refresh)
+    return {**base, "offline": False, **capability_runtime_snapshot(bot, group_id)}
 
 
-@_debug_router.get("/agent/groups/{group_id}/execution-traces")
+@router.get("/agent/groups/{group_id}/execution-traces")
 async def get_agent_execution_traces(  # noqa: PLR0913, PLR0917
     group_id: int,
     _session: AdminReadSession,
@@ -248,7 +203,9 @@ async def get_agent_execution_traces(  # noqa: PLR0913, PLR0917
     trigger_source: str | None = Query(
         default=None, alias="triggerSource", max_length=40
     ),
-    actor_user_id: int | None = Query(default=None, alias="actorUserId", gt=0),
+    actor_user_id: int | None = Query(
+        default=None, alias="actorUserId", ge=-(2**63), lt=2**63
+    ),
     source: str | None = Query(default=None, max_length=16),
 ) -> dict[str, Any]:
     """返回当前进程内最近真实 Agent 执行的轻量摘要。
@@ -271,7 +228,7 @@ async def get_agent_execution_traces(  # noqa: PLR0913, PLR0917
     )
 
 
-@_debug_router.get("/agent/groups/{group_id}/execution-traces/stats")
+@router.get("/agent/groups/{group_id}/execution-traces/stats")
 async def get_agent_execution_trace_stats(
     group_id: int, _session: AdminReadSession
 ) -> dict[str, Any]:
@@ -282,7 +239,7 @@ async def get_agent_execution_trace_stats(
     return ok(execution_trace_stats(group_id))
 
 
-@_debug_router.delete("/agent/groups/{group_id}/execution-traces")
+@router.delete("/agent/groups/{group_id}/execution-traces")
 async def clear_agent_execution_traces(
     group_id: int, _session: AdminWriteSession
 ) -> dict[str, Any]:
@@ -294,7 +251,7 @@ async def clear_agent_execution_traces(
     return ok({"groupId": str(group_id), "cleared": cleared})
 
 
-@_debug_router.get("/agent/groups/{group_id}/execution-traces/{trace_id}")
+@router.get("/agent/groups/{group_id}/execution-traces/{trace_id}")
 async def get_agent_execution_trace(
     group_id: int, trace_id: str, _session: AdminReadSession
 ) -> dict[str, Any]:
@@ -312,7 +269,7 @@ _TRACE_AUDIT_SCAN_LIMIT = 500
 _TRACE_ID_MAX_CHARS = 64
 
 
-@_debug_router.get("/agent/groups/{group_id}/execution-traces/{trace_id}/audits")
+@router.get("/agent/groups/{group_id}/execution-traces/{trace_id}/audits")
 async def get_agent_execution_trace_audits(
     group_id: int, trace_id: str, _session: AdminReadSession
 ) -> dict[str, Any]:
@@ -347,78 +304,11 @@ async def get_agent_execution_trace_audits(
     return ok(matched)
 
 
-@_debug_router.post("/agent/groups/{group_id}/capabilities/refresh")
+@router.post("/agent/groups/{group_id}/capabilities/refresh")
 async def refresh_agent_capabilities(
     group_id: int, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    async with get_session() as db:
-        await require_group(db, group_id)
-    bots = _debug_bots()
-    if not bots:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Bot 当前离线，无法重新探测能力")
-    bot = bots[0]
-    clear_group_capability_cache(bot, group_id)
-    await probe_group_capabilities(bot, group_id, refresh=True)
-    return ok({"offline": False, **capability_runtime_snapshot(bot, group_id)})
-
-
-
-
-
-
-
-
-
-
-
-
-# 成员画像面板的成员索引口径：profile/core/manual 都是按成员沉淀的可读事实
-# （对话注入同口径），群级行（subject=0）与 summary 不参与。
-
-
-
-
-
-
-
-
-# 手动整理是重操作（LLM 摘要可达数十秒）：后台执行并按群防重复触发。
-_compact_inflight: set[int] = set()
-_bg_tasks: set[asyncio.Task[None]] = set()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    return ok(await _group_capabilities(group_id, refresh=True))
 
 
 def _debug_context_stats(context: dict[str, Any]) -> dict[str, Any]:
@@ -491,7 +381,7 @@ def _debug_model_payload(result: Any, mode: str) -> dict[str, Any]:
     if mode == "dialogue" and content and not payload["toolCalls"]:
         payload["delivery"] = _debug_delivery_preview(text=content)
     if mode != "dialogue" and content:
-        decision = _decide_proactive_reply(content)
+        decision = decide_proactive_reply(content)
         if decision.should_speak:
             payload["delivery"] = _debug_delivery_preview(
                 text=decision.text, segments=list(decision.segments)
@@ -548,7 +438,7 @@ async def _run_debug_completion(
         )
 
 
-@_debug_router.post("/agent/groups/{group_id}/debug/run")
+@router.post("/agent/groups/{group_id}/debug/run")
 async def run_agent_debug(
     group_id: int, body: AgentDebugRunBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
@@ -571,7 +461,12 @@ async def run_agent_debug(
 
 async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
+        group = await require_group(db, group_id)
+        if group.platform != Platform.QQ:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "此平台需要真实消息的授权上下文，无法执行 OneBot 模拟，请查看执行轨迹",
+            )
         config = await db.get(GroupAgentConfig, group_id)
         if config is None:
             config = GroupAgentConfig(group_id=group_id)
@@ -622,18 +517,7 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             actor_title = member.title
             received_at = now_beijing()
 
-        opted_out = set(
-            (
-                await db.execute(
-                    select(AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id == group_id,
-                        AgentPrivacy.opted_out.is_(True),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        opted_out = await opted_out_user_ids(db, group_id)
         if actor_user_id in opted_out:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "消息不存在或成员已退出记忆")
 
@@ -914,7 +798,7 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
         user_prompt = (
             current_turn.content
             if body.mode == "dialogue"
-            else _build_user_prompt(
+            else build_user_prompt(
                 body.mode,
                 config,
                 turn=2 if body.mode == "followup" else 1,
@@ -936,7 +820,7 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             user_prompt_parts=(
                 None
                 if body.mode == "dialogue"
-                else _build_user_prompt_parts(
+                else build_user_prompt_parts(
                     body.mode,
                     config,
                     turn=2 if body.mode == "followup" else 1,
@@ -1150,18 +1034,3 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             "executionTrace": debug_trace.as_dict(),
         }
     return ok(payload)
-
-
-
-
-for _route_group in (
-    _agent_config_routes.router.routes,
-    _agent_persona_routes.router.routes,
-    _agent_memory_routes.router.routes,
-    _agent_relation_routes.router.routes,
-    _agent_bond_routes.router.routes,
-    _agent_message_routes.router.routes,
-    _agent_privacy_routes.router.routes,
-    _debug_router.routes,
-):
-    router.routes.extend(_route_group)

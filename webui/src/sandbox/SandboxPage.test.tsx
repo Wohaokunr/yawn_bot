@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({ api: vi.fn() }));
 
 vi.mock("../api", () => ({
   api: state.api,
-  getCsrfToken: () => "csrf",
   ApiError: class ApiError extends Error {
     status: number;
     fields: Record<string, string>;
@@ -58,6 +57,7 @@ const settings: SandboxSettings = {
 function status(overrides: Partial<SandboxStatus> = {}): SandboxStatus {
   return {
     state: "ready",
+    consoleAvailable: true,
     online: true,
     configured: true,
     transport: "unix",
@@ -84,7 +84,7 @@ function status(overrides: Partial<SandboxStatus> = {}): SandboxStatus {
       maxUploadMb: 20,
     },
     settings,
-    usage: { day: "2026-10-24", totalRuns: 7, groups: [{ groupId: "123456", runs: 7 }], members: [], groupLimit: 120, memberLimit: 20 },
+    usage: { groups: 1, groupRuns: 7, privateRuns: 0 },
     ...overrides,
   };
 }
@@ -156,34 +156,71 @@ describe("SandboxPage", () => {
       return Promise.reject(new Error(`unexpected API: ${path}`));
     });
     renderPage();
-    expect(await screen.findByText("代码沙箱 · 运行中")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "虚拟电脑 · 运行中" })).toBeTruthy();
     expect(screen.getAllByText("无网络").length).toBeGreaterThan(0);
     expect(screen.getByText("独立用户")).toBeTruthy();
     expect(await screen.findByText("75%")).toBeTruthy();
     expect(screen.getByText("摸鱼群（123456）")).toBeTruthy();
   });
 
+  it("统计读取失败保留在线状态，可单独重试", async () => {
+    let failed = false;
+    state.api.mockImplementation((path: string) => {
+      if (path.startsWith("/sandbox/status")) return Promise.resolve({ data: status(), meta: {} });
+      if (!failed) {
+        failed = true;
+        return Promise.reject(new Error("运行统计读取失败"));
+      }
+      return Promise.resolve({ data: stats, meta: {} });
+    });
+    renderPage();
+    expect(await screen.findByText("运行统计读取失败")).toBeTruthy();
+    expect(screen.queryByText("沙箱离线")).toBeNull();
+    expect(screen.queryByText("最近 24 小时还没有执行记录")).toBeNull();
+    expect(screen.getByRole("heading", { name: "虚拟电脑 · 运行中" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+    expect(await screen.findByText("75%")).toBeTruthy();
+  });
+
   it("离线时降级展示而不是报错，并能重新检测", async () => {
     state.api.mockImplementation((path: string) => {
+      if (path === "/sandbox/kits") return Promise.resolve({ data: [
+        { pack: "image", title: "图片", what: "图像处理", capabilities: [
+          { name: "image.resize", does: "调整尺寸", args: "path, width", required: ["path"], notes: {} },
+        ] },
+      ] });
       if (path.startsWith("/sandbox/status")) {
         return Promise.resolve({
-          data: status({ state: "offline", online: false, health: null, error: { code: "offline", message: "代码沙箱未运行或无法连接" } }),
+          data: status({ state: "offline", consoleAvailable: false, online: false, health: null, error: { code: "offline", message: "代码沙箱未运行或无法连接" } }),
           meta: {},
         });
       }
       return Promise.reject(new Error(`unexpected API: ${path}`));
     });
     renderPage();
-    expect(await screen.findByText("代码沙箱 · 离线")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "虚拟电脑 · 离线" })).toBeTruthy();
     expect(screen.getByText("代码沙箱未运行或无法连接")).toBeTruthy();
+    fireEvent.click(await screen.findByText("image.resize"));
+    expect(screen.getByText(/必填参数.*path/)).toBeVisible();
+    expect(screen.queryByText("运行历史")).toBeNull();
+    fireEvent.change(screen.getByLabelText("搜索能力目录"), { target: { value: "无匹配" } });
+    expect(screen.getByText(/没有匹配的能力/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /重新检测/ }));
     await waitFor(() => expect(state.api.mock.calls.some(([path]) => path === "/sandbox/status?refresh=true")).toBe(true));
     expect(state.api.mock.calls.some(([path]) => path === "/sandbox/stats")).toBe(false);
   });
 
   it("控制台运行代码并展示输出与产物", async () => {
+    const connected = status();
+    const health = connected.health!;
+    health.isolation.checks.networkDisabled = false;
+    health.isolation.checks.networkGuarded = true;
+    health.network = {
+      attached: true, control: true, blockPrivate: true, defaultAllowed: true,
+      guarded: true, ipv6: false, blockedWorkspaces: 0, error: null,
+    };
     state.api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path.startsWith("/sandbox/status")) return Promise.resolve({ data: status(), meta: {} });
+      if (path.startsWith("/sandbox/status")) return Promise.resolve({ data: connected, meta: {} });
       if (path === "/sandbox/workspaces") return Promise.resolve({ data: { items: [] }, meta: {} });
       if (path.startsWith("/sandbox/workspaces/admin/files")) return Promise.resolve({ data: { items: [], total: 0, usage: { bytes: 0, files: 0 } }, meta: {} });
       if (path === "/sandbox/console/run") {
@@ -219,6 +256,7 @@ describe("SandboxPage", () => {
     });
     renderPage("?sandbox.tab=console");
     const editor = await screen.findByLabelText("Python 代码");
+    expect(screen.getByText(/控制台默认允许外网/)).toBeTruthy();
     fireEvent.change(editor, { target: { value: "print('hello sandbox')" } });
     fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
     expect(await screen.findByText("hello sandbox")).toBeTruthy();
@@ -234,7 +272,7 @@ describe("SandboxPage", () => {
         return Promise.resolve({ data: { settings: saved }, meta: {} });
       }
       if (path === "/sandbox/settings") return Promise.resolve({ data: { settings, defaults: settings }, meta: {} });
-      if (path === "/sandbox/usage") return Promise.resolve({ data: status().usage, meta: {} });
+      if (path === "/sandbox/usage") return Promise.resolve({ data: { day: "2026-10-24", totalRuns: 7, groups: [], members: [], private: [], groupLimit: 120, memberLimit: 20 }, meta: {} });
       return Promise.reject(new Error(`unexpected API: ${path}`));
     });
     renderPage("?sandbox.tab=policy");
@@ -289,7 +327,7 @@ describe("SandboxPage", () => {
     });
     renderPage("?sandbox.tab=inbox");
     expect(await screen.findByText("报表.xlsx")).toBeTruthy();
-    expect(screen.getByText(/附件 今日 1 个/)).toBeTruthy();
+    expect(screen.getByText(/今日入箱 1 个/)).toBeTruthy();
     expect(screen.getByText("50%")).toBeTruthy();
     expect(screen.getByText("需要管理员")).toBeTruthy();
     expect(screen.getAllByText(/enableLocalFile2Url/).length).toBeGreaterThan(0);
@@ -338,7 +376,7 @@ describe("SandboxPage", () => {
         return Promise.resolve({ data: { settings: saved }, meta: {} });
       }
       if (path === "/sandbox/settings") return Promise.resolve({ data: { settings, defaults: settings }, meta: {} });
-      if (path === "/sandbox/usage") return Promise.resolve({ data: status().usage, meta: {} });
+      if (path === "/sandbox/usage") return Promise.resolve({ data: { day: "2026-10-24", totalRuns: 7, groups: [], members: [], private: [], groupLimit: 120, memberLimit: 20 }, meta: {} });
       return Promise.reject(new Error(`unexpected API: ${path}`));
     });
     renderPage("?sandbox.tab=policy");
@@ -363,7 +401,7 @@ describe("SandboxPage", () => {
     renderPage("?sandbox.tab=console&sandbox.consoleWs=g123456&sandbox.open=inbox%2F%E5%9B%BE%E7%89%87_ab12.png&sandbox.openKind=image");
     const editor = (await screen.findByLabelText("Python 代码")) as HTMLTextAreaElement;
     expect(editor.value).toContain('Image.open("inbox/图片_ab12.png")');
-    expect(await screen.findByText("你正在群工作区里运行")).toBeTruthy();
+    expect(await screen.findByText("当前工作区 · 群 123456")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("location").textContent).not.toContain("sandbox.open="));
   });
 });

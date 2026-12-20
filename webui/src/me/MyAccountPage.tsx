@@ -3,7 +3,9 @@ import { Alert, App as AntApp, Button, Card, Collapse, Descriptions, Form, Input
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { setCsrfToken } from "../api";
+import { notifySessionChange } from "../auth-session";
 import { PageHeader, QueryErrorAlert, useApiQuery } from "../shared";
+import { formatEpoch } from "../time";
 import { meApi } from "./me-api";
 import { EXPORT_URL, spaceApi } from "./me-space-api";
 import { formatQqTime, passwordProblem, passwordStrength } from "./me-meta";
@@ -23,12 +25,6 @@ const SOURCE_LABEL: Record<string, string> = {
   setup_code: "网页 · 设置码",
   webui: "网页 · 修改密码",
 };
-
-/** 秒级时间戳 → 北京时间 “YYYY-MM-DD HH:mm”（和后端其他时间同口径）；缺值或 0 显示 “—”，不显示 1970 年 */
-export function formatBeijing(epochSeconds: number | null | undefined): string {
-  if (!epochSeconds || !Number.isFinite(epochSeconds) || epochSeconds <= 0) return "—";
-  return formatQqTime(new Date((epochSeconds + 8 * 3600) * 1000).toISOString());
-}
 
 const CLEARABLE: Array<{ section: ClearSection; label: string; count: string }> = [
   { section: "todos", label: "待办", count: "todos" },
@@ -131,7 +127,8 @@ export function MyAccountPage({ onLoggedOut }: { onLoggedOut: () => void }): Rea
     setError("");
     try {
       const result = await meApi.changePassword(values.current, values.next);
-      setCsrfToken(result.csrfToken, "user");
+      setCsrfToken(result.csrfToken, "user", result.sessionKey);
+      notifySessionChange();
       form.resetFields();
       message.success("密码已修改，其他设备已退出登录");
       query.reload();
@@ -145,9 +142,9 @@ export function MyAccountPage({ onLoggedOut }: { onLoggedOut: () => void }): Rea
   const logoutAll = async (): Promise<void> => {
     try {
       await meApi.logoutAll();
-    } finally {
-      setCsrfToken("", null);
       onLoggedOut();
+    } catch (reason) {
+      message.error(reason instanceof Error ? reason.message : "未能让所有设备退出，请重试");
     }
   };
 
@@ -168,7 +165,7 @@ export function MyAccountPage({ onLoggedOut }: { onLoggedOut: () => void }): Rea
           <Descriptions.Item label="上次登录">{formatQqTime(me?.account?.lastLoginAt)}</Descriptions.Item>
           {me?.sessionExpiresAt ? (
             <Descriptions.Item label="本次登录到期">
-              {formatBeijing(me.sessionExpiresAt)}
+              {formatEpoch(me.sessionExpiresAt).slice(0, 16)}
               {me.sessionRemember && <Text type="secondary"> · 自动登录（使用中会顺延）</Text>}
             </Descriptions.Item>
           ) : null}

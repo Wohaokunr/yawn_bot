@@ -38,7 +38,7 @@ class FeatureOverrideBody(BaseModel):
 
 
 class FeatureBatchBody(BaseModel):
-    """批量设置功能覆盖：ids 是群号或 QQ 号（字符串避免 JS 大数精度问题）。"""
+    """批量设置功能覆盖：ids 是群或用户的内部编号（字符串避免 JS 大数精度问题）。"""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -151,16 +151,6 @@ class AgentConfigPatch(BaseModel):
 
     version: str | None = None
     enabled: bool | None = None
-    # Deprecated compatibility input; new clients use independent flags.
-    trigger_mode: (
-        Literal[
-            "mention_only",
-            "mention_or_reply",
-            "explicit_wakeup",
-            "mention_or_proactive",
-        ]
-        | None
-    ) = Field(default=None, alias="triggerMode")
     reply_trigger_enabled: bool | None = Field(
         default=None, alias="replyTriggerEnabled"
     )
@@ -278,6 +268,17 @@ PromptOverrideMode = Literal[
 ]
 
 
+def _nonzero_id(value: int) -> int:
+    if value == 0:
+        raise ValueError("编号不能为 0")
+    return value
+
+
+EntityId = Annotated[
+    int, Field(ge=-(2**63), le=2**63 - 1), AfterValidator(_nonzero_id)
+]
+
+
 class PromptDraftOverride(BaseModel):
     """未保存的提示词分段草稿（只用于预览）。"""
 
@@ -291,7 +292,7 @@ class PromptOverrideBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     scope: Literal["global", "group"] = "global"
-    group_id: int | None = Field(default=None, alias="groupId", gt=0)
+    group_id: EntityId | None = Field(default=None, alias="groupId")
     mode: Literal["replace", "append", "prepend", "disable", "builtin"]
     text: str = Field(default="", max_length=12_000)
     note: str = Field(default="", max_length=200)
@@ -320,7 +321,7 @@ class PromptBulkBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     scope: Literal["global", "group"] = "global"
-    group_id: int | None = Field(default=None, alias="groupId", gt=0)
+    group_id: EntityId | None = Field(default=None, alias="groupId")
     changes: list[PromptBulkChange] = Field(default_factory=list, max_length=400)
     confirm_safety: bool = Field(default=False, alias="confirmSafety")
     expected_revision: int | None = Field(default=None, alias="expectedRevision", ge=0)
@@ -370,17 +371,6 @@ class AgentDebugRunBody(BaseModel):
         return self
 
 
-def _nonzero_memory_member_id(value: int) -> int:
-    if value == 0:
-        raise ValueError("成员标识不能为 0")
-    return value
-
-
-_MemoryMemberId = Annotated[
-    int, Field(ge=-(2**63), le=2**63 - 1), AfterValidator(_nonzero_memory_member_id)
-]
-
-
 class MemoryCreateBody(BaseModel):
     """手动新增记忆；manual/core 是运维置顶事实，无整理任务回写。"""
 
@@ -389,8 +379,8 @@ class MemoryCreateBody(BaseModel):
     type: Literal["summary", "profile", "manual", "core"]
     key: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=2000)
-    subject_user_id: _MemoryMemberId | None = Field(default=None, alias="subjectUserId")
-    related_user_ids: list[_MemoryMemberId] = Field(
+    subject_user_id: EntityId | None = Field(default=None, alias="subjectUserId")
+    related_user_ids: list[EntityId] = Field(
         default_factory=list, max_length=100, alias="relatedUserIds"
     )
     salience: float = Field(default=0.7, ge=0, le=1)
@@ -431,24 +421,27 @@ class RelationCreateBody(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    subject_user_id: Annotated[int, Field(gt=0)] = Field(alias="subjectUserId")
-    object_user_id: Annotated[int, Field(gt=0)] = Field(alias="objectUserId")
+    subject_user_id: EntityId = Field(alias="subjectUserId")
+    object_user_id: EntityId = Field(alias="objectUserId")
+    also_reverse: bool = Field(default=False, alias="alsoReverse")
     type: str = Field(min_length=1, max_length=32)
     note: str = Field(default="", max_length=200)
     confidence: float = Field(default=0.9, ge=0, le=1)
 
 
-class RelationBatchDeleteBody(BaseModel):
-    """批量删除关系边，单次最多 200 条，防止误操作清空整群。"""
+class RelationBatchBody(BaseModel):
+    """批量操作本群可见关系，每次最多 200 条。"""
 
     ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=200)
 
 
 class RelationPatchBody(BaseModel):
-    """只允许改备注与置信度；类型/两端属于边身份，改动请删除后重建。"""
+    """只能在原两位成员间改变方向。传目标主体，重复提交时不会再次翻转。"""
 
     model_config = ConfigDict(populate_by_name=True)
 
+    subject_user_id: EntityId | None = Field(default=None, alias="subjectUserId")
+    type: str | None = Field(default=None, min_length=1, max_length=32)
     note: str | None = Field(default=None, max_length=200)
     confidence: float | None = Field(default=None, ge=0, le=1)
 

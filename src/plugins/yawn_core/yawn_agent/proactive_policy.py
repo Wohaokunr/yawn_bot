@@ -170,10 +170,6 @@ class ProactiveDecision:
         return self.decision.confidence
 
     @property
-    def speak_decision(self) -> SpeakDecision:
-        return self.decision
-
-    @property
     def should_speak(self) -> bool:
         return self.decision.should_speak and (bool(self.text) or bool(self.segments))
 

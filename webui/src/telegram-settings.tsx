@@ -1,6 +1,8 @@
 import { Alert, Button, Card, Flex, Input, Typography } from "antd";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "./api";
+import { notifyConfigChange } from "./deployment";
+import { useEntityRefresh, useUnsavedChanges } from "./shared";
 
 type Mode = "polling" | "webhook";
 
@@ -36,6 +38,10 @@ function SettingsEditor({ data, onSave, onReload }: {
   const mode = draftMode ?? data.mode;
   const modeChanged = mode !== data.mode;
   const changed = Boolean(token.trim() || proxy.trim() || modeChanged);
+  useUnsavedChanges(changed);
+  useEntityRefresh(() => {
+    if (!changed && !busy && !confirm) onReload();
+  }, { resources: ["deployment", "telegram-capabilities"] });
   const hasToken = token.trim() ? /^[1-9][0-9]*:[A-Za-z0-9_-]+$/.test(token.trim()) : data.tokenConfigured;
   const canSwitchToWebhook = data.webhookAvailable && hasToken;
   const invalidSwitch = modeChanged && mode === "webhook" && !canSwitchToWebhook;
@@ -52,6 +58,7 @@ function SettingsEditor({ data, onSave, onReload }: {
       });
       setDraftMode(null);
       onSave(result.data);
+      notifyConfigChange("telegram-settings");
       setNotice({ type: "success", text: "配置已保存，重启后生效。当前连接未变更。" });
     } catch (reason) {
       const stale = reason instanceof ApiError && reason.status === 409;
@@ -144,7 +151,7 @@ export default function TelegramSettings(): React.JSX.Element {
   return (
     <Card title="Telegram 连接设置">
       <Flex vertical gap="small">
-        <Typography.Paragraph>单 Bot 可选择长轮询或 Webhook，保存后需重启才会切换。启用前先在 DRIVER 中配置 +~httpx；回调地址与机器人列表仍由部署端管理。</Typography.Paragraph>
+        <Typography.Paragraph>单 Bot 可选择长轮询或 Webhook，保存后需重启才会切换。可在「管理平台接入」检查 HTTP 客户端。回调地址与机器人列表由部署端管理。</Typography.Paragraph>
         {open ? <SettingsPanel /> : <Button onClick={() => setOpen(true)}>打开单 Bot 设置</Button>}
       </Flex>
     </Card>

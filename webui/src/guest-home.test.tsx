@@ -21,7 +21,8 @@ vi.mock("./relation-graph", () => ({
   RelationGraphView: () => <div>relation graph</div>,
 }));
 
-import { GuestGroupPage, isGuestTabAllowed } from "./guest-home";
+import { ApiError } from "./api";
+import { GuestGroupsPage, GuestGroupPage, isGuestTabAllowed } from "./guest-home";
 
 function LocationProbe(): React.JSX.Element {
   const location = useLocation();
@@ -151,6 +152,49 @@ describe("guest group route", () => {
     expect(await screen.findByText("relation graph")).toBeInTheDocument();
     paths = state.api.mock.calls.map(([path]) => String(path));
     expect(paths).toContain("/agent/groups/100/relations/graph");
+  });
+
+  it("links directly to the three views of each allowed group", async () => {
+    state.api.mockResolvedValue({ data: [{ groupId: "-8", groupName: "观测站", memberCount: 7 }], meta: { total: 1 } });
+    render(<MemoryRouter><GuestGroupsPage /></MemoryRouter>);
+    expect(await screen.findByText("观测站")).toBeVisible();
+    expect(screen.getByRole("link", { name: "关系边" })).toHaveAttribute("href", "/guest/-8?tab=relations");
+    expect(screen.getByRole("link", { name: "成员画像" })).toHaveAttribute("href", "/guest/-8?tab=profiles");
+    expect(state.api).toHaveBeenCalledTimes(1);
+  });
+
+  it("从访客目录进入群聊再返回，保留关键词与页码，拒绝带入管理参数", async () => {
+    const group = { groupId: "100", groupName: "测试群", memberCount: 42 };
+    state.api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/guest/groups?")) return { data: [group], meta: { total: 41 } };
+      if (path === "/groups/100") return { data: group, meta: {} };
+      if (path.startsWith("/agent/groups/100/memories?")) return { data: [], meta: { total: 0 } };
+      throw new Error("unexpected " + path);
+    });
+    render(<MemoryRouter initialEntries={["/guest?groups.q=群&groups.page=3&groups.platform=qq&tab=debug"]}>
+      <Routes>
+        <Route path="guest" element={<GuestGroupsPage />} />
+        <Route path="guest/:groupId" element={<GuestGroupPage />} />
+      </Routes>
+    </MemoryRouter>);
+    const link = await screen.findByRole("link", { name: "记忆" });
+    expect(screen.getByRole("textbox")).toHaveValue("群");
+    expect(link.getAttribute("href")).not.toMatch(/platform|debug/);
+    fireEvent.click(link);
+    fireEvent.click(await screen.findByRole("link", { name: "返回群聊列表" }));
+    expect(await screen.findByRole("textbox")).toHaveValue("群");
+    await waitFor(() => expect(state.api.mock.calls.filter(([path]) =>
+      path === "/guest/groups?page=3&pageSize=20&search=" + encodeURIComponent("群")
+    )).toHaveLength(2));
+  });
+
+  it("does not request any panel when group access is revoked", async () => {
+    state.api.mockRejectedValue(new ApiError(403, "拒绝"));
+    render(<MemoryRouter initialEntries={["/guest/100?tab=profiles"]}>
+      <Routes><Route path="guest/:groupId" element={<GuestGroupPage />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByText("群聊访问已收回")).toBeVisible();
+    expect(state.api).toHaveBeenCalledTimes(1);
   });
 
   it("only recognizes the three guest tabs", () => {

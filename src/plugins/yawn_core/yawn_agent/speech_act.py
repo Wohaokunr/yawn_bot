@@ -9,8 +9,9 @@ follow-up in the same message.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from .context import CurrentTurn, turn_prompt_payload
 from .context_history import (
     INTERACTION_PING_ACK,
     INTERACTION_REPAIR,
@@ -25,9 +26,6 @@ from .speech import (
     SPEECH_SCENE_TOOL_RESULT,
     normalize_speech_scene,
 )
-
-if TYPE_CHECKING:
-    from .context import CurrentTurn
 
 SPEECH_ACT_ANSWER = "answer"
 SPEECH_ACT_ACKNOWLEDGE = "acknowledge"
@@ -82,18 +80,6 @@ class SpeechActPlan:
         }
 
 
-def _turn_payload(current_turn: CurrentTurn | dict[str, Any] | None) -> dict[str, Any]:
-    if current_turn is None:
-        return {}
-    if isinstance(current_turn, dict):
-        return dict(current_turn)
-    prompt_dict = getattr(current_turn, "prompt_dict", None)
-    if callable(prompt_dict):
-        value = prompt_dict()
-        return dict(value) if isinstance(value, dict) else {}
-    return {}
-
-
 def plan_speech_act(
     current_turn: CurrentTurn | dict[str, Any] | None,
     *,
@@ -101,7 +87,7 @@ def plan_speech_act(
     effective_turn: EffectiveTurn | None = None,
 ) -> SpeechActPlan:
     normalized_scene = normalize_speech_scene(scene)
-    payload = _turn_payload(current_turn)
+    payload = turn_prompt_payload(current_turn)
     content = str(payload.get("content") or "").strip()
     compact = "".join(content.split()).rstrip("。.!！?？~")
     interaction_kind = effective_turn.interaction_kind if effective_turn else ""

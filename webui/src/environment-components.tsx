@@ -1,5 +1,13 @@
 import {
+  ApiOutlined,
+  AppstoreOutlined,
+  BookOutlined,
   CheckCircleFilled,
+  ControlOutlined,
+  DeploymentUnitOutlined,
+  RobotOutlined,
+  SafetyOutlined,
+  ThunderboltOutlined,
   CloseCircleFilled,
   DeleteOutlined,
   ExclamationCircleFilled,
@@ -27,6 +35,16 @@ import type { EnvironmentCategory } from "./environment-fields";
 import type { EnvironmentDiagnostic, LLMProviderSnapshot } from "./types";
 
 const { Text } = Typography;
+
+const categoryIcons: Record<string, React.ReactNode> = {
+  models: <DeploymentUnitOutlined />,
+  runtime: <ApiOutlined />,
+  webui: <SafetyOutlined />,
+  agent: <RobotOutlined />,
+  games: <ThunderboltOutlined />,
+  fanqie: <BookOutlined />,
+  other: <ControlOutlined />,
+};
 
 export interface LLMProviderDraft extends LLMProviderSnapshot {
   draftKey: string;
@@ -71,7 +89,7 @@ export function ProviderEditor({
     className="envx-card"
     title={(
       <Space size={8} wrap>
-        <span className="env-badge tone-sky" aria-hidden>🔌</span>
+        <span className="env-badge" aria-hidden><AppstoreOutlined /></span>
         {provider.id || "未命名提供商"}
         {provider.builtIn && <Tag>内置</Tag>}
         {provider.overridden && <Tag color="red">外部环境覆盖</Tag>}
@@ -138,8 +156,7 @@ export function ProviderEditor({
 export function ModelProfileCard({
   title,
   description,
-  icon,
-  tone,
+  index,
   editors,
   resolvedRoute,
   fallback,
@@ -149,8 +166,7 @@ export function ModelProfileCard({
 }: {
   title: string;
   description: string;
-  icon: string;
-  tone: string;
+  index: number;
   editors: React.ReactNode[];
   resolvedRoute: string;
   fallback: boolean;
@@ -161,7 +177,7 @@ export function ModelProfileCard({
   return <Card
     size="small"
     className="envx-card"
-    title={<Space size={8}><span className={`env-badge ${tone}`} aria-hidden>{icon}</span>{title}</Space>}
+    title={<Space size={8}><span className="env-badge" aria-hidden>0{index + 1}</span>{title}</Space>}
     extra={<Button size="small" icon={<ExperimentOutlined />} loading={testing} onClick={onTest}>测试</Button>}
   >
     <div className="envx-form">
@@ -183,7 +199,6 @@ export function ModelProfileCard({
 export interface TaskRouteRow {
   key: string;
   plugin: string;
-  pluginIcon: string;
   label: string;
   profileEditor: React.ReactNode;
   thinkingEditor: React.ReactNode;
@@ -199,7 +214,6 @@ export function TaskRoutingTable({ rows }: { rows: TaskRouteRow[] }): React.JSX.
       width: 200,
       render: (label: string, row) => (
         <Space size={6}>
-          <span aria-hidden>{row.pluginIcon}</span>
           <span><Text type="secondary">{row.plugin} · </Text>{label}</span>
           {row.dirty && <Tag color="gold" className="envx-tag">未保存</Tag>}
         </Space>
@@ -352,7 +366,7 @@ export function CategoryNav({
             onClick={() => onSelect(category.key)}
             title={category.hint}
           >
-            <span className="envx-nav-icon" aria-hidden>{category.icon}</span>
+            <span className="envx-nav-icon" aria-hidden>{categoryIcons[category.key]}</span>
             <span className="envx-nav-label">{category.label}</span>
             <span className="envx-nav-badges">
               {stat.issues > 0 && <span className="envx-pill is-error" title="有问题的配置">{stat.issues}</span>}

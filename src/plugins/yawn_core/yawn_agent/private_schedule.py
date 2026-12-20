@@ -31,7 +31,6 @@ from .schedule_spec import (
     ScheduleError,
     ScheduleSpec,
     describe,
-    format_datetime,
     min_gap_minutes,
     next_fire,
     normalize_spec,
@@ -55,7 +54,6 @@ class ReminderRecordUpdate(Protocol):
 
 
 TIME_FMT = "%Y-%m-%d %H:%M"
-MODES = ("notify", "agent")
 MODE_LABELS = {"notify": "到点提醒", "agent": "到点替他去办"}
 HISTORY_LIMIT = 6
 RETRY_BACKOFF_MINUTES = (2, 5, 15, 30, 60)
@@ -527,13 +525,8 @@ def kind_label(item: dict[str, Any]) -> str:
     return KIND_LABELS.get(spec.kind, spec.kind) if spec is not None else "损坏"
 
 
-def format_moment(value: datetime | None) -> str | None:
-    return format_datetime(value) if value is not None else None
-
-
 __all__ = [
     "HISTORY_LIMIT",
-    "MODES",
     "MODE_LABELS",
     "ORIGIN_LABELS",
     "RESULT_LABELS",

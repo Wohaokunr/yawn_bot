@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 MARK = "<<YAWNKIT_RESULT>>"  # 与 sandbox/yawnkit/caps/__init__.py 的 MARK 一致
@@ -633,10 +634,6 @@ _SCHEMAS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
 }
 
 
-def capability_names() -> list[str]:
-    return sorted(CAPS)
-
-
 def pack_of(name: str) -> str:
     return name.split(".", 1)[0]
 
@@ -653,6 +650,28 @@ def _signature(name: str) -> str:
         label = "|".join(kind) if kind else schema["type"]
         parts.append(f"{key}{'' if key in required else '?'}:{label}")
     return ", ".join(parts)
+
+
+def capability_code(name: str, args: dict[str, Any]) -> str:
+    payload = json.dumps(args, ensure_ascii=False)
+    # 通过 JSON 字面量传参：json.loads 解析，避免把模型给的字符串拼进 Python 源码。
+    return (
+        "import json\n"
+        "from yawnkit.caps import run\n"
+        f"run({json.dumps(name)}, json.loads({json.dumps(payload, ensure_ascii=False)}))\n"
+    )
+
+
+def parse_output(stdout: str) -> dict[str, Any] | None:
+    """能力输出是独立的一行 JSON，值本身也可能包含 MARK。"""
+    line = stdout.rstrip("\r\n").rpartition("\n")[2]
+    if not (line.startswith(MARK) and line.endswith(MARK)):
+        return None
+    try:
+        data = json.loads(line[len(MARK) : -len(MARK)])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def list_packs() -> dict[str, Any]:
@@ -714,9 +733,10 @@ __all__ = [
     "CAPS",
     "MARK",
     "PACKS",
-    "capability_names",
+    "capability_code",
     "list_packs",
     "open_pack",
     "pack_of",
+    "parse_output",
     "schema_for",
 ]

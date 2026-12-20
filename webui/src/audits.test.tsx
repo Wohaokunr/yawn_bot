@@ -35,7 +35,7 @@ beforeEach(() => {
     const { pathname, searchParams } = new URL(path, "https://test");
     if (pathname === "/web-audits") {
       return Promise.resolve({
-        data: [{ id: "3", action: "PATCH", detail: {}, requestId: "web-audit", createdAt: now }],
+        data: [{ id: "3", action: "PATCH", result: "success", detail: {}, requestId: "web-audit", createdAt: now }],
         meta: { total: 1 },
       });
     }
@@ -59,7 +59,7 @@ describe("群 Agent 审计平台筛选", () => {
     const lookup = await screen.findByText("qq_lookup");
     expect(within(lookup.closest("tr")!).getByText("QQ")).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "按结果筛选" }));
-    fireEvent.click(await screen.findByText("失败"));
+    fireEvent.click(await screen.findByText("失败", { selector: ".ant-select-item-option-content" }));
     await waitFor(() => expect(auditQueries().at(-1)?.get("result")).toBe("failed"));
     fireEvent.click(await screen.findByTitle("2"));
     await waitFor(() => expect(auditQueries().at(-1)?.get("page")).toBe("2"));

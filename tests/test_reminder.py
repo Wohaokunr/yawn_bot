@@ -255,3 +255,57 @@ async def test_once_job_finalizes_when_feature_is_disabled(
     await reminder_module._run_reminder_job(42)
 
     assert finalized == [(42, "feature_disabled")]
+
+
+@pytest.mark.asyncio
+async def test_restore_only_newly_active_platforms(
+    reminder_module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    runtime = importlib.import_module("src.plugins.yawn_core.platform.runtime")
+    group = reminder_module.BotGroup
+    reminder = reminder_module.ScheduledReminder
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync: group.metadata.create_all(
+                    sync, tables=[group.__table__, reminder.__table__]
+                )
+            )
+        async with sessions() as db:
+            db.add(group(group_id=55))
+            db.add(group(group_id=-1, platform="telegram", platform_id="-990"))
+            for key, gid in enumerate([55, -1], start=1):
+                db.add(
+                    reminder(
+                        id=key,
+                        group_id=gid,
+                        creator_user_id=1,
+                        name="日程",
+                        cron_expression="0 8 * * *",
+                        target_type="group",
+                        message_segments=[],
+                    )
+                )
+            await db.commit()
+        restored: list[int] = []
+        platforms = ["telegram"]
+        monkeypatch.setattr(reminder_module, "_restored_platforms", set())
+        monkeypatch.setattr(reminder_module, "get_session", sessions)
+        monkeypatch.setattr(runtime, "active_platforms", lambda: platforms)
+        monkeypatch.setattr(
+            reminder_module,
+            "_schedule_reminder_job",
+            lambda key, _spec: restored.append(key),
+        )
+        await reminder_module._restore_reminder_jobs()
+        assert restored == [2]
+        platforms.append("qq")
+        await reminder_module._restore_reminder_jobs()
+        await reminder_module._restore_reminder_jobs()
+        assert restored == [2, 1]
+    finally:
+        await engine.dispose()

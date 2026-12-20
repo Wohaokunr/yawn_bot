@@ -27,6 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .context import now_beijing
+from .policy_files import write_policy_json
 from .sandbox_client import SandboxClient, SandboxError, cached_health, supports_feature
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -101,6 +102,9 @@ class SandboxSettings(BaseModel):
         limits["file_mb"] = self.private_file_mb
         return limits
 
+    def permits_isolation(self, health: dict[str, Any]) -> bool:
+        return self.allow_unisolated or isolated(health)
+
     def inbox_allows(self, media_type: str) -> bool:
         return self.inbox_enabled and media_type in self.inbox_types
 
@@ -128,13 +132,6 @@ class _Store:
     def usage_path() -> Path:
         return STATE_DIR / "usage.json"
 
-    @staticmethod
-    def _write_json(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
     def settings(self) -> SandboxSettings:
         path = self.settings_path()
         try:
@@ -156,7 +153,7 @@ class _Store:
 
     def save_settings(self, settings: SandboxSettings) -> SandboxSettings:
         with self._lock:
-            self._write_json(self.settings_path(), settings.model_dump())
+            write_policy_json(self.settings_path(), settings.model_dump())
             self._settings = settings
             with contextlib.suppress(OSError):
                 self._settings_mtime = self.settings_path().stat().st_mtime
@@ -197,7 +194,7 @@ class _Store:
             row["bytes"] = max(int(row.get("bytes") or 0) + size, 0)
             data["inbox"][str(group_id)] = row
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
             return row
 
     def usage(self) -> dict[str, Any]:
@@ -215,7 +212,7 @@ class _Store:
                     int(data["members"].get(member_key, 0)) + delta, 0
                 )
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
             return data
 
     def adjust_private(self, key: str, delta: int) -> int:
@@ -223,7 +220,7 @@ class _Store:
             data = self._load_usage()
             data["private"][key] = max(int(data["private"].get(key, 0)) + delta, 0)
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
             return int(data["private"][key])
 
     def add_private_inbox(self, key: str, size: int) -> int:
@@ -233,7 +230,7 @@ class _Store:
                 int(data["private_inbox"].get(key, 0)) + size, 0
             )
             with contextlib.suppress(OSError):
-                self._write_json(self.usage_path(), data)
+                write_policy_json(self.usage_path(), data)
             return int(data["private_inbox"][key])
 
     def cooldown_remaining(self, key: str, seconds: int) -> float:
@@ -318,12 +315,12 @@ def exposure_reason(
         return "actor_not_admin"
     if health_error is not None or health is None:
         return "sandbox_offline"
-    if not settings.allow_unisolated and not _isolated(health):
+    if not settings.permits_isolation(health):
         return "sandbox_unsafe"
     return None
 
 
-def _isolated(health: dict[str, Any]) -> bool:
+def isolated(health: dict[str, Any]) -> bool:
     isolation = health.get("isolation") if isinstance(health, dict) else None
     return bool(isinstance(isolation, dict) and isolation.get("isolated"))
 
@@ -376,7 +373,7 @@ async def reserve_run(  # noqa: C901
         raise SandboxPolicyError(
             "sandbox_offline", f"代码沙箱当前不可用：{error or '未知原因'}"
         )
-    if not settings.allow_unisolated and not _isolated(health):
+    if not settings.permits_isolation(health):
         raise SandboxPolicyError(
             "sandbox_unsafe", "代码沙箱的隔离自检没有通过，管理员需要先检查部署"
         )
@@ -465,7 +462,7 @@ def private_exposure_reason(
         return "sandbox_closed"
     if health_error is not None or health is None:
         return "sandbox_offline"
-    if not settings.allow_unisolated and not _isolated(health):
+    if not settings.permits_isolation(health):
         return "sandbox_unsafe"
     return None
 
@@ -485,6 +482,28 @@ class PrivateRunReservation:
         key = self.scope_key if self.scope_key is not None else str(self.user_id)
         _store.adjust_private(key, -1)
         _store.restore_run(f"p:{key}", self.previous_run)
+
+
+def network_status(health: dict[str, Any] | None, *, enabled: bool) -> dict[str, Any]:
+    """报告当前场景的出网策略，不发起网络探测或改变执行授权。"""
+    if not enabled:
+        return {"online": False, "why": "管理员已关闭此工作区的联网权限"}
+    if health is None:
+        return {"online": False, "why": "执行服务离线"}
+    report = health.get("network")
+    if not isinstance(report, dict) or "attached" not in report:
+        return {"online": None, "why": "执行服务没有报告联网状态"}
+    if report.get("attached") is False:
+        return {"online": False, "why": "执行服务未连接外网"}
+    if not report.get("control") or report.get("guarded") is False:
+        return {"online": None, "why": "执行服务未确认出网隔离"}
+    payload: dict[str, Any] = {
+        "online": True,
+        "private_ranges_blocked": bool(report.get("block_private")),
+    }
+    if report.get("error"):
+        payload["warning"] = str(report["error"])[:160]
+    return payload
 
 
 async def require_offline_private_runner(client: SandboxClient) -> dict[str, Any]:
@@ -553,7 +572,7 @@ async def _reserve_private_run(  # noqa: C901 - shared reservations and platform
             raise SandboxPolicyError(
                 "sandbox_offline", f"代码沙箱当前不可用：{error or '未知原因'}"
             )
-        if not settings.allow_unisolated and not _isolated(health):
+        if not settings.permits_isolation(health):
             raise SandboxPolicyError(
                 "sandbox_unsafe", "代码沙箱的隔离自检没有通过，管理员需要先检查部署"
             )
@@ -648,8 +667,10 @@ __all__ = [
     "exposure_reason",
     "group_usage",
     "inbox_usage",
+    "isolated",
     "load_settings",
     "member_usage",
+    "network_status",
     "private_exposure_reason",
     "private_inbox_bytes",
     "private_usage",

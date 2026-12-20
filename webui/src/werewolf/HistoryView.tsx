@@ -25,8 +25,8 @@ export interface HistoryFilters {
 }
 
 export function ResultTag({ row }: { row: Pick<WwHistoryGame, "winnerFaction" | "endedAt"> }): React.JSX.Element {
-  if (row.winnerFaction === "wolf") return <Tag color="red">🐺 狼人胜</Tag>;
-  if (row.winnerFaction === "good") return <Tag color="green">🛡️ 好人胜</Tag>;
+  if (row.winnerFaction === "wolf") return <Tag color="red">狼人胜</Tag>;
+  if (row.winnerFaction === "good") return <Tag color="green">好人胜</Tag>;
   return row.endedAt ? <Tag>无结果</Tag> : <Tag color="default">未完成</Tag>;
 }
 
@@ -175,7 +175,7 @@ function HistoryDetailDrawer({ rowId, onClose, onFilterGroup, onFilterUser }: { 
               children: <div><strong>{roundLabel(round)}</strong><div className="ww2-chip-row">
                 {deaths.filter((player) => player.deathRound === round).map((player) => {
                   const info = roleInfo(player.role, player.faction);
-                  return <Tag key={player.seat} color={info.faction === "wolf" ? "red" : "green"} bordered={false}>{player.seat}号 {info.icon}{info.role} · {deathLabel(player.deathCause)}</Tag>;
+                  return <Tag key={player.seat} color={info.faction === "wolf" ? "red" : "green"} bordered={false}>{player.seat}号 {info.role} · {deathLabel(player.deathCause)}</Tag>;
                 })}
               </div></div>,
             }))} />

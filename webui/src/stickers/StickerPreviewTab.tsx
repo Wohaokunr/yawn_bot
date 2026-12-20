@@ -1,3 +1,4 @@
+import { isEntityId } from "../entity-id";
 // 菜单预览：某个群、某种场景下模型看到的表情包说明，菜单每一项为什么在那，以及“写这个名字会发哪张”。
 import { EyeOutlined, SearchOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Card, Input, Select, Tag } from "antd";
@@ -26,7 +27,7 @@ export function PreviewTab({ overview }: { overview: StickerOverview }): React.J
   const [resolved, setResolved] = useState<StickerResolve | null>(null);
   const [resolving, setResolving] = useState(false);
   const byId = new Map(overview.stickers.map((item) => [item.id, item]));
-  const validGroup = /^\d{4,12}$/.test(groupId.trim());
+  const validGroup = isEntityId(groupId.trim());
   const load = async (nextScene = scene) => {
     if (!validGroup) {
       message.warning("填一个群号");

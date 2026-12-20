@@ -7,12 +7,15 @@ runner 本身的隔离测试在 ``test_sandbox_runner.py``；这里全部用假�
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import nonebot
 import pytest
 
@@ -32,6 +35,7 @@ router = importlib.import_module(f"{_PKG}.tool_router")
 policy = importlib.import_module(f"{_PKG}.sandbox_policy")
 client_mod = importlib.import_module(f"{_PKG}.sandbox_client")
 refs = importlib.import_module(f"{_PKG}.sandbox_refs")
+output = importlib.import_module(f"{_PKG}.sandbox_output")
 handler = importlib.import_module(f"{_PKG}.tool_handlers.sandbox")
 claims = importlib.import_module(f"{_PKG}.speech_claims")
 outbound = importlib.import_module(f"{_PKG}.outbound")
@@ -282,7 +286,7 @@ def test_discovery_segment_types() -> None:
 def test_project_run_result_scrubs_and_truncates() -> None:
     stdout = "/var/lib/yawnbot-sandbox/workspaces/g1/data.csv\n" + "x" * 5000
     stderr = 'File "/opt/yawnbot-sandbox/venv/lib/python3.12/site-packages/pandas/core.py"\nValueError: bad'
-    payload = handler.project_run_result(
+    payload = output.project_run_result(
         {"status": "error", "exit_code": 1, "stdout": stdout, "stderr": stderr, "duration_ms": 1500, "files": [{"path": "chart.png", "kind": "image", "size": 2048, "created": True}], "message": "失败"},
         max_chars=1000,
     )
@@ -293,13 +297,13 @@ def test_project_run_result_scrubs_and_truncates() -> None:
     assert len(payload["stdout"]) < 1100
     assert payload["files"] == [{"ref": "sandbox:chart.png", "kind": "image", "size": "2.0KB", "new": True}]
     assert payload["ok"] is False and payload["exit_code"] == 1
-    assert "image" in payload["next"] and "hint" in payload and payload["note"] == "失败"
+    assert "next" not in payload and "hint" in payload and payload["note"] == "失败"
     assert payload["duration"] == "1.5s"
 
 
 def test_project_run_result_caps_file_list() -> None:
     files = [{"path": f"f{i}.txt", "kind": "text", "size": 1} for i in range(20)]
-    payload = handler.project_run_result({"status": "ok", "files": files}, max_chars=500)
+    payload = output.project_run_result({"status": "ok", "files": files}, max_chars=500)
     assert len(payload["files"]) == 12 and payload["files_truncated"] is True
     assert "hint" not in payload
 
@@ -309,13 +313,13 @@ def test_project_run_result_caps_file_list() -> None:
 
 @pytest.mark.parametrize(
     ("ref", "expected"),
-    [("sandbox:chart.png", "chart.png"), ("SANDBOX: out/./a.wav", "out/a.wav"), ("sandbox:/abs/x.png", "abs/x.png")],
+    [("inbox/data.csv", "inbox/data.csv"), ("sandbox:chart.png", "chart.png"), ("SANDBOX: out/./a.wav", "out/a.wav"), ("sandbox:/abs/x.png", "abs/x.png")],
 )
 def test_parse_sandbox_ref(ref: str, expected: str) -> None:
     assert refs.parse_sandbox_ref(ref) == expected
 
 
-@pytest.mark.parametrize("ref", ["sandbox:", "sandbox:../etc/passwd", "sandbox:a/../../b", "sandbox:" + "a" * 600])
+@pytest.mark.parametrize("ref", ["sandbox:", "sandbox:../etc/passwd", "../a", "/tmp/a", "C:/foo", "sandbox:\\folder\\foo", "sandbox:a\x00b", "sandbox:a/../../b", "sandbox:" + "a" * 600])
 def test_parse_sandbox_ref_rejects(ref: str) -> None:
     with pytest.raises(ValueError, match="不合法"):
         refs.parse_sandbox_ref(ref)
@@ -424,7 +428,9 @@ async def test_read_file_text_and_binary(fake_client: type[FakeClient]) -> None:
     fake_client.files["book.xlsx"] = (b"PK", "application/vnd.ms-excel", "table")
     result = await handler.handle("read_sandbox_file", {"path": "sandbox:data.csv"}, _context())
     assert result.result["content"] == "a,b\n1,2"
-    for path in ("chart.png", "book.xlsx"):
+    fake_client.files["book.ods"] = (b"PK", "application/octet-stream", "table")
+    fake_client.files["book.xlsm"] = (b"PK", "application/octet-stream", "table")
+    for path in ("chart.png", "book.xlsx", "book.ods", "book.xlsm"):
         with pytest.raises(tool_args.ToolError, match="不是文本"):
             await handler.handle("read_sandbox_file", {"path": path}, _context())
     with pytest.raises(tool_args.ToolError) as exc:
@@ -457,11 +463,24 @@ async def test_delete_refunds_when_nothing_removed(fake_client: type[FakeClient]
 
 
 @pytest.mark.asyncio
+async def test_info_reports_group_network_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = {"attached": True, "control": True, "block_private": True, "default_allowed": True}
+    _set_health(monkeypatch, {**HEALTHY, "network": report})
+    for enabled, attached in ((False, True), (True, True), (True, False)):
+        _save(group_network=enabled)
+        report["attached"] = attached
+        info = (await handler.handle("sandbox_info", {}, _context())).result
+        assert info["network"]["online"] is (enabled and attached)
+        assert "无网络" not in info["language"]
+
+
+@pytest.mark.asyncio
 async def test_info_reports_offline_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_health(monkeypatch, None, client_mod.SandboxError("offline", "连不上"))
     result = await handler.handle("sandbox_info", {}, _context())
     assert result.result["available"] is False
     assert "连不上" in result.result["reason"]
+    assert result.result["network"]["online"] is False
 
 
 # ---- 说话核验 / 审计 -----------------------------------------------------
@@ -536,6 +555,44 @@ async def test_second_run_in_same_turn_skips_cooldown(fake_client: type[FakeClie
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+async def test_run_is_not_resubmitted_or_refunded_when_receipt_is_lost(
+    monkeypatch: pytest.MonkeyPatch, no_retry_wait: None, failure: type[httpx.RequestError],
+) -> None:
+    monkeypatch.setenv("AGENT_SANDBOX_URL", "http://runner")
+    requests = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/run"
+        requests.append(request.content)
+        raise failure("lost", request=request)
+
+    monkeypatch.setattr(
+        client_mod, "_client",
+        lambda *_: httpx.AsyncClient(transport=httpx.MockTransport(transport), base_url="http://runner"),
+    )
+    with pytest.raises(tool_args.ToolError) as exc:
+        await handler.handle("run_python", {"code": "print(1)"}, _context())
+    assert len(requests) == 1
+    assert policy.group_usage(GROUP) == 1
+    assert "未自动重试" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_cancellation_while_waiting_for_busy_runner_refunds_quota(
+    fake_client: type[FakeClient], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def cancel(_delay: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(handler, "asyncio", SimpleNamespace(sleep=cancel))
+    fake_client.run_result = {"status": "busy"}
+    with pytest.raises(asyncio.CancelledError):
+        await handler.handle("run_python", {"code": "1"}, _context())
+    assert policy.member_usage(GROUP, USER) == 0
+
+
+@pytest.mark.asyncio
 async def test_busy_runner_is_retried_once(
     fake_client: type[FakeClient], no_retry_wait: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -584,7 +641,7 @@ def test_failed_run_gets_error_summary_with_user_line() -> None:
         "    import requests\n"
         "ModuleNotFoundError: No module named 'requests'\n"
     )
-    payload = handler.project_run_result(
+    payload = output.project_run_result(
         {"status": "error", "stderr": stderr, "exit_code": 1, "duration_ms": 300},
         max_chars=3000,
         code="x = 1\nimport requests\n",
@@ -600,12 +657,12 @@ def test_failed_run_gets_error_summary_with_user_line() -> None:
 
 def test_successful_run_drops_font_warnings() -> None:
     stderr = "UserWarning: Glyph 20013 (\\N{CJK}) missing from current font.\n  fig.savefig(x)\nreal message"
-    payload = handler.project_run_result({"status": "ok", "stdout": "1", "stderr": stderr}, max_chars=3000)
+    payload = output.project_run_result({"status": "ok", "stdout": "1", "stderr": stderr}, max_chars=3000)
     assert payload["stderr"] == "real message"
 
 
 def test_status_hints_cover_resource_limits() -> None:
-    payload = handler.project_run_result({"status": "memory_limit"}, max_chars=3000)
+    payload = output.project_run_result({"status": "memory_limit"}, max_chars=3000)
     assert "分块" in payload["hint"]
 
 

@@ -592,10 +592,10 @@ async def test_turn_retries_once_when_model_returns_nothing(maker, monkeypatch) 
 
 def test_tool_content_is_capped():
     big = {"ok": True, "result": "字" * (pagent.TOOL_RESULT_CHAR_LIMIT * 2)}
-    content = pagent._tool_content(big)
+    content = pagent.tool_content(big)
     assert len(content) < pagent.TOOL_RESULT_CHAR_LIMIT + 100 and "省略" in content
     small = {"ok": True, "result": "短"}
-    assert json.loads(pagent._tool_content(small)) == small
+    assert json.loads(pagent.tool_content(small)) == small
 
 
 @pytest.mark.asyncio

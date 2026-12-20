@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
 vi.mock("./api", () => ({
   api: state.api,
   setCsrfToken: vi.fn(),
+  acceptSession: () => true,
 }));
 
 vi.mock("./app-shell", () => ({
@@ -78,6 +79,7 @@ vi.mock("./audits", () => {
 vi.mock("./me/MeHomePage", () => ({ MeHomePage: () => <div>user home page</div> }));
 
 import App from "./App";
+import { notifySessionChange, SESSION_CHANNEL } from "./auth-session";
 import { navForRole } from "./nav-config";
 
 function RouteJump(): React.JSX.Element {
@@ -121,6 +123,22 @@ describe("route lazy loading", () => {
     await waitFor(() => expect(state.lazyLoads).toEqual(["access-pages"]));
   });
 
+  it("refreshes available pages when the first reverse connection changes platform scope", async () => {
+    const admin = { authenticated: true, role: "admin", csrfToken: "token", sessionKey: "one" };
+    state.api.mockResolvedValueOnce({ data: { ...admin, platforms: ["telegram"] } })
+      .mockResolvedValue({ data: { ...admin, platforms: ["qq", "telegram"] } });
+    render(<MemoryRouter initialEntries={["/overview"]}><App /></MemoryRouter>);
+    expect(await screen.findByText("overview page")).toBeInTheDocument();
+    const push = (activePlatforms: string[]) =>
+      fireEvent(window, new CustomEvent("yawnbot-overview", { detail: { activePlatforms } }));
+    push(["telegram"]);
+    expect(state.api).toHaveBeenCalledTimes(1);
+    push(["qq", "telegram"]);
+    push(["qq", "telegram"]);
+    await waitFor(() => expect(state.api).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("overview page")).toBeInTheDocument();
+  });
+
   it("keeps guest sessions out of admin routes and lazy modules", async () => {
     state.api.mockResolvedValueOnce({
       data: {
@@ -146,6 +164,33 @@ describe("route lazy loading", () => {
     expect(await screen.findByText("guest groups page")).toBeInTheDocument();
     expect(screen.queryByText("environment page")).not.toBeInTheDocument();
     await waitFor(() => expect(state.lazyLoads).toEqual(["guest-home"]));
+  });
+
+  it("only notifies peers on a local login and preserves the guest group link", async () => {
+    state.api.mockResolvedValueOnce({ data: { role: "guest", sessionKey: "local" } });
+    render(<MemoryRouter initialEntries={["/guest/-1?login=guest"]}><App /></MemoryRouter>);
+    expect(await screen.findByText("guest group page")).toBeInTheDocument();
+    const peer = new BroadcastChannel(SESSION_CHANNEL);
+    const received = new Promise((resolve) => { peer.onmessage = (event) => resolve(event.data); });
+    notifySessionChange();
+    expect(await received).toBeNull();
+    peer.close();
+    expect(state.api).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("guest group page")).toBeInTheDocument();
+  });
+
+  it("discards the old workspace when another tab replaces the login", async () => {
+    render(<MemoryRouter initialEntries={["/overview"]}><App /></MemoryRouter>);
+    expect(await screen.findByText("overview page")).toBeInTheDocument();
+    state.api.mockResolvedValueOnce({ data: {
+      authenticated: true, role: "guest", csrfToken: "guest", sessionKey: "other",
+      capabilities: { guestGroupRead: true },
+    } });
+    const peer = new BroadcastChannel(SESSION_CHANNEL);
+    peer.postMessage(null);
+    peer.close();
+    expect(await screen.findByText("guest groups page")).toBeInTheDocument();
+    expect(screen.queryByText("overview page")).toBeNull();
   });
 
   it("redirects a guest away from an admin Agent config URL without loading the Agent module", async () => {
@@ -192,7 +237,8 @@ describe("route lazy loading", () => {
     render(<MemoryRouter initialEntries={["/platform-status"]}><App /></MemoryRouter>);
 
     expect(await screen.findByText("暂无平台状态")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "打开单 Bot 设置" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "管理平台接入" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开单 Bot 设置" })).toBeNull();
     expect(navForRole("admin").find(({ key }) => key === "/platform-status")?.label).toBe("平台连接");
   });
 });

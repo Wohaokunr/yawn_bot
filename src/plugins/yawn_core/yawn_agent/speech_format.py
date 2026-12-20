@@ -1,4 +1,4 @@
-# ruff: noqa: E501,RUF001,PLR2004,RET504
+# ruff: noqa: E501, RUF001, PLR2004
 """QQ 群聊纯文本规范化：确定性、零 AI 成本。
 
 QQ 不渲染 Markdown，模型写出的 ``**重点**``、``### 标题``、表格会原样
@@ -164,8 +164,7 @@ def _normalize_prose(text: str, codes: list[str]) -> str:
     text = apply("laughter_run", _sub(_LAUGHTER_RE, r"\1\1\1\1", text))
     text = apply("emoji_run", _sub(_EMOJI_RUN_RE, r"\1\1", text))
     text = apply("leaked_tool_json", _strip_tool_json(text))
-    text = apply("leaked_qq_number", _sub(_QQ_NUMBER_RE, "", text))
-    return text
+    return apply("leaked_qq_number", _sub(_QQ_NUMBER_RE, "", text))
 
 
 def normalize_qq_text(text: str) -> FormatResult:

@@ -16,7 +16,7 @@ import {
 } from "antd";
 import type { InputRef } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "./api";
 import {
   CategoryNav,
@@ -37,10 +37,8 @@ import type {
 } from "./environment-components";
 import {
   LLM_CONFIG_KEYS,
-  MODEL_BADGES,
   MODEL_CONFIGS,
   MODEL_PANEL_KEYS,
-  PLUGIN_META,
   TASK_CONFIGS,
   TASK_PANEL_KEYS,
 } from "./environment-config";
@@ -63,7 +61,9 @@ import {
 } from "./environment-fields";
 import type { EnvironmentFilter } from "./environment-fields";
 export { filterEnvironmentEntries, groupEnvironmentEntries } from "./environment-config";
-import { PageHeader, QueryErrorAlert, SaveStatus, useApiQuery, useUnsavedChanges } from "./shared";
+import { allowsPage } from "./nav-config";
+import { useWorkspace } from "./workspace";
+import { formatTime, PageHeader, QueryErrorAlert, SaveStatus, useApiQuery, useUnsavedChanges } from "./shared";
 import type {
   EnvironmentDiagnostic,
   EnvironmentEntry,
@@ -97,12 +97,12 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function EnvironmentPage(): React.JSX.Element {
+  const gamesAvailable = allowsPage(useWorkspace(), "/games");
   const { message, modal } = AntApp.useApp();
-  const load = useCallback(
-    () => api<EnvironmentSnapshot>("/environment").then((response) => response.data),
-    [],
-  );
-  const query = useApiQuery(load);
+  const query = useApiQuery({
+    queryKey: ["environment"],
+    fetcher: (signal) => api<EnvironmentSnapshot>("/environment", { signal }).then((r) => r.data),
+  });
   const [params, setParams] = useSearchParams();
   const [changes, setChanges] = useState<Record<string, string | null>>({});
   const [providerChanges, setProviderChanges] = useState<LLMProviderDraft[] | null>(null);
@@ -526,14 +526,14 @@ export function EnvironmentPage(): React.JSX.Element {
       });
       setTestResults((current) => ({
         ...current,
-        [profile.modelKey]: { ok: true, latencyMs: data.latencyMs, message: `${resolved.providerId} / ${resolved.model}`, testedAt: new Date().toLocaleString() },
+        [profile.modelKey]: { ok: true, latencyMs: data.latencyMs, message: `${resolved.providerId} / ${resolved.model}`, testedAt: formatTime(Date.now()) },
       }));
       message.success(`连接成功，耗时 ${data.latencyMs.toFixed(1)} ms`);
     } catch (reason) {
       const errorMessage = reason instanceof Error ? reason.message : "连接测试失败";
       setTestResults((current) => ({
         ...current,
-        [profile.modelKey]: { ok: false, message: errorMessage, testedAt: new Date().toLocaleString() },
+        [profile.modelKey]: { ok: false, message: errorMessage, testedAt: formatTime(Date.now()) },
       }));
       message.error(errorMessage);
     } finally {
@@ -564,15 +564,13 @@ export function EnvironmentPage(): React.JSX.Element {
   const profilesView = (
     <Row gutter={[16, 16]}>
       {MODEL_CONFIGS.map((model, index) => {
-        const badge = MODEL_BADGES[index];
         const resolved = resolvedProfile(model);
         return (
           <Col xs={24} xl={8} key={model.modelKey}>
             <ModelProfileCard
               title={model.title}
               description={model.description}
-              icon={badge.icon}
-              tone={badge.tone}
+              index={index}
               editors={[
                 compactEditor(model.providerKey, "提供商"),
                 compactEditor(model.modelKey, "模型 ID"),
@@ -599,7 +597,6 @@ export function EnvironmentPage(): React.JSX.Element {
       return {
         key: profileKey,
         plugin: group.plugin,
-        pluginIcon: PLUGIN_META[group.plugin]?.icon ?? "✨",
         label,
         profileEditor: compactEditor(profileKey, ""),
         thinkingEditor: compactEditor(thinkingKey, ""),
@@ -665,7 +662,7 @@ export function EnvironmentPage(): React.JSX.Element {
         {grouped.length === 0 && <Empty description="没有匹配的配置项" />}
         {grouped.map((group) => (
           <div key={group.category.key} className="envx-result-group">
-            <div className="envx-result-category">{group.category.icon} {group.category.label}</div>
+            <div className="envx-result-category">{group.category.label}</div>
             {sectionBlocks(group.list)}
           </div>
         ))}
@@ -675,8 +672,15 @@ export function EnvironmentPage(): React.JSX.Element {
     body = (
       <>
         <div className="envx-category-head">
-          <h2>{activeCategory.icon} {activeCategory.label}</h2>
-          <Text type="secondary">{activeCategory.hint}</Text>
+          <h2>{activeCategory.label}</h2>
+          <Space wrap>
+            <Text type="secondary">{activeCategory.hint}</Text>
+            {activeCategory.key === "runtime" && <Link to="/platform-status?manage=1">管理平台接入 ↗</Link>}
+            {activeCategory.key === "games" && (gamesAvailable
+              ? <Link to="/games">查看安装与运行状态 ↗</Link>
+              : <Link to="/platform-status?manage=1">狼人杀和跑团需要接入 QQ 群 ↗</Link>)}
+            {activeCategory.key === "agent" && <Link to="/sandbox">虚拟电脑 ↗</Link>}
+          </Space>
         </div>
         {category === MODELS_CATEGORY
           ? modelsView

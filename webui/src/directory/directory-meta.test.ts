@@ -8,7 +8,6 @@ import {
   groupFiltersToParams,
   groupListQuery,
   groupOverridesByMember,
-  inheritedValue,
   memberDisplayName,
   memberListQuery,
   modeToOverride,
@@ -100,17 +99,15 @@ describe("文案与推导", () => {
   it("名称兜底", () => {
     expect(groupDisplayName({ groupId: "1", groupName: "  " })).toBe("未命名群 1");
     expect(memberDisplayName({ userId: "9", groupNickname: "", nickname: "阿狸" })).toBe("阿狸");
+    expect(memberDisplayName({ userId: "-2" }, "telegram")).toBe("成员 -2");
     expect(memberDisplayName({ userId: "9" })).toBe("QQ 9");
   });
 
-  it("覆盖模式往返，继承值跟随上一级", () => {
+  it("覆盖模式往返", () => {
     expect(featureMode(null)).toBe("inherit");
     expect(featureMode(false)).toBe("off");
     expect(modeToOverride("on")).toBe(true);
     expect(modeToOverride("inherit")).toBeNull();
-    expect(inheritedValue("rpg")).toBe(true);
-    expect(inheritedValue("rpg", [{ key: "rpg", effective: false }])).toBe(false);
-    expect(inheritedValue("other", [{ key: "rpg", effective: false }])).toBe(true);
   });
 
   it("覆盖一览按成员聚合，挑出多余项", () => {

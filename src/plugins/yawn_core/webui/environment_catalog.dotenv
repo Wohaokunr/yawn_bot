@@ -23,6 +23,16 @@ SUPERUSERS=["123456789"]
 # NoneBot 多轮会话过期时间，格式 HH:MM:SS
 SESSION_EXPIRE_TIMEOUT=00:02:00
 
+# ── 平台接入 ────────────────────────────────────────────────────────────────
+# 启动平台。auto 保留监听并自动识别，qq 或 telegram 只注册其一，both 双平台
+YAWN_PLATFORMS=auto
+
+# ── 游戏插件 ────────────────────────────────────────────────────────────────
+# 启动时加载本机的 QQ 狼人杀插件，停用保留历史记录
+YAWN_GAME_WEREWOLF=true
+# 启动时加载本机的 QQ 跑团插件，停用保留模组和历史记录
+YAWN_GAME_RPG=true
+
 # ── OneBot V11 连接 ─────────────────────────────────────────────────────────────
 
 # OneBot 访问令牌，NapCat/Lagrange 端需填写相同值；请使用独立随机值
@@ -32,7 +42,7 @@ ONEBOT_V11_WS_URLS=[]
 # HTTP API 根地址，JSON 对象（键为 Bot self_id）；使用时 DRIVER 需包含 ~httpx
 ONEBOT_V11_API_ROOTS={}
 
-# ── Telegram 私聊（可选） ───────────────────────────────────────────────────
+# ── Telegram 连接 ───────────────────────────────────────────────────
 
 # 单 Bot Token，留空保持 QQ 单平台；启用时 DRIVER 需包含 ~httpx
 TELEGRAM_BOT_TOKEN=
@@ -320,6 +330,10 @@ TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION=0
 # Telegram 原群管理员确认后改群名或限时禁言；默认关闭，保存后重启。
 TELEGRAM_GROUP_MANAGE=0
 
+# Telegram 私聊要求先发送 /start（0-1）。按机器人与用户分别授权，关闭后撤销记录不参与验证。
+YAWN_TELEGRAM_PRIVATE_REQUIRE_START=0
+# Telegram 私聊网页登录（0-1）。需已授权的私聊 Agent 和 HTTPS 的 WEBUI_PUBLIC_URL。
+YAWN_TELEGRAM_PRIVATE_WEB_LOGIN=0
 # Telegram 私聊文档的本地摘录；另需私聊媒体授权，更新环境文件后重启 Bot
 YAWN_TELEGRAM_PRIVATE_PILOT_DOCUMENTS=0
 # Telegram 私聊图片、照片相册、受支持表情和动图的识别；更新环境文件后重启 Bot

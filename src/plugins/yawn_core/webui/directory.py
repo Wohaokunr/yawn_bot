@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, and_, delete, exists, func, or_, select
 from sqlalchemy.orm import aliased
@@ -25,16 +25,15 @@ from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_feature import GroupFeature
 from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
-from ..permission import FEATURE_REGISTRY
+from ..permission import managed_features
+from ..platform.runtime import selected_platforms
+from ..yawn_agent.config_store import agent_switches_clause, agent_switches_on
+from .route_helpers import search_clause
 from .service import BEIJING_TZ, iso
 
 if TYPE_CHECKING:
     from ..platform.identity import Platform
 
-# 批量接口一次最多处理多少个对象；超过就让前端分批，避免一个事务锁太久。
-BATCH_LIMIT = 100
-
-ActivityWindow = Literal["24h", "7d", "30d", "dormant"]
 _WINDOWS: dict[str, timedelta] = {
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
@@ -71,24 +70,6 @@ def _effective_streak(last: date | None, stored: int, today: date) -> int:
     return int(stored or 0)
 
 
-def _search_clause(search: str, *columns: Any) -> Any | None:
-    if not search:
-        return None
-    pattern = f"%{search}%"
-    parts = [column.ilike(pattern) for column in columns[:-1]]
-    parts.append(columns[-1].cast(String).like(pattern))
-    return or_(*parts)
-
-
-def _agent_on_expression(config: Any, feature: Any) -> Any:
-    """群 Agent 是否开启：专用开关与群功能 group_agent 都没关才算开。"""
-
-    return and_(
-        func.coalesce(config.enabled, True).is_(True),
-        func.coalesce(feature.enabled, True).is_(True),
-    )
-
-
 async def _count_by(session: Any, statement: Any) -> dict[int, int]:
     return {
         int(key): int(value) for key, value in (await session.execute(statement)).all()
@@ -96,6 +77,47 @@ async def _count_by(session: Any, statement: Any) -> dict[int, int]:
 
 
 # ── 群组列表 ────────────────────────────────────────────────
+
+
+async def search_directory(
+    session: Any, search: str, platform: Platform | None
+) -> dict[str, list[dict[str, str | None]]]:
+    """命令面板只读两类身份，不加载成员统计、配置或平台原始 ID。"""
+    hits: dict[str, list[dict[str, str | None]]] = {"groups": [], "users": []}
+    platforms = selected_platforms(platform)
+    if not platforms:
+        return hits
+    for kind, model, key, name, recent in (
+        (
+            "groups",
+            BotGroup,
+            BotGroup.group_id,
+            BotGroup.group_name,
+            BotGroup.last_active_at,
+        ),
+        (
+            "users",
+            BotUser,
+            BotUser.user_id,
+            BotUser.nickname,
+            BotUser.last_interaction_at,
+        ),
+    ):
+        match = search_clause(search, name, key, platform_id=model.platform_id)
+        if match is None:
+            return hits
+        exact = or_(model.platform_id == search, key.cast(String) == search)
+        rows = await session.execute(
+            select(key, name, model.platform)
+            .where(model.platform.in_(platforms), match)
+            .order_by(exact.desc(), recent.desc().nulls_last(), key)
+            .limit(5)
+        )
+        hits[kind] = [
+            {"id": str(entity), "name": label, "platform": source}
+            for entity, label, source in rows
+        ]
+    return hits
 
 
 async def list_groups_v2(
@@ -125,13 +147,13 @@ async def list_groups_v2(
             ),
         )
     )
-    conditions: list[Any] = []
-    if platform is not None:
-        conditions.append(BotGroup.platform == platform.value)
-    clause = _search_clause(search, BotGroup.group_name, BotGroup.group_id)
+    conditions: list[Any] = [BotGroup.platform.in_(selected_platforms(platform))]
+    clause = search_clause(
+        search, BotGroup.group_name, BotGroup.group_id, platform_id=BotGroup.platform_id
+    )
     if clause is not None:
         conditions.append(clause)
-    agent_on = _agent_on_expression(config, agent_feature)
+    agent_on = agent_switches_clause(config, agent_feature)
     if agent == "on":
         conditions.append(agent_on)
     elif agent == "off":
@@ -250,10 +272,12 @@ async def list_groups_v2(
     for group_id in ids:
         row = groups[group_id]
         cfg = configs.get(group_id)
-        features = group_overrides.get(group_id, {})
-        agent_enabled = bool(
-            (cfg.enabled if cfg is not None else True)
-            and features.get("group_agent", True)
+        supported = managed_features(row.platform)
+        features = {
+            k: v for k, v in group_overrides.get(group_id, {}).items() if k in supported
+        }
+        agent_enabled = agent_switches_on(
+            row.platform, cfg, feature=features.get("group_agent")
         )
         rows.append(
             {
@@ -278,71 +302,59 @@ async def list_groups_v2(
     return rows, total
 
 
-async def groups_summary(session: Any) -> dict[str, Any]:
+async def groups_summary(
+    session: Any, platform: Platform | None = None
+) -> dict[str, Any]:
     now = now_naive()
-    today = checkin_today()
+    scope = BotGroup.platform.in_(selected_platforms(platform))
     config = aliased(GroupAgentConfig)
-    agent_feature = aliased(GroupFeature)
-    total = int(await session.scalar(select(func.count()).select_from(BotGroup)) or 0)
-    agent_enabled = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(BotGroup)
-            .outerjoin(config, config.group_id == BotGroup.group_id)
-            .outerjoin(
-                agent_feature,
-                and_(
-                    agent_feature.group_id == BotGroup.group_id,
-                    agent_feature.feature == "group_agent",
-                ),
-            )
-            .where(_agent_on_expression(config, agent_feature))
-        )
-        or 0
+    feature = aliased(GroupFeature)
+    overridden = or_(
+        exists().where(GroupFeature.group_id == BotGroup.group_id),
+        exists().where(UserFeature.group_id == BotGroup.group_id),
     )
-
-    async def active_since(delta: timedelta) -> int:
-        return int(
-            await session.scalar(
-                select(func.count())
-                .select_from(BotGroup)
-                .where(BotGroup.last_active_at >= now - delta)
-            )
-            or 0
-        )
-
-    with_overrides = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(BotGroup)
-            .where(
-                or_(
-                    exists().where(GroupFeature.group_id == BotGroup.group_id),
-                    exists().where(UserFeature.group_id == BotGroup.group_id),
+    record = (
+        (
+            await session.execute(
+                select(
+                    func.count().label("total"),
+                    func.count()
+                    .filter(agent_switches_clause(config, feature))
+                    .label("agentEnabled"),
+                    func.count()
+                    .filter(BotGroup.last_active_at >= now - _WINDOWS["24h"])
+                    .label("active24h"),
+                    func.count()
+                    .filter(BotGroup.last_active_at >= now - _WINDOWS["7d"])
+                    .label("active7d"),
+                    func.count().filter(overridden).label("withOverrides"),
                 )
+                .select_from(BotGroup)
+                .outerjoin(config, config.group_id == BotGroup.group_id)
+                .outerjoin(
+                    feature,
+                    and_(
+                        feature.group_id == BotGroup.group_id,
+                        feature.feature == "group_agent",
+                    ),
+                )
+                .where(scope)
             )
         )
-        or 0
+        .mappings()
+        .one()
     )
-    checkins = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(CheckinUser)
-            .where(CheckinUser.last_checkin_date == today)
-        )
-        or 0
+    group_ids = select(BotGroup.group_id).where(scope)
+    members = select(func.count()).select_from(UserGroup)
+    checkins = select(func.count()).select_from(CheckinUser).where(
+        CheckinUser.last_checkin_date == checkin_today()
     )
-    memberships = int(
-        await session.scalar(select(func.count()).select_from(UserGroup)) or 0
-    )
+    members = members.where(UserGroup.group_id.in_(group_ids))
+    checkins = checkins.where(CheckinUser.group_id.in_(group_ids))
     return {
-        "total": total,
-        "agentEnabled": agent_enabled,
-        "active24h": await active_since(_WINDOWS["24h"]),
-        "active7d": await active_since(_WINDOWS["7d"]),
-        "withOverrides": with_overrides,
-        "checkinsToday": checkins,
-        "members": memberships,
+        **record,
+        "checkinsToday": await session.scalar(checkins),
+        "members": await session.scalar(members),
     }
 
 
@@ -353,7 +365,7 @@ def _member_name(membership: Any, user: Any) -> str:
     return str(membership.group_nickname or user.nickname or membership.user_id)
 
 
-async def group_overview(session: Any, group_id: int) -> dict[str, Any]:
+async def group_overview(session: Any, group_id: int, platform: str) -> dict[str, Any]:
     now = now_naive()
     today = checkin_today()
     roles = {
@@ -500,9 +512,10 @@ async def group_overview(session: Any, group_id: int) -> dict[str, Any]:
         ],
         "agent": {
             "configured": cfg is not None,
-            "enabled": bool(
-                (cfg.enabled if cfg is not None else True)
-                and (agent_override.enabled if agent_override is not None else True)
+            "enabled": agent_switches_on(
+                platform,
+                cfg,
+                feature=agent_override.enabled if agent_override else None,
             ),
             "personaEnabled": bool(cfg.persona_enabled) if cfg else False,
             "proactiveEnabled": bool(cfg.proactive_enabled) if cfg else True,
@@ -543,8 +556,9 @@ async def list_group_members_v2(
         )
         .where(UserGroup.group_id == group_id)
     )
-    clause = _search_clause(
-        search, BotUser.nickname, UserGroup.group_nickname, BotUser.user_id
+    clause = search_clause(
+        search, BotUser.nickname, UserGroup.group_nickname, BotUser.user_id,
+        platform_id=BotUser.platform_id,
     )
     if clause is not None:
         base = base.where(clause)
@@ -646,7 +660,9 @@ async def list_group_members_v2(
     return result, total
 
 
-async def group_member_overrides(session: Any, group_id: int) -> list[dict[str, Any]]:
+async def group_member_overrides(
+    session: Any, group_id: int, platform: str
+) -> list[dict[str, Any]]:
     """本群所有成员级覆盖，附带“不覆盖时群里是开还是关”方便对照。"""
 
     group_flags = {
@@ -658,9 +674,9 @@ async def group_member_overrides(session: Any, group_id: int) -> list[dict[str, 
         ).scalars()
     }
     cfg = await session.get(GroupAgentConfig, group_id)
-    agent_master = bool(
-        (cfg.enabled if cfg is not None else True)
-        and group_flags.get("group_agent", True)
+    supported = managed_features(platform)
+    agent_master = agent_switches_on(
+        platform, cfg, feature=group_flags.get("group_agent")
     )
     rows = (
         await session.execute(
@@ -680,6 +696,8 @@ async def group_member_overrides(session: Any, group_id: int) -> list[dict[str, 
     result = []
     for override, membership, user in rows:
         feature = str(override.feature)
+        if feature not in supported:
+            continue
         group_effective = group_flags.get(feature, True)
         effective = bool(override.enabled)
         blocked = False
@@ -694,7 +712,7 @@ async def group_member_overrides(session: Any, group_id: int) -> list[dict[str, 
                 "name": _member_name(membership, user),
                 "role": membership.role,
                 "feature": feature,
-                "featureName": FEATURE_REGISTRY.get(feature, feature),
+                "featureName": supported[feature],
                 "enabled": bool(override.enabled),
                 "effective": effective,
                 "groupEffective": group_effective,
@@ -706,23 +724,27 @@ async def group_member_overrides(session: Any, group_id: int) -> list[dict[str, 
 
 
 async def reset_group_features(
-    session: Any, group_id: int, *, include_agent: bool = False
+    session: Any, group_id: int, *, platform: str
 ) -> list[str]:
     """把群功能恢复继承；默认不碰群聊 Agent 总开关（它在 Agent 工作台管）。"""
 
-    statement = select(GroupFeature).where(GroupFeature.group_id == group_id)
-    if not include_agent:
-        statement = statement.where(GroupFeature.feature != "group_agent")
+    statement = select(GroupFeature).where(
+        GroupFeature.group_id == group_id,
+        GroupFeature.feature.in_(managed_features(platform).keys() - {"group_agent"}),
+    )
     rows = list((await session.execute(statement)).scalars())
     for row in rows:
         await session.delete(row)
     return [str(row.feature) for row in rows]
 
 
-async def reset_member_features(session: Any, group_id: int, user_id: int) -> int:
+async def reset_member_features(
+    session: Any, group_id: int, user_id: int, *, platform: str
+) -> int:
     result = await session.execute(
         delete(UserFeature).where(
-            UserFeature.group_id == group_id, UserFeature.user_id == user_id
+            UserFeature.group_id == group_id, UserFeature.user_id == user_id,
+            UserFeature.feature.in_(tuple(managed_features(platform))),
         )
     )
     return int(result.rowcount or 0)
@@ -743,26 +765,20 @@ async def existing_members(
     }
 
 
-async def existing_groups(session: Any, group_ids: list[int]) -> set[int]:
-    return {
-        int(value)
-        for value in (
-            await session.execute(
-                select(BotGroup.group_id).where(BotGroup.group_id.in_(group_ids))
-            )
-        ).scalars()
-    }
+async def existing_groups(session: Any, group_ids: list[int]) -> dict[int, str]:
+    rows = await session.execute(
+        select(BotGroup.group_id, BotGroup.platform).where(
+            BotGroup.group_id.in_(group_ids)
+        )
+    )
+    return {int(key): platform for key, platform in rows}
 
 
-async def existing_users(session: Any, user_ids: list[int]) -> set[int]:
-    return {
-        int(value)
-        for value in (
-            await session.execute(
-                select(BotUser.user_id).where(BotUser.user_id.in_(user_ids))
-            )
-        ).scalars()
-    }
+async def existing_users(session: Any, user_ids: list[int]) -> dict[int, str]:
+    rows = await session.execute(
+        select(BotUser.user_id, BotUser.platform).where(BotUser.user_id.in_(user_ids))
+    )
+    return {int(key): platform for key, platform in rows}
 
 
 # ── 用户 ────────────────────────────────────────────────────
@@ -780,10 +796,12 @@ async def list_users_v2(
     sort: str = "recent",
 ) -> tuple[list[dict[str, Any]], int]:
     now = now_naive()
-    base = select(BotUser.user_id)
-    if platform is not None:
-        base = base.where(BotUser.platform == platform.value)
-    clause = _search_clause(search, BotUser.nickname, BotUser.user_id)
+    base = select(BotUser.user_id).where(
+        BotUser.platform.in_(selected_platforms(platform))
+    )
+    clause = search_clause(
+        search, BotUser.nickname, BotUser.user_id, platform_id=BotUser.platform_id
+    )
     if clause is not None:
         base = base.where(clause)
     private_override = exists().where(GlobalUserFeature.user_id == BotUser.user_id)
@@ -873,35 +891,43 @@ async def list_users_v2(
     return result, total
 
 
-async def users_summary(session: Any, paused: int) -> dict[str, Any]:
+async def users_summary(
+    session: Any, paused: int, platform: Platform | None = None
+) -> dict[str, Any]:
     now = now_naive()
-    today = checkin_today()
+    scope = BotUser.platform.in_(selected_platforms(platform))
+    record = (
+        (
+            await session.execute(
+                select(
+                    func.count().label("total"),
+                    func.count()
+                    .filter(BotUser.last_interaction_at >= now - _WINDOWS["24h"])
+                    .label("active24h"),
+                    func.count()
+                    .filter(BotUser.last_interaction_at >= now - _WINDOWS["7d"])
+                    .label("active7d"),
+                )
+                .select_from(BotUser)
+                .where(scope)
+            )
+        )
+        .mappings()
+        .one()
+    )
+    user_ids = select(BotUser.user_id).where(scope)
 
-    async def count(statement: Any) -> int:
-        return int(await session.scalar(statement) or 0)
+    async def distinct_users(column: Any, *conditions: Any) -> int:
+        stmt = select(func.count(func.distinct(column))).where(*conditions)
+        stmt = stmt.where(column.in_(user_ids))
+        return int(await session.scalar(stmt) or 0)
 
     return {
-        "total": await count(select(func.count()).select_from(BotUser)),
-        "active24h": await count(
-            select(func.count())
-            .select_from(BotUser)
-            .where(BotUser.last_interaction_at >= now - _WINDOWS["24h"])
-        ),
-        "active7d": await count(
-            select(func.count())
-            .select_from(BotUser)
-            .where(BotUser.last_interaction_at >= now - _WINDOWS["7d"])
-        ),
-        "withOverrides": await count(
-            select(func.count(func.distinct(GlobalUserFeature.user_id)))
-        ),
-        "withMemberOverrides": await count(
-            select(func.count(func.distinct(UserFeature.user_id)))
-        ),
-        "checkinsToday": await count(
-            select(func.count(func.distinct(CheckinUser.user_id))).where(
-                CheckinUser.last_checkin_date == today
-            )
+        **record,
+        "withOverrides": await distinct_users(GlobalUserFeature.user_id),
+        "withMemberOverrides": await distinct_users(UserFeature.user_id),
+        "checkinsToday": await distinct_users(
+            CheckinUser.user_id, CheckinUser.last_checkin_date == checkin_today()
         ),
         "privateAgentPaused": paused,
     }
@@ -995,14 +1021,14 @@ async def user_profile(session: Any, user: Any) -> dict[str, Any]:
                 "totalDays": int(summary.total_days or 0) if summary else 0,
                 "checkedToday": last == today,
                 "overrideCount": override_counts.get(group_id, 0),
-                "agentEnabled": bool(
-                    (cfg.enabled if cfg is not None else True)
-                    and agent_flags.get(group_id, True)
+                "agentEnabled": agent_switches_on(
+                    group.platform, cfg, feature=agent_flags.get(group_id)
                 ),
             }
         )
     return {
         "userId": str(user_id),
+        "platform": user.platform,
         "nickname": user.nickname,
         "firstInteractionAt": iso(user.first_interaction_at),
         "lastInteractionAt": iso(user.last_interaction_at),

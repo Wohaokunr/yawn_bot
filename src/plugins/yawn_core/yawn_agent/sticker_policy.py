@@ -36,6 +36,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .context import now_beijing
+from .policy_files import write_policy_json
 from .sticker_library import Sticker, available_stickers
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -299,13 +300,6 @@ class _Store:
         return STATE_DIR / "misses.json"
 
     @staticmethod
-    def _write_json(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
-    @staticmethod
     def _read_json(path: Path) -> dict[str, Any]:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -336,7 +330,7 @@ class _Store:
             cleaned = {key: value for key, value in settings.group_overrides.items() if not value.empty}
             if len(cleaned) != len(settings.group_overrides):
                 settings = settings.model_copy(update={"group_overrides": cleaned})
-            self._write_json(self.settings_path(), settings.model_dump())
+            write_policy_json(self.settings_path(), settings.model_dump())
             self._settings = settings
             with contextlib.suppress(OSError):
                 self._settings_mtime = self.settings_path().stat().st_mtime
@@ -364,7 +358,7 @@ class _Store:
         for old in sorted(days)[:-HISTORY_DAYS]:
             days.pop(old, None)
         with contextlib.suppress(OSError):
-            self._write_json(self.history_path(), {"days": days})
+            write_policy_json(self.history_path(), {"days": days})
 
     def _load_usage(self) -> dict[str, Any]:
         today = now_beijing().strftime("%Y-%m-%d")
@@ -399,7 +393,7 @@ class _Store:
 
     def _save_usage(self, usage: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
-            self._write_json(self.usage_path(), usage)
+            write_policy_json(self.usage_path(), usage)
 
     def note_sent(self, group_id: int, sticker_ids: list[str], *, private: bool = False) -> None:
         """``private`` 为真时 ``group_id`` 是私聊的轮换键（负的 QQ 号）：只记轮换、单张次数和
@@ -452,7 +446,7 @@ class _Store:
                 }
             self._save_usage(usage)
             with contextlib.suppress(OSError):
-                self._write_json(self.stats_path(), stats)
+                write_policy_json(self.stats_path(), stats)
 
     def note_plain(self, group_id: int) -> None:
         """Bot 在这个群发了一条不带表情包的消息（“隔几条文字”闸门用，进程内）。"""
@@ -566,7 +560,7 @@ class _Store:
             stats = self._load_stats()
             if stats.pop(sticker_id, None) is not None:
                 with contextlib.suppress(OSError):
-                    self._write_json(self.stats_path(), stats)
+                    write_policy_json(self.stats_path(), stats)
 
     # ── 没对上的名字（模型写了 [表情:xxx] 但库里没有）──
 
@@ -594,7 +588,7 @@ class _Store:
                 for old in sorted(items, key=lambda item: (int(items[item].get("count", 0)), str(items[item].get("last") or "")))[: len(items) - MAX_MISSES]:
                     items.pop(old, None)
             with contextlib.suppress(OSError):
-                self._write_json(self.misses_path(), {"items": items})
+                write_policy_json(self.misses_path(), {"items": items})
 
     def misses(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -614,7 +608,7 @@ class _Store:
                 removed = 1 if items.pop("".join(str(name).split()).casefold(), None) is not None else 0
             if removed:
                 with contextlib.suppress(OSError):
-                    self._write_json(self.misses_path(), {"items": items})
+                    write_policy_json(self.misses_path(), {"items": items})
             return removed
 
     def reset_runtime(self) -> None:

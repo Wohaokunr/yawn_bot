@@ -1,3 +1,4 @@
+import { isEntityId } from "../entity-id";
 import { ThunderboltOutlined } from "@ant-design/icons";
 import { Alert, App as AntApp, Button, Checkbox, Collapse, Drawer, Input, InputNumber, Radio, Segmented, Space, Switch, Tag } from "antd";
 import { useEffect, useMemo, useState } from "react";
@@ -23,7 +24,6 @@ import type { RuleDraft } from "./schedule-meta";
 import type { ScheduleKind, ScheduleMode, SchedulePreview, ScheduleSettings, ScheduleTaskDetail } from "./types";
 
 const PREVIEW_DEBOUNCE_MS = 400;
-const GROUP_ID_RE = /^\d{4,12}$/;
 
 interface FormState {
   groupId: string;
@@ -46,7 +46,7 @@ export function parseMentionUsers(text: string): { ids: string[]; invalid: strin
   for (const raw of text.split(/[\s,，、]+/)) {
     const item = raw.trim().replace(/^@/, "");
     if (!item) continue;
-    if (!/^\d{5,12}$/.test(item)) invalid.push(item);
+    if (!isEntityId(item) || item.startsWith("-")) invalid.push(item);
     else if (!ids.includes(item)) ids.push(item);
   }
   return { ids, invalid };
@@ -375,8 +375,8 @@ export function TaskEditor({
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((current) => ({ ...current, [key]: value }));
   const editing = task !== null;
   const errors: Record<string, string> = { ...ruleErrors };
-  if (!editing && !GROUP_ID_RE.test(form.groupId)) errors.groupId = "填群号（4–12 位数字）";
-  if (!editing && !/^\d{5,12}$/.test(form.creatorUserId)) errors.creatorUserId = "填该群一位成员的 QQ 号";
+  if (!editing && (!isEntityId(form.groupId) || form.groupId.startsWith("-"))) errors.groupId = "请输入 QQ 群号";
+  if (!editing && (!isEntityId(form.creatorUserId) || form.creatorUserId.startsWith("-"))) errors.creatorUserId = "填该群一位成员的 QQ 号";
   if (!form.instruction.trim()) errors.instruction = "写清楚到点要做什么";
   if (form.mode === "agent" && !agentModeAllowed && !(editing && task.mode === "agent")) errors.mode = "策略里关闭了“唤醒 Agent”，只能用直接提醒";
   const mentionParsed = parseMentionUsers(form.mentionUsers);

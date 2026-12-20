@@ -155,7 +155,6 @@ def _resolve_default_ref(ref: str | None) -> str | None:
         return None
 
 
-_D = ("agent_dialogue",)
 _DP = ("agent_dialogue", "agent_proactive")
 _P = ("agent_proactive",)
 _PV = ("private_chat",)

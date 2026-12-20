@@ -10,7 +10,7 @@ import {
 import type { InputRef } from "antd";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, ApiError } from "../api";
+import { api } from "../api";
 import { RELATION_SOURCE_META, RELATION_TYPE_PRESETS } from "../agent-meta";
 import { nodeDisplayName, relationTypeColor } from "../relation-meta";
 import { QueryErrorAlert, useApiQuery } from "../shared";
@@ -21,7 +21,7 @@ import { RelationMetrics } from "../relations/RelationMetrics";
 import { RelationTableView, type RelationTableState } from "../relations/RelationTableView";
 import { downloadText, filterEdges, relationsToCsv } from "../relations/relation-analysis";
 import {
-  activeFilterCount, EMPTY_FILTERS, RELATION_VIEWS, type RelationCreatePrefill, type RelationFilters,
+  activeFilterCount, RELATION_VIEWS, type RelationCreatePrefill, type RelationFilters,
   type RelationsContext, type RelationsView,
 } from "../relations/relations-context";
 import { useRelationGraph } from "../relations/use-relation-graph";
@@ -81,9 +81,11 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export function RelationsPanel({
   groupId,
   readOnly = false,
+  rosterOnly = false,
 }: {
   groupId: string;
   readOnly?: boolean;
+  rosterOnly?: boolean;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -173,10 +175,10 @@ export function RelationsPanel({
   const typesQuery = useApiQuery({
     queryKey: ["agent-relation-types", groupId],
     fetcher: (signal) => api<string[]>(`/agent/groups/${groupId}/relations/types`, { signal }).then((response) => response.data),
-    invalidation: { resources: ["agent_relation"], scope: { groupId } },
+    invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
 
-  // 名字缓存：图谱节点 + 列表行里的昵称都记下来，任何视图都能把 QQ 显示成人名。
+  // 名字缓存：图谱节点 + 列表行里的昵称都记下来，任何视图都能把编号显示成人名。
   for (const node of graph.data?.nodes ?? []) nameCache.current.set(node.userId, nodeDisplayName(node, node.userId));
   for (const row of listQuery.data?.rows ?? []) {
     if (row.subjectName && !nameCache.current.has(row.subjectUserId)) nameCache.current.set(row.subjectUserId, row.subjectName);
@@ -201,7 +203,7 @@ export function RelationsPanel({
       } else {
         const result = await api<{ deleted: number; missing: number }>(`/agent/groups/${groupId}/relations/batch-delete`, {
           method: "POST",
-          body: JSON.stringify({ ids: ids.map(Number) }),
+          body: JSON.stringify({ ids }),
         });
         message.success(`已删除 ${result.data.deleted} 条关系边${result.data.missing ? `，${result.data.missing} 条已不存在` : ""}`);
       }
@@ -216,32 +218,19 @@ export function RelationsPanel({
 
   const createReverse = useCallback(async (edges: AgentRelationItem[]) => {
     if (locked || edges.length === 0) return;
-    let created = 0;
-    let existed = 0;
-    let failed = 0;
-    for (const edge of edges) {
-      try {
-        await api(`/agent/groups/${groupId}/relations`, {
-          method: "POST",
-          body: JSON.stringify({
-            subjectUserId: Number(edge.objectUserId),
-            objectUserId: Number(edge.subjectUserId),
-            type: edge.type,
-            note: edge.note,
-            confidence: edge.confidence,
-          }),
-        });
-        created += 1;
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 409) existed += 1;
-        else failed += 1;
-      }
+    try {
+      const { data } = await api<{ created: number; existing: number; missing: number }>(
+        `/agent/groups/${groupId}/relations/batch-reverse`,
+        { method: "POST", body: JSON.stringify({ ids: edges.map((edge) => edge.id) }) },
+      );
+      const parts = [`补全 ${data.created} 条反向关系`];
+      if (data.existing) parts.push(`${data.existing} 条已存在`);
+      if (data.missing) parts.push(`${data.missing} 条不再可见`);
+      message.success(parts.join("，"));
+      refreshAll();
+    } catch (error) {
+      message.error((error as Error).message);
     }
-    const parts = [`补全 ${created} 条反向关系`];
-    if (existed) parts.push(`${existed} 条原本就有`);
-    if (failed) parts.push(`${failed} 条失败`);
-    (failed ? message.warning : message.success)(parts.join("，"));
-    refreshAll();
   }, [locked, groupId, message, refreshAll]);
 
   const focusInGraph = useCallback((userId: string) => {
@@ -436,7 +425,7 @@ export function RelationsPanel({
 
   return (
     <div className="rel" ref={rootRef}>
-      <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />
+      {summaryQuery.data?.edgeCount !== 0 && <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />}
       <section className="rel-card">
         <div className="rel-toolbar">
           <div className="rel-toolbar-row">
@@ -475,7 +464,7 @@ export function RelationsPanel({
               ref={searchRef}
               className="rel-search"
               allowClear
-              placeholder="搜索成员昵称或 QQ（/）"
+              placeholder="搜索成员昵称或编号（/）"
               value={searchDraft}
               onChange={(event) => setSearchDraft(event.target.value)}
               onPressEnter={() => patchFilters({ search: searchDraft.trim() })}
@@ -523,6 +512,7 @@ export function RelationsPanel({
       </section>
       {!readOnly && (
         <RelationEditorDrawer
+          rosterOnly={rosterOnly}
           groupId={groupId}
           mode={editorMode ?? "create"}
           open={editorMode !== null}

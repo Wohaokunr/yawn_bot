@@ -37,18 +37,25 @@ function participationIntensity(warmup: number, interject: number): Participatio
 export function AgentConfigPanel({
   groupId,
   manager = false,
+  platform = "qq",
   loadGroups,
 }: {
   groupId: string;
   manager?: boolean;
+  platform?: string;
   loadGroups?: (search: string, signal: AbortSignal) => Promise<Array<{ groupId: string; groupName: string | null }>>;
 }): React.JSX.Element {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
+  const qq = platform === "qq";
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
-  const baseVersion = useRef<string | undefined>(undefined);
+  const base = useRef<AgentConfig | null>(null);
+  const changes = (values: Record<string, unknown>) => Object.fromEntries(
+    Object.entries(values).filter(([key, value]) =>
+      JSON.stringify(value) !== JSON.stringify(base.current?.[key as keyof AgentConfig])),
+  );
 
   const query = useApiQuery({
     queryKey: ["agent-config", groupId],
@@ -63,23 +70,33 @@ export function AgentConfigPanel({
 
   const serverState = useDraftSafeServerData(query.data, dirty, (value) => {
     form.setFieldsValue(value);
-    baseVersion.current = value.version ?? undefined;
+    base.current = value;
     setDirty(false);
-  }, (value) => { baseVersion.current = value.version ?? undefined; });
+  }, (value) => {
+    // 保留自己改过的字段，其余字段跟随服务器，避免覆盖另一位管理员的修改。
+    form.setFieldsValue({ ...value, ...changes(form.getFieldsValue()) });
+    base.current = value;
+  });
 
   const save = async (values: Record<string, unknown>) => {
+    const updates = changes(values);
+    if (!Object.keys(updates).length) {
+      if (serverState.remoteUpdate) serverState.reloadRemote();
+      else setDirty(false);
+      return;
+    }
     setSaving(true);
     try {
       const result = await api<AgentConfig>(`/agent/groups/${groupId}/config`, {
         method: "PATCH",
-        body: JSON.stringify({ ...values, version: baseVersion.current ?? null }),
+        body: JSON.stringify({ ...updates, version: base.current?.version ?? null }),
       });
       serverState.acceptServerData(result.data);
       message.success("Agent 配置已保存");
       query.reload();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        message.warning(`${error.message}；你的草稿仍然保留，请比较服务器新版本后再决定。`);
+        message.warning(`${error.message}。你的草稿仍然保留，请比较服务器新版本后再决定。`);
         query.reload();
       } else message.error((error as Error).message);
     } finally {
@@ -89,6 +106,7 @@ export function AgentConfigPanel({
 
   const data = query.data;
   if (!data) return query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} /> : <Spin />;
+  const limits = data.limits;
   const intensity = participationIntensity(
     watchedWarmupProbability ?? data.proactiveProbability,
     watchedInterjectProbability ?? data.proactiveActiveProbability,
@@ -136,7 +154,7 @@ export function AgentConfigPanel({
           onClose={() => setDiffOpen(false)}
         />
 
-        <section className="agent-config-hero agent-studio-hero liquid-glass agent-config-floating">
+        <section className="agent-config-hero agent-studio-hero agent-config-floating" data-manager={manager}>
           <div className="agent-config-hero-copy">
             <div className="agent-config-eyebrow">GROUP AGENT</div>
             <div className="agent-config-title-row">
@@ -146,13 +164,13 @@ export function AgentConfigPanel({
               </div>
               <div className="agent-config-title-actions">
                 <SaveStatus dirty={dirty} saving={saving} />
-                <ConfigTransferBar groupId={groupId} getValues={() => form.getFieldsValue(true)} onApply={applyDraft} loadGroups={loadGroups} />
+                {qq && <ConfigTransferBar groupId={groupId} getValues={() => form.getFieldsValue(true)} onApply={applyDraft} loadGroups={loadGroups} />}
               </div>
             </div>
-            <div className="agent-config-metrics">
+            {manager && <div className="agent-config-metrics">
               <div className="agent-config-metric">
                 <span>今日主动发言</span>
-                <strong>{data.proactiveToday}<small> / {data.dailyLimit}</small></strong>
+                <strong>{data.proactiveToday}<small> / {Math.min(data.dailyLimit, limits?.maxDaily ?? data.dailyLimit)}</small></strong>
               </div>
               <div className="agent-config-metric">
                 <span>今日管理工具</span>
@@ -166,10 +184,10 @@ export function AgentConfigPanel({
                 <span>配置范围</span>
                 <strong>仅当前群</strong>
               </div>
-            </div>
+            </div>}
           </div>
 
-          <div className="agent-master-card">
+          {manager && <div className="agent-master-card">
             <div className="agent-master-copy">
               <div className="agent-master-label">总开关</div>
               <div className="agent-master-title">启用 Agent</div>
@@ -180,7 +198,7 @@ export function AgentConfigPanel({
             <Form.Item name="enabled" valuePropName="checked" noStyle>
               <Switch size="default" />
             </Form.Item>
-          </div>
+          </div>}
         </section>
 
         <div className="agent-config-layout">
@@ -190,10 +208,19 @@ export function AgentConfigPanel({
                 <div>
                   <div className="agent-config-section-kicker">CONVERSATION</div>
                   <h3>聊天参与</h3>
-                  <p>@ Agent 始终会回应；这里只控制额外的自然交互能力。</p>
+                  <p>{qq ? "提及 Bot 可唤醒，其他触发条件可分别配置。" : "请先在平台连接中确认对话授权。自然续聊还需开启上下文和主动参与。"}</p>
                 </div>
               </div>
               <div className="agent-config-grid agent-config-grid-2">
+                <div className="agent-config-toggle-card">
+                  <div>
+                    <div className="agent-config-toggle-title">回复 Bot 时唤醒</div>
+                    <div className="agent-config-toggle-help">把成员对 Bot 消息的回复视作一次明确呼叫。</div>
+                  </div>
+                  <Form.Item name="replyTriggerEnabled" valuePropName="checked" noStyle>
+                    <Switch aria-label="回复 Bot 时唤醒" />
+                  </Form.Item>
+                </div>
                 <div className="agent-config-toggle-card">
                   <div>
                     <div className="agent-config-toggle-title">叫名字也回应</div>
@@ -215,7 +242,7 @@ export function AgentConfigPanel({
                 <div className="agent-config-toggle-card agent-config-toggle-card-featured">
                   <div>
                     <div className="agent-config-toggle-title">主动参与群聊</div>
-                    <div className="agent-config-toggle-help">没人直接叫它时，也允许根据群聊上下文适时暖场或加入话题。</div>
+                    <div className="agent-config-toggle-help">{qq ? "允许根据群聊上下文适时暖场或加入话题。" : "允许参与活跃话题和延续刚刚开始的对话。"}</div>
                   </div>
                   <Form.Item name="proactiveEnabled" valuePropName="checked" noStyle>
                     <Switch />
@@ -229,10 +256,10 @@ export function AgentConfigPanel({
                 <div>
                   <div className="agent-config-section-kicker">PARTICIPATION</div>
                   <h3>主动参与策略</h3>
-                  <p>Agent 自动根据群聊状态选择冷场暖场或加入正在进行的话题；普通配置只需要控制参与强度和边界。</p>
+                  <p>{limits ? "Telegram 只参与活跃话题。每日最多 " + limits.maxDaily + " 次，主动插话至少间隔 " + limits.minCooldown + " 分钟。" : "按群聊活跃程度选择暖场或加入正在进行的话题。"}</p>
                 </div>
               </div>
-              <div className="agent-config-toggle-card agent-config-toggle-card-featured">
+              {qq && <div className="agent-config-toggle-card agent-config-toggle-card-featured">
                 <div>
                   <div className="agent-config-toggle-title">参与强度</div>
                   <div className="agent-config-toggle-help">同时调整暖场和加入话题的积极程度，不需要分别理解两套概率。</div>
@@ -247,20 +274,20 @@ export function AgentConfigPanel({
                     ...(intensity === "custom" ? [{ value: "custom", label: "自定义", disabled: true }] : []),
                   ]}
                 />
-              </div>
+              </div>}
               <div className="agent-config-toggle-card">
                 <div>
                   <div className="agent-config-toggle-title">群聊活跃时也允许加入</div>
-                  <div className="agent-config-toggle-help">关闭后仍可在冷场时自然暖场，但不会加入群友正在进行的聊天。</div>
+                  <div className="agent-config-toggle-help">关闭后不会主动加入群友正在进行的聊天。</div>
                 </div>
                 <Form.Item name="proactiveActiveEnabled" valuePropName="checked" noStyle>
                   <Switch />
                 </Form.Item>
               </div>
               <div className="agent-config-grid agent-config-grid-3">
-                <Form.Item name="idleThresholdMinutes" label="冷场判定" extra="安静多久后才考虑主动暖场（分钟）">
+                {qq && <Form.Item name="idleThresholdMinutes" label="冷场判定" extra="安静多久后才考虑主动暖场（分钟）">
                   <InputNumber min={1} max={10080} />
-                </Form.Item>
+                </Form.Item>}
                 <Form.Item name="cooldownMinutes" label="参与冷却" extra="两次主动参与之间至少间隔多少分钟">
                   <InputNumber min={0} max={10080} />
                 </Form.Item>
@@ -271,9 +298,9 @@ export function AgentConfigPanel({
               <details className="agent-debug-details">
                 <summary>精细调节（高级）</summary>
                 <div className="agent-config-grid agent-config-grid-3 section-row">
-                  <Form.Item name="proactiveProbability" label="暖场基础概率" extra="满足冷场条件后的基础概率">
+                  {qq && <Form.Item name="proactiveProbability" label="暖场基础概率" extra="满足冷场条件后的基础概率">
                     <InputNumber min={0} max={1} step={0.05} />
-                  </Form.Item>
+                  </Form.Item>}
                   <Form.Item name="proactiveActiveProbability" label="加入话题概率" extra="活跃聊天进入候选后的参与概率">
                     <InputNumber min={0} max={1} step={0.02} />
                   </Form.Item>
@@ -288,24 +315,24 @@ export function AgentConfigPanel({
               <div className="agent-config-section-head">
                 <div>
                   <div className="agent-config-section-kicker">MEMORY & MEDIA</div>
-                  <h3>记忆与媒体</h3>
-                  <p>设置原始消息保留周期、跨群记忆范围和媒体缓存策略。</p>
+                  <h3>{qq ? "记忆与媒体" : "消息留存"}</h3>
+                  <p>{qq ? "设置原始消息保留周期、跨群记忆范围和媒体缓存策略。" : "Telegram 记忆按接收账号与群聊隔离。"}</p>
                 </div>
               </div>
               <div className="agent-config-grid agent-config-grid-2">
                 <Form.Item name="rawRetentionDays" label="原始消息保留" extra="到期后按记忆治理策略清理（天）">
                   <InputNumber min={1} max={365} />
                 </Form.Item>
-                <Form.Item name="crossGroupVisibility" label="跨群记忆">
+                {qq && <Form.Item name="crossGroupVisibility" label="跨群记忆">
                   <Select
                     options={[
                       { value: "isolated", label: "群隔离" },
                       { value: "public_summary", label: "共享低风险公开摘要" },
                     ]}
                   />
-                </Form.Item>
+                </Form.Item>}
               </div>
-              <div className="agent-config-toggle-card">
+              {qq && <div className="agent-config-toggle-card">
                 <div>
                   <div className="agent-config-toggle-title">媒体缓存</div>
                   <div className="agent-config-toggle-help">缓存图片理解结果，减少重复识图调用；关闭不会影响普通文字对话。</div>
@@ -313,8 +340,8 @@ export function AgentConfigPanel({
                 <Form.Item name="mediaCacheEnabled" valuePropName="checked" noStyle>
                   <Switch />
                 </Form.Item>
-              </div>
-              {!manager && <VisionStatusCard />}
+              </div>}
+              {qq && !manager && <VisionStatusCard />}
             </section>
 
             <section className="agent-config-section liquid-glass agent-config-floating">
@@ -324,7 +351,7 @@ export function AgentConfigPanel({
                   <h3>特权工具权限</h3>
                   <p>限制 Agent 可以调用的高副作用能力，以及每天的调用额度。读取、记忆写入和普通消息发送不占此额度。</p>
                 </div>
-                <Segmented
+                {qq && <Segmented
                   size="small"
                   aria-label="特权工具预设"
                   value={activeToolPreset ?? "custom"}
@@ -338,7 +365,7 @@ export function AgentConfigPanel({
                     ...TOOL_PRESETS.map((preset) => ({ value: preset.key, label: preset.label })),
                     { value: "custom", label: "自定义", disabled: true },
                   ]}
-                />
+                />}
               </div>
               <div className="agent-config-grid agent-config-grid-2">
                 <Form.Item name="adminToolDailyLimit" label="每日特权工具上限" extra="群管理操作和群文件发送共用此额度">
@@ -372,7 +399,7 @@ export function AgentConfigPanel({
                       { value: "move_group_file", label: "高风险 · 移动群文件" },
                       { value: "rename_group_file", label: "高风险 · 重命名群文件" },
                       { value: "delete_group_folder", label: "高风险 · 删除群文件夹" },
-                    ]}
+                    ].filter((option) => !limits || limits.privilegedTools.includes(option.value))}
                   />
                 </Form.Item>
               </div>
@@ -397,7 +424,7 @@ export function AgentConfigPanel({
           </aside>
         </div>
 
-        <div className="agent-config-savebar liquid-glass agent-config-floating">
+        <div className="agent-config-savebar agent-config-floating" data-dirty={dirty}>
           <div>
             <strong>{dirty ? "有未保存的修改" : "配置已同步"}</strong>
             <span>{dirty ? "保存后立即按新策略运行" : "修改任意选项后可统一保存"}</span>

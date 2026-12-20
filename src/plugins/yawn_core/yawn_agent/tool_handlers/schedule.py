@@ -12,7 +12,7 @@ from typing import Any
 
 from ...data_models.bot_user import BotUser
 from ...data_models.user_group import UserGroup
-from ..capabilities import cached_bot_role, user_can_manage_group
+from ..capabilities import cached_bot_role
 from ..context import now_beijing
 from ..log import dbg
 from ..schedule_policy import load_settings, mention_all_denied
@@ -48,7 +48,6 @@ from ..tool_args import (
 )
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 
-FAMILY = "schedule"
 NAMES = frozenset(
     [
         "schedule_task",
@@ -114,14 +113,6 @@ async def _member_name(session: Any, group_id: int, user_id: int) -> str:
     return name[:64] or str(user_id)
 
 
-async def _actor_is_admin(context: ToolExecutionContext) -> bool:
-    if context.actor_can_manage is not None:
-        return bool(context.actor_can_manage)
-    if context.actor_user_id is None:
-        return False
-    return bool(await user_can_manage_group(context.bot, context.group_id, context.actor_user_id))
-
-
 def _mention_args(args: dict[str, Any], task: Any = None) -> tuple[bool, list[Any]]:
     """工具参数里的 @ 目标；修改时没传的那一项保留任务原来的。"""
 
@@ -136,7 +127,7 @@ async def _check_mention_all(context: ToolExecutionContext, settings: Any, *, wa
 
     if not wanted or had:
         return
-    reason = mention_all_denied(settings, actor_is_admin=await _actor_is_admin(context))
+    reason = mention_all_denied(settings, actor_is_admin=await context.actor_is_admin())
     if reason:
         raise ToolError(reason, code=ERROR_PERMISSION, hint="去掉 mention_all；要提醒的人不多可以用 mention_user_ids 逐个 @")
     if cached_bot_role(context.bot, context.group_id) == "member":
@@ -155,7 +146,7 @@ async def _owned_task(context: ToolExecutionContext, task_id: int) -> Any:
             code=ERROR_NOT_FOUND,
             hint="先用 list_scheduled_tasks 查看真实的 task_id",
         )
-    if int(task.creator_user_id) != int(context.actor_user_id or 0) and not await _actor_is_admin(context):
+    if int(task.creator_user_id) != int(context.actor_user_id or 0) and not await context.actor_is_admin():
         raise ToolError(
             "这个定时任务不是调用者设的，只有设任务的人或群主/管理员能改",
             code=ERROR_PERMISSION,
@@ -192,7 +183,7 @@ async def _create(args: dict[str, Any], context: ToolExecutionContext) -> ToolHa
         return await _create_private(args, context, settings)
     if not settings.enabled or not settings.group_open(context.group_id):
         raise ToolError("管理员没有在本群开放定时任务", code=ERROR_PERMISSION, hint="如实说明，不要假装设好了")
-    is_admin = await _actor_is_admin(context)
+    is_admin = await context.actor_is_admin()
     if settings.who_can_create == "admins" and not is_admin:
         raise ToolError("本群的定时任务只允许群主或管理员设置", code=ERROR_PERMISSION, hint="如实说明，可以请管理员来设")
     now = now_beijing()
@@ -514,4 +505,4 @@ async def handle(name: str, args: dict[str, Any], context: ToolExecutionContext)
     raise ValueError(f"未知定时任务工具: {name}")
 
 
-__all__ = ["FAMILY", "NAMES", "handle", "schedule_from_args"]
+__all__ = ["NAMES", "handle", "schedule_from_args"]

@@ -27,6 +27,7 @@ import type { ActionResponse, PerksState } from "./types";
 import "./affinity.css";
 
 const { Text } = Typography;
+const itemAction = { use: "使用", admin: "运维发放", buy: "兑换" };
 
 function questNote(response: Pick<ActionResponse, "quests">): string | null {
   const q = response.quests;
@@ -153,6 +154,19 @@ export function AffinityPlayView({ data, onChange }: { data: PerksState; onChang
           </li>)}
         </ul>
       )}
+      {data.itemLog.length > 0 && <details className="aff-inventory-log">
+        <summary>最近的道具记录 · {data.itemLog.length}</summary>
+        <ul className="me-plain-list">
+          {data.itemLog.map((row, i) => <li key={i}>
+            <Tag>{itemAction[row.action]}</Tag>
+            <span className="me-plain-main">
+              {row.name} ×{row.count ?? 1}{row.cost != null && " · " + row.cost + " 积分"}
+              {row.note && <Text type="secondary"> · {row.note}</Text>}
+            </span>
+            <Text type="secondary" className="me-hint me-mono">{row.at.replace("T", " ").slice(5, 16)}</Text>
+          </li>)}
+        </ul>
+      </details>}
     </MeSection>
 
     <MeSection icon={<SmileOutlined />} title="互动" hint="越熟能做的越多；群里和私聊发 /摸头 这类命令也一样">

@@ -28,7 +28,7 @@ async function paged<T>(path: string, signal?: AbortSignal): Promise<Paged<T>> {
 
 export const directoryApi = {
   groups: (query: string, signal?: AbortSignal) => paged<GroupRow>(`/groups?${query}`, signal),
-  groupsSummary: (signal?: AbortSignal) => api<GroupsSummary>("/groups/summary", { signal }).then((r) => r.data),
+  groupsSummary: (signal?: AbortSignal, platform?: string) => api<GroupsSummary>("/groups/summary" + (platform ? "?platform=" + platform : ""), { signal }).then((r) => r.data),
   group: (groupId: string, signal?: AbortSignal) => api<GroupDetail>(`/groups/${groupId}`, { signal }).then((r) => r.data),
   groupOverview: (groupId: string, signal?: AbortSignal) =>
     api<GroupOverview>(`/groups/${groupId}/overview`, { signal }).then((r) => r.data),
@@ -50,7 +50,7 @@ export const directoryApi = {
   batchMembers: (groupId: string, ids: string[], feature: string, override: boolean | null) =>
     api<BatchResult>(`/groups/${groupId}/members/batch/features`, json({ ids, feature, override })).then((r) => r.data),
   users: (query: string, signal?: AbortSignal) => paged<UserRow>(`/users?${query}`, signal),
-  usersSummary: (signal?: AbortSignal) => api<UsersSummary>("/users/summary", { signal }).then((r) => r.data),
+  usersSummary: (signal?: AbortSignal, platform?: string) => api<UsersSummary>("/users/summary" + (platform ? "?platform=" + platform : ""), { signal }).then((r) => r.data),
   user: (userId: string, signal?: AbortSignal) => api<UserProfile>(`/users/${userId}`, { signal }).then((r) => r.data),
   userFeatures: (userId: string, signal?: AbortSignal) =>
     api<FeatureState[]>(`/users/${userId}/features`, { signal }).then((r) => r.data),

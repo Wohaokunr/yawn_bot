@@ -20,12 +20,9 @@ import re
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from nonebot_plugin_orm import get_session
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
-from sqlalchemy import select
 
-from ..data_models.bot_group import BotGroup
 from ..yawn_agent import sticker_label_jobs as label_jobs
 from ..yawn_agent.sticker_intake import intake_image
 from ..yawn_agent.sticker_labeler import MOODS, label_image, merge_label, vision_status
@@ -79,10 +76,10 @@ from ..yawn_agent.sticker_send import sticker_turn_instruction
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
+from .route_helpers import group_display_names, parse_group_ids, require_entity_id
 
 router = APIRouter(prefix=f"{API_PATH}/stickers")
 _UPLOAD_LIMIT = 10 * 1024 * 1024
-_ID_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
 
 
 def _camel(key: str) -> str:
@@ -100,19 +97,6 @@ def _settings_payload(settings: StickerSettings) -> dict[str, Any]:
         group: {_camel(key): value for key, value in override.model_dump().items()} for group, override in settings.group_overrides.items()
     }
     return data
-
-
-async def _group_names(group_ids: set[int]) -> dict[str, str]:
-    if not group_ids:
-        return {}
-    try:
-        async with get_session() as session:
-            rows = await session.execute(
-                select(BotGroup.group_id, BotGroup.group_name).where(BotGroup.group_id.in_(group_ids))
-            )
-            return {str(group_id): name for group_id, name in rows if name}
-    except Exception:  # noqa: BLE001
-        return {}
 
 
 def _sticker_payload(item: Sticker, stats: dict[str, Any], sent_today: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -239,7 +223,7 @@ async def stickers_overview(_session: AdminReadSession) -> dict[str, Any]:
     ids |= {int(row["groupId"]) for row in usage["groups"] if str(row["groupId"]).isdigit()}
     ids |= {int(group) for row in stickers for group in row["groups"]}
     ids |= {int(row["origin"]["groupId"]) for row in stickers if row["origin"] and row["origin"]["groupId"]}
-    names = await _group_names(ids)
+    names = await group_display_names(ids)
     for row in usage["groups"]:
         row["groupName"] = names.get(str(row["groupId"]))
     counts = {
@@ -522,7 +506,7 @@ async def sticker_patch(
 ) -> dict[str, Any]:
     fields = body.model_dump(exclude_unset=True)
     if "groups" in fields and fields["groups"] is not None:
-        fields["groups"] = _group_list(fields["groups"], "适用的群")
+        fields["groups"] = parse_group_ids(fields["groups"], "适用的群")
     try:
         item = update_sticker(sticker_id, **fields)
     except StickerError as exc:
@@ -590,7 +574,7 @@ async def sticker_bulk(body: BulkBody, _session: AdminWriteSession) -> dict[str,
         if body.action in {"add_tags", "remove_tags"}:
             value = body.tags
         elif body.action == "set_groups":
-            value = _group_list(body.groups, "适用的群")
+            value = parse_group_ids(body.groups, "适用的群")
         elif body.action in {"add_pack", "remove_pack"}:
             value = body.pack
         elif body.action == "set_weight":
@@ -738,7 +722,7 @@ def _override_map(values: dict[str, dict[str, Any]]) -> dict[str, GroupOverride]
 
     output: dict[str, GroupOverride] = {}
     for group, raw in values.items():
-        gid = _group_list([group], "单独设置的群")
+        gid = parse_group_ids([group], "单独设置的群")
         if not gid or not isinstance(raw, dict):
             continue
         try:
@@ -749,20 +733,6 @@ def _override_map(values: dict[str, dict[str, Any]]) -> dict[str, GroupOverride]
         if not override.empty:
             output[str(gid[0])] = override
     return output
-
-
-def _group_list(values: list[str], field: str) -> list[int]:
-    result: list[int] = []
-    for raw in values:
-        text = str(raw).strip()
-        if not text:
-            continue
-        if not text.isdigit() or not 4 <= len(text) <= 12:  # noqa: PLR2004
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{field} 里有不合法的群号：{text[:20]}")
-        value = int(text)
-        if value not in result:
-            result.append(value)
-    return result
 
 
 @router.put("/settings")
@@ -776,12 +746,12 @@ async def sticker_update_settings(body: SettingsBody, _session: AdminWriteSessio
         settings = StickerSettings.model_validate(
             {
                 **values,
-                "allowed_groups": _group_list(body.allowed_groups, "允许的群"),
-                "blocked_groups": _group_list(body.blocked_groups, "禁用的群"),
+                "allowed_groups": parse_group_ids(body.allowed_groups, "允许的群"),
+                "blocked_groups": parse_group_ids(body.blocked_groups, "禁用的群"),
                 "steal_protected_users": _user_list(body.steal_protected_users)
                 if body.steal_protected_users is not None
                 else current.steal_protected_users,
-                "steal_blocked_groups": _group_list(body.steal_blocked_groups, "不偷图的群")
+                "steal_blocked_groups": parse_group_ids(body.steal_blocked_groups, "不偷图的群")
                 if body.steal_blocked_groups is not None
                 else current.steal_blocked_groups,
                 "group_overrides": _override_map(body.group_overrides) if body.group_overrides is not None else current.group_overrides,
@@ -804,12 +774,12 @@ _PREVIEW_SCENES = {"conversation": "对话", "active_interject": "主动插话",
 @router.get("/prompt-preview")
 async def sticker_prompt_preview(
     _session: AdminReadSession,
-    group_id: str = Query(alias="groupId", pattern=r"^\d{4,12}$"),
+    group_id: str = Query(alias="groupId"),
     scene: str = Query(default="conversation", max_length=24),
 ) -> dict[str, Any]:
     """这个群现在一轮里，模型会看到的表情包说明（不含人设的影响），以及菜单每一项为什么在这。"""
 
-    gid = int(group_id)
+    gid = require_entity_id(group_id)
     scene = scene if isinstance(scene, str) and scene in _PREVIEW_SCENES else "conversation"
     proactive = scene != "conversation"
     gate = exposure(gid, proactive=proactive)
@@ -848,12 +818,12 @@ async def sticker_prompt_preview(
 @router.get("/resolve")
 async def sticker_resolve(
     _session: AdminReadSession,
-    group_id: str = Query(alias="groupId", pattern=r"^\d{4,12}$"),
+    group_id: str = Query(alias="groupId"),
     name: str = Query(min_length=1, max_length=24),
 ) -> dict[str, Any]:
     """试一下：模型在这个群写 ``[表情:name]`` 会对上哪几张（和发送层同一个对照函数，不发送）。"""
 
-    gid = int(group_id)
+    gid = require_entity_id(group_id)
     gate = exposure(gid)
     how, candidates = match_stickers(name, gid, stickers=gate.stickers) if gate.stickers else ("none", [])
     return ok(

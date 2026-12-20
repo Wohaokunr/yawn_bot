@@ -5,23 +5,24 @@ import {
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
-  RobotOutlined,
   SearchOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Breadcrumb, Button, Drawer, Layout, Menu, Popconfirm, Spin, Tag, Tooltip } from "antd";
+import { App as AntApp, Breadcrumb, Button, Drawer, Layout, Menu, Popconfirm, Spin, Tag, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api, openStatusStream, setCsrfToken } from "./api";
+import { api, openStatusStream } from "./api";
 import type { AuthSessionData } from "./auth-session";
 import { CommandPalette } from "./command-palette";
-import { ScrollRegion } from "./layout";
 import { clearLocalPrefsFromDom, resetHubStores, useInbox } from "./me/hub-ui";
 import { MeHeaderTools } from "./me/MeShellExtras";
-import { ADMIN_NAV, GUEST_NAV, homePathForRole, type NavEntry, navForRole, selectedNavKey, USER_NAV, USER_TABBAR_KEYS, USER_TABBAR_LABELS } from "./nav-config";
+import { ADMIN_NAV, allowsPage, homePathForRole, type NavEntry, navForRole, selectedNavKey, USER_NAV, USER_TABBAR_KEYS, USER_TABBAR_LABELS } from "./nav-config";
 import { confirmDiscardChanges, type EntityChangeDetail } from "./shared";
 import { ThemeToggle } from "./theme";
+import { Wordmark } from "./station";
+import { groupDirectoryLink } from "./directory/directory-meta";
+import { platformField, platformScope, scopeLink, Workspace } from "./workspace";
 
 const { Header, Sider, Content } = Layout;
 type MenuItem = Required<MenuProps>["items"][number];
@@ -41,8 +42,8 @@ function menuItems(entries: NavEntry[]): MenuItem[] {
 }
 
 /** 个人账号的侧栏：同一份导航，条目后面带“等你处理”的数字。 */
-function userMenuItems(badges: Record<string, number>): MenuItem[] {
-  return menuItems(USER_NAV).map((item) => {
+function userMenuItems(entries: NavEntry[], badges: Record<string, number>): MenuItem[] {
+  return menuItems(entries).map((item) => {
     const decorate = (entry: MenuItem): MenuItem => {
       if (!entry || !("key" in entry) || !("label" in entry)) return entry;
       const count = badges[String(entry.key)] ?? 0;
@@ -63,10 +64,6 @@ function UserBadges({ onChange }: { onChange: (badges: Record<string, number>) =
   return null;
 }
 
-const ADMIN_NAV_ITEMS = menuItems(ADMIN_NAV);
-const GUEST_NAV_ITEMS = menuItems(GUEST_NAV);
-const USER_NAV_ITEMS = menuItems(USER_NAV);
-
 function readCollapsed(): boolean {
   try {
     return window.localStorage.getItem(SIDER_COLLAPSED_KEY) === "1";
@@ -84,22 +81,8 @@ function writeCollapsed(value: boolean): void {
 }
 
 const BREADCRUMB_LABELS: Record<string, string> = {
-  overview: "运行概览",
-  "platform-status": "平台连接",
-  sandbox: "代码沙箱",
-  "web-search": "网页搜索",
-  stickers: "表情包",
-  schedules: "定时任务",
-  audits: "操作审计",
-  groups: "群组",
-  users: "用户",
-  games: "对局中心",
-  modules: "模组库",
-  fanqie: "番茄小说",
+  ...Object.fromEntries(ADMIN_NAV.map((entry) => [entry.key.slice(1), entry.label])),
   agent: "群组",
-  "private-agent": "私聊 Agent",
-  "guest-access": "访客访问",
-  environment: "环境配置",
   guest: "可查看群聊",
   me: "我的空间",
 };
@@ -109,9 +92,11 @@ const USER_BREADCRUMB_LABELS: Record<string, string> = Object.fromEntries(
   USER_NAV.filter((entry) => entry.key !== "/me").map((entry) => [entry.key.split("/")[2], entry.label]),
 );
 
-function breadcrumbItems(pathname: string, role: AuthSessionData["role"]): { title: React.ReactNode }[] {
+function breadcrumbItems(pathname: string, search: string, role: AuthSessionData["role"]): { title: React.ReactNode }[] {
   const segments = pathname.split("/").filter(Boolean);
-  const rootPath = homePathForRole(role);
+  const params = new URLSearchParams(search);
+  const link = (path: string) => groupDirectoryLink(path, params);
+  const rootPath = role === "guest" ? link("/guest") : homePathForRole(role);
   const rootTitle = role === "guest" ? "访客视图" : role === "user" ? "我的空间" : "管理台";
   if (role === "user") {
     const items: { title: React.ReactNode }[] = [{ title: <Link to={rootPath}>{rootTitle}</Link> }];
@@ -126,14 +111,15 @@ function breadcrumbItems(pathname: string, role: AuthSessionData["role"]): { tit
   if (segments.length === 0) return items;
   const root = segments[0];
   const rootLabel = BREADCRUMB_LABELS[root] ?? root;
-  const rootPathForCrumb = root === "agent" ? "/groups" : `/${root}`;
+  const rootPathForCrumb = root === "agent" || root === "groups" ? link("/groups")
+    : role === "guest" ? rootPath : `/${root}`;
   if (root !== "overview" || role === "guest") {
     items.push({ title: segments.length > 1 ? <Link to={rootPathForCrumb}>{rootLabel}</Link> : rootLabel });
   }
   if (segments.length > 1) {
     // Agent 工作台的“群 xxx”可以点回群详情；群详情页本身就是最后一级
     const groupCrumb = `群 ${segments[1]}`;
-    items.push({ title: root === "agent" ? <Link to={`/groups/${segments[1]}`}>{groupCrumb}</Link> : groupCrumb });
+    items.push({ title: root === "agent" ? <Link to={link(`/groups/${segments[1]}`)}>{groupCrumb}</Link> : groupCrumb });
     if (root === "agent") items.push({ title: "Agent 工作台" });
   }
   return items;
@@ -148,18 +134,21 @@ export function Shell({
 }): React.JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
+  const { message } = AntApp.useApp();
   const isGuest = session.role === "guest";
+  const field = platformField(location.pathname);
+  const scope = platformScope(session.platforms, field ? new URLSearchParams(location.search).get(field) : "");
   const isUser = session.role === "user";
 
-  // 标签页标题跟着角色走：普通用户看到的是“我的空间”，不是“管理台”
-  const titleKey = selectedNavKey(location.pathname, session.role);
+  const navEntries = useMemo(() => navForRole(session.role).filter((entry) => allowsPage(session, entry.key)), [session]);
+  const selected = selectedNavKey(location.pathname, session.role);
+  const title = navEntries.find((entry) => entry.key === selected)?.label;
   useEffect(() => {
     const previous = document.title;
-    // 个人账号：标签页标题带上当前页面的名字，开着好几个标签时分得清
-    const page = isUser ? USER_NAV.find((entry) => entry.key === titleKey)?.label : undefined;
-    document.title = isUser ? `${page && titleKey !== "/me" ? `${page} · ` : ""}我的空间 · YawnBot` : isGuest ? "访客视图 · YawnBot" : previous;
+    const space = isUser ? "我的空间" : isGuest ? "访客视图" : "管理台";
+    document.title = [title, space, "YawnBot"].filter(Boolean).join(" · ");
     return () => { document.title = previous; };
-  }, [isUser, isGuest, titleKey]);
+  }, [isUser, isGuest, title]);
   const [badges, setBadges] = useState<Record<string, number>>({});
   // 换账号或退出时清掉上一位的偏好缓存和本机显示设置
   useEffect(() => {
@@ -180,18 +169,15 @@ export function Shell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [dirtyCount, setDirtyCount] = useState(0);
   const scrollPositions = useRef(new Map<string, number>());
-  const selected = selectedNavKey(location.pathname, session.role);
   const crumbs = useMemo(
-    () => breadcrumbItems(location.pathname, session.role),
-    [location.pathname, session.role],
+    () => breadcrumbItems(location.pathname, location.search, session.role),
+    [location.pathname, location.search, session.role],
   );
   const scrollKey = useMemo(() => {
     const tab = new URLSearchParams(location.search).get("tab") ?? "";
     return `${location.pathname}?tab=${tab}`;
   }, [location.pathname, location.search]);
-  const userNavItems = useMemo(() => (Object.keys(badges).length ? userMenuItems(badges) : USER_NAV_ITEMS), [badges]);
-  const navItems = isGuest ? GUEST_NAV_ITEMS : isUser ? userNavItems : ADMIN_NAV_ITEMS;
-  const navEntries: NavEntry[] = navForRole(session.role);
+  const navItems = useMemo(() => isUser ? userMenuItems(navEntries, badges) : menuItems(navEntries), [badges, isUser, navEntries]);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((current) => {
@@ -261,17 +247,21 @@ export function Shell({
   const go = (key: string) => {
     if (!canLeave()) return;
     setMobileOpen(false);
-    navigate(key);
+    const returnToDirectory = (key === "/groups" && (location.pathname.startsWith("/groups/") || location.pathname.startsWith("/agent/")))
+      || (key === "/guest" && location.pathname.startsWith("/guest/"));
+    const target = returnToDirectory ? groupDirectoryLink(key, new URLSearchParams(location.search)) : key;
+    navigate(limited ? target : scopeLink(target, scope));
   };
 
   const logout = async () => {
     if (!canLeave()) return;
     try {
       await api("/auth/logout", { method: "POST" });
-    } finally {
-      setCsrfToken("", null);
-      onLogout();
+    } catch {
+      message.error("未能确认退出，请检查连接后重试。");
+      return;
     }
+    onLogout();
   };
 
   const menu = (
@@ -294,13 +284,13 @@ export function Shell({
     </div>
   );
   const brand = (
-    <div className="brand"><RobotOutlined /><span>YawnBot</span>{!isUser && <small>{isGuest ? "访客" : "管理台"}</small>}</div>
+    <Link className="brand" to={homePathForRole(session.role)} onClick={(e) => { e.preventDefault(); go(homePathForRole(session.role)); }} aria-label="YawnBot 首页"><Wordmark /></Link>
   );
 
   return (
     <Layout className={`app-layout${isUser ? " has-mobile-tabbar" : ""}`}>
       <Sider
-        width={236}
+        width={224}
         collapsedWidth={72}
         collapsed={collapsed}
         trigger={null}
@@ -312,11 +302,11 @@ export function Shell({
       </Sider>
       <Drawer
         placement="left"
-        width={280}
+        size={280}
         open={mobileOpen}
         onClose={() => setMobileOpen(false)}
         className="mobile-nav-drawer"
-        title={<div className="brand drawer-brand"><RobotOutlined /><span>YawnBot</span></div>}
+        title={<div className="brand drawer-brand"><Wordmark /></div>}
       >
         {menu}
         {siderFooter}
@@ -331,7 +321,7 @@ export function Shell({
               aria-label="打开导航"
               onClick={() => setMobileOpen(true)}
             />
-            <span className="mobile-brand" aria-hidden="true"><RobotOutlined />YawnBot</span>
+            <span className="mobile-brand" aria-hidden="true"><Wordmark /></span>
             <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"}>
               <Button
                 className="sider-toggle"
@@ -348,10 +338,10 @@ export function Shell({
               type="button"
               className="palette-trigger"
               onClick={() => setPaletteOpen(true)}
-              aria-label="搜索页面或群组"
+              aria-label={limited ? "搜索页面" : "搜索页面、群组或用户"}
             >
               <SearchOutlined />
-              <span className="palette-trigger-text">{limited ? "搜索页面" : "搜索页面或群组"}</span>
+              <span className="palette-trigger-text">{limited ? "搜索页面" : "搜索页面、群组或用户"}</span>
               <kbd className="palette-kbd">Ctrl K</kbd>
             </button>
             {isUser && <MeHeaderTools onNavigate={go} />}
@@ -391,13 +381,13 @@ export function Shell({
           </div>
         </Header>
         <Content className="app-content-shell">
-          <ScrollRegion className="app-content-scroll">
-            <main className="app-content">
+          <div className="app-content-scroll">
+            <main className="app-content" key={location.pathname}>
               <Suspense fallback={<div className="route-loading"><Spin size="large" /></div>}>
-                <Outlet />
+                <Workspace.Provider value={session}><Outlet /></Workspace.Provider>
               </Suspense>
             </main>
-          </ScrollRegion>
+          </div>
         </Content>
       </Layout>
       {isUser && <UserBadges onChange={setBadges} />}
@@ -432,7 +422,9 @@ export function Shell({
       <CommandPalette
         open={paletteOpen}
         entries={navEntries}
-        searchGroups={!limited}
+        searchDirectory={!limited}
+        platforms={session.platforms}
+        platform={scope}
         onClose={() => setPaletteOpen(false)}
         onNavigate={go}
       />

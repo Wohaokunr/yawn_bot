@@ -2,7 +2,6 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
-import { installGlassGlow } from "./glass";
 import { ThemeProvider } from "./theme";
 import "./styles.css";
 import "./interaction.css";
@@ -22,8 +21,6 @@ import "./directory/directory.css";
 import "./werewolf/werewolf.css";
 import "./theme-anime.css";
 import "./theme-dark.css";
-
-installGlassGlow();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

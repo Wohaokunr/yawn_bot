@@ -1,3 +1,4 @@
+import { fileKindMeta, inboxOptions, INBOX_TYPE_META } from "./file-kind";
 // 「附件收件箱」：群聊里发的图片/文件/语音/视频有没有放进内置电脑、为什么没放进去。
 import { FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Empty, Select, Skeleton, Switch, Table, Tag, Tooltip } from "antd";
@@ -15,7 +16,6 @@ import {
   formatEpoch,
   INBOX_MODE_META,
   INBOX_STATUS_META,
-  INBOX_TYPE_META,
   inboxSourceLabel,
   inboxStatusMeta,
   inboxTriggerLabel,
@@ -39,7 +39,7 @@ export function InboxReasons({
   onPick: (reason: string) => void;
 }): React.JSX.Element {
   const rows = Object.entries(byReason).sort((a, b) => b[1] - a[1]);
-  if (!rows.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="今天没有失败的入箱 🎉" />;
+  if (!rows.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="今天没有接收失败的附件" />;
   return (
     <ul className="sbx-inbox-reasons">
       {rows.map(([code, count]) => {
@@ -164,10 +164,10 @@ export function InboxTab({ status, onOpenFile }: { status: SandboxStatus; onOpen
       dataIndex: "name",
       ellipsis: true,
       render: (_: unknown, row) => {
-        const type = INBOX_TYPE_META[row.mediaType] ?? { label: row.mediaType, emoji: "📎" };
+        const type = INBOX_TYPE_META[row.mediaType] ?? { label: row.mediaType, icon: fileKindMeta("other").icon };
         return (
           <span className="sbx-inbox-name">
-            <span aria-hidden="true">{type.emoji}</span>
+            <span aria-hidden="true">{type.icon}</span>
             <span>{row.name || type.label}</span>
             {row.size ? <small>{formatBytes(row.size)}</small> : null}
           </span>
@@ -234,7 +234,7 @@ export function InboxTab({ status, onOpenFile }: { status: SandboxStatus; onOpen
         />
         <Metric
           label="允许的类型"
-          value={page.settings.types.map((type) => INBOX_TYPE_META[type]?.emoji ?? type).join(" ") || "—"}
+          value={page.settings.types.map((type) => INBOX_TYPE_META[type]?.label ?? type).join(" · ") || "—"}
           hint={page.settings.groupDailyMb ? `每群每天 ${page.settings.groupDailyMb}MB · 回看 ${page.settings.historyMinutes} 分钟` : `不限每日总量 · 回看 ${page.settings.historyMinutes} 分钟`}
         />
       </div>
@@ -253,7 +253,7 @@ export function InboxTab({ status, onOpenFile }: { status: SandboxStatus; onOpen
                 const meta = INBOX_TYPE_META[type as SandboxInboxType];
                 return (
                   <button type="button" key={type} className="sbx-breakdown-item" onClick={() => setFilter({ "sandbox.inbox.type": type })}>
-                    <span aria-hidden="true">{meta?.emoji ?? "📎"}</span> {meta?.label ?? type}
+                    <span aria-hidden="true">{meta?.icon ?? fileKindMeta("other").icon}</span> {meta?.label ?? type}
                     <span>{count}</span>
                   </button>
                 );
@@ -298,7 +298,7 @@ export function InboxTab({ status, onOpenFile }: { status: SandboxStatus; onOpen
           allowClear
           placeholder="全部类型"
           value={typeFilter || undefined}
-          options={(Object.keys(INBOX_TYPE_META) as SandboxInboxType[]).map((value) => ({ value, label: `${INBOX_TYPE_META[value].emoji} ${INBOX_TYPE_META[value].label}` }))}
+          options={inboxOptions}
           onChange={(value?: string) => setFilter({ "sandbox.inbox.type": value ?? null })}
           style={{ width: 120 }}
           aria-label="按类型筛选"

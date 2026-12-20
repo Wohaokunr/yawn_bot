@@ -16,9 +16,7 @@ from .sticker_library import (
     StickerError,
     available_stickers,
     get_sticker,
-    index_path,
     is_available,
-    library_root,
     sticker_path,
 )
 
@@ -29,14 +27,6 @@ if TYPE_CHECKING:
 
 _MAX_RESULTS = 8
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-
-
-def reaction_root() -> Path:
-    return library_root()
-
-
-def reaction_index_path() -> Path:
-    return index_path()
 
 
 def search_reactions(
@@ -102,8 +92,6 @@ def resolve_reaction(reaction_id: str, *, group_id: int | None = None) -> Path:
 
 
 __all__ = [
-    "reaction_index_path",
-    "reaction_root",
     "resolve_reaction",
     "search_reactions",
 ]

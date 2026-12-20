@@ -21,6 +21,7 @@ function session(role: "admin" | "guest", realtimeAdminStream: boolean): AuthSes
   const isAdmin = role === "admin";
   return {
     authenticated: true,
+    sessionKey: "shell-test",
     role,
     csrfToken: `${role}-csrf`,
     expiresAt: 123,
@@ -62,6 +63,18 @@ describe("Shell realtime stream isolation", () => {
     await waitFor(() => expect(state.openStatusStream).not.toHaveBeenCalled());
     expect(screen.queryByText("实时连接")).not.toBeInTheDocument();
     expect(screen.queryByText("正在重连")).not.toBeInTheDocument();
+  });
+
+  it("Telegram 单平台不展示 QQ 个人服务和游戏入口", () => {
+    render(
+      <MemoryRouter initialEntries={["/overview"]}>
+        <Shell session={{ ...session("admin", true), platforms: ["telegram"] }} onLogout={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("平台连接")).toBeInTheDocument();
+    for (const name of ["游戏中心", "模组库", "私聊 Agent"]) {
+      expect(screen.queryByText(name)).not.toBeInTheDocument();
+    }
   });
 
   it("keeps the existing admin realtime stream behavior", async () => {

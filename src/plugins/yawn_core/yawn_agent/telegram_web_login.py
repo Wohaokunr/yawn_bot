@@ -12,6 +12,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from src.yawn_runtime import deployment
 from src.yawn_telegram_adapter import TELEGRAM_WEB_CODE, Adapter
 
 if TYPE_CHECKING:
@@ -30,11 +31,15 @@ _MAX_SCOPES = 64
 
 
 def telegram_space_address() -> str | None:
-    if os.environ.get("YAWN_TELEGRAM_PRIVATE_WEB_LOGIN") != "1":
+    if (
+        os.environ.get("YAWN_TELEGRAM_PRIVATE_WEB_LOGIN") != "1"
+        or deployment().yawn_platforms == "qq"
+    ):
         return None
     from ..webui.config import BASE_PATH, config  # noqa: TID252
+    from .telegram_private_pilot_bootstrap import _settings
 
-    if not config.webui_enabled:
+    if not config.webui_enabled or not _settings(os.environ).active:
         return None
     raw = config.webui_public_url.strip().rstrip("/")
     try:
@@ -225,6 +230,22 @@ class TelegramWebLogins:
             self._remove_expired(self._clock())
             session = self._sessions.get(_digest(token))
             return session[0] if session is not None else None
+
+    def revoke_private_access(self, bot_id: int, user_id: int) -> None:
+        """撤销时清除所有旧映射和兑换中的登录码，重新开通不会复用旧会话。"""
+        pair = bot_id, str(user_id)
+
+        def belongs(owner: TelegramTextHistoryKey) -> bool:
+            return (owner.bot_id, owner.actor.user.platform_id) == pair
+
+        with self._lock:
+            self._codes.pop(pair, None)
+            self._sessions = {
+                key: row for key, row in self._sessions.items() if not belongs(row[0])
+            }
+            self._exits = {
+                key: plan for key, plan in self._exits.items() if not belongs(key)
+            }
 
     def end_session(self, token: str) -> None:
         with self._lock:

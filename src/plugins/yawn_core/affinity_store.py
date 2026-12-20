@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from .affinity_files import affinity_root
-from .platform.identity import ChatIdentity, IdentityKind
+from .platform.identity import ChatIdentity, IdentityKind, Platform
 
 T = TypeVar("T")
 
@@ -30,8 +30,8 @@ HISTORY_LIMIT = 30
 GIFT_LOG_LIMIT = 50
 
 
-def users_dir() -> Path:
-    return affinity_root() / "users" / "qq"
+def users_dir(platform: Platform = Platform.QQ) -> Path:
+    return affinity_root() / "users" / platform.value
 
 
 # 旧 QQ 调用用内部 ID（即 QQ 号）。非 QQ 的内部 ID 仅供 SQL 使用，绝不当平台号。
@@ -55,11 +55,18 @@ def user_files(user_id: int, identity: ChatIdentity) -> Iterator[None]:
         _file_identity.reset(token)
 
 
+def account_files(user: Any) -> AbstractContextManager[None]:
+    """数据库账号使用业务端同一目录，QQ 保留存量文件名（含旧负数 ID）。"""
+    from .data_models.identity import QQ, user_identity
+
+    return nullcontext() if user.platform == QQ else user_files(user.user_id, user_identity(user))
+
+
 def _path(user_id: int) -> Path:
     bound = _file_identity.get()
     if bound is not None and bound[0] == user_id:
         identity = bound[1]
-        return affinity_root() / "users" / identity.platform.value / f"{identity.platform_id}.json"
+        return users_dir(identity.platform) / f"{identity.platform_id}.json"
     return users_dir() / f"{int(user_id)}.json"
 
 
@@ -232,9 +239,9 @@ def exists(user_id: int) -> bool:
         return path.exists()
 
 
-def known_user_ids() -> list[int]:
+def known_user_ids(platform: Platform = Platform.QQ) -> list[int]:
     try:
-        names = [p.stem for p in users_dir().glob("*.json")]
+        names = [p.stem for p in users_dir(platform).glob("*.json")]
     except OSError:
         return []
     return sorted(int(name) for name in names if name.isdigit())
@@ -292,6 +299,7 @@ __all__ = [
     "HISTORY_LIMIT",
     "ProjectionPendingError",
     "StagedRecord",
+    "account_files",
     "add_items",
     "delete",
     "empty_record",

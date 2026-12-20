@@ -22,18 +22,6 @@ if TYPE_CHECKING:
 __all__ = ["chat", "pilot", "platform", "runtime"]
 
 
-async def _check_todo_filters(bot: Any, sent: list[dict[str, Any]]) -> None:
-    for text, include_pending in (
-        ("查看我的全部待办", True),
-        ("/待办 已完成", False),
-    ):
-        await bot.handle_event(Event.parse_event(_update(text)))
-        value = sent[-1]["text"]
-        assert "#2：完成的任务（已完成）" in value
-        assert ("我的 <b>原样任务</b>" in value) == include_pending
-        assert not any(label in value for label in ("另一个", "QQ"))
-
-
 @pytest.mark.asyncio
 async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
     pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch

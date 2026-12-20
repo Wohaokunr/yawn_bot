@@ -48,6 +48,7 @@ from ..superuser import bypasses_group_policy, skips_daily_limits
 from .context import now_beijing
 from .log import dbg, dbg_exc
 from .memory_hygiene import looks_like_instruction
+from .private_turn_taking import arrivals as _arrivals
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -768,15 +769,6 @@ class PendingRelay:
 
 _pending: dict[str, PendingRelay] = {}
 _scoped_relay_attempts: list[tuple[datetime, float, RelayScope]] = []
-
-
-def _arrivals(user_id: int) -> int:
-    try:
-        from ..chat_state import arrival_count
-
-        return int(arrival_count(user_id))
-    except Exception:  # noqa: BLE001
-        return 0
 
 
 def _gc() -> None:

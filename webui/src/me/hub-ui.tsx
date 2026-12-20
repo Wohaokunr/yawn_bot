@@ -7,10 +7,10 @@ import { heatLevel, highlightParts, sparkPoints, type Delta } from "./me-hub-met
 
 // ── 一个极小的外部 store：不用包 Provider，哪个组件都能读 ───────────────
 
-interface Store<T> { value: T | null; loading: boolean; listeners: Set<() => void> }
+interface Store<T> { value: T | null; loading: boolean; generation: number; listeners: Set<() => void> }
 
 function createStore<T>(): Store<T> {
-  return { value: null, loading: false, listeners: new Set() };
+  return { value: null, loading: false, generation: 0, listeners: new Set() };
 }
 
 function emit<T>(store: Store<T>): void {
@@ -27,6 +27,20 @@ function useStore<T>(store: Store<T>): T | null {
 
 const prefsStore = createStore<UiPrefs>();
 const inboxStore = createStore<Inbox>();
+const searchStore = createStore<string[]>();
+
+/** 搜索词只存在本次会话的内存中。换账号或刷新后清空。 */
+export function useRecentSearches() {
+  const recent = useStore(searchStore);
+  return {
+    recent: recent ?? [],
+    remember(term: string) {
+      searchStore.value = [term, ...(searchStore.value ?? []).filter((item) => item !== term)].slice(0, 8);
+      emit(searchStore);
+    },
+    clear() { searchStore.value = null; emit(searchStore); },
+  };
+}
 
 export const ME_CHANGED_EVENT = "yawnbot-me-changed";
 
@@ -35,50 +49,58 @@ export function announceMeChanged(): void {
   window.dispatchEvent(new CustomEvent(ME_CHANGED_EVENT));
 }
 
-function loadPrefs(): void {
-  if (prefsStore.loading) return;
-  prefsStore.loading = true;
-  hubApi.uiPrefs()
-    .then((value) => { prefsStore.value = value; })
-    .catch(() => undefined)
-    .finally(() => { prefsStore.loading = false; emit(prefsStore); });
+async function load<T>(store: Store<T>, fetcher: () => Promise<T>): Promise<void> {
+  if (store.loading) return;
+  const generation = ++store.generation;
+  store.loading = true;
+  try {
+    const value = await fetcher();
+    if (store.generation === generation) store.value = value;
+  } catch {
+    // 刷新失败保留当前账号上一次成功的值。
+  } finally {
+    if (store.generation === generation) {
+      store.loading = false;
+      emit(store);
+    }
+  }
 }
 
-export function loadInbox(): void {
-  if (inboxStore.loading) return;
-  inboxStore.loading = true;
-  hubApi.inbox()
-    .then((value) => { inboxStore.value = value; })
-    .catch(() => undefined)
-    .finally(() => { inboxStore.loading = false; emit(inboxStore); });
+function loadInbox(): void {
+  void load(inboxStore, hubApi.inbox);
 }
 
 /** 换账号、退出登录、测试之间清掉缓存 */
 export function resetHubStores(): void {
-  prefsStore.value = null;
-  prefsStore.loading = false;
-  inboxStore.value = null;
-  inboxStore.loading = false;
-  emit(prefsStore);
-  emit(inboxStore);
+  for (const store of [prefsStore, inboxStore, searchStore]) {
+    store.generation++;
+    store.value = null;
+    store.loading = false;
+    for (const listener of store.listeners) listener();
+  }
 }
 
 /** 跟着账号走的网页偏好：先改本地再存服务器，存失败就退回去。 */
 export function useUiPrefs(): { prefs: UiPrefs | null; save: (patch: UiPrefsPatch) => void } {
   const prefs = useStore(prefsStore);
   useEffect(() => {
-    if (prefsStore.value === null) loadPrefs();
+    if (prefsStore.value === null) void load(prefsStore, hubApi.uiPrefs);
   }, []);
   const save = (patch: UiPrefsPatch): void => {
+    const generation = ++prefsStore.generation;
+    prefsStore.loading = false;
     const before = prefsStore.value;
     if (before) {
       prefsStore.value = { ...before, ...patch };
       emit(prefsStore);
     }
     hubApi.putUiPrefs(patch)
-      .then((value) => { prefsStore.value = value; })
-      .catch(() => { prefsStore.value = before; })
-      .finally(() => emit(prefsStore));
+      .catch(() => before)
+      .then((value) => {
+        if (generation !== prefsStore.generation) return;
+        prefsStore.value = value;
+        emit(prefsStore);
+      });
   };
   return { prefs, save };
 }

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .yaml_io import (
     dump_module_text,
-    load_module_file,
     normalize_data,
     parse_yaml_text,
 )
@@ -155,17 +154,6 @@ class ModuleDraft:
         """整体替换数据（YAML 源码页应用 / 打开文件）。"""
         self.data = data
 
-    def revert_to_saved(self) -> bool:
-        """还原到磁盘版本；无可还原文件返回 False。"""
-        if self.path is None:
-            return False
-        data, header = load_module_file(self.path)
-        self.data = data
-        self.header = header
-        self.baseline = self.serialize()
-        return True
-
-
 # ── 规范实体构造器（键序对齐 README 字段表）─────────────
 
 
@@ -287,30 +275,11 @@ def generate_unique_id(base: str, existing: set[str]) -> str:
 
 # ── 访问器 ────────────────────────────────────────────────
 
-_LIST_SECTIONS = (
-    "scenes",
-    "npcs",
-    "monsters",
-    "clues",
-    "deductions",
-    "endings",
-    "events",
-)
-
 
 def get_list(data: dict[str, Any], key: str) -> list[Any]:
     """取模组的某个实体列表；缺失/类型不对时返回空列表。"""
     value = data.get(key)
     return value if isinstance(value, list) else []
-
-
-def entity_ids(data: dict[str, Any], key: str) -> list[str]:
-    """实体列表的 id 序列（跳过无 id 的畸形条目）。"""
-    return [
-        item["id"]
-        for item in get_list(data, key)
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
-    ]
 
 
 def entity_label(item: dict[str, Any]) -> str:
@@ -956,7 +925,6 @@ __all__ = [
     "duplicate_item",
     "duplicate_npc",
     "duplicate_scene",
-    "entity_ids",
     "entity_label",
     "generate_unique_id",
     "get_list",

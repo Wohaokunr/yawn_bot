@@ -306,8 +306,9 @@ def test_no_keyword_regex_gates_image_binding() -> None:
     m = _load()
     source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/context_history.py").read_text(encoding="utf-8")
     assert "_MEDIA_QUERY_RE" not in source
-    assert m.context_history.query_requests_media("刚才那张截图") is False
-    assert m.context_history.query_requests_media("随便", media_hint=True) is True
+    query = m.context_history.effective_turn_query
+    assert query([], query_text="刚才那张截图").media_binding is False
+    assert query([], query_text="随便", media_hint=True).media_binding is True
 
 
 @pytest.mark.asyncio

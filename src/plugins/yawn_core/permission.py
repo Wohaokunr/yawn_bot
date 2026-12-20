@@ -18,6 +18,7 @@ from .data_models.group_feature import GroupFeature
 from .data_models.user_feature import UserFeature
 from .platform.command import CommandActor
 from .platform.event_access import command_actor, command_reply_text
+from .platform.identity import Platform
 
 # handler 的 DI 注入 scoped session 与后台任务 get_session() 的普通会话皆收
 _DbSession = Union[AsyncSession, async_scoped_session]
@@ -29,8 +30,8 @@ __all__ = [
     "check_feature_permission",
     "get_feature_display",
     "is_group_admin",
-    "is_valid_feature",
     "list_features",
+    "managed_features",
     "require_feature",
     "resolve_feature_key",
 ]
@@ -50,9 +51,20 @@ FEATURE_REGISTRY: dict[str, str] = {
 }
 
 
-def is_valid_feature(feature: str) -> bool:
-    """判断功能标识是否已注册。"""
-    return feature in FEATURE_REGISTRY
+def managed_features(platform: str, *, private: bool = False) -> dict[str, str]:
+    """仅列出该平台、会话类型确实有消费者的开关，按注册顺序展示。"""
+    if platform == Platform.QQ:
+        if not private:
+            return FEATURE_REGISTRY
+        return {k: v for k, v in FEATURE_REGISTRY.items() if k != "group_agent"}
+    if platform == Platform.TELEGRAM:
+        supported = (
+            {"checkin", "ai_chat", "fanqie"}
+            if private
+            else {"checkin", "info", "reminder", "fanqie", "group_agent"}
+        )
+        return {k: v for k, v in FEATURE_REGISTRY.items() if k in supported}
+    return {}
 
 
 def get_feature_display(feature: str) -> str:

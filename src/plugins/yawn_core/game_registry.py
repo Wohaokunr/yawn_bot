@@ -3,9 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from importlib import import_module
+from typing import TYPE_CHECKING, Literal
+
+from src.yawn_runtime import GAME_PACKS
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
 
 GameKind = Literal["rpg", "werewolf"]
+
+
+def game_loaded(kind: str) -> bool:
+    from . import loaded_sub_plugin
+
+    return kind in GAME_PACKS and loaded_sub_plugin(kind) is not None
+
+
+def game_module(kind: str, component: str = "") -> ModuleType | None:
+    if not game_loaded(kind):
+        return None
+    path = f"{__package__}.yawn_{kind}"
+    try:
+        return import_module(f"{path}.{component}" if component else path)
+    except ImportError:
+        return None
 
 
 @dataclass(frozen=True)

@@ -160,6 +160,7 @@ describe("运维告警与倒计时", () => {
     const start = Date.parse("2026-11-01T10:00:00Z");
     expect(phaseCountdown(game([], { phaseRemaining: 12.4 }), { DAY_SPEECH: 120 }, start)).toMatchObject({ remaining: 12, estimated: false });
     expect(phaseCountdown(game([], { phaseStartedAt: "2026-11-01T10:00:00Z" }), { DAY_SPEECH: 120 }, start + 30_000)).toMatchObject({ remaining: 90, estimated: true, total: 120 });
+    expect(phaseCountdown(game([], { phaseRemaining: 12 }), {}, start + 2100, start)?.remaining).toBe(10);
     expect(phaseCountdown(game([]), {}, start)).toBeNull();
   });
 });

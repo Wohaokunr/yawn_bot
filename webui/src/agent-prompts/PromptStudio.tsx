@@ -18,6 +18,7 @@ import {
   Drawer,
   Input,
   Modal,
+  Pagination,
   Segmented,
   Skeleton,
   Space,
@@ -28,6 +29,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
+import { useWorkspace } from "../workspace";
 import { CopyButton } from "../agent-debug/debug-utils";
 import { collapseDiff, diffStats, downloadJson, estimateTokens, lineDiff } from "../agent-debug/trace-analysis";
 import { AdminEmpty, formatTime, QueryErrorAlert, useApiQuery } from "../shared";
@@ -71,6 +73,7 @@ import { PromptSnapshotView } from "./PromptSnapshotView";
 
 const { Text, Paragraph, Title } = Typography;
 const PREVIEW_LINES_CHARS = 360;
+const SECTIONS_PER_PAGE = 6;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -82,6 +85,7 @@ function usePromptParams(): {
   filter: SectionFilter;
   query: string;
   sectionId: string;
+  page: number;
   update: (patch: Record<string, string | null>) => void;
 } {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -92,13 +96,15 @@ function usePromptParams(): {
   const sectionId = searchParams.get("prompts.section") ?? "";
   const update = (patch: Record<string, string | null>): void => {
     const next = new URLSearchParams(searchParams);
+    if (["prompts.cat", "prompts.filter", "prompts.q"].some((key) => key in patch)) next.delete("prompts.page");
     for (const [key, value] of Object.entries(patch)) {
       if (value === null || value === "" || (key === "prompts.cat" && value === "all") || (key === "prompts.filter" && value === "all") || (key === "prompts.scope" && value === "global")) next.delete(key);
       else next.set(key, value);
     }
     setSearchParams(next, { replace: true });
   };
-  return { scope, category, filter, query, sectionId, update };
+  const page = Math.max(1, Math.floor(Number(searchParams.get("prompts.page"))) || 1);
+  return { scope, category, filter, query, sectionId, page, update };
 }
 
 function SectionBadges({ row }: { row: PromptSectionRow }): React.JSX.Element {
@@ -162,7 +168,7 @@ function SectionCard({
       ? <div className="pst-card-text is-empty">已删除：模型看不到这一段{row.safety ? "。代码里的权限、配额与出站校验仍然有效。" : "。"}</div>
       : text
         ? <pre className="pst-card-text">{preview}</pre>
-        : <div className="pst-card-text is-empty">{row.kind === "generated" ? "动态生成：本进程还没跑到这一段，跑一轮对话或在调试台模拟一次就能看到样例。" : "（空）"}</div>}
+        : <div className="pst-card-text is-empty">{row.kind === "generated" ? "当前进程还未生成这一段。运行一次相关对话后即可查看样例。" : "（空）"}</div>}
     <footer className="pst-card-foot">
       <Text type="secondary" className="dbg-small">生效约 {row.effectiveTokens} Token{row.defaultText != null ? ` · 默认 ${row.defaultTokens}` : ""}</Text>
       {row.sample && <Text type="secondary" className="dbg-small">最近出现 {formatTime(row.sample.lastSeenAt)} · 共 {row.sample.seen} 次</Text>}
@@ -206,6 +212,7 @@ function initialEditor(row: PromptSectionRow, scope: PromptScope): EditorState {
 }
 
 function SectionEditor({
+  simulation,
   row,
   scope,
   groupId,
@@ -216,6 +223,7 @@ function SectionEditor({
   row: PromptSectionRow;
   scope: PromptScope;
   groupId: string;
+  simulation: boolean;
   revision: number;
   onClose: () => void;
   onSaved: () => void;
@@ -303,7 +311,7 @@ function SectionEditor({
     onClose={onClose}
     title={<span className="pst-drawer-title">{row.safety && <SafetyCertificateOutlined className="pst-safety-icon" />}{row.title}<Text type="secondary" code>{row.id}</Text></span>}
     extra={<Space>
-      <Button icon={<EyeOutlined />} loading={previewing} onClick={() => void runPreview()} disabled={!row.tasks.some((task) => task === "agent_dialogue" || task === "agent_proactive")}>预览完整提示词</Button>
+      {simulation && <Button icon={<EyeOutlined />} loading={previewing} onClick={() => void runPreview()} disabled={!row.tasks.some((task) => task === "agent_dialogue" || task === "agent_proactive")}>预览完整提示词</Button>}
       <Button type="primary" loading={saving} disabled={Boolean(error)} onClick={() => void save()}>保存</Button>
     </Space>}
   >
@@ -316,7 +324,7 @@ function SectionEditor({
       </div>
 
       {row.safety && <Alert type="warning" showIcon icon={<WarningOutlined />} message="这是安全相关分段" description="删除或替换后，模型就不再看到这条约束，可能更容易被群消息里的指令带偏、说出内部信息或谎称完成。代码里的权限、配额、critical 动作门槛和出站校验不受影响。" />}
-      {row.protocol && <Alert type="info" showIcon message="这一段规定了模型的输出格式" description="改动后请用“预览完整提示词”或调试台真实试跑确认模型还能按格式回答，否则该任务会解析失败并降级。" />}
+      {row.protocol && <Alert type="info" showIcon message="这一段规定了模型的输出格式" description="请保留输出格式，并在执行记录中确认模型响应可以正常解析。" />}
 
       <div>
         <Text strong>怎么改</Text>
@@ -354,7 +362,7 @@ function SectionEditor({
         <div className="pst-section-head"><Text strong>{row.defaultText != null ? "代码默认" : "最近一次动态生成的样例"}</Text>{baseText(row) && <CopyButton text={baseText(row)} label="复制默认文字" />}</div>
         {baseText(row)
           ? <pre className="pst-card-text is-muted">{baseText(row)}</pre>
-          : <div className="pst-card-text is-empty">还没有样例：跑一轮对话或在调试台模拟一次。</div>}
+          : <div className="pst-card-text is-empty">运行一次相关对话后即可查看样例。</div>}
         {row.sample?.truncated && <Text type="secondary" className="dbg-small">样例只保留了前 {row.sample.text.length} 字（实际 {row.sample.chars} 字）。</Text>}
       </div>
 
@@ -402,9 +410,11 @@ function BackgroundPrompts(): React.JSX.Element {
   </section>;
 }
 
-export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Element {
+export function PromptStudio({ groupId, simulation = true }: { groupId: string; simulation?: boolean }): React.JSX.Element {
   const { message, modal } = AntApp.useApp();
   const params = usePromptParams();
+  const { platforms } = useWorkspace();
+  const list = useRef<HTMLElement>(null);
   const { scope, category, filter, query, sectionId } = params;
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
@@ -505,6 +515,17 @@ export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Elemen
   if (catalog.error && !catalog.data) return <QueryErrorAlert error={catalog.error} onRetry={reload} />;
   if (!catalog.data) return <Skeleton active paragraph={{ rows: 12 }} />;
   const data = catalog.data;
+  const selected = editing ? visible.indexOf(editing) : -1;
+  const page = selected >= 0 ? Math.floor(selected / SECTIONS_PER_PAGE) + 1
+    : Math.min(params.page, Math.ceil(visible.length / SECTIONS_PER_PAGE) || 1);
+  const pagination = visible.length > SECTIONS_PER_PAGE && <div className="pst-pages">
+    <Text type="secondary">共 {visible.length} 个分段</Text>
+    <Pagination simple size="small" current={page} total={visible.length} pageSize={SECTIONS_PER_PAGE}
+      showSizeChanger={false} onChange={(value) => {
+        params.update({ "prompts.page": value === 1 ? null : String(value) });
+        list.current?.scrollIntoView?.({ block: "start" });
+      }} />
+  </div>;
   const categoryOptions = [{ key: "all", label: "全部", hint: "" }, ...data.categories];
 
   return <div className="pst dbg">
@@ -512,7 +533,7 @@ export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Elemen
       <div className="pst-top-row">
         <div>
           <Title level={4} className="pst-title">提示词工作台</Title>
-          <Text type="secondary">Agent 发给模型的每一段文字都在这里：看默认、看实际生成的样例，按全局或本群替换、追加、前置或删除。保存后下一轮立即生效。</Text>
+          <Text type="secondary">对照默认内容与运行样例，保存的改动从下一轮对话生效。</Text>
         </div>
         <Space wrap>
           <Segmented value={scope} onChange={(value) => params.update({ "prompts.scope": String(value) })} options={[{ value: "global", label: "全局（所有群）" }, { value: "group", label: `本群（${groupId}）` }]} />
@@ -537,11 +558,11 @@ export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Elemen
         <Button danger icon={<DeleteOutlined />} onClick={removeSafety} disabled={busy}>一键删除安全上下文</Button>
       </div>
       {data.loadError && <Alert type="error" showIcon message="覆盖文件读取失败，当前按代码默认运行" description={`${data.storeFile}：${data.loadError}`} />}
-      {(data.privateSections ?? 0) > 0 && <Alert
+      {platforms?.includes("qq") !== false && (data.privateSections ?? 0) > 0 && <Alert
         type="info"
         showIcon
         className="pst-private-hint"
-        message={<span>私聊 Agent 的 {data.privateSections} 个分段（含私聊工具描述）不在这里，移到了 <Link to="/private-agent">私聊 Agent → 提示词</Link>：那里可以对所有私聊改，也可以只给某一位用户改。</span>}
+        message={<span>需要调整私聊回复？<Link to="/private-agent">前往私聊 Agent</Link> 管理 {data.privateSections} 个专属分段。</span>}
       />}
       {safetyGone.length > 0 && <Alert
         type="warning"
@@ -569,16 +590,17 @@ export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Elemen
         })}
       </nav>
 
-      <section className="pst-main">
+      <section ref={list} className="pst-main">
         <div className="dbg-panel pst-filters">
-          <Input.Search allowClear defaultValue={query} onSearch={(value) => params.update({ "prompts.q": value })} placeholder="搜索标题、ID 或文字" aria-label="搜索提示词分段" className="pst-search" />
-          <Segmented size="small" value={filter} onChange={(value) => params.update({ "prompts.filter": String(value) })} options={SECTION_FILTERS} />
+          <Input.Search key={query} allowClear defaultValue={query} onSearch={(value) => params.update({ "prompts.q": value })} placeholder="搜索标题、ID 或文字" aria-label="搜索提示词分段" className="pst-search" />
+          <Segmented className="pst-filter-options" size="small" value={filter} onChange={(value) => params.update({ "prompts.filter": String(value) })} options={SECTION_FILTERS} />
           {category !== "all" && <Text type="secondary" className="dbg-small">{data.categories.find((item) => item.key === category)?.hint}</Text>}
         </div>
+        {pagination}
         {visible.length === 0
           ? <div className="dbg-panel"><AdminEmpty description="没有匹配的分段" /></div>
           : <div className="pst-list">
-            {visible.map((row) => <SectionCard
+            {visible.slice((page - 1) * SECTIONS_PER_PAGE, page * SECTIONS_PER_PAGE).map((row) => <SectionCard
               key={row.id}
               row={row}
               scope={scope}
@@ -587,18 +609,20 @@ export function PromptStudio({ groupId }: { groupId: string }): React.JSX.Elemen
               onReset={() => void resetOne(row)}
             />)}
           </div>}
+        {pagination}
       </section>
     </div>
 
     <BackgroundPrompts />
 
     {editing && <SectionEditor
+      simulation={simulation}
       key={`${editing.id}-${scope}-${revision}`}
       row={editing}
       scope={scope}
       groupId={groupId}
       revision={revision}
-      onClose={() => params.update({ "prompts.section": null })}
+      onClose={() => params.update({ "prompts.section": null, "prompts.page": page === 1 ? null : String(page) })}
       onSaved={reload}
     />}
 

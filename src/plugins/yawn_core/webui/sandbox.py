@@ -16,28 +16,27 @@ import contextlib
 import json
 import os
 import re
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from nonebot_plugin_orm import get_session
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
-from sqlalchemy import select
 
-from ..data_models.bot_group import BotGroup
 from ..yawn_agent import sandbox_inbox_store as inbox_store
 from ..yawn_agent.sandbox_client import (
     ADMIN_WORKSPACE,
+    RUN_HISTORY_STATUSES,
     SandboxClient,
     SandboxError,
     cached_health,
+    is_text_file,
     sandbox_endpoint,
 )
 from ..yawn_agent.sandbox_inbox import FAILURE_HINTS, host_patterns
 from ..yawn_agent.sandbox_policy import (
-    INBOX_MEDIA_TYPES,
     SandboxSettings,
+    isolated,
     load_settings,
     save_settings,
     usage_snapshot,
@@ -45,12 +44,17 @@ from ..yawn_agent.sandbox_policy import (
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
+from .route_helpers import (
+    group_display_names,
+    parse_entity_id,
+    parse_group_ids,
+    require_entity_id,
+)
 
 router = APIRouter(prefix=f"{API_PATH}/sandbox")
 
 _WORKSPACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-_GROUP_WORKSPACE_RE = re.compile(r"^g(\d{4,12})$")
-_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # 这些字段的值是“数据字典”（键是状态名/工作区名），不做驼峰转换。
 _OPAQUE_KEYS = frozenset(
     {"by_status", "by_workspace", "all", "by_reason", "by_type", "by_via", "by_group"}
@@ -72,27 +76,8 @@ _INLINE_MIME = frozenset(
         "application/pdf",
     }
 )
-_TEXT_PREVIEW_KINDS = frozenset({"text", "table", "vector"})
-_BINARY_TABLE_SUFFIXES = (".xlsx", ".xls", ".parquet")
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-_RUN_STATUSES = (
-    "ok",
-    "error",
-    "timeout",
-    "cpu_limit",
-    "memory_limit",
-    "disk_limit",
-    "output_limit",
-    "killed",
-    "cancelled",
-    "rejected",
-)
-_RUN_STATUS_PATTERN = "^(?:" + "|".join(_RUN_STATUSES) + ")$"
-
-
-def _camel(key: str) -> str:
-    head, *rest = key.split("_")
-    return head + "".join(part[:1].upper() + part[1:] for part in rest)
+_RUN_STATUS_PATTERN = "^(?:" + "|".join(sorted(RUN_HISTORY_STATUSES)) + ")$"
 
 
 def camelize(value: Any) -> Any:
@@ -100,7 +85,7 @@ def camelize(value: Any) -> Any:
 
     if isinstance(value, dict):
         return {
-            _camel(str(key)): (item if key in _OPAQUE_KEYS else camelize(item))
+            to_camel(str(key)): (item if key in _OPAQUE_KEYS else camelize(item))
             for key, item in value.items()
         }
     if isinstance(value, list):
@@ -131,30 +116,20 @@ def _http_error(exc: SandboxError) -> HTTPException:
 
 
 def workspace_group_id(workspace: str) -> str | None:
-    match = _GROUP_WORKSPACE_RE.fullmatch(workspace or "")
-    return match.group(1) if match else None
-
-
-async def _group_names(group_ids: set[int]) -> dict[str, str]:
-    if not group_ids:
-        return {}
-    try:
-        async with get_session() as session:
-            rows = await session.execute(
-                select(BotGroup.group_id, BotGroup.group_name).where(
-                    BotGroup.group_id.in_(group_ids)
-                )
-            )
-            return {str(group_id): name for group_id, name in rows if name}
-    except Exception:  # noqa: BLE001
-        return {}
+    if (
+        workspace.startswith("g")
+        and (group_id := parse_entity_id(workspace[1:])) is not None
+        and workspace == f"g{group_id}"
+    ):
+        return str(group_id)
+    return None
 
 
 async def _label_workspaces(rows: list[dict[str, Any]], key: str = "workspace") -> None:
     """给带工作区字段的行补上 groupId / groupName（admin 工作区标成控制台）。"""
 
     ids = {int(gid) for row in rows if (gid := workspace_group_id(str(row.get(key) or "")))}
-    names = await _group_names(ids)
+    names = await group_display_names(ids)
     for row in rows:
         workspace = str(row.get(key) or "")
         group_id = workspace_group_id(workspace)
@@ -173,6 +148,8 @@ def _settings_payload(settings: SandboxSettings) -> dict[str, Any]:
 
 def _usage_payload(settings: SandboxSettings) -> dict[str, Any]:
     usage = usage_snapshot()
+    private = usage.get("private") or {}
+    inbox = usage.get("private_inbox") or {}
     groups = sorted(
         ({"groupId": key, "runs": int(value)} for key, value in usage.get("groups", {}).items()),
         key=lambda row: -row["runs"],
@@ -194,14 +171,14 @@ def _usage_payload(settings: SandboxSettings) -> dict[str, Any]:
         "private": sorted(
             (
                 {
-                    "userId": str(key),
-                    "runs": int(value),
-                    "inboxBytes": int((usage.get("private_inbox") or {}).get(key, 0)),
+                    "workspace": f"p{key}" if key.isdecimal() else key,
+                    "runs": int(private.get(key, 0)),
+                    "inboxBytes": int(inbox.get(key, 0)),
                 }
-                for key, value in (usage.get("private") or {}).items()
-                if int(value) > 0
+                for key in private.keys() | inbox.keys()
+                if private.get(key) or inbox.get(key)
             ),
-            key=lambda row: -row["runs"],
+            key=lambda row: (-row["runs"], -row["inboxBytes"], row["workspace"]),
         )[:50],
         "privateLimit": settings.private_daily_runs,
     }
@@ -217,14 +194,15 @@ async def sandbox_status(
     """状态条：是否配置、是否在线、隔离自检、并发与当前策略。离线时也返回 200。"""
 
     endpoint = sandbox_endpoint()
+    usage = usage_snapshot()
+    groups = usage.get("groups") or {}
     settings = load_settings()
     health, error = await cached_health(refresh=refresh)
-    isolation = (health or {}).get("isolation") or {}
     if not endpoint.enabled:
         state = "disabled"
     elif health is None:
         state = "offline"
-    elif not isolation.get("isolated"):
+    elif not isolated(health):
         state = "unsafe"
     elif not settings.enabled:
         state = "paused"
@@ -235,13 +213,20 @@ async def sandbox_status(
             "state": state,
             "online": health is not None,
             "configured": endpoint.enabled,
+            "consoleAvailable": bool(
+                health and health.get("accepting_runs", True) and settings.permits_isolation(health)
+            ),
             "transport": endpoint.transport_label,
             "error": (
                 {"code": error.code, "message": str(error)} if error is not None else None
             ),
             "health": camelize(health) if health is not None else None,
             "settings": _settings_payload(settings),
-            "usage": _usage_payload(settings),
+            "usage": {
+                "groups": sum(1 for runs in groups.values() if runs),
+                "groupRuns": sum(groups.values()),
+                "privateRuns": sum((usage.get("private") or {}).values()),
+            },
             "inbox": _inbox_overview(settings),
         }
     )
@@ -261,6 +246,14 @@ def _inbox_overview(settings: SandboxSettings) -> dict[str, Any]:
     }
 
 
+@router.get("/kits")
+async def sandbox_kits(_session: AdminReadSession) -> dict[str, Any]:
+    """Bot 侧只读工具目录，离线仍可查阅，不接收和执行代码。"""
+    from ..yawn_agent.computer_kits import PACKS, open_pack
+
+    return ok([open_pack(pack) for pack in PACKS])
+
+
 @router.get("/stats")
 async def sandbox_stats(_session: AdminReadSession) -> dict[str, Any]:
     try:
@@ -269,10 +262,9 @@ async def sandbox_stats(_session: AdminReadSession) -> dict[str, Any]:
         raise _http_error(exc) from exc
     data = camelize(stats)
     active = data.get("active") or []
-    await _label_workspaces(active)
     by_workspace = (stats.get("runs") or {}).get("by_workspace") or {}
     rows = [{"workspace": key, "runs": value} for key, value in by_workspace.items()]
-    await _label_workspaces(rows)
+    await _label_workspaces(active + rows)
     data["topWorkspaces"] = rows
     return ok(data)
 
@@ -310,8 +302,7 @@ async def sandbox_runs(
     except SandboxError as exc:
         raise _http_error(exc) from exc
     data = camelize(listing)
-    await _label_workspaces(data.get("items") or [])
-    await _label_workspaces(data.get("active") or [])
+    await _label_workspaces((data.get("items") or []) + (data.get("active") or []))
     return ok(data)
 
 
@@ -397,7 +388,7 @@ async def sandbox_file(
         raise _http_error(exc) from exc
     base_mime = mime.split(";", 1)[0].strip().lower()
     if preview:
-        if kind not in _TEXT_PREVIEW_KINDS or path.lower().endswith(_BINARY_TABLE_SUFFIXES):
+        if not is_text_file(path, kind):
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "这个文件不能文本预览")
         limit = 200_000
         text = data[:limit].decode("utf-8", errors="replace")
@@ -567,7 +558,7 @@ async def sandbox_reset_workspace(
 
 class ConsoleRunBody(BaseModel):
     code: str = Field(min_length=1, max_length=50_000)
-    workspace: str = Field(default=ADMIN_WORKSPACE, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    workspace: str = Field(default=ADMIN_WORKSPACE, pattern=_WORKSPACE_RE.pattern)
     timeout_seconds: int | None = Field(default=None, ge=1, le=90, alias="timeoutSeconds")
 
     model_config = ConfigDict(populate_by_name=True)
@@ -581,16 +572,15 @@ async def sandbox_console_run(body: ConsoleRunBody, _session: AdminWriteSession)
     health, error = await cached_health()
     if error is not None or health is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"代码沙箱不可用：{error}")
-    limits = {
-        "timeout_seconds": body.timeout_seconds or settings.timeout_seconds,
-        "memory_mb": settings.memory_mb,
-        "disk_quota_mb": settings.disk_quota_mb,
-    }
+    if not settings.permits_isolation(health):
+        raise HTTPException(status.HTTP_409_CONFLICT, "执行服务未通过隔离检查")
+    if not health.get("accepting_runs", True):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "执行服务暂不接收新任务")
     try:
         result = await SandboxClient().run(
             body.workspace,
             body.code,
-            limits=limits,
+            limits=settings.limits(timeout_seconds=body.timeout_seconds),
             meta={"source": "webui", "purpose": "管理台控制台"},
         )
     except SandboxError as exc:
@@ -602,74 +592,15 @@ async def sandbox_console_run(body: ConsoleRunBody, _session: AdminWriteSession)
 # ── 策略与维护 ──────────────────────────────────────────────────────────────
 
 
-class SettingsBody(BaseModel):
-    """前端提交 camelCase；群号用字符串避免 JS 精度问题。"""
+class SettingsBody(SandboxSettings):
+    """沿用运行策略的限额与字段，WebUI 用字符串传输大整数编号。"""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
-    enabled: bool
-    group_mode: Literal["all", "allowlist"]
-    allowed_groups: list[str] = Field(default_factory=list, max_length=500)
-    blocked_groups: list[str] = Field(default_factory=list, max_length=500)
-    admin_only: bool
-    member_daily_runs: int
-    group_daily_runs: int
-    member_cooldown_seconds: int
-    timeout_seconds: int
-    memory_mb: int
-    disk_quota_mb: int
-    max_output_chars: int
-    max_share_mb: int
-    allow_unisolated: bool
-    # 入箱设置有默认值：旧页面不带这些字段时保持原值语义（默认值）。
-    inbox_enabled: bool = True
-    inbox_auto_import: Literal["always", "sandbox_turns", "off"] = "sandbox_turns"
-    inbox_types: list[Literal["image", "file", "record", "video"]] = Field(
-        default_factory=lambda: list(INBOX_MEDIA_TYPES), max_length=4
-    )
-    inbox_max_file_mb: int = 20
-    inbox_max_per_turn: int = 6
-    inbox_history_minutes: int = 180
-    inbox_group_daily_mb: int = 500
-    # 私聊虚拟电脑：不带时沿用当前值（旧页面保存不会把它们重置成默认）。
-    private_enabled: bool | None = None
-    private_daily_runs: int | None = None
-    private_inbox: bool | None = None
-    private_inbox_daily_mb: int | None = None
-    private_inbox_max_file_mb: int | None = None
-    private_disk_quota_mb: int | None = None
-    private_file_mb: int | None = None
-    private_network: bool | None = None
-    group_network: bool | None = None
-
-
-_PRIVATE_FIELDS = (
-    "private_enabled",
-    "private_daily_runs",
-    "private_inbox",
-    "private_inbox_daily_mb",
-    "private_inbox_max_file_mb",
-    "private_disk_quota_mb",
-    "private_file_mb",
-    "private_network",
-    "group_network",
-)
-
-
-def _group_list(values: list[str], field: str) -> list[int]:
-    result: list[int] = []
-    for raw in values:
-        text = str(raw).strip()
-        if not text:
-            continue
-        if not text.isdigit() or not 4 <= len(text) <= 12:  # noqa: PLR2004
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, f"{field} 里有不合法的群号：{text[:20]}"
-            )
-        value = int(text)
-        if value not in result:
-            result.append(value)
-    return result
+    @field_validator("allowed_groups", "blocked_groups", mode="before")
+    @classmethod
+    def group_ids(cls, value: Any) -> Any:
+        return parse_group_ids(value, "群列表") if isinstance(value, list) else value
 
 
 @router.get("/settings")
@@ -680,26 +611,7 @@ async def sandbox_settings(_session: AdminReadSession) -> dict[str, Any]:
 
 @router.put("/settings")
 async def sandbox_update_settings(body: SettingsBody, _session: AdminWriteSession) -> dict[str, Any]:
-    current = load_settings()
-    values = body.model_dump()
-    for key in _PRIVATE_FIELDS:
-        if values.get(key) is None:
-            values[key] = getattr(current, key)
-    try:
-        settings = SandboxSettings.model_validate(
-            {
-                **values,
-                "allowed_groups": _group_list(body.allowed_groups, "允许的群"),
-                "blocked_groups": _group_list(body.blocked_groups, "禁用的群"),
-            }
-        )
-    except ValidationError as exc:
-        fields = {_camel(str(item["loc"][0])): item["msg"] for item in exc.errors() if item["loc"]}
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "；".join(f"{key}: {msg}" for key, msg in fields.items()) or "设置不合法",
-        ) from exc
-    saved = save_settings(settings)
+    saved = save_settings(load_settings().model_copy(update=body.model_dump(exclude_unset=True)))
     await hub.notify_change("sandbox")
     return ok({"settings": _settings_payload(saved)})
 
@@ -707,13 +619,10 @@ async def sandbox_update_settings(body: SettingsBody, _session: AdminWriteSessio
 @router.get("/usage")
 async def sandbox_usage(_session: AdminReadSession) -> dict[str, Any]:
     payload = _usage_payload(load_settings())
-    rows = [{"workspace": f"g{row['groupId']}", **row} for row in payload["groups"]]
-    await _label_workspaces(rows)
-    names = {row["groupId"]: row.get("groupName") for row in rows}
-    payload["groups"] = [{**row, "groupName": names.get(row["groupId"])} for row in payload["groups"]]
-    payload["members"] = [
-        {**row, "groupName": names.get(row["groupId"])} for row in payload["members"]
-    ]
+    rows = payload["groups"] + payload["members"]
+    names = await group_display_names({int(row["groupId"]) for row in rows})
+    for row in rows:
+        row["groupName"] = names.get(row["groupId"])
     return ok(payload)
 
 
@@ -723,7 +632,7 @@ async def sandbox_usage(_session: AdminReadSession) -> dict[str, Any]:
 @router.get("/inbox")
 async def sandbox_inbox(
     _session: AdminReadSession,
-    group: str | None = Query(default=None, pattern=r"^\d{4,12}$"),
+    group: str | None = Query(default=None),
     inbox_status: str | None = Query(
         default=None, alias="status", pattern="^(?:imported|reused|failed|skipped|removed)$"
     ),
@@ -734,7 +643,7 @@ async def sandbox_inbox(
 
     settings = load_settings()
     items = inbox_store.recent_events(
-        group_id=int(group) if group else None,
+        group_id=require_entity_id(group) if group is not None else None,
         status=inbox_status,
         media_type=media_type,
         limit=limit,

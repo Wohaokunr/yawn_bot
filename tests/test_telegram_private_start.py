@@ -36,6 +36,7 @@ async def test_start_block_restart_and_admin_revoke_use_exact_private_route(
         TelegramPrivateAccess,
     )
     from src.plugins.yawn_core.webui import telegram_private_access as admin
+    from src.plugins.yawn_core.webui.auth import Session
 
     monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_REQUIRE_START", "1")
     monkeypatch.setattr(admin, "get_session", chat.factory)
@@ -64,11 +65,17 @@ async def test_start_block_restart_and_admin_revoke_use_exact_private_route(
     assert "已开通" in await ask("/start", 7)
     assert await ask("/yawn_ping 查询", 8) == "查询"
 
-    listing = await admin.list_telegram_private_access(None)
+    operator = Session("admin", "csrf", 0, 1, "admin")
+    listing = await admin.list_telegram_private_access(operator)
     (row,) = listing["data"]["items"]
     assert row["botId"] == str(bot_id) and row["active"]
+    assert not row["enrolled"] and not listing["data"]["webLogin"]
+    wrong_user = await admin.list_telegram_private_access(
+        operator, directory_id=TELEGRAM_ID
+    )
+    assert not wrong_user["data"]["items"]
     await admin.set_telegram_private_access(
-        bot_id, TELEGRAM_ID, admin.TelegramPrivateAccessPatch(revoked=True), None
+        bot_id, TELEGRAM_ID, admin.TelegramPrivateAccessPatch(revoked=True), operator
     )
     assert "暂未开通" in await ask("/start", 9)
     assert "先发送 /start" in await ask("/yawn_ping 查询", 10)

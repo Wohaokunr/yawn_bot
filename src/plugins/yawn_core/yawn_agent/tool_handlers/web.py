@@ -11,7 +11,6 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from ..capabilities import user_can_manage_group
 from ..context import now_beijing
 from ..log import dbg
 from ..tool_args import (
@@ -54,7 +53,6 @@ from ..web_search_policy import (
     usage_snapshot,
 )
 
-FAMILY = "web"
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -107,14 +105,6 @@ def _client_error(exc: WebSearchError) -> ToolError:
     return ToolError(str(exc), code=code, hint=hint)
 
 
-async def _actor_is_admin(context: ToolExecutionContext) -> bool:
-    if context.actor_can_manage is not None:
-        return bool(context.actor_can_manage)
-    if context.actor_user_id is None:
-        return False
-    return await user_can_manage_group(context.bot, context.group_id, context.actor_user_id)
-
-
 def _today() -> str:
     moment = now_beijing()
     return f"{moment:%Y-%m-%d}（{'一二三四五六日'[moment.weekday()]}）"
@@ -160,7 +150,7 @@ async def _web_search(  # noqa: PLR0915 - shared policies, cache and reservation
         raise _client_error(exc) from exc
     count = settings.clamp_count(args.get("count"))
     include_content = bool(args.get("include_content")) and settings.allow_full_content
-    actor_is_admin = await _actor_is_admin(context)
+    actor_is_admin = await context.actor_is_admin()
     key = search_cache_key(query, count, include_content)
     ttl = settings.cache_ttl_minutes * 60
     started = time.monotonic()
@@ -274,7 +264,7 @@ async def _web_fetch(
     max_chars = settings.max_fetch_chars
     if args.get("max_chars") is not None:
         max_chars = max(500, min(int(args["max_chars"]), settings.max_fetch_chars))
-    actor_is_admin = await _actor_is_admin(context)
+    actor_is_admin = await context.actor_is_admin()
     key = fetch_cache_key(url)
     # 正文缓存至少保留 10 分钟：分段续读（offset）不该每段都重新计费。
     ttl = max(settings.cache_ttl_minutes * 60, 600)
@@ -375,4 +365,4 @@ def clear_caches() -> int:
     return _search_cache.clear() + _fetch_cache.clear()
 
 
-__all__ = ["FAMILY", "NAMES", "cache_stats", "clear_caches", "handle"]
+__all__ = ["NAMES", "cache_stats", "clear_caches", "handle"]

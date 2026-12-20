@@ -19,18 +19,18 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import ipaddress
 import json
 import os
 import re
-import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from .private_json import write_private_json
 
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -185,20 +185,7 @@ def _read_all() -> dict[str, Any]:
 
 def _write_all(data: dict[str, Any]) -> None:
     global _cache  # noqa: PLW0603
-    DEVICES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        prefix=".user_devices.", suffix=".tmp", dir=str(DEVICES_PATH.parent)
-    )
-    try:
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=1, sort_keys=True)
-        Path(tmp).replace(DEVICES_PATH)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            Path(tmp).unlink()
-        raise
+    write_private_json(DEVICES_PATH, data)
     _cache = None
 
 
@@ -389,17 +376,29 @@ def revoke_device(user_id: int, device_id: str, *, now: float | None = None) -> 
         return True
 
 
-def forget_session(user_id: int, session_id: str) -> None:
-    """正常退出登录：这台设备从名单里去掉（留墓碑，复制走的 Cookie 也用不了）。"""
+def shared_session_revoked(session_id: str, now: float) -> bool:
+    """访客与运维没有个人设备列表，只记录主动退出且仍在有效期内的会话。"""
+    with _LOCK:
+        return _read_all().get("revoked", {}).get(session_key(session_id), 0) > now
 
+
+def forget_session(user_id: int | None, session_id: str, *, expires_at: int) -> None:
+    """退出后，同一会话的所有 Cookie 副本都失效。"""
     key = session_key(session_id)
     with _LOCK:
         data = _read_all()
-        raw = _user(data, user_id, create=False)
-        if raw is None or key not in raw["sessions"]:
-            return
-        entry = raw["sessions"].pop(key)
-        raw["revoked"][key] = float(entry.get("exp") or time.time() + 86400)
+        if user_id is None:
+            now = time.time()
+            data["revoked"] = {
+                k: exp for k, exp in data.get("revoked", {}).items() if exp > now
+            }
+            data["revoked"][key] = expires_at
+        else:
+            raw = _user(data, user_id, create=False)
+            if raw is None:
+                return
+            entry = raw["sessions"].pop(key, {})
+            raw["revoked"][key] = max(entry.get("exp", 0), expires_at)
         _write_all(data)
 
 

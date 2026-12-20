@@ -2,8 +2,8 @@ import {
   DesktopOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
-  MoonOutlined,
-  PlayCircleOutlined,
+  ArrowRightOutlined,
+  SettingOutlined,
   SendOutlined,
   StopOutlined,
 } from "@ant-design/icons";
@@ -24,20 +24,22 @@ import {
   Select,
   Space,
   Spin,
-  Steps,
   Switch,
   Table,
-  Tabs,
   Tag,
   Timeline,
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "./api";
+import type { GameId } from "./auth-session";
+import { useDeployment, type Pack } from "./deployment";
+import "./games.css";
 import { formatTime, PageHeader, QueryErrorAlert, useApiQuery } from "./shared";
 import { WerewolfWorkspace } from "./werewolf/WerewolfWorkspace";
+import { parseIntParam } from "./werewolf/ww-meta";
 import type {
   LiveGames,
   RpgHistoryGame,
@@ -49,22 +51,6 @@ import type {
 } from "./types";
 
 const { Text } = Typography;
-
-function GameOpsFlow({ current }: { current: 0 | 1 | 2 | 3 }): React.JSX.Element {
-  return <Card size="small" className="section-row">
-    <Steps
-      size="small"
-      current={current}
-      responsive
-      items={[
-        { title: "实时对局", description: "发现与进入" },
-        { title: "对局详情", description: "局面与管理员视角" },
-        { title: "事件时间线", description: "过程与异常定位" },
-        { title: "历史回放", description: "终局复盘" },
-      ]}
-    />
-  </Card>;
-}
 
 const RPG_PHASE_COLORS: Record<string, string> = {
   SIGNUP: "blue",
@@ -112,42 +98,81 @@ function phaseTag(phase: string | null, label: string, colors: Record<string, st
   return <Tag color={colors[phase ?? ""] ?? "default"}>{label || phase || "—"}</Tag>;
 }
 
+const gameInfo = {
+  werewolf: { code: "01 / WEREWOLF", description: "实时观战、对局复盘与规则配置" },
+  rpg: { code: "02 / TABLETOP RPG", description: "已停止维护，仅保留旧部署的管理入口" },
+};
+const packState = { loaded: "运行中", disabled: "已停用", missing: "未安装", failed: "加载失败" };
+
 export function GamesPage(): React.JSX.Element {
-  const load = useCallback(() => api<LiveGames>("/games/live").then((r) => r.data), []);
-  const query = useApiQuery(load, { resources: ["werewolf_game", "rpg_game"] });
-  // 实时对局只有强停会推送 entity.changed,阶段流转靠轮询兜底;
-  // 页面隐藏时暂停轮询,回到前台立即补一次。
-  const reload = query.reload;
-  useEffect(() => {
-    const tick = () => { if (!document.hidden) reload(); };
-    const timer = window.setInterval(tick, 5000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [reload]);
-  // Tab 写入 URL,刷新或分享链接时保持狼人杀/跑团上下文。
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "rpg" ? "rpg" : "werewolf";
-  const live = query.data;
-  if (!live) return query.error ? <QueryErrorAlert error={query.error} onRetry={query.reload} /> : <Spin />;
-  return <>
-    <PageHeader
-      title="对局中心"
-      subtitle={tab === "werewolf" ? "狼人杀：实时观战、战绩、数据洞察与规则配置" : "跑团：实时对局、行动投递与历史回放"}
-      onRefresh={tab === "rpg" ? query.reload : undefined}
-      refreshing={query.refreshing}
-    />
-    <Tabs activeKey={tab} onChange={(key) => setSearchParams(key === "werewolf" ? {} : { tab: key }, { replace: true })} items={[
-      { key: "werewolf", label: <span><MoonOutlined /> 狼人杀{live.werewolf.games.length ? ` · ${live.werewolf.games.length}` : ""}</span>, children: <WerewolfWorkspace available={live.werewolf.available} games={live.werewolf.games} onChanged={reload} refreshing={query.refreshing} /> },
-      { key: "rpg", label: <span><PlayCircleOutlined /> 跑团{live.rpg.games.length ? ` · ${live.rpg.games.length}` : ""}</span>, children: <RpgTab live={live.rpg} onChanged={reload} /> },
-    ]} />
-  </>;
+  const [params, setParams] = useSearchParams();
+  const { data, change, busy, feedback, reload } = useDeployment();
+  const requested = params.get("tab");
+  const packs = data?.games.filter(({ id, state, enabled, selected }) =>
+    id !== "rpg" || state === "loaded" || state === "failed" || enabled !== selected,
+  ) ?? [];
+  const active = packs.find((item) => item.id === requested)
+    ?? packs.find((item) => item.state === "loaded") ?? packs[0];
+  const inRoom = active?.id === "werewolf" && active.state === "loaded" && parseIntParam(params.get("ww.game")) !== null;
+  return <div className="game-library">
+    {!inRoom && <PageHeader title="游戏中心" subtitle="管理已安装的玩法，进入对局或回看记录。" onRefresh={reload} refreshing={busy} />}
+    {feedback}
+    {!data && !feedback && <Spin />}
+    {data && active && !inRoom && <>
+      <div className="pack-grid" role="group" aria-label="选择游戏">
+        {packs.map((pack) => <button type="button" key={pack.id} className={"pack-cover " + pack.id}
+          disabled={active.id === pack.id} aria-pressed={active.id === pack.id} onClick={() => setParams({ tab: pack.id })}>
+          <span>{gameInfo[pack.id].code}</span>
+          <b>{pack.name}</b>
+          <small>{gameInfo[pack.id].description}</small>
+          <i>{packState[pack.state]}</i>
+          {pack.selected !== pack.enabled && <em>待重启</em>}
+        </button>)}
+      </div>
+      <PackSettings pack={active} busy={busy} onSelect={() => change(active.key, String(!active.selected))} />
+    </>}
+    {active?.state === "loaded" && <LiveWorkspace key={active.id} game={active.id} inRoom={inRoom} />}
+  </div>;
 }
 
-function PluginUnavailable({ kind }: { kind: string }): React.JSX.Element {
-  return <Alert className="section-alert" type="warning" showIcon message={`${kind}子插件未加载`} description="实时对局与战绩不可用;子插件随 bot 启动加载后此页自动恢复。" />;
+function PackSettings({ pack, busy, onSelect }: {
+  pack: Pack; busy: boolean; onSelect: () => void;
+}) {
+  const pending = pack.selected !== pack.enabled;
+  const missing = pack.state === "missing";
+  const action = pending ? "撤销修改" : (pack.selected ? "停用" : "启用") + pack.name;
+  return <section className="pack-controls station-box" aria-label={pack.name + "管理"}>
+    <div>
+      <h2>{pack.name} <small>{packState[pack.state]}</small></h2>
+      {missing && <p>本次部署未包含该游戏包。源码部署请补齐 <code>yawn_{pack.id}</code>，Docker 构建时在 <code>YAWN_GAME_PACKS</code> 中加入 <code>{pack.id}</code>，再重新部署。</p>}
+      {pack.state === "failed" && <p>启动时加载失败，请检查插件启动日志。已保存的战绩不会被清除。</p>}
+      {!missing && <p>{pending ? "已保存，重启后" + (pack.selected ? "启用" : "停用") + "。重启前请先结束对局。"
+        : pack.locked ? pack.key + " 由外部环境控制。" : "启停在重启后生效，保留现有游戏数据。"}</p>}
+    </div>
+    <Flex wrap gap="small">
+      {pack.id === "rpg" && pack.state === "loaded" && <Link to="/modules">模组库 <ArrowRightOutlined /></Link>}
+      {!pack.locked && !missing && <Button icon={<SettingOutlined />} loading={busy} type={pack.selected || pending ? "default" : "primary"} onClick={() => void onSelect()}>{action}</Button>}
+    </Flex>
+  </section>;
+}
+
+function LiveWorkspace({ game, inRoom }: { game: GameId; inRoom: boolean }) {
+  const [reveal, setReveal] = useState(false);
+  const revealList = reveal && !inRoom;
+  const query = useApiQuery({
+    queryKey: ["games-live", game, revealList],
+    pollMs: inRoom ? null : 5000,
+    invalidation: { resources: [game + "_game"] },
+    fetcher: (signal) => api<LiveGames>(`/games/live?kind=${game}${revealList ? "&reveal=true" : ""}`, { signal }).then((r) => r.data),
+  });
+  const reload = query.reload;
+  const live = query.data;
+  if (!live) return query.error ? <QueryErrorAlert error={query.error} onRetry={reload} /> : <Spin />;
+  if (!live[game].available) return <Alert type="warning" title="对局服务不可用，请刷新游戏中心查看启动状态。" />;
+  return game === "werewolf"
+    ? <WerewolfWorkspace games={live.werewolf.games} reveal={reveal} onReveal={setReveal}
+        onChanged={reload} refreshing={query.refreshing || query.transitioning} />
+    : <RpgTab live={live.rpg} onChanged={reload} />;
 }
 
 function useStopGame(kind: "werewolf" | "rpg", onChanged: () => void): { stopping: number; stop: (groupId: number) => Promise<void> } {
@@ -182,9 +207,11 @@ function RpgTab({ live, onChanged }: { live: LiveGames["rpg"]; onChanged: () => 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
-  const loadHistory = useCallback(() => api<RpgHistoryGame[]>(`/games/rpg/history?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}`).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })), [page, search, status]);
-  const historyQuery = useApiQuery(loadHistory);
-  if (!live.available) return <PluginUnavailable kind="跑团" />;
+  const historyQuery = useApiQuery({
+    queryKey: ["rpg-history", page, search, status],
+    keepPreviousData: false,
+    fetcher: (signal) => api<RpgHistoryGame[]>(`/games/rpg/history?page=${page}&pageSize=20&search=${encodeURIComponent(search)}&status=${status}`, { signal }).then((r) => ({ rows: r.data, total: r.meta.total ?? 0 })),
+  });
   const columns: ColumnsType<RpgHistoryGame> = [
     { title: "群", render: (_, row) => <><GroupCell group={row} /></> },
     { title: "模组", render: (_, row) => <>{row.moduleName}<br /><Text type="secondary">{row.moduleId}</Text></> },
@@ -202,7 +229,6 @@ function RpgTab({ live, onChanged }: { live: LiveGames["rpg"]; onChanged: () => 
       : <Text type="secondary">—</Text> },
   ];
   return <>
-    <GameOpsFlow current={0} />
     <Flex justify="space-between" align="center" className="live-heading">
       <Text strong>实时对局({live.games.length} 局)</Text>
       <Space>
@@ -337,7 +363,6 @@ function RpgGameDrawer({ groupId, reveal, onClose }: { groupId: number | null; r
     {error && !game && <QueryErrorAlert error={error} onRetry={() => { void load().then((data) => { if (data) setDetail(data); }).catch(() => undefined); }} />}
     {!game && !error && <Spin />}
     {game && detail && <>
-      <GameOpsFlow current={2} />
       <Descriptions className="section-row" size="small" column={3} items={[
         { key: "module", label: "模组", children: game.moduleName ?? "—" },
         { key: "scene", label: "场景", children: game.sceneId ?? "—" },
@@ -425,7 +450,6 @@ function RpgReplayDrawer({ rowId, onClose }: { rowId: number | null; onClose: ()
     {!replay && !error && <Spin />}
     {replay && !replay.available && <Alert type="warning" showIcon message="本局不可回放" description={replay.reason ?? "事件日志不完整"} />}
     {replay && replay.available && <>
-      <GameOpsFlow current={3} />
       {replay.warnings.map((warning) => <Alert key={warning} className="section-alert" type="warning" showIcon message={warning} />)}
       <Descriptions className="section-row" size="small" column={2} items={[
         { key: "id", label: "回放编号", children: replay.game_id },

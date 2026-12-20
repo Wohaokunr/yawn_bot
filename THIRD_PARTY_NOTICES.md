@@ -8,8 +8,7 @@ below.
 
 ## ZCOOL KuaiLe
 
-The WebUI uses `@fontsource/zcool-kuaile`, which redistributes the ZCOOL KuaiLe
-font files.
+Earlier WebUI builds included ZCOOL KuaiLe. This notice covers those builds.
 
 - Copyright: 2018 The ZCOOL KuaiLe Project Authors
 - License: SIL Open Font License 1.1
@@ -20,8 +19,7 @@ replace the font's license.
 
 ## Nunito
 
-The WebUI uses `@fontsource-variable/nunito`, which redistributes the Nunito
-variable font files.
+Earlier WebUI builds bundled the Nunito variable font. This notice covers those builds.
 
 - Copyright: 2014 The Nunito Project Authors
 - License: SIL Open Font License 1.1

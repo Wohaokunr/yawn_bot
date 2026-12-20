@@ -138,7 +138,7 @@ describe("schedule-meta", () => {
       concurrency: 9,
       quietHoursEnabled: true,
       quietEnd: "01:00",
-      blockedGroups: ["12"],
+      blockedGroups: ["0"],
     });
     expect(Object.keys(errors).sort()).toEqual(["allowedGroups", "blockedGroups", "concurrency", "maxActivePerMember", "quietEnd"]);
     expect(describeScheduleAccess({ ...settings, whoCanCreate: "admins", allowAgentMode: false })).toBe("所有开启 Agent 的群 · 仅群主/管理员可创建 · 只能直接提醒");

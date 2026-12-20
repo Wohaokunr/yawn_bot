@@ -1,4 +1,4 @@
-# ruff: noqa: ARG001, C901, E501, FBT003, PLR0912, PLR0913, PLR0915, PLR2004, RUF001, TRY003, TRY300
+# ruff: noqa: ARG001, C901, E501, FBT003, PLR0912, PLR0913, PLR0915, PLR2004, RUF001, TRY003
 """好感 3.0：“羁绊”——让关系有温度、有回忆、天天有事做，并把这些变成 Agent 说话的依据。
 
 好感 2.0（:mod:`affinity_perks`）让每一级“有用”；这里让关系“有感觉”：
@@ -13,7 +13,7 @@
   原因写进回忆，之后 Bot 会自然提起；
 - **玩法**：今日缘分（每天一签）、周任务、连续来往里程碑、相识纪念日、羁绊徽章、Bot 来信、
   回礼；
-- **提示词视图** :func:`prompt_view`：分“稳定”（头衔、说话风格、主动性——只随等级变）和
+- **提示词视图** :func:`stable_view` 和 :func:`volatile_view`：分“稳定”（头衔、说话风格、主动性——只随等级变）和
   “本轮”（氛围、心情、缘分……每天都可能变）两份，私聊把后者放进本轮资料，不击穿前缀缓存。
 
 个人数据仍在 :mod:`affinity_store` 的 JSON 里（新键 bond/moments/letters/weekly/fortune/badges），
@@ -446,19 +446,6 @@ GROUP_VOLATILE_LIMIT = 4
 AFFINITY_PROMPT_KEYS = frozenset(
     {"title", "speech_style", "initiative", "anniversary_today", "missed_you", "first_time_today", "streak_together", "fortune_today", "almost_next_level", "last_moment", "your_mood", "trend", "together"}
 )
-
-
-def prompt_view(user_id: int, points: int | None, now: datetime, *, channel: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(稳定, 本轮) 两份给 Agent 的字段；任何失败都返回空。"""
-
-    try:
-        pol = load_policy()
-        stable = stable_view(points, pol)
-        record = store.load(user_id) if store.exists(user_id) else store.empty_record()
-        volatile = volatile_view(user_id, points, record, now, pol, limit=GROUP_VOLATILE_LIMIT if channel == "group" else None)
-        return stable, volatile
-    except Exception:  # noqa: BLE001
-        return {}, {}
 
 
 def offer_interval_factor(points: int | None, pol: AffinityPolicy | None = None) -> float:
@@ -1045,7 +1032,6 @@ __all__ = [
     "offer_interval_factor",
     "on_grant",
     "open_mystery_box",
-    "prompt_view",
     "queue_letter",
     "record_moment",
     "roll_fortune",

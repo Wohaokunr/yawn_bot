@@ -1,4 +1,4 @@
-# ruff: noqa: TID252,RET504,C901,ASYNC240,PLR0911,PLR0912,PLR0913,PLR0915,SIM105,TRY300,E501
+# ruff: noqa: TID252, C901, ASYNC240, PLR0911, PLR0912, PLR0913, PLR0915, SIM105, TRY300, E501
 """Short-lived media materialization and vision-caption cache for Agent."""
 
 from __future__ import annotations
@@ -169,8 +169,7 @@ def _mime_for_bytes(data: bytes, hint: str | None = None) -> str:
         return "image/gif"
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "image/webp"
-    guessed = mimetypes.guess_type(hint or "")[0] or "application/octet-stream"
-    return guessed
+    return mimetypes.guess_type(hint or "")[0] or "application/octet-stream"
 
 
 def _valid_image(data: bytes, hint: str | None = None) -> bool:

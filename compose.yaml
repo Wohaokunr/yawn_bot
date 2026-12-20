@@ -2,11 +2,19 @@ services:
   yawnbot:
     build:
       context: .
+      args:
+        YAWN_GAME_PACKS: "${YAWN_GAME_PACKS:-all}"
     image: yawnbot:local
     restart: unless-stopped
+    # 根 .env 仍是外部覆盖。面板只管理 config/.env，每次启动由入口脚本重新加载。
     env_file:
       - .env
+    group_add:
+      - "${YAWNBOT_CONFIG_GID:-10001}"
     environment:
+      YAWNBOT_ENV_FILE: /app/config/.env
+      YAWNBOT_SUPERVISED: "1"
+      YAWNBOT_PINNED_ENV_KEYS: HOST,PORT,LOCALSTORE_USE_CWD,YAWNBOT_AUTO_MIGRATE,FANQIE_BROWSER_WS_ENDPOINT
       HOST: 0.0.0.0
       PORT: 8080
       LOCALSTORE_USE_CWD: "true"
@@ -16,6 +24,7 @@ services:
       - "${YAWNBOT_PORT:-8080}:8080"
     volumes:
       - yawnbot-data:/app/data
+      - ./config:/app/config
       - sandbox-run:/run/yawnbot-sandbox
     networks:
       - yawnbot-internal
@@ -30,7 +39,7 @@ services:
       start_period: 30s
       retries: 3
 
-  # Agent 代码沙箱：同一个镜像，单独跑 runner。没有网络、只读根文件系统、
+  # Agent 代码沙箱：同一个镜像，单独跑 runner。使用独立出网网络、只读根文件系统、
   # 丢掉几乎所有 capability；只挂载自己的工作区和与 Bot 共享的 socket 目录，
   # 拿不到 Bot 的 .env、数据库和 OneBot 凭据。以 root 启动是为了给每个群
   # 降权到独立 uid（runner 自检不通过时会拒绝执行）。

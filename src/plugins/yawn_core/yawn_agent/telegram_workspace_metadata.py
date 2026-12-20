@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .sandbox_client import SandboxError
+from .sandbox_output import file_row
 from .sandbox_refs import SANDBOX_REF_PREFIX, parse_sandbox_ref
 from .tool_args import ERROR_PERMISSION, ERROR_UPSTREAM, ToolError
 from .tool_handlers.files import file_space_summary
-from .tool_handlers.sandbox import _file_row
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -24,7 +24,7 @@ def _visible(path: object) -> bool:
     if not isinstance(path, str) or not path or not path.isprintable():
         return False
     try:
-        normalized = parse_sandbox_ref(SANDBOX_REF_PREFIX + path)
+        normalized = parse_sandbox_ref(path)
     except ValueError:
         return False
     return (
@@ -144,7 +144,7 @@ async def workspace_rows(
         # Project only a validated reference and size; no untrusted kind/created fields.
         if type(item.get("size")) is not int or item["size"] < 0:
             raise _unavailable()
-        row = _file_row({"path": item["path"], "size": item["size"]})
+        row = file_row({"path": item["path"], "size": item["size"]})
         budget -= len(row["ref"]) + len(row["size"]) + 4
         if budget < 0:
             break

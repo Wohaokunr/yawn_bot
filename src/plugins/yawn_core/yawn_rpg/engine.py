@@ -17,7 +17,6 @@ import json
 import math
 import random
 import re
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional, Union
 
@@ -393,37 +392,6 @@ def _loop_time() -> float:
 
 
 # ── 基础辅助 ──────────────────────────────────────────────
-
-
-@dataclass
-class _Timer:
-    """阶段计时器：截止时间 + 剩余提醒。"""
-
-    deadline: float
-    warn_remain: Optional[float] = None
-    warn_text: str = ""
-    warned: bool = False
-
-    def remaining(self) -> float:
-        """距离截止的剩余秒数。"""
-        return self.deadline - _loop_time()
-
-    async def next_action(self, game: Game) -> Optional[Action]:
-        """等待至多一个行动；到提醒点时群播报一次；超时返回 None。"""
-        left = self.remaining()
-        if left <= 0:
-            return None
-        if (
-            self.warn_remain is not None
-            and not self.warned
-            and left <= self.warn_remain
-        ):
-            self.warned = True
-            await _announce(game, self.warn_text)
-        step = left
-        if self.warn_remain is not None and not self.warned:
-            step = min(left, max(left - self.warn_remain, 0.5))
-        return await _get_action(game, step)
 
 
 async def _get_action(game: Game, step: float) -> Optional[Action]:

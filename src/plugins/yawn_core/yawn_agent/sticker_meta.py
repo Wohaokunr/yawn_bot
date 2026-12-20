@@ -33,10 +33,6 @@ class ImageInfo:
     def static_photo(self) -> bool:
         return self.known and self.kind in {"png", "jpeg"} and not self.animated
 
-    @property
-    def aspect(self) -> float:
-        return self.width / self.height if self.known else 0.0
-
 
 def _png(data: bytes) -> ImageInfo:
     if len(data) < 24 or data[12:16] != b"IHDR":

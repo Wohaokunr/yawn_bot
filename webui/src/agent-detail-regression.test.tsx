@@ -120,7 +120,7 @@ beforeEach(() => {
   apiMock.mockReset();
   apiMock.mockImplementation((path: string) => {
     if (path === "/groups/1") {
-      return Promise.resolve({ data: { groupId: "1", groupName: "生命周期群", memberCount: 12 }, meta: {} });
+      return Promise.resolve({ data: { groupId: "1", platform: "qq", groupName: "生命周期群", memberCount: 12 }, meta: {} });
     }
     if (path === "/agent/groups/1/config") {
       return Promise.resolve({ data: config, meta: {} });

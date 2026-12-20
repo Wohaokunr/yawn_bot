@@ -1,0 +1,63 @@
+.game-library { display: flex; flex-direction: column; gap: 16px; }
+.game-library .page-heading { margin: 0; }
+.pack-grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+.pack-cover {
+  position: relative;
+  isolation: isolate;
+  color: white;
+  background: #081627;
+  border: 0;
+  border-radius: var(--surface-radius);
+  cursor: pointer;
+  padding: clamp(20px,2vw,34px);
+  text-align: left;
+  min-height: 218px;
+  aspect-ratio: 2.5;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  transition: box-shadow .25s ease;
+}
+.pack-cover::before, .pack-cover::after {
+  content: "";
+  z-index: -1;
+  position: absolute;
+  inset: 0;
+}
+.pack-cover::before { background: center / cover; transition: transform .7s var(--ease-spring), opacity .25s; opacity: .68; }
+.pack-cover::after { background: linear-gradient(90deg,#041023a1 0%,transparent 80%); }
+.pack-cover.werewolf::before { background-image: url("./art/werewolf.webp"); }
+.pack-cover.rpg::before { background-image: url("./art/rpg.webp"); }
+.pack-cover[aria-pressed=true] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.pack-cover[aria-pressed=true]::before, .pack-cover:hover::before { opacity: 1; }
+.pack-cover:disabled { cursor: default; opacity: 1; }
+.pack-cover:only-child { grid-column: 1 / -1; aspect-ratio: auto; box-shadow: none; }
+.pack-cover:enabled:hover::before { transform: scale(1.045); }
+.pack-cover span { font: 700 11px var(--mono); letter-spacing: .12em; }
+.pack-cover b { font-size: clamp(30px,2.7vw,46px); line-height: 1.25; font-weight: 800; }
+.pack-cover small { font: 13px/1.6 var(--font-sans); color: #e7edf4; }
+.pack-cover i, .pack-cover em { margin-top: 12px; padding: 4px 10px; border: 1px solid #fff6; font: 600 12px/1.5 var(--font-sans); border-radius: 6px; background: #061122aa; }
+.pack-cover em { position: absolute; top: 2px; right: 14px; }
+.pack-controls { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 4px; }
+.pack-controls .ant-flex { align-items: center; flex: none; }
+.pack-controls h2 small { color: var(--aqua); font-size: 12px; margin-left: 6px; }
+.pack-controls a { font-size: 14px; }
+.pack-controls p { margin: 6px 0 0; font-size: 13px; line-height: 1.6; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.pack-controls code { background: var(--surface-muted); padding: 2px 5px; }
+@media (max-width: 767px) {
+  .pack-grid { gap: 12px; }
+  .pack-cover { padding: 14px; aspect-ratio: auto; min-height: 172px; justify-content: flex-end; }
+  .pack-cover::before { background-position: 75% center; }
+  .pack-cover::after { background: linear-gradient(0deg, #030c1afa 0%, #06153699 44%, transparent); }
+  .pack-cover span, .pack-cover small { display: none; }
+  .pack-cover b { font-size: 24px; }
+  .pack-cover i { margin-top: 0; font-size: 11px; }
+  .pack-controls { align-items: flex-start; flex-direction: column; }
+  .pack-controls .ant-flex:empty { display: none; }
+}
+.live-heading { margin: 4px 0 14px; }
+.live-players { margin-top: 4px; }

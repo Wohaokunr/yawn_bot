@@ -91,7 +91,6 @@ def test_group_scoped_notify_calls_are_explicit() -> None:
         "agent_memory",
         "agent_group_data",
         "agent_member_data",
-        "agent_privacy",
         "agent_relation",
         "agent_bond",
         "group_feature",

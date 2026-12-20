@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { Workspace } from "./workspace";
 import PlatformStatusPage from "./platform-status";
 
 const snapshot = (platforms: unknown[]) => Response.json({ data: { platforms }, meta: {} });
@@ -11,7 +13,7 @@ describe("platform connection status", () => {
     let resolve!: (response: Response) => void;
     const fetch = vi.fn().mockImplementation(() => new Promise<Response>((done) => { resolve = done; }));
     vi.stubGlobal("fetch", fetch);
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(screen.getByRole("status")).toHaveTextContent("正在读取平台状态");
     expect(fetch).toHaveBeenCalledWith("/webui/api/v1/platform-status", expect.objectContaining({ credentials: "same-origin" }));
     expect(fetch.mock.calls[0][1].method ?? "GET").toBe("GET");
@@ -39,7 +41,7 @@ describe("platform connection status", () => {
       .mockResolvedValueOnce(Response.json({ error: { message: "secret endpoint and credentials" } }, { status: 500 }))
       .mockResolvedValueOnce(snapshot([]));
     vi.stubGlobal("fetch", fetch);
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(await screen.findByText("未能读取平台状态，请刷新重试。")).toBeInTheDocument();
     expect(screen.queryByText(/credentials/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
@@ -57,7 +59,7 @@ describe("platform connection status", () => {
       { platform: "telegram", enabled: true, online: true,
         bots: [{ account: "sample_bot", mode: "polling" }], lastError },
     ])));
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(await screen.findByText(`最近一次连接异常：${label}`)).toBeInTheDocument();
     expect(screen.getByText(/不代表连接现在仍有故障/)).toBeInTheDocument();
     expect(screen.getByText("在线")).toBeInTheDocument();
@@ -72,7 +74,7 @@ describe("platform connection status", () => {
         { account: `sample_bot${i}`, mode: "polling", privacyMode, groupAdmin }
       )), lastError: null },
     ])));
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     const rows = await screen.findAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("启动自检（非实时）");
     expect(rows[0]).toHaveTextContent("隐私模式已关闭。");
@@ -93,9 +95,38 @@ describe("platform connection status", () => {
         { account: "sample_bot", mode: "polling", privacyMode: "private-token", groupAdmin: "-12345678901" },
       ], lastError: null },
     ])));
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(await screen.findByText(/Telegram 用户名：sample_bot/)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/启动自检|private-token|-12345678901/);
+  });
+
+  it("keeps a QQ-only console scoped without fetching Telegram settings", async () => {
+    const fetch = vi.fn().mockResolvedValue(snapshot([
+      { platform: "qq", enabled: true, online: true, bots: [], lastError: null },
+      { platform: "telegram", enabled: false, online: false, bots: [], lastError: null },
+    ]));
+    vi.stubGlobal("fetch", fetch);
+    render(<MemoryRouter initialEntries={["/platform-status?platform=telegram"]}>
+      <Workspace.Provider value={{ platforms: ["qq"] }}><PlatformStatusPage /></Workspace.Provider>
+    </MemoryRouter>);
+    expect(await screen.findByText("QQ")).toBeVisible();
+    expect(screen.queryByText("Telegram")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开单 Bot 设置" })).toBeNull();
+    expect(screen.getByText(/群组管理/)).toHaveAttribute("href", "/groups?groups.platform=qq");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows additional registered adapters without exposing unspecialized bot IDs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
+      { platform: "qq", enabled: true, online: true, bots: [], lastError: null },
+      { platform: "Other", enabled: true, online: true, bots: [{ account: "private-token", mode: "unknown" }], lastError: null },
+    ])));
+    render(<MemoryRouter><Workspace.Provider value={{ platforms: ["qq"] }}>
+      <PlatformStatusPage />
+    </Workspace.Provider></MemoryRouter>);
+    expect(await screen.findByText("Other")).toBeVisible();
+    expect(screen.getByText("已连接的 Bot 1")).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-token");
   });
 
   it("never renders unrecognized Telegram diagnostics", async () => {
@@ -103,7 +134,7 @@ describe("platform connection status", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(snapshot([
       { platform: "telegram", enabled: true, online: false, bots: [], lastError },
     ])));
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(await screen.findByText("最近一次连接异常：未识别的连接异常")).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("private-token");
   });
@@ -114,7 +145,7 @@ describe("platform connection status", () => {
         { account: "12345678", mode: "reverse_ws" }, { account: "https://secret.invalid", mode: "unknown" },
       ], lastError: "token=secret" },
     ])));
-    render(<PlatformStatusPage />);
+    render(<MemoryRouter><PlatformStatusPage /></MemoryRouter>);
     expect(await screen.findByText("平台配置：未启用")).toBeInTheDocument();
     expect(screen.getByText("QQ 号：12345678 · 连接方式：反向 WebSocket")).toBeInTheDocument();
     expect(screen.getByText("QQ 号：未知 · 连接方式：未知")).toBeInTheDocument();

@@ -6,16 +6,19 @@ from __future__ import annotations
 import importlib
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import nonebot
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -30,6 +33,7 @@ if nonebot.get_plugin("yawn_core") is None:
 routes = importlib.import_module("src.plugins.yawn_core.webui.schedules")
 deps = importlib.import_module("src.plugins.yawn_core.webui.deps")
 config = importlib.import_module("src.plugins.yawn_core.webui.config")
+store = importlib.import_module("src.plugins.yawn_core.yawn_agent.schedule_store")
 policy = importlib.import_module("src.plugins.yawn_core.yawn_agent.schedule_policy")
 task_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_scheduled_task")
 user_group_models = importlib.import_module("src.plugins.yawn_core.data_models.user_group")
@@ -44,7 +48,7 @@ ADMIN = SimpleNamespace(role="admin")
 
 
 @pytest.fixture(autouse=True)
-def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(policy, "STATE_DIR", tmp_path / "agent_schedule")
     policy.reset_settings_cache()
     monkeypatch.setattr(routes, "now_beijing", lambda: NOW)
@@ -115,6 +119,50 @@ async def test_create_list_detail_and_status(monkeypatch: pytest.MonkeyPatch) ->
         status_data = (await routes.schedule_status(ADMIN))["data"]
         assert status_data["ready"] is True and status_data["counts"]["active"] == 1
         assert status_data["groups"] == 1 and status_data["upcoming"][0]["id"] == created["id"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_disabled_platform_tasks_are_neither_managed_nor_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = await _factory(monkeypatch)
+    try:
+        first = (await routes.schedule_create(_body(), ADMIN))["data"]
+        second = (await routes.schedule_create(_body(instruction="提醒交作业"), ADMIN))["data"]
+        async with routes.get_session() as db:
+            db.add(bot_group_models.BotGroup(
+                group_id=-1, platform="telegram", platform_id="-900", group_name="电台"
+            ))
+            native = await routes.get_task(db, second["id"])
+            native.group_id = -1
+            native.source_kind = routes.TELEGRAM_AGENT_SOURCE
+            native.mode = "agent"
+            native.history = [{"at": NOW.isoformat(), "result": "sent"}]
+            await db.commit()
+
+        monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["telegram"])
+        status_data = (await routes.schedule_status(ADMIN))["data"]
+        assert status_data["counts"]["active"] == 1 and status_data["private"] is None
+        assert [item["id"] for item in status_data["upcoming"]] == [second["id"]]
+        listed = (await routes.schedule_tasks(
+            ADMIN, group=None, status_filter="open", mode=None, creator=None, q="", page=1, page_size=20,
+        ))["data"]
+        assert listed["total"] == 1 and listed["items"][0]["groupName"] == "电台"
+        assert listed["items"][0]["platform"] == "telegram"
+        assert (await routes.schedule_task_detail(second["id"], ADMIN))["data"]["platform"] == "telegram"
+        with pytest.raises(HTTPException) as hidden:
+            await routes.schedule_action(first["id"], "pause", ADMIN)
+        assert hidden.value.status_code == 404
+        bulk = routes.BulkBody(ids=[first["id"]], action="cancel")
+        assert (await routes.schedule_bulk(bulk, ADMIN))["data"]["changed"] == 0
+
+        async with routes.get_session() as db:
+            assert await store.claim_due(db, now=NOW + timedelta(hours=1), limit=1) == [second["id"]]
+            assert (await store.get_task(db, first["id"])).lease_until is None
+        monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["qq", "telegram"])
+        assert (await routes.schedule_status(ADMIN, platform=routes.Platform.QQ))["data"]["groups"] == 1
+        runs = await routes.schedule_runs(ADMIN, group=None, result=None, channel="group", limit=10, platform=routes.Platform.QQ)
+        assert runs["data"]["items"] == []
     finally:
         await engine.dispose()
 
@@ -196,6 +244,31 @@ async def test_run_now_starts_background_execution(monkeypatch: pytest.MonkeyPat
         for job in list(routes._RUNNING):
             await job
         assert calls == [(created["id"], True)]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_native_wake_keeps_its_original_consent(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = await _factory(monkeypatch)
+    try:
+        created = (await routes.schedule_create(_body(), ADMIN))["data"]
+        task_id = created["id"]
+        async with routes.get_session() as db:
+            task = await routes.get_task(db, task_id)
+            task.source_kind = routes.TELEGRAM_AGENT_SOURCE
+            await db.commit()
+        with pytest.raises(HTTPException) as edit:
+            await routes.schedule_update(task_id, _body(instruction="替换内容"), ADMIN)
+        with pytest.raises(HTTPException) as run:
+            await routes.schedule_action(task_id, "run", ADMIN)
+        assert edit.value.status_code == run.value.status_code == 409
+        assert not routes._RUNNING
+        monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["telegram"])
+        with pytest.raises(HTTPException) as create:
+            await routes.schedule_create(_body(), ADMIN)
+        assert create.value.status_code == 409
+        assert (await routes.schedule_status(ADMIN))["data"]["private"] is None
     finally:
         await engine.dispose()
 

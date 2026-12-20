@@ -198,7 +198,9 @@ describe("我的空间 3.0", () => {
     fireEvent.click(screen.getByText("聊天记录 1"));
     expect(screen.queryByText("待办 · 1")).not.toBeInTheDocument();
     expect(screen.getByText("写完了吗").closest("a")?.getAttribute("href")).toContain("/me/chats?chat=5&at=9");
-    expect(JSON.parse(window.localStorage.getItem("yawnbot.me.search.recent") ?? "[]")).toEqual(["作业"]);
+    expect(window.localStorage.getItem("yawnbot.me.search.recent")).toBeNull();
+    fireEvent.change(screen.getByLabelText("搜索我的东西"), { target: { value: "" } });
+    expect(await screen.findByText("作业")).toBeInTheDocument();
   });
 
   it("lays out a month, opens a day and completes its todo", async () => {

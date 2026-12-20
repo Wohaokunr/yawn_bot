@@ -9,8 +9,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Response
 from nonebot_plugin_orm import get_session
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import String, select
 
+from src.plugins.yawn_core.data_models.bot_user import BotUser
 from src.plugins.yawn_core.data_models.telegram_private_access import (
     TelegramPrivateAccess,
 )
@@ -20,6 +21,7 @@ from src.plugins.yawn_core.telegram_private_access import (
     telegram_private_access_enabled,
     telegram_private_allowed,
 )
+from src.plugins.yawn_core.yawn_agent import telegram_web_login
 from src.plugins.yawn_core.yawn_agent.sticker_library import (
     Sticker,
     StickerError,
@@ -38,7 +40,10 @@ from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
 from src.plugins.yawn_core.yawn_agent.telegram_private_media_delivery import (
     TelegramPrivateMediaFile,
 )
-from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import _settings
+from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
+    _settings,
+    telegram_private_agenda_root,
+)
 from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
     load_telegram_sticker_media,
     telegram_private_sticker_root,
@@ -46,6 +51,8 @@ from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
 
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
+from .hub import hub
+from .route_models import EntityId
 
 router = APIRouter(prefix=API_PATH)
 _PAGE_SIZE = 50
@@ -69,12 +76,21 @@ def _view(row: TelegramPrivateAccess) -> dict[str, Any]:
 @router.get("/telegram-private-access")
 async def list_telegram_private_access(
     _admin: AdminReadSession,
-    bot_id: Annotated[int | None, Query(gt=0)] = None,
+    bot_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
+    directory_id: Annotated[EntityId | None, Query(alias="directoryId")] = None,
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
 ) -> dict[str, Any]:
-    query = select(TelegramPrivateAccess).where(
-        TelegramPrivateAccess.started_at.is_not(None)
+    query = (
+        select(TelegramPrivateAccess, BotUser.user_id, BotUser.nickname)
+        .outerjoin(
+            BotUser,
+            (BotUser.platform == Platform.TELEGRAM)
+            & (BotUser.platform_id == TelegramPrivateAccess.user_id.cast(String)),
+        )
+        .where(TelegramPrivateAccess.started_at.is_not(None))
     )
+    if directory_id is not None:
+        query = query.where(BotUser.user_id == directory_id)
     if bot_id is not None:
         query = query.where(TelegramPrivateAccess.bot_id == bot_id)
     query = (
@@ -87,11 +103,29 @@ async def list_telegram_private_access(
         .limit(_PAGE_SIZE + 1)
     )
     async with get_session() as db:
-        rows = (await db.scalars(query)).all()
+        rows = (await db.execute(query)).all()
+        settings = _settings(os.environ)
+        mappings = {
+            (entry.bot_id, entry.user_id, entry.storage_user_id)
+            for entry in settings.enrollment or ()
+        }
         return ok(
             {
                 "enabled": telegram_private_access_enabled(),
-                "items": [_view(row) for row in rows[:_PAGE_SIZE]],
+                "pilot": settings.active,
+                "stickerIntake": settings.sticker_intake_enabled,
+                "webLogin": telegram_web_login.telegram_space_address() is not None,
+                "agenda": telegram_private_agenda_root(os.environ) is not None,
+                "items": [
+                    {
+                        **_view(row),
+                        "directoryId": str(uid) if uid is not None else None,
+                        "nickname": name,
+                        "enrolled": (str(row.bot_id), str(row.user_id), uid)
+                        in mappings,
+                    }
+                    for row, uid, name in rows[:_PAGE_SIZE]
+                ],
                 "hasMore": len(rows) > _PAGE_SIZE,
             }
         )
@@ -111,6 +145,9 @@ async def set_telegram_private_access(
         row.revoked = body.revoked
         payload = _view(row)
         await db.commit()
+    if body.revoked:
+        telegram_web_login.logins.revoke_private_access(bot_id, user_id)
+    await hub.notify_change("telegram_private_access")
     return ok(payload)
 
 

@@ -55,6 +55,7 @@ const PHASE_SHORT: Record<string, string> = {
 
 export function DebugHeader({
   view,
+  simulation,
   onViewChange,
   stats,
   statsError,
@@ -63,6 +64,7 @@ export function DebugHeader({
   clearing,
 }: {
   view: DebugView;
+  simulation: boolean;
   onViewChange: (view: DebugView) => void;
   stats: AgentExecutionTraceStats | null;
   statsError: string;
@@ -76,11 +78,11 @@ export function DebugHeader({
         className="dbg-view-switch"
         value={view}
         onChange={(value) => onViewChange(value as DebugView)}
-        options={DEBUG_VIEWS.map((item) => ({ value: item.value, label: <span className="dbg-view-option">{item.icon}<span>{item.label}</span></span> }))}
+        options={DEBUG_VIEWS.filter((item) => simulation || item.value !== "lab").map((item) => ({ value: item.value, label: <span className="dbg-view-option">{item.icon}<span>{item.label}</span></span> }))}
         aria-label="调试台视图"
       />
       <div className="dbg-header-actions">
-        <Text type="secondary" className="dbg-safety">全部只读 · 模拟不执行副作用</Text>
+        <Text type="secondary" className="dbg-safety">{simulation ? "模拟不会执行工具操作" : "真实执行记录 · 仅分析与对比"}</Text>
         <Popconfirm
           title="清空本群的 Trace 缓冲？"
           description="只清理 Bot 进程内存里的诊断记录，不影响数据库、审计和 Agent 状态。"
@@ -114,10 +116,10 @@ export const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
   { keys: ["?"], label: "打开这个帮助" },
 ];
 
-export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }): React.JSX.Element {
+export function ShortcutHelp({ open, onClose, simulation }: { open: boolean; simulation: boolean; onClose: () => void }): React.JSX.Element {
   return <Modal open={open} onCancel={onClose} footer={null} title="调试台快捷键" width={420}>
     <ul className="dbg-shortcuts">
-      {SHORTCUTS.map((item) => <li key={item.label}>
+      {SHORTCUTS.filter((item) => simulation || !["l", "Ctrl"].includes(item.keys[0])).map((item) => <li key={item.label}>
         <span>{item.label}</span>
         <span className="dbg-keys">{item.keys.map((key) => <Text key={key} keyboard>{key}</Text>)}</span>
       </li>)}

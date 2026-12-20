@@ -2,20 +2,23 @@ import {
   KeyOutlined,
   LockOutlined,
   NumberOutlined,
-  RobotOutlined,
-  SafetyCertificateOutlined,
+  ArrowRightOutlined,
+  SendOutlined,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Alert, Button, Card, Checkbox, Form, Input, Segmented, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Checkbox, Form, Input, Segmented, Spin, Tooltip, Typography } from "antd";
 import { useState } from "react";
 import { api } from "./api";
-import type { AuthSessionData } from "./auth-session";
+import type { AuthSessionData, LoginOptions } from "./auth-session";
 import { isQqNumber, normalizeSetupCode, passwordProblem } from "./me/me-meta";
-import "./me/me-login.css";
+import { StudioCover } from "./station";
+import { ThemeToggle } from "./theme";
+import { useApiQuery } from "./shared";
+import "./login.css";
 
-const { Title, Paragraph, Text } = Typography;
-type LoginMode = "user" | "admin" | "guest";
+const { Text } = Typography;
+type LoginMode = "user" | "admin" | "guest" | "telegram";
 type UserStep = "login" | "setup";
 
 interface LoginValues {
@@ -26,31 +29,38 @@ interface LoginValues {
   confirm?: string;
 }
 
-const MODE_COPY: Record<LoginMode, { title: string; intro: string; note: string; submit: string }> = {
+const MODES = {
   user: {
-    title: "我的空间",
-    intro: "用 QQ 号和你在私聊里设的密码登录：小本本、私聊设置、Bot 记得你的事，还有你管理的群。",
-    note: "还没有密码？在 QQ 里私聊 Bot 发 /网页密码，拿一次性设置码；或者直接发「/网页密码 新密码」。",
+    label: "QQ 账号", icon: <UserOutlined />, channel: "PERSONAL  /  QQ",
+    title: "我的空间", intro: "查看个人日程、聊天记忆和你管理的群。",
+    note: "还没有密码？在 QQ 私聊里发送 /网页密码 获取设置码。",
     submit: "登录我的空间",
   },
-  admin: {
-    title: "YawnBot 管理台",
-    intro: "使用部署时配置的运维 Token 进入完整管理台。",
-    note: "运维登录保持原有权限与行为不变。",
-    submit: "进入管理台",
+  telegram: {
+    label: "Telegram", icon: <SendOutlined />, channel: "PERSONAL  /  TELEGRAM",
+    title: "Telegram 空间", intro: "私聊 Bot 发送 /网页登录，输入收到的一次性码。",
+    note: "验证码在 5 分钟内有效。此空间只包含当前 Telegram 私聊的数据。",
+    submit: "进入 Telegram 空间",
   },
   guest: {
-    title: "访客视图",
-    intro: "使用管理员签发的访客访问码，只查看被授权群聊的记忆、成员画像与关系边。",
-    note: "访客会话没有写权限，管理员关闭访客访问或轮换凭据后会立即失效。",
+    label: "访客", icon: <TeamOutlined />, channel: "GUEST  /  READ ONLY",
+    title: "访客视图", intro: "只读查看获授权群聊的记忆、画像和关系。",
+    note: "访问码由管理员签发。管理员停用或更换访问码后，当前会话随即失效。",
     submit: "进入访客视图",
   },
+  admin: {
+    label: "运维", icon: <KeyOutlined />, channel: "CONTROL ROOM",
+    title: "登录管理台", intro: "使用运维 Token 管理已接入的机器人和服务。",
+    note: "请使用部署时设置的 WEBUI_ADMIN_TOKEN，并妥善保管。",
+    submit: "进入管理台",
+  },
 };
+const modeKeys = Object.keys(MODES) as LoginMode[];
 
 /** 私聊里发的链接带 ?login=qq / ?login=guest：普通用户只看到 QQ 账号和访客，运维入口收成页脚的文字链接。 */
 export function operatorOptionHidden(search = window.location.search): boolean {
   const wanted = new URLSearchParams(search).get("login");
-  return wanted === "qq" || wanted === "user" || wanted === "guest";
+  return wanted === "qq" || wanted === "user" || wanted === "guest" || wanted === "telegram";
 }
 
 const MODE_KEY = "yawnbot.login.mode";
@@ -88,7 +98,7 @@ export function rememberedQq(): string {
 export function initialLoginMode(search = window.location.search): LoginMode {
   const wanted = new URLSearchParams(search).get("login");
   if (wanted === "qq" || wanted === "user") return "user";
-  if (wanted === "guest") return "guest";
+  if (wanted === "guest" || wanted === "telegram" || wanted === "admin") return wanted;
   try {
     const stored = window.localStorage.getItem(MODE_KEY);
     if (stored === "user" || stored === "guest" || stored === "admin") return stored;
@@ -98,12 +108,23 @@ export function initialLoginMode(search = window.location.search): LoginMode {
   return "admin";
 }
 
-function rememberMode(mode: LoginMode): void {
-  writeStorage(MODE_KEY, mode);
+type LoginProps = { onSuccess: (session: AuthSessionData) => void; notice?: string };
+
+export function Login(props: LoginProps): React.JSX.Element {
+  const options = useApiQuery({
+    queryKey: ["auth-options"],
+    fetcher: (signal) => api<LoginOptions>("/auth/options", { signal }).then((r) => r.data),
+  });
+  if (options.error) return <div className="center-screen"><Alert type="error" title="未能读取登录方式"
+    action={<Button onClick={options.reload}>重试</Button>} /></div>;
+  if (!options.data) return <div className="center-screen"><Spin size="large" /></div>;
+  return <LoginForm options={options.data} {...props} />;
 }
 
-export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionData) => void; notice?: string }): React.JSX.Element {
-  const [mode, setMode] = useState<LoginMode>(() => initialLoginMode());
+export function LoginForm({ options, onSuccess, notice }: LoginProps & { options: LoginOptions }): React.JSX.Element {
+  const available = modeKeys.filter((key) => key === "admin" || options[key]);
+  const [wanted] = useState(() => initialLoginMode());
+  const [mode, setMode] = useState<LoginMode>(() => available.includes(wanted) ? wanted : available[0]);
   const [step, setStep] = useState<UserStep>("login");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -115,9 +136,11 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
   const isGuest = mode === "guest";
   const isUser = mode === "user";
   const isSetup = isUser && step === "setup";
-  const copy = MODE_COPY[mode];
+  const copy = MODES[mode];
+  const tabs = available.filter((key) => key !== "admin" || showOperatorOption);
 
   const switchMode = (value: string | number) => {
+    if (loading) return;
     setMode(value as LoginMode);
     setStep("login");
     setError("");
@@ -153,7 +176,7 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
       }
       if (remember) body.remember = true;
       const { data } = await api<AuthSessionData>(path, { method: "POST", body: JSON.stringify(body) });
-      rememberMode(mode);
+      writeStorage(MODE_KEY, mode);
       if (isUser) writeStorage(QQ_KEY, remember ? qq : null);
       onSuccess(data);
     } catch (reason) {
@@ -164,37 +187,28 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
   };
 
   return (
-    <div className="login-page">
-      <div className="petals" aria-hidden="true">
-        {[0, 1, 2, 3, 4, 5, 6].map((i) => <i key={i} />)}
-      </div>
-      <Card className="login-card" variant="borderless">
-        <div className="brand-mark">{isGuest ? <TeamOutlined /> : isUser ? <UserOutlined /> : <RobotOutlined />}</div>
-        <div className="login-head">
-          <Space align="center" wrap>
-            <Title level={1} className="login-title">{copy.title}</Title>
-            {isGuest && <Tag color="blue" icon={<SafetyCertificateOutlined />}>只读</Tag>}
-          </Space>
-          <Paragraph type="secondary" style={{ margin: 0 }}>{copy.intro}</Paragraph>
-        </div>
-
-        <Segmented
-          block
-          className="login-mode-switch"
-          value={mode}
-          onChange={switchMode}
-          aria-label="登录方式"
-          options={[
-            { value: "user", label: <span className="login-mode-label"><UserOutlined aria-hidden="true" />QQ 账号</span> },
-            { value: "guest", label: <span className="login-mode-label"><TeamOutlined aria-hidden="true" />访客</span> },
-            ...(showOperatorOption ? [{ value: "admin", label: <span className="login-mode-label"><KeyOutlined aria-hidden="true" />运维</span> }] : []),
-          ]}
-        />
-
+    <main className="station-login">
+      <StudioCover channel={copy.channel} />
+      <section className="login-panel" aria-label="登录 YawnBot">
+        <header><span>YAWNBOT &nbsp; / &nbsp; SIGN IN</span><ThemeToggle /></header>
+        <div className="login-card">
+          <div className="login-head" key={mode}>
+            <h1>{isSetup ? "设置密码" : copy.title}</h1>
+            <p>{isSetup ? "新密码会替换原密码，并下线其他设备。" : copy.intro}</p>
+          </div>
+          {tabs.length > 1 && <Segmented
+            block className="login-mode-switch" value={mode} disabled={loading} onChange={switchMode}
+            aria-label="登录方式"
+            options={tabs.map((key) => ({
+              value: key, label: <span className="login-mode-label">{MODES[key].icon}{MODES[key].label}</span>,
+            }))}
+          />}
+          {!available.includes(wanted) && operatorOptionHidden() &&
+            <Alert type="info" title="该登录方式尚未开放，请选择其他入口。" />}
         {showNotice && notice && !error && (
           <Alert
             type="warning"
-            message={notice}
+            title={notice}
             showIcon
             closable
             onClose={() => setShowNotice(false)}
@@ -205,14 +219,22 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
         {error && (
           <Alert
             type="error"
-            message={error}
+            title={error}
             showIcon
             closable
             onClose={() => setError("")}
           />
         )}
 
-        <Form
+        {mode === "telegram" ? (
+          <form className="login-telegram" method="post" action="/webui/telegram-space">
+            <label htmlFor="code">一次性码</label>
+            <Input.Password id="code" name="code" size="large" maxLength={32}
+              autoComplete="one-time-code" autoCapitalize="none" placeholder="输入一次性码" prefix={<LockOutlined />} required />
+            <Button type="primary" htmlType="submit" size="large" block>{copy.submit}<ArrowRightOutlined /></Button>
+            <a href="/webui/telegram-space">已验证过？打开我的空间</a>
+          </form>
+        ) : <Form
           form={form}
           layout="vertical"
           onFinish={submit}
@@ -227,7 +249,7 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
                   className="login-setup-hint"
                   type="info"
                   showIcon
-                  message="私聊 Bot 发 /网页密码（不带参数）拿 8 位设置码，10 分钟内有效、只能用一次。"
+                  title="私聊 Bot 发送 /网页密码 获取 8 位设置码，10 分钟内有效。"
                 />
               )}
               <Form.Item
@@ -292,13 +314,13 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
               自动登录
             </Checkbox>
             <Tooltip title="勾选后这台设备一段时间内打开就直接进入，期间每次使用都会顺延；不勾选则关掉浏览器就要重新登录。公共电脑上请不要勾选。">
-              <Text type="secondary" className="login-remember-hint">{remember ? "下次打开免登录" : "关闭浏览器即退出"}</Text>
+              <Text type="secondary" className="login-remember-hint">{remember ? options.rememberDays + " 天内免登录" : "关闭浏览器即退出"}</Text>
             </Tooltip>
           </div>
           <Button type="primary" htmlType="submit" size="large" block loading={loading}>
-            {isSetup ? "设置密码并登录" : copy.submit}
+            {isSetup ? "设置密码并登录" : copy.submit}<ArrowRightOutlined />
           </Button>
-        </Form>
+        </Form>}
 
         {isUser && (
           <div className="login-user-switch">
@@ -308,15 +330,15 @@ export function Login({ onSuccess, notice }: { onSuccess: (session: AuthSessionD
           </div>
         )}
 
-        <div className="login-mode-note">
-          <Text type="secondary">{isSetup ? "设置码只能用一次；设好密码后，之前登录的设备会全部退出。" : copy.note}</Text>
-        </div>
+        {!isSetup && <div className="login-mode-note">{copy.note}</div>}
         {!showOperatorOption && (
           <div className="login-operator-link">
             <Button type="link" size="small" onClick={() => switchMode("admin")}>部署这个 Bot 的运维？用 Token 登录</Button>
           </div>
         )}
-      </Card>
-    </div>
+        </div>
+        <footer><span>YawnBot</span><i />{isGuest ? "只读会话" : mode === "telegram" ? "独立私聊会话" : "请在可信设备上登录"}</footer>
+      </section>
+    </main>
   );
 }

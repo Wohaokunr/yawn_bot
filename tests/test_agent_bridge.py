@@ -23,7 +23,6 @@ _PKG = "src.plugins.yawn_core"
 bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
 handler = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.bridge")
 handlers = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers")
-bridge_tool = importlib.import_module(f"{_PKG}.yawn_agent.private_bridge_tool")
 bridge_turn = importlib.import_module(f"{_PKG}.yawn_agent.private_bridge_turn")
 ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
 pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")

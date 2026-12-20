@@ -1,3 +1,4 @@
+import { isEntityId } from "../entity-id";
 // 表情包页的纯函数：筛选、标签解析、策略校验与文案。不依赖 React，方便单测。
 import type { GroupOverride, HealthSeverity, HistoryDay, LabelJobSummary, LabelMode, MenuStrategy, Sticker, StickerLabel, StickerSettings, Trend } from "./types";
 
@@ -459,7 +460,7 @@ export function validateStickerSettings(settings: StickerSettings): Record<strin
   if (!isClock(settings.quietEnd)) errors.quietEnd = "时间要写成 HH:MM";
   if (!(settings.reviewBelowConfidence >= 0 && settings.reviewBelowConfidence <= 1)) errors.reviewBelowConfidence = "把握要在 0–1 之间";
   for (const [group, override] of Object.entries(settings.groupOverrides)) {
-    if (!/^\d{4,12}$/.test(group)) errors.groupOverrides = `群号不对：${group}`;
+    if (!isEntityId(group)) errors.groupOverrides = `群号不对：${group}`;
     for (const key of ["groupCooldownSeconds", "groupDailyLimit", "groupHourlyLimit", "maxPerMessage", "menuSize"] as const) {
       const value = override[key];
       const range = STICKER_SETTING_RANGES[key];

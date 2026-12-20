@@ -57,7 +57,7 @@ async def record_telegram_private_block(
     statement = insert(TelegramPrivateAccess).values(
         bot_id=bot_id, user_id=user_id, blocked_at=at
     )
-    await db.execute(
+    result = await db.execute(
         statement.on_conflict_do_update(
             index_elements=["bot_id", "user_id"],
             set_={"blocked_at": at},
@@ -65,6 +65,11 @@ async def record_telegram_private_block(
                 TelegramPrivateAccess.blocked_at.is_(None),
                 TelegramPrivateAccess.blocked_at < at,
             ),
-        )
+        ).returning(TelegramPrivateAccess.started_at)
     )
+    updated = result.first()
     await db.commit()
+    if updated is not None and (updated.started_at is None or updated.started_at <= at):
+        from .yawn_agent.telegram_web_login import logins
+
+        logins.revoke_private_access(bot_id, user_id)

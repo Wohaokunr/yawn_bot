@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from ...affinity_policy import AffinityPolicy
     from ..telegram_private_history import TelegramTextHistoryKey
 
-FAMILY = "checkin"
 NAMES = frozenset(["my_affinity", "affinity_action", "affinity_moment"])
 
 AFFINITY_VIEWS = ("overview", "perks", "gifts", "shop", "bag", "quests", "bond", "weekly", "badges")

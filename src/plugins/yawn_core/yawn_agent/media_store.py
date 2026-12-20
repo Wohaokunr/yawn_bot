@@ -477,18 +477,6 @@ async def finalize_expired_assets(session: Any, asset_ids: list[int]) -> int:
     return int(result.rowcount or 0)
 
 
-async def cleanup_expired_assets(
-    session: Any, *, now: datetime | None = None
-) -> tuple[int, list[str], list[tuple[str, str, str]]]:
-    """Compatibility view of the first cleanup phase; rows are not deleted."""
-
-    finalizable, remote_map, cache_paths = await prepare_expired_assets_cleanup(
-        session, now=now
-    )
-    pending_count = len(set(finalizable) | {i for ids in remote_map.values() for i in ids})
-    return pending_count, list(dict.fromkeys(cache_paths.values())), list(remote_map)
-
-
 async def unreferenced_remote_refs(
     session: Any,
     remote_refs: list[tuple[str, str, str]],
@@ -517,7 +505,6 @@ async def unreferenced_remote_refs(
 
 
 __all__ = [
-    "cleanup_expired_assets",
     "finalize_expired_assets",
     "find_asset",
     "find_local_asset",

@@ -61,13 +61,6 @@ def history_note(group_id: int, content_hash: str | None) -> str | None:
     return caption
 
 
-def forget_group(group_id: int) -> int:
-    keys = [key for key in _captions if key[0] == int(group_id)]
-    for key in keys:
-        _captions.pop(key, None)
-    return len(keys)
-
-
 def size() -> int:
     return len(_captions)
 
@@ -78,7 +71,6 @@ def reset_for_tests() -> None:
 
 __all__ = [
     "auto_caption_mode",
-    "forget_group",
     "history_note",
     "lookup",
     "remember",

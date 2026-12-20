@@ -44,7 +44,6 @@ from ..tool_args import (
 )
 from ..tool_execution import ToolExecutionContext, ToolHandlerResult
 from ..tool_support import _opted_out_user_ids
-from .web import _actor_is_admin
 
 FAMILY = "reaction"
 NAMES = frozenset(["save_sticker", "steal_sticker", "my_stickers"])
@@ -120,7 +119,7 @@ async def _save(args: dict[str, Any], context: ToolExecutionContext) -> dict[str
         raise ToolError("本群没有开放表情包功能", code=ERROR_PERMISSION, hint="如实告诉对方，不要说已经收藏")
     if settings.collect_mode == "off":
         raise ToolError("管理员关闭了成员收藏表情包", code=ERROR_PERMISSION, hint="可以让管理员在 WebUI 的表情包页上传")
-    is_admin = await _actor_is_admin(context)
+    is_admin = await context.actor_is_admin()
     if settings.collect_admin_only and not is_admin:
         raise ToolError("本群只有群主/管理员能收藏表情包", code=ERROR_PERMISSION)
     from ...affinity_perks import bonus_limit

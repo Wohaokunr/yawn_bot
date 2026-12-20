@@ -154,14 +154,14 @@ export function SimulationLab({
   const messagesQuery = useApiQuery({
     queryKey: ["agent-debug-messages", groupId],
     fetcher: (signal) => api<AgentMessageItem[]>(`/agent/groups/${groupId}/messages?page=1&pageSize=100`, { signal }).then((response) => response.data),
-    invalidation: { resources: ["agent_group_data", "agent_privacy"], scope: { groupId } },
+    invalidation: { resources: ["agent_group_data", "agent_member_data"], scope: { groupId } },
   });
   const linkedMessageQuery = useApiQuery({
     queryKey: ["agent-debug-linked-message", groupId, linkedMessageId],
     fetcher: (signal) => linkedMessageId
       ? api<AgentMessageItem[]>(`/agent/groups/${groupId}/messages?page=1&pageSize=1&messageId=${encodeURIComponent(linkedMessageId)}`, { signal }).then((response) => response.data)
       : Promise.resolve([]),
-    invalidation: { resources: ["agent_group_data", "agent_privacy"], scope: { groupId } },
+    invalidation: { resources: ["agent_group_data", "agent_member_data"], scope: { groupId } },
   });
 
   const availableMessages = useMemo(() => {
@@ -509,7 +509,7 @@ function RunHistory({ runs }: { runs: DebugRunsState }): React.JSX.Element | nul
           </div>
           <div className="dbg-run-card-title">{runTitle(run)}</div>
           <div className="dbg-run-card-meta">
-            <span>{new Date(run.createdAt).toLocaleTimeString("zh-CN")}</span>
+            <span>{formatTime(run.createdAt).slice(11)}</span>
             <span>≈{promptStats(run.result.promptMessages).tokens} Token</span>
           </div>
           <div className="dbg-run-card-actions">
