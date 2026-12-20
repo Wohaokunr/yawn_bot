@@ -530,25 +530,38 @@ async def test_llm_connection(
     """用极短补全验证一组草稿配置，返回毫秒耗时。"""
 
     started = time.perf_counter()
-    temporary = AsyncOpenAI(api_key=api_key, base_url=base_url)
-    try:
+    async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
         if api == "decisions":
-            probe = temporary.decisions.create(
-                model=model, input="OK",
-                questions=[{"type": "predicate", "name": "ok", "instructions": "Is the input OK?"}],
+            questions: list[Any] = [
+                {"type": "predicate", "name": "ok", "instructions": "Is the input OK?"}
+            ]
+            decision = await asyncio.wait_for(
+                client.decisions.create(model=model, input="OK", questions=questions),
+                timeout=timeout,
             )
+            valid = _decision_values(decision.answers, questions) is not None
         elif api == "responses":
-            probe = temporary.responses.create(
-                model=model, input="Reply with OK.", store=False, max_output_tokens=16
+            response = await asyncio.wait_for(
+                client.responses.create(
+                    model=model, input="Reply with OK.", store=False, max_output_tokens=128
+                ),
+                timeout=timeout,
+            )
+            valid = (
+                not response.error and response.status in {None, "completed"}
+                and bool(response.output_text.strip())
             )
         else:
-            probe = temporary.chat.completions.create(
-                model=model, messages=[{"role": "user", "content": "Reply with OK."}],
-                stream=False, max_tokens=8,
+            chat = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=model, messages=[{"role": "user", "content": "Reply with OK."}],
+                    stream=False, max_tokens=8,
+                ),
+                timeout=timeout,
             )
-        await asyncio.wait_for(probe, timeout=timeout)
-    finally:
-        await temporary.close()
+            valid = bool(chat.choices and (chat.choices[0].message.content or "").strip())
+        if not valid:
+            raise ValueError("已连接到提供商，但没有收到有效结果，请核对协议与模型")
     return max(time.perf_counter() - started, 0.0) * 1000
 
 

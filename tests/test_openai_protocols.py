@@ -381,3 +381,38 @@ def test_wire_cache_key_includes_actual_schema_and_settings() -> None:
         key(tools=[{"function": {"name": "write"}}]),
     ]
     assert len(set(keys)) == len(keys)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("api", "body", "ok"),
+    [
+        ("responses", _response(_text("OK")), True),
+        ("responses", _response(_text("OK"), status="incomplete"), False),
+        (
+            "decisions",
+            {"answers": [{"type": "predicate", "name": "ok", "probability": 0.9}]},
+            True,
+        ),
+        ("decisions", {"answers": [{"type": "refusal", "name": "ok"}]}, False),
+        ("chat", {"choices": [{"message": {"content": "OK"}}]}, True),
+        ("chat", {"choices": []}, False),
+    ],
+)
+async def test_model_probe_checks_protocol_result_and_closes_client(
+    wire: Any, monkeypatch: pytest.MonkeyPatch, api: Any, body: Any, *, ok: bool
+) -> None:
+    calls, replies = wire
+    client = llm.get_client()
+    assert client
+    monkeypatch.setattr(llm, "AsyncOpenAI", lambda **_: client)
+    replies.append(body)
+    probe = llm.test_llm_connection(
+        base_url="https://test.invalid/v1", api_key="fixture", model="example", api=api
+    )
+    if ok:
+        assert await probe >= 0
+    else:
+        with pytest.raises(ValueError, match="没有收到有效结果"):
+            await probe
+    assert len(calls) == 1 and client.is_closed()
