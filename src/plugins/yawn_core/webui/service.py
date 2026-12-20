@@ -53,12 +53,10 @@ from ..yawn_agent.config_store import (
 )
 from ..yawn_agent.conversation import current_conversation
 from ..yawn_agent.emotion import emotion_public_state
-from ..yawn_agent.group_memory_scope import group_memory_members
-from ..yawn_agent.group_message_store import telegram_group_compaction_receiver
+from ..yawn_agent.group_memory_scope import summary_visible_to_group
 from ..yawn_agent.memory import compacting_group_count, is_memory_compacting
 from ..yawn_agent.memory_access import pending_access_count
 from ..yawn_agent.memory_hygiene import reject_reason
-from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from ..yawn_agent.persona import (
     PERSONA_PROMPT_TOKEN_LIMIT,
     PERSONA_SCHEMA_VERSION,
@@ -78,9 +76,9 @@ from ..yawn_agent.persona import (
 from ..yawn_agent.social_memory import group_positions
 from ..yawn_agent.telegram_group_capabilities import telegram_group_status
 from .agent_route_helpers import (
-    visible_memory_clauses,
+    GroupVisibility,
+    group_visibility,
     visible_message_clauses,
-    visible_relation_clauses,
 )
 from .guest_access import guest_groups_query
 from .route_helpers import require_group, require_user, search_clause
@@ -1033,20 +1031,18 @@ RELATION_GRAPH_LIMIT = 5000
 
 async def _group_story(
     session: AsyncSession,
-    group_id: int,
+    scope: GroupVisibility,
     *,
-    guest: bool,
     active: dict[int, str],
-    opted_out: set[int],
 ) -> dict[str, Any]:
     """仅投影真实的 Bot 来往，访客永远不加载摘要、个人资料和经历原文。"""
     now = datetime.now(BEIJING_TZ).replace(tzinfo=None)
-    users = set(active) - opted_out
-    receiver = await telegram_group_compaction_receiver(session, group_id)
+    group_id, guest, receiver = scope.group_id, scope.guest, scope.receiver
+    users = set(active) - scope.opted_out
     if group_id < 0:
         if receiver is None:
             return {}
-        users = await group_memory_members(session, group_id, users=users)
+        users &= scope.members
     bonds = await prefetch_bonds(
         session, group_id, user_ids=users, bot_id=receiver.bot_id if receiver else None
     )
@@ -1059,7 +1055,7 @@ async def _group_story(
         )
         bots: dict[int, dict[str, Any]] = {}
         for (bot, user), row in sorted(bonds.items()):
-            if bot == user or bot in opted_out:
+            if bot == user or bot in scope.opted_out:
                 continue
             data = bond_summary(row, now)
             if bot not in bots:
@@ -1080,27 +1076,44 @@ async def _group_story(
                 }
             )
         story["agents"] = list(bots.values())
-    if not guest and group_id > 0:
-        rows = await session.execute(
-            select(AgentMemory)
-            .where(
-                *visible_memory_clauses(group_id, opted_out),
-                AgentMemory.memory_type == "summary",
-                AgentMemory.scope == "group",
-                AgentMemory.visibility == "group",
-                AgentMemory.subject_user_id == 0,
-                ~AgentMemory.memory_key.startswith("public_daily:"),
-            )
-            .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
-            .limit(1)
-        )
-        for summary in rows.scalars().all():
-            if not reject_reason(summary.content):
-                story["background"] = {
-                    "text": summary.content[:360],
-                    "updatedAt": iso(summary.updated_at),
-                }
+    if not guest and (background := await _group_background(session, scope, now)):
+        story["background"] = background
     return story
+
+
+async def _group_background(
+    session: AsyncSession, scope: GroupVisibility, now: datetime
+) -> dict[str, Any] | None:
+    receiver = scope.receiver
+    if receiver:
+        summaries = [
+            *receiver.summary_clauses,
+            AgentMemory.memory_key.startswith("tg_daily:", autoescape=True),
+            AgentMemory.expires_at >= now,
+        ]
+    else:
+        summaries = [
+            *scope.memories(),
+            AgentMemory.memory_type == "summary",
+            AgentMemory.visibility == "group",
+            AgentMemory.subject_user_id == 0,
+            ~AgentMemory.memory_key.startswith("public_daily:"),
+        ]
+    rows = await session.scalars(
+        select(AgentMemory)
+        .where(*summaries)
+        .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
+        .limit(6)
+    )
+    for summary in rows:
+        if receiver and not summary_visible_to_group(summary, scope.members):
+            continue
+        if not reject_reason(summary.content):
+            return {
+                "text": summary.content[:360],
+                "updatedAt": iso(summary.updated_at),
+            }
+    return None
 
 
 async def load_relation_graph(
@@ -1112,12 +1125,13 @@ async def load_relation_graph(
     关系边中的节点，避免通过孤立节点泄露 opted-out 或无关群成员。
     """
 
-    opted_out = await opted_out_user_ids(session, group_id)
+    scope = await group_visibility(session, group_id, guest=guest)
+    opted_out = scope.opted_out
     relation_rows = list(
         (
             await session.execute(
                 select(AgentRelation)
-                .where(*visible_relation_clauses(group_id, opted_out))
+                .where(*scope.relations())
                 .order_by(AgentRelation.id)
                 .limit(RELATION_GRAPH_LIMIT + 1)
             )
@@ -1192,9 +1206,7 @@ async def load_relation_graph(
         # 这是管理员治理视图的成员表截断信息；访客没有必要知道群成员表规模。
         meta["memberTruncated"] = member_truncated
     return {
-        **await _group_story(
-            session, group_id, guest=guest, active=active, opted_out=opted_out
-        ),
+        **await _group_story(session, scope, active=active),
         "nodes": [nodes[key] for key in sorted(nodes)],
         "edges": [relation_serializer(row) for row in relation_rows],
         "meta": meta,
@@ -1244,8 +1256,8 @@ async def agent_memory_status(
         last_compacted_at = await session.scalar(
             select(GroupAgentMessage.received_at).where(GroupAgentMessage.id == cursor)
         )
-    opted_out = await opted_out_user_ids(session, group_id)
-    memory_clauses = visible_memory_clauses(group_id, opted_out)
+    scope = await group_visibility(session, group_id)
+    memory_clauses = scope.memories()
     type_rows = (
         await session.execute(
             select(AgentMemory.memory_type, func.count())
@@ -1827,10 +1839,10 @@ def serialize_web_audit(row: WebAdminAudit) -> dict[str, Any]:
 async def load_visible_memory(
     session: AsyncSession, group_id: int, memory_id: int
 ) -> AgentMemory | None:
-    opted_out = await opted_out_user_ids(session, group_id)
+    scope = await group_visibility(session, group_id)
     return await session.scalar(
         select(AgentMemory).where(
-            *visible_memory_clauses(group_id, opted_out),
+            *scope.memories(),
             AgentMemory.id == memory_id,
         )
     )

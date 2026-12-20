@@ -37,6 +37,7 @@ _TG_MESSAGES = f"{_API}/{_TG_GROUP}/messages"
 async def web(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, httpx.AsyncClient, str]]:
+    from src.plugins.yawn_core.data_models.agent_bot_bond import AgentBotBond
     from src.plugins.yawn_core.data_models.agent_memory import (
         AgentMemory,
         AgentPrivacy,
@@ -51,6 +52,7 @@ async def web(
         GuestAccessConfig,
         GuestGroupAccess,
     )
+    from src.plugins.yawn_core.data_models.user_feature import UserFeature
     from src.plugins.yawn_core.data_models.user_group import UserGroup
     from src.plugins.yawn_core.yawn_agent.context import now_beijing
 
@@ -64,6 +66,8 @@ async def web(
             AgentMemory,
             AgentPrivacy,
             AgentRelation,
+            AgentBotBond,
+            UserFeature,
             GroupAgentConfig,
             GroupAgentMessage,
             GroupFeature,
@@ -196,6 +200,8 @@ async def web(
 
     for suffix in (
         "agent_memory_routes",
+        "agent_relation_routes",
+        "agent_bond_routes",
         "agent_message_routes",
         "agent_privacy_routes",
         "groups",
@@ -508,3 +514,113 @@ async def test_activity_drilldown_matches_visible_messages_per_hour(
     assert (await admin.get(url, params=query)).json()["data"][0]["groupId"] == str(
         _OTHER_GROUP
     )
+
+
+@pytest.mark.asyncio
+async def test_scoped_group_story_portrait_and_edits_follow_receiver(
+    web: tuple[httpx.AsyncClient, httpx.AsyncClient, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.plugins.yawn_core.data_models.agent_bot_bond import AgentBotBond
+    from src.plugins.yawn_core.data_models.agent_memory import (
+        AgentMemory,
+        AgentRelation,
+    )
+    from src.plugins.yawn_core.data_models.guest_access import GuestGroupAccess
+    from src.plugins.yawn_core.data_models.user_group import UserGroup
+    from src.plugins.yawn_core.webui import agent_memory_routes, agent_route_helpers
+    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+        SCOPED_GROUP_VISIBILITY,
+        TelegramMemoryReceiver,
+    )
+
+    admin, guest, csrf = web
+    group, base = _OTHER_GROUP, f"{_API}/{_OTHER_GROUP}"
+    first = TelegramMemoryReceiver(group, -41, 601, -10002)
+    second = TelegramMemoryReceiver(group, -42, 602, -10002)
+    selected: TelegramMemoryReceiver | None = first
+
+    async def receiver(_db: object, gid: int) -> TelegramMemoryReceiver | None:
+        assert gid == group
+        return selected
+
+    monkeypatch.setattr(
+        agent_route_helpers, "telegram_group_compaction_receiver", receiver
+    )
+    async with agent_memory_routes.get_session() as db:
+        db.add_all([
+            UserGroup(group_id=group, user_id=_TG_MEMBER, is_active=True),
+            GuestGroupAccess(group_id=group),
+        ])
+        for index, (bot, topic) in enumerate(((first, "读书"), (second, "绘画"))):
+            db.add_all([
+                AgentMemory(
+                    id=100 + index, group_id=group, memory_key="hobby",
+                    scope=bot.memory_scope, visibility=SCOPED_GROUP_VISIBILITY,
+                    subject_user_id=_TG_MEMBER, related_user_ids=[_TG_MEMBER],
+                    memory_type="profile", content=f"喜欢{topic}",
+                ),
+                AgentMemory(
+                    id=102 + index, group_id=group, memory_key="tg_daily:2026-12-01",
+                    scope=bot.memory_scope, visibility=SCOPED_GROUP_VISIBILITY,
+                    related_user_ids=[_TG_MEMBER, _OTHER_MEMBER],
+                    content=f"在聊{topic}计划",
+                    expires_at=now_beijing() + timedelta(days=1),
+                ),
+                AgentRelation(
+                    id=200 + index, group_id=group, receiver_bot_id=bot.bot_id,
+                    subject_user_id=_TG_MEMBER, object_user_id=_OTHER_MEMBER,
+                    relation_type="搭子", note=f"{topic}伙伴",
+                ),
+                AgentBotBond(
+                    group_id=group, bot_id=bot.bot_id, user_id=_TG_MEMBER,
+                    member_to_bot_count=1, bot_to_member_count=1, exchange_count=1,
+                ),
+            ])
+        await db.commit()
+    graph = f"{base}/relations/graph"
+    for active, topic, hidden in ((first, "读书", "绘画"), (second, "绘画", "读书")):
+        selected = active
+        data = (await admin.get(graph)).json()["data"]
+        assert data["background"]["text"] == f"在聊{topic}计划"
+        assert data["agents"][0]["botId"] == str(active.bot_id)
+        assert [entry["note"] for entry in data["edges"]] == [f"{topic}伙伴"]
+        listed = (await admin.get(f"{base}/memories", params={
+            "subjectUserId": str(_TG_MEMBER)
+        })).json()
+        assert listed["meta"]["total"] == 1
+        assert listed["data"][0]["content"] == f"喜欢{topic}"
+        subjects = (await admin.get(f"{base}/memories/subjects")).json()["data"]
+        assert subjects[0]["counts"]["profile"] == 1
+        exported = (await admin.get(f"{base}/memories/export")).json()["data"]
+        assert topic in str(exported) and hidden not in str(exported)
+    visitor = (await guest.get(graph)).json()["data"]
+    assert not visitor["edges"] and "background" not in visitor
+    assert not (await guest.get(f"{base}/memories/subjects")).json()["data"]
+    headers = {"X-CSRF-Token": csrf}
+    for path in ("memories/100", "relations/200"):
+        rejected = await admin.delete(f"{base}/{path}", headers=headers)
+        assert rejected.status_code == HTTPStatus.NOT_FOUND
+    created = await admin.post(
+        f"{base}/memories", headers=headers, json={
+            "subjectUserId": str(_TG_MEMBER), "type": "profile",
+            "key": "skill", "content": "插画",
+        }
+    )
+    assert created.status_code == HTTPStatus.OK
+    edge = await admin.post(
+        f"{base}/relations", headers=headers, json={
+            "subjectUserId": str(_TG_MEMBER), "objectUserId": str(_OTHER_MEMBER),
+            "type": "同学", "note": "画室认识",
+        }
+    )
+    assert edge.status_code == HTTPStatus.OK, edge.text
+    mine = (await admin.get(f"{base}/memories/export")).json()["data"]
+    assert "插画" in str(mine) and "画室认识" in str(mine)
+    selected = first
+    others = (await admin.get(f"{base}/memories/export")).json()["data"]
+    assert "插画" not in str(others) and "画室认识" not in str(others)
+    selected = None
+    offline = (await admin.get(graph)).json()["data"]
+    assert not offline["edges"] and "background" not in offline

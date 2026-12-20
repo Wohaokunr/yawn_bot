@@ -38,11 +38,13 @@ from ..yawn_agent.context import now_beijing
 from ..yawn_agent.group_memory_scope import (
     SCOPED_GROUP_VISIBILITY,
     TelegramMemoryReceiver,
-    group_memory_members,
 )
-from ..yawn_agent.group_message_store import telegram_group_compaction_receiver
-from ..yawn_agent.memory_retrieval import opted_out_user_ids
-from .agent_route_helpers import is_guest_view, matching_member_ids, member_names
+from .agent_route_helpers import (
+    group_visibility,
+    is_guest_view,
+    matching_member_ids,
+    member_names,
+)
 from .config import API_PATH
 from .deps import AdminWriteSession, RelationViewSession, ok, page_params
 from .hub import hub
@@ -70,21 +72,18 @@ _TABLE_MISSING_HINT = "Bot 关系表尚未迁移，请先执行 nb orm upgrade"
 async def _bond_clauses(
     db: Any, group_id: int
 ) -> tuple[list[Any], TelegramMemoryReceiver | None]:
+    scope = await group_visibility(db, group_id)
     clauses: list[Any] = [AgentBotBond.group_id == group_id]
     if group_id < 0:
-        receiver = await telegram_group_compaction_receiver(db, group_id)
-        if receiver is None:
+        if scope.receiver is None:
             return [False], None
-        members = await group_memory_members(db, group_id)
         clauses.extend((
-            AgentBotBond.bot_id == receiver.bot_id,
-            AgentBotBond.user_id.in_(members),
+            AgentBotBond.bot_id == scope.receiver.bot_id,
+            AgentBotBond.user_id.in_(scope.members),
         ))
-        return clauses, receiver
-    hidden = await opted_out_user_ids(db, group_id)
-    if hidden:
-        clauses.append(AgentBotBond.user_id.not_in(hidden))
-    return clauses, None
+    elif scope.opted_out:
+        clauses.append(AgentBotBond.user_id.not_in(scope.opted_out))
+    return clauses, scope.receiver
 
 
 async def _moment_counts(

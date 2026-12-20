@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, cast, exists, func, or_, select
+from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy, AgentRelation
 from ..data_models.bot_user import BotUser
@@ -15,6 +16,12 @@ from ..data_models.user_group import UserGroup
 from ..platform.identity import Platform
 from ..superuser import superuser_full_access
 from ..yawn_agent.context import now_beijing
+from ..yawn_agent.group_memory_scope import (
+    SCOPED_GROUP_VISIBILITY,
+    TelegramMemoryReceiver,
+    group_memory_members,
+)
+from ..yawn_agent.group_message_store import telegram_group_compaction_receiver
 from ..yawn_agent.memory_retrieval import (
     active_group_memory_clauses,
     opted_out_user_ids,
@@ -39,9 +46,11 @@ def visible_message_clauses(now: datetime) -> tuple[Any, ...]:
     )
 
 
-async def check_group_members(db: Any, group: BotGroup, member_ids: set[int]) -> None:
+async def check_group_members(
+    db: Any, group: BotGroup, member_ids: set[int]
+) -> TelegramMemoryReceiver | None:
     if not member_ids:
-        return
+        return None
     if group.platform == Platform.QQ.value:
         if any(user_id < 0 for user_id in member_ids):
             raise HTTPException(
@@ -51,33 +60,16 @@ async def check_group_members(db: Any, group: BotGroup, member_ids: set[int]) ->
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, "不可关联已隐私退出的成员"
             )
-        return
+        return None
 
-    opted_out = exists().where(
-        AgentPrivacy.group_id == group.group_id,
-        AgentPrivacy.user_id == UserGroup.user_id,
-        AgentPrivacy.opted_out.is_(True),
-    )
-    eligible = set(
-        (
-            await db.scalars(
-                select(UserGroup.user_id)
-                .join(BotUser, BotUser.user_id == UserGroup.user_id)
-                .where(
-                    UserGroup.group_id == group.group_id,
-                    UserGroup.user_id.in_(member_ids),
-                    UserGroup.is_active.is_(True),
-                    BotUser.platform == group.platform,
-                    ~opted_out,
-                )
-            )
-        ).all()
-    )
-    if eligible != member_ids:
+    if group.platform != Platform.TELEGRAM or member_ids != await group_memory_members(
+        db, group.group_id, users=member_ids
+    ):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "只可关联本群当前的同平台成员，已隐私退出的成员不可关联",
+            "只可关联本群当前已允许记忆的同平台成员",
         )
+    return await telegram_group_compaction_receiver(db, group.group_id)
 
 
 def is_guest_view(session: Any) -> bool:
@@ -92,34 +84,74 @@ def is_guest_view(session: Any) -> bool:
     return role in {"guest", "user"}
 
 
-def visible_memory_clauses(group_id: int, opted_out: set[int]) -> list[Any]:
-    """群管理接口只读写仍可见的记忆，主体和关联成员均须通过隐私过滤。"""
-    clauses = active_group_memory_clauses(group_id, now_beijing())
-    if not opted_out:
-        return clauses
-    related = func.json_each(AgentMemory.related_user_ids).table_valued("value")
-    has_related_optout = exists(
-        select(1)
-        .select_from(related)
-        .where(cast(related.c.value, BigInteger).in_(opted_out))
-    )
-    return [
-        *clauses,
-        AgentMemory.subject_user_id.not_in(opted_out),
-        ~has_related_optout,
-    ]
+@dataclass(frozen=True, slots=True)
+class GroupVisibility:
+    """同一次操作只解析一次群与接收 Bot，所有筛选均在分页/计数前生效。"""
 
+    group_id: int
+    opted_out: set[int]
+    receiver: TelegramMemoryReceiver | None
+    members: set[int]
+    guest: bool
 
-def visible_relation_clauses(group_id: int, opted_out: set[int]) -> list[Any]:
-    clauses: list[Any] = [AgentRelation.group_id == group_id]
-    if opted_out:
-        clauses.extend(
-            (
-                AgentRelation.subject_user_id.not_in(opted_out),
-                AgentRelation.object_user_id.not_in(opted_out),
+    def memories(self) -> list[Any]:
+        now = now_beijing()
+        local = and_(*active_group_memory_clauses(self.group_id, now))
+        if self.opted_out:
+            related = func.json_each(AgentMemory.related_user_ids).table_valued("value")
+            local &= and_(
+                AgentMemory.subject_user_id.not_in(self.opted_out),
+                ~exists(
+                    select(1)
+                    .select_from(related)
+                    .where(cast(related.c.value, BigInteger).in_(self.opted_out))
+                ),
             )
+        if self.guest or not self.receiver:
+            return [local]
+        # 只开放当前 Bot 的单人画像。共同经历走关系详情，摘要走群洞悉。
+        subject = AgentMemory.subject_user_id
+        related_ids = AgentMemory.related_user_ids
+        portrait = and_(
+            AgentMemory.group_id == self.group_id,
+            AgentMemory.scope == self.receiver.memory_scope,
+            AgentMemory.visibility == SCOPED_GROUP_VISIBILITY,
+            AgentMemory.memory_type.in_(("core", "profile")),
+            subject.in_(self.members),
+            func.json_array_length(related_ids) == 1,
+            func.json_extract(related_ids, "$[0]") == subject,
+            AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now),
         )
-    return clauses
+        return [local | portrait]
+
+    def relations(self) -> list[Any]:
+        clauses: list[Any] = [AgentRelation.group_id == self.group_id]
+        if self.opted_out:
+            clauses.extend((
+                AgentRelation.subject_user_id.not_in(self.opted_out),
+                AgentRelation.object_user_id.not_in(self.opted_out),
+            ))
+        local = (
+            AgentRelation.receiver_bot_id == 0 if self.group_id < 0
+            else AgentRelation.receiver_bot_id >= 0
+        )
+        if self.receiver and not self.guest:
+            local |= and_(
+                AgentRelation.receiver_bot_id == self.receiver.bot_id,
+                AgentRelation.subject_user_id.in_(self.members),
+                AgentRelation.object_user_id.in_(self.members),
+            )
+        clauses.append(local)
+        return clauses
+
+
+async def group_visibility(
+    db: Any, group_id: int, *, guest: bool = False
+) -> GroupVisibility:
+    opted_out = await opted_out_user_ids(db, group_id)
+    receiver = await telegram_group_compaction_receiver(db, group_id)
+    members = await group_memory_members(db, group_id) if receiver else set()
+    return GroupVisibility(group_id, opted_out, receiver, members, guest)
 
 
 async def member_names(db: Any, group_id: int, user_ids: set[int]) -> dict[int, str]:

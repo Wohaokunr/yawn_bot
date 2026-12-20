@@ -18,6 +18,7 @@ from ..data_models.bot_user import BotUser
 from ..data_models.user_group import UserGroup
 from ..yawn_agent.bot_bond import BOND_MEMORY_TYPE
 from ..yawn_agent.context import now_beijing
+from ..yawn_agent.group_memory_scope import SCOPED_GROUP_VISIBILITY
 from ..yawn_agent.memory import (
     compact_group_memory_backlog,
     delete_group_memories,
@@ -27,12 +28,10 @@ from ..yawn_agent.memory import (
     record_memory_failure,
 )
 from ..yawn_agent.memory_hygiene import looks_like_instruction
-from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from .agent_route_helpers import (
     check_group_members,
+    group_visibility,
     is_guest_view,
-    visible_memory_clauses,
-    visible_relation_clauses,
 )
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, GroupViewSession, ok, page_params
@@ -116,8 +115,8 @@ async def get_memories(
         platform = (await require_group(db, group_id)).platform
         if platform_filter is not None and platform != platform_filter:
             return ok([], {**page_meta(page, page_size, 0), "platform": platform})
-        opted_out = await opted_out_user_ids(db, group_id)
-        clauses.extend(visible_memory_clauses(group_id, opted_out))
+        scope = await group_visibility(db, group_id, guest=guest_view)
+        clauses.extend(scope.memories())
         total = int(
             await db.scalar(
                 select(func.count()).select_from(AgentMemory).where(*clauses)
@@ -159,7 +158,7 @@ async def get_memory_subjects(
     page, page_size = page_params(page, page_size)
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = await opted_out_user_ids(db, group_id)
+        scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
         # 过滤和按成员聚合都必须早于分页。
         latest = func.max(AgentMemory.updated_at)
         statement = (
@@ -181,7 +180,7 @@ async def get_memory_subjects(
             )
             .outerjoin(BotUser, BotUser.user_id == UserGroup.user_id)
             .where(
-                *visible_memory_clauses(group_id, opted_out),
+                *scope.memories(),
                 AgentMemory.subject_user_id != 0,
                 AgentMemory.memory_type.in_(_SUBJECT_MEMORY_TYPES),
             )
@@ -225,12 +224,12 @@ async def get_memory_subjects(
 async def export_memories(group_id: int, _session: AdminReadSession) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = await opted_out_user_ids(db, group_id)
+        scope = await group_visibility(db, group_id)
         rows = list(
             (
                 await db.execute(
                     select(AgentMemory)
-                    .where(*visible_memory_clauses(group_id, opted_out))
+                    .where(*scope.memories())
                     .order_by(AgentMemory.id)
                     .limit(RELATION_GRAPH_LIMIT)
                 )
@@ -242,7 +241,7 @@ async def export_memories(group_id: int, _session: AdminReadSession) -> dict[str
             (
                 await db.execute(
                     select(AgentRelation)
-                    .where(*visible_relation_clauses(group_id, opted_out))
+                    .where(*scope.relations())
                     .order_by(AgentRelation.id)
                     .limit(RELATION_GRAPH_LIMIT)
                 )
@@ -349,7 +348,13 @@ async def create_memory(
         member_ids = set(body.related_user_ids)
         if body.subject_user_id is not None:
             member_ids.add(body.subject_user_id)
-        await check_group_members(db, group, member_ids)
+        receiver = await check_group_members(db, group, member_ids)
+        portrait = receiver if body.type in {"profile", "core"} else None
+        if portrait and member_ids != {body.subject_user_id}:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Telegram 群画像只能关联该成员本人",
+            )
         now = now_beijing()
         expires_at = (
             now + timedelta(days=body.expires_in_days)
@@ -358,7 +363,7 @@ async def create_memory(
         )
         row = AgentMemory(
             group_id=group_id,
-            scope="group",
+            scope=portrait.memory_scope if portrait else "group",
             subject_user_id=body.subject_user_id or 0,
             memory_type=body.type,
             memory_key=body.key.strip(),
@@ -368,7 +373,7 @@ async def create_memory(
             related_user_ids=sorted(member_ids),
             salience=body.salience,
             confidence=body.confidence,
-            visibility="group",
+            visibility=SCOPED_GROUP_VISIBILITY if portrait else "group",
             expires_at=expires_at,
         )
         db.add(row)

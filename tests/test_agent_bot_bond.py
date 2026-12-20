@@ -1243,7 +1243,9 @@ async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch)
     async def current(_db, _gid):
         return receiver
 
-    monkeypatch.setattr(webui.routes, "telegram_group_compaction_receiver", current)
+    from src.plugins.yawn_core.webui import agent_route_helpers
+
+    monkeypatch.setattr(agent_route_helpers, "telegram_group_compaction_receiver", current)
     async with webui.factory() as db:
         db.add_all([
             bot_user_models.BotUser(user_id=user, platform="telegram", platform_id="1001", nickname="小雨"),

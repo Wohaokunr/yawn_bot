@@ -15,13 +15,12 @@ from sqlalchemy.orm import aliased
 from ..data_models.agent_memory import AgentRelation
 from ..yawn_agent.context import now_beijing
 from ..yawn_agent.memory import normalize_relation_type
-from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from .agent_route_helpers import (
     check_group_members,
+    group_visibility,
     is_guest_view,
     matching_member_ids,
     member_names,
-    visible_relation_clauses,
 )
 from .config import API_PATH
 from .deps import (
@@ -118,8 +117,8 @@ async def get_relations(  # noqa: PLR0913, PLR0917
     guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = await opted_out_user_ids(db, group_id)
-        clauses = visible_relation_clauses(group_id, opted_out)
+        scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
+        clauses = scope.relations()
         if relation_type:
             clauses.append(AgentRelation.relation_type == relation_type)
         # 来源属于管理员投影字段，访客视图忽略该过滤以免借此探测来源。
@@ -206,8 +205,8 @@ async def get_relation_summary(
 
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = await opted_out_user_ids(db, group_id)
-        clauses = visible_relation_clauses(group_id, opted_out)
+        scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
+        clauses = scope.relations()
         edge_count, last_seen_at = (
             await db.execute(
                 select(
@@ -325,8 +324,8 @@ async def get_relation_types(
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        opted_out = await opted_out_user_ids(db, group_id)
-        clauses = visible_relation_clauses(group_id, opted_out)
+        scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
+        clauses = scope.relations()
         rows = (
             (
                 await db.execute(
@@ -399,12 +398,12 @@ async def create_relation(
         )
     async with get_session() as db:
         group = await require_group(db, group_id)
-        await check_group_members(
+        receiver = await check_group_members(
             db, group, {body.subject_user_id, body.object_user_id}
         )
         row = AgentRelation(
             group_id=group_id,
-            receiver_bot_id=0,
+            receiver_bot_id=receiver.bot_id if receiver else 0,
             subject_user_id=body.subject_user_id,
             object_user_id=body.object_user_id,
             relation_type=relation_type,
@@ -426,10 +425,10 @@ async def create_relation(
 
 
 async def _require_relation(db: Any, group_id: int, relation_id: int) -> AgentRelation:
-    opted_out = await opted_out_user_ids(db, group_id)
+    scope = await group_visibility(db, group_id)
     row = await db.scalar(
         select(AgentRelation).where(
-            *visible_relation_clauses(group_id, opted_out),
+            *scope.relations(),
             AgentRelation.id == relation_id,
         )
     )
@@ -492,10 +491,10 @@ async def delete_relation(
 async def _selected_relations(
     db: Any, group_id: int, ids: list[int]
 ) -> list[AgentRelation]:
-    opted_out = await opted_out_user_ids(db, group_id)
+    scope = await group_visibility(db, group_id)
     return list(await db.scalars(
         select(AgentRelation).where(
-            *visible_relation_clauses(group_id, opted_out),
+            *scope.relations(),
             AgentRelation.id.in_(ids),
         )
     ))
