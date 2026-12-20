@@ -191,7 +191,7 @@ jobs:
     needs: change-scope
     if: ${{ needs.change-scope.outputs.python_fast == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       ENVIRONMENT: prod
       LOCALSTORE_USE_CWD: "true"

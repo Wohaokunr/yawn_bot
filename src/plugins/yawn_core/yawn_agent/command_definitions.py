@@ -24,6 +24,7 @@ COMMAND_DEFINITIONS = (
         feature="ai_chat",
         scope="private",
         platforms=frozenset({Platform.QQ, Platform.TELEGRAM}),
+        help_section="basic",
         display_level="advanced",
         priority=-3,
     ),

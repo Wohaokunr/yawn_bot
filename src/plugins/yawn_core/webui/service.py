@@ -171,7 +171,7 @@ def _llm_runtime_status() -> dict[str, Any]:
         request = resolve_llm_request(task)
         decision = (
             decision_request(task)
-            if task in {"agent_router", "agent_proactive"}
+            if task in ("agent_router", "agent_proactive")
             else None
         )
         base_url, api_key = resolve_provider(request.provider)
