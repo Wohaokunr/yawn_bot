@@ -8,6 +8,7 @@ import { RELATION_SOURCE_META } from "../agent-meta";
 import { relationTypeColor } from "../relation-meta";
 import { formatTime } from "../shared";
 import type { AgentRelationItem, AgentRelationListItem } from "../types";
+import { MemberPerspective } from "./GroupPerspective";
 import { Meter } from "./RelationCharts";
 import { roleTag } from "./MemberPicker";
 import {
@@ -176,6 +177,7 @@ export function MemberDrawer({
               <Text type="secondary" copyable className="rel-mono">{userId}</Text>
             </div>
           </div>
+          <MemberPerspective key={userId} ctx={ctx} userId={userId} />
           {profile && profile.total > 0 ? (
             <>
               <div className="rel-stat-grid">
@@ -238,7 +240,7 @@ export function MemberDrawer({
               ))}
             </>
           ) : (
-            <Empty description="这位成员还没有关系记录">
+            <Empty description="暂无与其他群友的关系记录">
               {!ctx.readOnly && <Button type="primary" disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>为 TA 新增关系</Button>}
             </Empty>
           )}

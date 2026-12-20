@@ -26,7 +26,7 @@ import {
 } from "d3-force";
 import type { Simulation } from "d3-force";
 import type { AgentRelationGraph, AgentRelationGraphNode, AgentRelationItem } from "./types";
-import { isDashedRelationType, nodeDisplayName, relationTypeColor } from "./relation-meta";
+import { isAgentNode, isDashedRelationType, nodeDisplayName, relationTypeColor } from "./relation-meta";
 import {
   communityColor,
   detectCommunities,
@@ -433,7 +433,7 @@ export function buildExportSvg(
       nodeRadius(nodeById.get(edge.subjectUserId)?.degree ?? 1), nodeRadius(nodeById.get(edge.objectUserId)?.degree ?? 1));
     const color = relationTypeColor(edge.type);
     parts.push(`<path d="${geometry.path}" fill="none" stroke="${color}" stroke-width="${edgeWidth(edge.confidence).toFixed(2)}" stroke-linecap="round" opacity="0.85"${isDashedRelationType(edge.type) ? ' stroke-dasharray="6 6"' : ""}/>`);
-    parts.push(`<polygon points="10,0 -7,5.5 -7,-5.5" fill="${color}" transform="translate(${geometry.end.x.toFixed(2)},${geometry.end.y.toFixed(2)}) rotate(${((geometry.endAngle * 180) / Math.PI).toFixed(2)})"/>`);
+    if (!isAgentNode(edge.subjectUserId)) parts.push(`<polygon points="10,0 -7,5.5 -7,-5.5" fill="${color}" transform="translate(${geometry.end.x.toFixed(2)},${geometry.end.y.toFixed(2)}) rotate(${((geometry.endAngle * 180) / Math.PI).toFixed(2)})"/>`);
   }
   for (const node of nodes) {
     const pos = positions.get(node.userId);
@@ -882,7 +882,7 @@ export function RelationGraphView({
       const target = (document.elementFromPoint(event.clientX, event.clientY) as Element | null)
         ?.closest("[data-node-id]")
         ?.getAttribute("data-node-id");
-      if (target && target !== from) onCreateBetween?.(from, target);
+      if (target && target !== from && !isAgentNode(target)) onCreateBetween?.(from, target);
       clickWasDragRef.current = true;
       return;
     }
@@ -911,7 +911,7 @@ export function RelationGraphView({
     const pos = positions.get(id);
     if (!pos) return;
     (event.currentTarget as Element).setPointerCapture(event.pointerId);
-    if (event.shiftKey && onCreateBetween && !readOnly) {
+    if (event.shiftKey && onCreateBetween && !readOnly && !isAgentNode(id)) {
       linkingRef.current = id;
       setLinking({ from: id, to: pos });
       return;
@@ -951,7 +951,7 @@ export function RelationGraphView({
 
   const handleNodeDoubleClick = (id: string) => {
     if (readOnly) {
-      onOpenMember?.(id);
+      if (!isAgentNode(id)) onOpenMember?.(id);
       return;
     }
     resetLayoutRef.current = true;
@@ -962,7 +962,8 @@ export function RelationGraphView({
   const handleEdgeClick = (edge: AgentRelationItem) => {
     setSelectedEdgeId(edge.id);
     setSelectedNodeId(null);
-    onOpenEdge?.(edge);
+    if (isAgentNode(edge.subjectUserId)) onOpenMember?.(edge.objectUserId);
+    else onOpenEdge?.(edge);
   };
 
   const relayout = () => {
@@ -1109,12 +1110,12 @@ export function RelationGraphView({
           strokeDasharray={dashed ? "6 6" : undefined}
           pointerEvents="none"
         />
-        <polygon
+        {!isAgentNode(edge.subjectUserId) && <polygon
           points="10,0 -7,5.5 -7,-5.5"
           fill={color}
           transform={`translate(${geometry.end.x.toFixed(2)},${geometry.end.y.toFixed(2)}) rotate(${((geometry.endAngle * 180) / Math.PI).toFixed(2)})`}
           pointerEvents="none"
-        />
+        />}
         {showLabel && (
           <text
             x={geometry.mid.x}
@@ -1241,6 +1242,7 @@ export function RelationGraphView({
   };
 
   const selectedNode = selectedNodeId ? (nodeById.get(selectedNodeId) ?? null) : null;
+  const agent = selectedNode?.agent;
   const selectedStats = useMemo(() => {
     if (!selectedNodeId) return null;
     const list = filtered.edges.filter((edge) => edge.subjectUserId === selectedNodeId || edge.objectUserId === selectedNodeId);
@@ -1288,8 +1290,11 @@ export function RelationGraphView({
         x: ((from.x + to.x) / 2) * transform.k + transform.x,
         y: ((from.y + to.y) / 2) * transform.k + transform.y - 14,
         content: <>
-          <strong>{relationSentence(nameOf(edge.subjectUserId), edge.type, nameOf(edge.objectUserId))}</strong>
-          <span>置信 {Math.round(edge.confidence * 100)}% · {relativeTime(edge.lastSeenAt)}{edge.note ? ` · ${edge.note}` : ""}</span>
+          <strong>{isAgentNode(edge.subjectUserId)
+            ? `${nameOf(edge.subjectUserId)} 与 ${nameOf(edge.objectUserId)}`
+            : relationSentence(nameOf(edge.subjectUserId), edge.type, nameOf(edge.objectUserId))}</strong>
+          <span>{!isAgentNode(edge.subjectUserId) && `置信 ${Math.round(edge.confidence * 100)}% · `}
+            {relativeTime(edge.lastSeenAt)}{edge.note ? ` · ${edge.note}` : ""}</span>
         </>,
       };
     }
@@ -1457,14 +1462,15 @@ export function RelationGraphView({
               <span className="rg-card-avatar" style={{ background: nodeFill(selectedNode) }}>{nameOf(selectedNode.userId).slice(0, 1)}</span>
               <div className="rg-card-title">
                 <strong>{nameOf(selectedNode.userId)}</strong>
-                <Text type="secondary" className="rg-card-sub">{ROLE_LABEL[selectedNode.role] ?? "成员"} · {selectedNode.userId}</Text>
+                <Text type="secondary" className="rg-card-sub">{agent ? "群聊 Bot" : `${ROLE_LABEL[selectedNode.role] ?? "成员"} · ${selectedNode.userId}`}</Text>
               </div>
               <button type="button" className="rg-card-close" aria-label="关闭信息卡" onClick={() => { setSelectedNodeId(null); setPathTarget(null); }}>×</button>
             </div>
+            {agent?.place && <div className="rg-card-sub">{agent.place}</div>}
             <div className="rg-card-stats">
               <span><strong>{selectedStats.edges}</strong>关系</span>
               <span><strong>{selectedStats.neighbors}</strong>认识</span>
-              <span><strong>{selectedStats.out}</strong>主动</span>
+              {!agent && <span><strong>{selectedStats.out}</strong>主动</span>}
               {settings.colorMode === "community" && communities.has(selectedNode.userId) && (
                 <span><strong style={{ color: communityColor(communities.get(selectedNode.userId)) }}>{(communities.get(selectedNode.userId) ?? 0) + 1}</strong>圈子</span>
               )}
@@ -1505,9 +1511,9 @@ export function RelationGraphView({
               </div>
             )}
             <div className="rg-card-actions">
-              {onOpenMember && <Button size="small" onClick={() => onOpenMember(selectedNode.userId)}>关系档案</Button>}
+              {!agent && onOpenMember && <Button size="small" onClick={() => onOpenMember(selectedNode.userId)}>关系档案</Button>}
               <Button size="small" onClick={() => centerOn(selectedNode.userId)}>居中</Button>
-              {onCreateBetween && !readOnly && (
+              {onCreateBetween && !readOnly && !agent && !isAgentNode(pathTarget) && (
                 <Button size="small" type="primary" onClick={() => onCreateBetween(selectedNode.userId, pathTarget ?? undefined)}>新增关系</Button>
               )}
             </div>

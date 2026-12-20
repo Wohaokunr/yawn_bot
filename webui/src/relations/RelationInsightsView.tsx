@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { RELATION_SOURCE_META } from "../agent-meta";
 import { relationTypeColor } from "../relation-meta";
 import type { AgentRelationGraph, AgentRelationItem } from "../types";
+import { GroupPerspective } from "./GroupPerspective";
 import { DistributionBar, Meter, MiniBars, ScoreRing } from "./RelationCharts";
 import { ConfidencePill, FreshnessText } from "./RelationDetailDrawers";
 import {
@@ -99,7 +100,8 @@ export function RelationInsightsView({ ctx, graph }: { ctx: RelationsContext; gr
   }), [edges]);
 
   const { stats, health, profiles, communityList } = analysis;
-  if (stats.edgeCount === 0) return <Empty description="当前筛选下没有关系，无法生成洞察" />;
+  const story = <GroupPerspective graph={graph} ctx={ctx} />;
+  if (stats.edgeCount === 0) return <>{story}<Empty description="暂无符合条件的成员间关系" /></>;
 
   const top = <K extends "total" | "incoming" | "bridge">(key: K) => [...profiles]
     .filter((profile) => profile[key] > 0)
@@ -141,6 +143,7 @@ export function RelationInsightsView({ ctx, graph }: { ctx: RelationsContext; gr
 
   return (
     <div className="rel-insights">
+      {story}
       <div className="rel-insights-top">
         <Panel title="关系数据健康度" className="rel-health">
           <div className="rel-health-body">

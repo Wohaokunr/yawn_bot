@@ -61,10 +61,10 @@ beforeEach(() => {
         stageCounts: [{ stage: "friend", label: "朋友", count: 1 }], top: [],
       });
     }
-    if (path.endsWith("/bonds/7") && (!init || !init.method)) {
+    if (path.endsWith("/bonds/7?botId=9") && (!init || !init.method)) {
       return envelope({ ...bond, moments: [{ id: "m1", content: "一起熬夜打完了活动", sourceKind: "auto", accessCount: 2, createdAt: null, updatedAt: null, expiresAt: null }], evidence: [], evidenceMissing: 0 });
     }
-    if (path.endsWith("/bonds/7") && init?.method === "PATCH") return envelope(bond);
+    if (path.endsWith("/bonds/7?botId=9") && init?.method === "PATCH") return envelope(bond);
     if (path.includes("/relations")) {
       if (path.includes("/relations?")) return envelope([], { total: 0 });
       if (path.endsWith("/summary")) return envelope({ edgeCount: 0, linkedMemberCount: 0, typeCounts: [], lastSeenAt: null });

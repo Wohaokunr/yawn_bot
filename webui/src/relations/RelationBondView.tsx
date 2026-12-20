@@ -22,7 +22,7 @@ export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.
   const [sort, setSort] = useState<BondSort>("familiarity");
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
-  const [openUserId, setOpenUserId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<AgentBondItem | null>(null);
   const search = (keyword || ctx.filters.search).trim();
 
   const listQuery = useApiQuery({
@@ -150,14 +150,14 @@ export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.
                 type="button"
                 className="rel-member-card rel-bond-card"
                 style={{ "--rel-community": meta.color } as React.CSSProperties}
-                onClick={() => setOpenUserId(bond.userId)}
+                onClick={() => ctx.readOnly ? ctx.openMember(bond.userId) : setSelected(bond)}
                 aria-label={`${bond.name}，${meta.label}`}
               >
                 <div className="rel-member-card-head">
                   <span className="rel-avatar" aria-hidden="true" data-initial={bond.name.slice(0, 1)} />
                   <div className="rel-member-card-title">
                     <span className="rel-member-card-name">{bond.name}</span>
-                    <span className="rel-mono rel-member-card-id">{bond.userId}</span>
+                    <span className="rel-mono rel-member-card-id">{bond.userId}{bond.botId && ` · Bot ${bond.botId}`}</span>
                   </div>
                   <span className="rel-bond-stage" style={{ "--rel-type-color": meta.color } as React.CSSProperties}>{meta.label}</span>
                   {locked && <Tooltip title="有字段被管理员或本人锁定"><LockOutlined className="rel-bond-lock" /></Tooltip>}
@@ -198,11 +198,12 @@ export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.
       )}
       <BondDetailDrawer
         groupId={ctx.groupId}
-        userId={openUserId}
+        userId={selected?.userId ?? null}
+        botId={selected?.botId}
         readOnly={ctx.readOnly}
-        onClose={() => setOpenUserId(null)}
+        onClose={() => setSelected(null)}
         onChanged={() => { listQuery.reload(); summaryQuery.reload(); }}
-        onOpenMember={(userId) => { setOpenUserId(null); ctx.openMember(userId); }}
+        onOpenMember={(userId) => { setSelected(null); ctx.openMember(userId); }}
       />
     </div>
   );

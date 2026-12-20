@@ -146,7 +146,7 @@ export function MyGroupPage(): React.JSX.Element {
           label: <span><ApartmentOutlined /> 群关系洞悉</span>,
           children: <>
             <Text type="secondary" className="me-hint me-tab-hint">
-              Bot 从群聊里观察到的成员关系，只读；不显示来源与证据细节，退出记录的成员不会出现。
+              看看 Bot 在群里的位置、和谁有来往，以及群友之间的关系。这里仅展示概况，已退出记忆的成员不会出现。
             </Text>
             <RelationsPanel groupId={groupId} readOnly />
           </>,

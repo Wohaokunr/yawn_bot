@@ -53,7 +53,7 @@ export function useRelationGraph(groupId: string, enabled: boolean): RelationGra
       if (enabled) reload();
       else if (loadedForRef.current) setStale(true);
     },
-    { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
+    { resources: ["agent_relation", "agent_bond", "agent_memory", "agent_config", "agent_member_data", "agent_group_data"], scope: { groupId } },
   );
 
   return { data: loadedForRef.current === groupId ? data : null, loading, stale, error, reload };

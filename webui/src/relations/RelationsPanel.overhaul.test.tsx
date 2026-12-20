@@ -73,7 +73,18 @@ beforeEach(() => {
       });
     }
     if (path.endsWith("/relations/types")) return envelope(["好友", "对立"]);
-    if (path.endsWith("/relations/graph")) return envelope({ nodes, edges, meta: { relationTruncated: false, memberTruncated: false } });
+    if (path.endsWith("/relations/graph")) return envelope({
+      nodes, edges, meta: { relationTruncated: false, memberTruncated: false },
+      agents: [{
+        botId: "9", name: "小眠", place: "我和群友已有一来一回的交流",
+        contacts: [{ userId: "1", name: "阿一", stage: "friend", stageLabel: "朋友", label: "常聊读书", lastInteractionAt: null }],
+      }],
+      background: { text: "周五有读书会", updatedAt: null },
+    });
+    if (path.includes("/memories?subjectUserId=1&")) return envelope([
+      { id: "p", subjectUserId: "1", type: "profile", content: "喜欢科幻小说" },
+      { id: "b", subjectUserId: "1", type: "bond", content: "经历原文仅在详情" },
+    ]);
     if (path.endsWith("/relations/batch-delete")) {
       const body = JSON.parse(String(init?.body)) as { ids: string[] };
       return envelope({ deleted: body.ids.length, missing: 0 });
@@ -82,11 +93,11 @@ beforeEach(() => {
   });
 });
 
-function renderPanel(url = "/agent/100?tab=relations") {
+function renderPanel(url = "/agent/100?tab=relations", readOnly = false) {
   return render(
     <AntApp>
       <MemoryRouter initialEntries={[url]}>
-        <RelationsPanel groupId="100" />
+        <RelationsPanel groupId="100" readOnly={readOnly} />
       </MemoryRouter>
     </AntApp>,
   );
@@ -136,6 +147,9 @@ describe("RelationsPanel 2.0", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "阿一，3 条关系" }));
     expect(await screen.findByText("阿一 · 关系档案")).toBeInTheDocument();
+    expect(await screen.findByText("喜欢科幻小说")).toBeInTheDocument();
+    expect(screen.getByText("与 小眠 的来往")).toBeInTheDocument();
+    expect(screen.queryByText("经历原文仅在详情")).toBeNull();
   });
 
   it("洞察视图给出健康分与待复核队列", async () => {
@@ -144,6 +158,23 @@ describe("RelationsPanel 2.0", () => {
     expect(screen.getByText("长期未见 1")).toBeInTheDocument();
     expect(screen.getByText("低置信 1")).toBeInTheDocument();
     expect(screen.getByText("社交核心")).toBeInTheDocument();
+  });
+
+  it("群近况与 Bot 往来可以直接定位到图中", async () => {
+    renderPanel("/agent/100?tab=relations&relations.view=insights&relations.member=1");
+    expect(await screen.findByText("周五有读书会")).toBeInTheDocument();
+    expect(screen.getByText("我和群友已有一来一回的交流")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "在全图查看" }));
+    expect(await screen.findByText("graph focus:agent:0")).toBeInTheDocument();
+  });
+
+  it("只读洞悉可以看相处概况，不查看群摘要、个人画像和经历详情", async () => {
+    renderPanel("/agent/100?tab=relations&relations.view=insights", true);
+    fireEvent.click(await screen.findByRole("button", { name: /阿一 朋友/ }));
+    expect(await screen.findByText("常聊读书")).toBeInTheDocument();
+    expect(screen.queryByText("周五有读书会")).toBeNull();
+    expect(screen.queryByText("查看相处细节与共同经历")).toBeNull();
+    expect(apiMock.mock.calls.every(([path]) => !/memories|bonds/.test(String(path)))).toBe(true);
   });
 
   it("URL 里的成员筛选在图谱里变成聚焦请求", async () => {

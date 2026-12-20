@@ -35,10 +35,13 @@ from ..yawn_agent.bot_bond import (
     store_moment,
 )
 from ..yawn_agent.context import now_beijing
-from ..yawn_agent.memory_retrieval import (
-    active_group_memory_clauses,
-    opted_out_user_ids,
+from ..yawn_agent.group_memory_scope import (
+    SCOPED_GROUP_VISIBILITY,
+    TelegramMemoryReceiver,
+    group_memory_members,
 )
+from ..yawn_agent.group_message_store import telegram_group_compaction_receiver
+from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from .agent_route_helpers import is_guest_view, matching_member_ids, member_names
 from .config import API_PATH
 from .deps import AdminWriteSession, RelationViewSession, ok, page_params
@@ -64,16 +67,28 @@ _MOMENT_LIMIT = 30
 _TABLE_MISSING_HINT = "Bot 关系表尚未迁移，请先执行 nb orm upgrade"
 
 
-async def _bond_clauses(db: Any, group_id: int) -> list[Any]:
+async def _bond_clauses(
+    db: Any, group_id: int
+) -> tuple[list[Any], TelegramMemoryReceiver | None]:
     clauses: list[Any] = [AgentBotBond.group_id == group_id]
+    if group_id < 0:
+        receiver = await telegram_group_compaction_receiver(db, group_id)
+        if receiver is None:
+            return [False], None
+        members = await group_memory_members(db, group_id)
+        clauses.extend((
+            AgentBotBond.bot_id == receiver.bot_id,
+            AgentBotBond.user_id.in_(members),
+        ))
+        return clauses, receiver
     hidden = await opted_out_user_ids(db, group_id)
     if hidden:
         clauses.append(AgentBotBond.user_id.not_in(hidden))
-    return clauses
+    return clauses, None
 
 
 async def _moment_counts(
-    db: Any, group_id: int, user_ids: set[int]
+    db: Any, group_id: int, user_ids: set[int], receiver: TelegramMemoryReceiver | None
 ) -> dict[tuple[int, int], int]:
     if not user_ids:
         return {}
@@ -89,8 +104,14 @@ async def _moment_counts(
             ),
         )
         .where(
-            *active_group_memory_clauses(group_id, now_beijing()),
-            AgentMemory.scope == "group",
+            AgentMemory.group_id == group_id,
+            AgentMemory.visibility
+            == (SCOPED_GROUP_VISIBILITY if receiver else "group"),
+            AgentMemory.scope == (receiver.memory_scope if receiver else "group"),
+            or_(
+                AgentMemory.expires_at.is_(None),
+                AgentMemory.expires_at >= now_beijing(),
+            ),
             AgentMemory.memory_type == BOND_MEMORY_TYPE,
             AgentBotBond.user_id.in_(user_ids),
         )
@@ -180,7 +201,7 @@ async def list_bonds(
     guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
-        clauses = await _bond_clauses(db, group_id)
+        clauses, receiver = await _bond_clauses(db, group_id)
         if stage in BOND_STAGES:
             clauses.append(_stage_clause(stage))
         if source and not guest:
@@ -228,7 +249,9 @@ async def list_bonds(
         )
         user_ids = {int(row.user_id) for row in rows}
         names = await member_names(db, group_id, user_ids)
-        moments = {} if guest else await _moment_counts(db, group_id, user_ids)
+        moments = (
+            {} if guest else await _moment_counts(db, group_id, user_ids, receiver)
+        )
     data = [
         serialize_guest_bond(row, name=names.get(int(row.user_id), str(row.user_id)))
         if guest
@@ -249,7 +272,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
     now = now_beijing()
     async with get_session() as db:
         await require_group(db, group_id)
-        clauses = await _bond_clauses(db, group_id)
+        clauses, _ = await _bond_clauses(db, group_id)
         try:
             rows = list(
                 (await db.execute(select(AgentBotBond).where(*clauses))).scalars().all()
@@ -325,12 +348,9 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
 
 async def _load_bond(
     db: Any, group_id: int, user_id: int, bot_id: int | None
-) -> AgentBotBond:
-    if user_id in await opted_out_user_ids(db, group_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "该成员已退出 Agent 记忆")
-    statement = select(AgentBotBond).where(
-        AgentBotBond.group_id == group_id, AgentBotBond.user_id == user_id
-    )
+) -> tuple[AgentBotBond, TelegramMemoryReceiver | None]:
+    clauses, receiver = await _bond_clauses(db, group_id)
+    statement = select(AgentBotBond).where(*clauses, AgentBotBond.user_id == user_id)
     if bot_id is not None:
         statement = statement.where(AgentBotBond.bot_id == bot_id)
     try:
@@ -344,7 +364,7 @@ async def _load_bond(
     if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Bot 与该成员还没有关系记录")
     # 多 Bot 同群时不指定 botId 就取互动最多的那条。
-    return max(rows, key=lambda row: float(row.familiarity or 0.0))
+    return max(rows, key=lambda row: float(row.familiarity or 0.0)), receiver
 
 
 @router.get("/agent/groups/{group_id}/bonds/{user_id}")
@@ -352,19 +372,20 @@ async def get_bond(
     group_id: int,
     user_id: int,
     _session: RelationViewSession,
-    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
+    bot_id: Annotated[int | None, Query(alias="botId")] = None,
 ) -> dict[str, Any]:
     guest = is_guest_view(_session)
     async with get_session() as db:
         await require_group(db, group_id)
-        row = await _load_bond(db, group_id, user_id, bot_id)
+        row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         names = await member_names(db, group_id, {user_id})
         name = names.get(user_id, str(user_id))
         if guest:
             return ok(serialize_guest_bond(row, name=name))
         now = now_beijing()
         moments = await bond_moments(
-            db, group_id, user_id, row.bot_id, now=now, limit=_MOMENT_LIMIT
+            db, group_id, user_id, row.bot_id, now=now, limit=_MOMENT_LIMIT,
+            receiver=receiver,
         )
         evidence_ids = list(row.evidence_message_ids or [])[-_EVIDENCE_PREVIEW:]
         evidence_rows = (
@@ -418,7 +439,7 @@ async def patch_bond(
     user_id: int,
     body: BondPatchBody,
     _session: AdminWriteSession,
-    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
+    bot_id: Annotated[int | None, Query(alias="botId")] = None,
 ) -> dict[str, Any]:
     updates = body.model_dump(exclude_unset=True)
     if not updates:
@@ -431,7 +452,7 @@ async def patch_bond(
         )
     async with get_session() as db:
         await require_group(db, group_id)
-        row = await _load_bond(db, group_id, user_id, bot_id)
+        row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         locked = [str(item) for item in row.locked_fields or [] if item not in unlock]
         for name in BOND_TEXT_FIELDS:
             if name not in updates:
@@ -477,7 +498,7 @@ async def patch_bond(
         await db.commit()
         await db.refresh(row)
         names = await member_names(db, group_id, {user_id})
-        moments = await _moment_counts(db, group_id, {user_id})
+        moments = await _moment_counts(db, group_id, {user_id}, receiver)
         result = serialize_bond(
             row,
             name=names.get(user_id, str(user_id)),
@@ -492,17 +513,17 @@ async def reset_bond(
     group_id: int,
     user_id: int,
     _session: AdminWriteSession,
-    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
+    bot_id: Annotated[int | None, Query(alias="botId")] = None,
 ) -> dict[str, Any]:
     """只重置选中的 Bot 和该成员的关系，保留手工经历。"""
 
     async with get_session() as db:
         await require_group(db, group_id)
-        row = await _load_bond(db, group_id, user_id, bot_id)
+        row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         row.source_kind = "auto"
         await db.flush()
         result = await forget_member_bond(
-            db, group_id=group_id, user_id=user_id, bot_id=row.bot_id
+            db, group_id=group_id, user_id=user_id, bot_id=row.bot_id, receiver=receiver
         )
         await db.commit()
     await hub.notify_change("agent_bond", str(user_id), group_id=group_id)
@@ -515,15 +536,16 @@ async def add_bond_moment(
     user_id: int,
     body: BondMomentBody,
     _session: AdminWriteSession,
-    bot_id: Annotated[int | None, Query(alias="botId", gt=0)] = None,
+    bot_id: Annotated[int | None, Query(alias="botId")] = None,
 ) -> dict[str, Any]:
     async with get_session() as db:
         await require_group(db, group_id)
-        row = await _load_bond(db, group_id, user_id, bot_id)
+        row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         moment = await store_moment(
             db,
             group_id=group_id,
             bot_id=int(row.bot_id),
+            receiver=receiver,
             user_id=user_id,
             content=body.content,
             evidence=[],

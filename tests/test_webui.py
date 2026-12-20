@@ -1797,6 +1797,8 @@ class _FakeGraphSession:
         name = getattr(entity, "__name__", str(entity))
         if name == "AgentPrivacy":
             return _ScalarResult(list(self.opted_out))
+        if name in {"AgentBotBond", "AgentMemory"}:
+            return _ScalarResult([])
         if name == "AgentRelation":
             # 模拟 SQL 的 not_in 过滤：隐私退出成员参与的边不出现在结果中。
             rows = [

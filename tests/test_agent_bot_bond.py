@@ -73,6 +73,7 @@ async def _session_factory(*, with_bond_table: bool = True) -> tuple[Any, Any]:
         models.AgentPrivacy.__table__,
         audit_models.AgentAudit.__table__,
         user_group_models.UserGroup.__table__,
+        importlib.import_module("src.plugins.yawn_core.data_models.user_feature").UserFeature.__table__,
         bot_user_models.BotUser.__table__,
         bot_group_models.BotGroup.__table__,
         media_cache_models.AgentMediaCache.__table__,
@@ -1084,7 +1085,32 @@ async def test_webui_list_filters_privacy_and_trims_guest(webui) -> None:
 
 
 @pytest.mark.asyncio
-async def test_webui_summary_and_detail(webui) -> None:
+async def test_graph_joins_bot_view_without_publishing_memory_or_editable_edges(webui) -> None:
+    from src.plugins.yawn_core.webui.service import load_relation_graph
+
+    async with webui.factory() as db:
+        db.add(models.AgentMemory(
+            group_id=GROUP, subject_user_id=0, memory_type="summary",
+            memory_key="daily:2026-12-10", content="社团筹备了一次读书会",
+            related_user_ids=[1, 2],
+        ))
+        await db.commit()
+        full = await load_relation_graph(db, GROUP)
+        guest = await load_relation_graph(db, GROUP, guest=True)
+    assert "读书会" in full["background"]["text"]
+    assert "background" not in guest
+    assert not full["edges"] and not guest["edges"]
+    assert "退出者" not in str(full) and "退出者" not in str(guest)
+    assert "常一起熬夜" not in str(guest) and "别提考试" not in str(guest)
+    (agent,) = guest["agents"]
+    assert agent["place"] and "botId" not in agent
+    assert {item["userId"] for item in agent["contacts"]} == {"1", "2"}
+    assert full["agents"][0]["botId"] == str(BOT)
+    assert full["agents"][0]["place"] == agent["place"]
+
+
+@pytest.mark.asyncio
+async def test_webui_summary_and_detail(webui, monkeypatch) -> None:
     async with webui.factory() as db:
         for visibility in ("group", "telegram_group"):
             db.add(
@@ -1099,6 +1125,19 @@ async def test_webui_summary_and_detail(webui) -> None:
                 )
             )
         await db.commit()
+    from src.plugins.yawn_core.webui import agent_memory_routes
+
+    async def group(*_args):
+        return SimpleNamespace(platform="qq")
+
+    monkeypatch.setattr(agent_memory_routes, "get_session", webui.factory)
+    monkeypatch.setattr(agent_memory_routes, "require_group", group)
+    for role in (GUEST, SimpleNamespace(role="user")):
+        public = await agent_memory_routes.get_memories(
+            GROUP, role, page=1, page_size=20, search="", memory_type="bond",
+            subject_user_id=1,
+        )
+        assert public["data"] == [] and public["meta"]["total"] == 0
     assert (await _list(webui))["data"][0]["momentCount"] == 1
     summary = (await webui.routes.bond_overview(GROUP, ADMIN))["data"]
     assert summary["total"] == 2
@@ -1190,3 +1229,37 @@ def test_migration_creates_bond_table_on_agent_branch() -> None:
     source = Path(migration.__file__).read_text(encoding="utf-8")
     for column in columns:
         assert f'"{column}"' in source, column
+
+
+@pytest.mark.asyncio
+async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch) -> None:
+    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+        TelegramMemoryReceiver,
+    )
+
+    group, user = -3, -5
+    receiver = TelegramMemoryReceiver(group, -8, 700, -413)
+
+    async def current(_db, _gid):
+        return receiver
+
+    monkeypatch.setattr(webui.routes, "telegram_group_compaction_receiver", current)
+    async with webui.factory() as db:
+        db.add_all([
+            bot_user_models.BotUser(user_id=user, platform="telegram", platform_id="1001", nickname="小雨"),
+            user_group_models.UserGroup(group_id=group, user_id=user),
+            _bond(group_id=group, bot_id=-8, user_id=user),
+            _bond(group_id=group, bot_id=-9, user_id=user),
+        ])
+        await db.commit()
+    await webui.routes.add_bond_moment(
+        group, user, webui.routes.BondMomentBody(content="一起整理了这周的书单"), ADMIN, bot_id=-8,
+    )
+    result = (await webui.routes.get_bond(group, user, ADMIN, bot_id=-8))["data"]
+    assert [item["content"] for item in result["moments"]] == ["一起整理了这周的书单"]
+    async with webui.factory() as db:
+        row = await db.scalar(select(models.AgentMemory).where(models.AgentMemory.group_id == group))
+        assert row.scope == receiver.memory_scope and row.visibility == "telegram_group"
+    with pytest.raises(HTTPException) as denied:
+        await webui.routes.reset_bond(group, user, ADMIN, bot_id=-9)
+    assert denied.value.status_code == 404

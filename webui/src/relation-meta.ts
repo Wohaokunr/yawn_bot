@@ -1,6 +1,7 @@
-import type { AgentRelationGraphNode } from "./types";
+import type { AgentRelationGraph, AgentRelationGraphNode, GroupAgentPerspective } from "./types";
 
 export const RELATION_TYPE_GRAPH_COLORS: Record<string, string> = {
+  "Bot 来往": "#6f8fd0",
   好友: "#4caf7d",
   死党: "#2fa2a0",
   情侣: "#f2608d",
@@ -21,7 +22,7 @@ export function relationTypeColor(type: string): string {
 }
 
 export function isDashedRelationType(type: string): boolean {
-  return type === "mentions";
+  return type === "mentions" || type === "Bot 来往";
 }
 
 export function nodeDisplayName(
@@ -30,4 +31,47 @@ export function nodeDisplayName(
 ): string {
   if (!node) return userId;
   return (node.groupNickname || node.nickname || "").trim() || userId;
+}
+
+export function agentNodeId(index: number): string {
+  return `agent:${index}`;
+}
+
+export function isAgentNode(id?: string | null): boolean {
+  return !!id?.startsWith("agent:");
+}
+
+export function agentName(agents: GroupAgentPerspective[], index: number): string {
+  const { name, botId } = agents[index];
+  return agents.length > 1 ? `${name} · ${botId ?? index + 1}` : name;
+}
+
+// 只用于画图。原始成员图仍负责关系指标、治理、编辑与数据导出。
+export function withAgentContacts(graph: AgentRelationGraph, groupId: string): AgentRelationGraph {
+  if (!graph.agents?.length) return graph;
+  const nodes = new Map(graph.nodes.map((node) => [node.userId, node]));
+  const edges = [...graph.edges];
+  graph.agents.forEach(({ contacts, botId }, index, agents) => {
+    if (!contacts.length) return;
+    const id = agentNodeId(index);
+    if (botId && !nodes.get(botId)?.linked) nodes.delete(botId);
+    nodes.set(id, {
+      agent: agents[index], userId: id, role: "bot", nickname: agentName(agents, index), groupNickname: null,
+      linked: true, degree: contacts.length,
+    });
+    for (const person of contacts) {
+      const member = nodes.get(person.userId);
+      nodes.set(person.userId, {
+        userId: person.userId, role: "member", nickname: person.name, groupNickname: null,
+        ...member, linked: true, degree: (member?.degree ?? 0) + 1,
+      });
+      edges.push({
+        id: `${id}:${person.userId}`, groupId, subjectUserId: id, objectUserId: person.userId,
+        type: "Bot 来往", sourceKind: "bot_contact", lastSeenAt: person.lastInteractionAt,
+        note: [person.stageLabel, person.label].filter(Boolean).join(" · "),
+        confidence: 0, evidenceCount: 0,
+      });
+    }
+  });
+  return { ...graph, edges, nodes: [...nodes.values()] };
 }

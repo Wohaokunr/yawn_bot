@@ -59,6 +59,7 @@ export function changedBondFields(before: BondForm, after: BondForm): Partial<Bo
 export function BondDetailDrawer({
   groupId,
   userId,
+  botId,
   readOnly,
   onClose,
   onChanged,
@@ -66,6 +67,7 @@ export function BondDetailDrawer({
 }: {
   groupId: string;
   userId: string | null;
+  botId?: string;
   readOnly: boolean;
   onClose: () => void;
   onChanged: () => void;
@@ -76,10 +78,13 @@ export function BondDetailDrawer({
   const [saving, setSaving] = useState(false);
   const [momentDraft, setMomentDraft] = useState("");
   const [form] = Form.useForm<BondForm>();
+  const path = (suffix = "") => `/agent/groups/${groupId}/bonds/${userId}${suffix}`
+    + (botId ? `?botId=${encodeURIComponent(botId)}` : "");
   const detail = useApiQuery({
-    queryKey: ["agent-bond", groupId, userId],
+    queryKey: ["agent-bond", groupId, userId, botId, readOnly],
+    keepPreviousData: false,
     fetcher: (signal) => (userId
-      ? api<AgentBondDetail>(`/agent/groups/${groupId}/bonds/${userId}`, { signal }).then((response) => response.data)
+      ? api<AgentBondDetail>(path(), { signal }).then((response) => response.data)
       : Promise.resolve(null)),
     invalidation: { resources: ["agent_bond"], scope: { groupId } },
   });
@@ -88,7 +93,7 @@ export function BondDetailDrawer({
   useEffect(() => {
     setEditing(false);
     setMomentDraft("");
-  }, [userId]);
+  }, [groupId, userId, botId]);
 
   const fail = (error: unknown) => message.error(error instanceof ApiError ? error.message : `操作失败：${(error as Error).message}`);
 
@@ -102,7 +107,7 @@ export function BondDetailDrawer({
     }
     setSaving(true);
     try {
-      await api(`/agent/groups/${groupId}/bonds/${userId}`, { method: "PATCH", body: JSON.stringify(patch) });
+      await api(path(), { method: "PATCH", body: JSON.stringify(patch) });
       message.success("已保存，改过的字段已锁定，自动整理不会再覆盖");
       setEditing(false);
       detail.reload();
@@ -117,7 +122,7 @@ export function BondDetailDrawer({
   const unlock = async (field: string) => {
     if (!userId) return;
     try {
-      await api(`/agent/groups/${groupId}/bonds/${userId}`, { method: "PATCH", body: JSON.stringify({ unlock: [BOND_LOCK_KEYS[field] ?? field] }) });
+      await api(path(), { method: "PATCH", body: JSON.stringify({ unlock: [BOND_LOCK_KEYS[field] ?? field] }) });
       message.success(`「${BOND_FIELD_LABELS[field] ?? field}」已交还给自动整理`);
       detail.reload();
       onChanged();
@@ -129,7 +134,7 @@ export function BondDetailDrawer({
   const reset = async () => {
     if (!userId) return;
     try {
-      await api(`/agent/groups/${groupId}/bonds/${userId}`, { method: "DELETE" });
+      await api(path(), { method: "DELETE" });
       message.success("关系已重置，之后会重新积累");
       onChanged();
       onClose();
@@ -141,7 +146,7 @@ export function BondDetailDrawer({
   const addMoment = async () => {
     if (!userId || !momentDraft.trim()) return;
     try {
-      await api(`/agent/groups/${groupId}/bonds/${userId}/moments`, { method: "POST", body: JSON.stringify({ content: momentDraft.trim() }) });
+      await api(path("/moments"), { method: "POST", body: JSON.stringify({ content: momentDraft.trim() }) });
       setMomentDraft("");
       message.success("已记下这段经历");
       detail.reload();

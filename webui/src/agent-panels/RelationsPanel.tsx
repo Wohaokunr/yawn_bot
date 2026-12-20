@@ -12,7 +12,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { RELATION_SOURCE_META, RELATION_TYPE_PRESETS } from "../agent-meta";
-import { nodeDisplayName, relationTypeColor } from "../relation-meta";
+import { nodeDisplayName, relationTypeColor, withAgentContacts } from "../relation-meta";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentRelationGraph, AgentRelationItem, AgentRelationListItem, AgentRelationSummary } from "../types";
 import { EdgeDetailDrawer, MemberDrawer } from "../relations/RelationDetailDrawers";
@@ -179,6 +179,9 @@ export function RelationsPanel({
   });
 
   // 名字缓存：图谱节点 + 列表行里的昵称都记下来，任何视图都能把编号显示成人名。
+  for (const agent of graph.data?.agents ?? []) {
+    for (const contact of agent.contacts) nameCache.current.set(contact.userId, contact.name);
+  }
   for (const node of graph.data?.nodes ?? []) nameCache.current.set(node.userId, nodeDisplayName(node, node.userId));
   for (const row of listQuery.data?.rows ?? []) {
     if (row.subjectName && !nameCache.current.has(row.subjectUserId)) nameCache.current.set(row.subjectUserId, row.subjectName);
@@ -236,9 +239,13 @@ export function RelationsPanel({
   const focusInGraph = useCallback((userId: string) => {
     setMemberId(null);
     setDetailEdge(null);
-    setView("graph");
+    writeParams((next) => {
+      next.set("relations.view", "graph");
+      Object.values(FILTER_PARAM).forEach((key) => next.delete(key));
+    });
+    setSearchDraft("");
     setFocusRequest({ userId, nonce: Date.now() });
-  }, [setView]);
+  }, [writeParams]);
 
   const openCreate = useCallback((value?: RelationCreatePrefill) => {
     if (locked) return;
@@ -332,14 +339,15 @@ export function RelationsPanel({
   const filterCount = activeFilterCount(filters);
   const confidenceActive = filters.minConfidence !== null || filters.maxConfidence !== null;
   const graphFiltered = useMemo(() => {
-    if (!graph.data) return null;
+    if (!graph.data || view !== "graph") return null;
+    if (!filters.type && !filters.source && !confidenceActive) return withAgentContacts(graph.data, groupId);
     const edges = filterEdges(graph.data.edges, {
       source: filters.source || undefined,
       minConfidence: filters.minConfidence ?? undefined,
       maxConfidence: filters.maxConfidence ?? undefined,
     });
     return edges.length === graph.data.edges.length ? graph.data : { ...graph.data, edges };
-  }, [graph.data, filters.source, filters.minConfidence, filters.maxConfidence]);
+  }, [graph.data, groupId, view, filters.type, filters.source, filters.minConfidence, filters.maxConfidence, confidenceActive]);
 
   // 成员筛选在图谱里表现为“聚焦该成员”，而不是把其它人藏掉。
   useEffect(() => {

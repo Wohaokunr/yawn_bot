@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from ..data_models.agent_memory import AgentMemory, AgentRelation
 from ..data_models.bot_user import BotUser
 from ..data_models.user_group import UserGroup
+from ..yawn_agent.bot_bond import BOND_MEMORY_TYPE
 from ..yawn_agent.context import now_beijing
 from ..yawn_agent.memory import (
     compact_group_memory_backlog,
@@ -104,6 +105,9 @@ async def get_memories(
                 AgentMemory.content.ilike(pattern),
             )
         )
+    if guest_view:
+        # 访客的 Bot 关系限于阶段和标签，不能从通用记忆列表绕过详情权限。
+        clauses.append(AgentMemory.memory_type != BOND_MEMORY_TYPE)
     if memory_type:
         clauses.append(AgentMemory.memory_type == memory_type)
     if subject_user_id is not None:

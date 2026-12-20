@@ -43,6 +43,7 @@ from ..yawn_agent import idle_warmup as _idle_warmup
 from ..yawn_agent import turn_intake as _turn_intake
 from ..yawn_agent.activity import warmup_state as _warmup_state
 from ..yawn_agent.audit_outcome import classify_audit_result
+from ..yawn_agent.bot_bond import bond_summary, prefetch_bonds
 from ..yawn_agent.config_store import (
     agent_runtime_enabled,
     agent_switches_clause,
@@ -52,12 +53,16 @@ from ..yawn_agent.config_store import (
 )
 from ..yawn_agent.conversation import current_conversation
 from ..yawn_agent.emotion import emotion_public_state
+from ..yawn_agent.group_memory_scope import group_memory_members
+from ..yawn_agent.group_message_store import telegram_group_compaction_receiver
 from ..yawn_agent.memory import compacting_group_count, is_memory_compacting
 from ..yawn_agent.memory_access import pending_access_count
+from ..yawn_agent.memory_hygiene import reject_reason
 from ..yawn_agent.memory_retrieval import opted_out_user_ids
 from ..yawn_agent.persona import (
     PERSONA_PROMPT_TOKEN_LIMIT,
     PERSONA_SCHEMA_VERSION,
+    effective_persona_card,
     global_persona,
     group_persona_card,
     persona_behavior,
@@ -70,6 +75,7 @@ from ..yawn_agent.persona import (
     resolve_persona,
     resolve_persona_source,
 )
+from ..yawn_agent.social_memory import group_positions
 from ..yawn_agent.telegram_group_capabilities import telegram_group_status
 from .agent_route_helpers import (
     visible_memory_clauses,
@@ -1025,6 +1031,78 @@ def serialize_guest_relation(row: AgentRelation) -> dict[str, Any]:
 RELATION_GRAPH_LIMIT = 5000
 
 
+async def _group_story(
+    session: AsyncSession,
+    group_id: int,
+    *,
+    guest: bool,
+    active: dict[int, str],
+    opted_out: set[int],
+) -> dict[str, Any]:
+    """仅投影真实的 Bot 来往，访客永远不加载摘要、个人资料和经历原文。"""
+    now = datetime.now(BEIJING_TZ).replace(tzinfo=None)
+    users = set(active) - opted_out
+    receiver = await telegram_group_compaction_receiver(session, group_id)
+    if group_id < 0:
+        if receiver is None:
+            return {}
+        users = await group_memory_members(session, group_id, users=users)
+    bonds = await prefetch_bonds(
+        session, group_id, user_ids=users, bot_id=receiver.bot_id if receiver else None
+    )
+    story: dict[str, Any] = {}
+    if bonds:
+        config = await session.get(GroupAgentConfig, group_id)
+        persona = effective_persona_card(config).name or "Bot"
+        positions = await group_positions(
+            session, {group_id}, now=now, allowed_members=users
+        )
+        bots: dict[int, dict[str, Any]] = {}
+        for (bot, user), row in sorted(bonds.items()):
+            if bot == user or bot in opted_out:
+                continue
+            data = bond_summary(row, now)
+            if bot not in bots:
+                bots[bot] = {
+                    "name": persona,
+                    "place": positions.get((group_id, bot), ""),
+                    "contacts": [],
+                    **({} if guest else {"botId": str(bot)}),
+                }
+            bots[bot]["contacts"].append(
+                {
+                    "userId": str(user),
+                    "name": active[user],
+                    "stage": data["stage"],
+                    "stageLabel": data["stage_label"],
+                    "label": data["label"],
+                    "lastInteractionAt": iso(row.last_interaction_at),
+                }
+            )
+        story["agents"] = list(bots.values())
+    if not guest and group_id > 0:
+        rows = await session.execute(
+            select(AgentMemory)
+            .where(
+                *visible_memory_clauses(group_id, opted_out),
+                AgentMemory.memory_type == "summary",
+                AgentMemory.scope == "group",
+                AgentMemory.visibility == "group",
+                AgentMemory.subject_user_id == 0,
+                ~AgentMemory.memory_key.startswith("public_daily:"),
+            )
+            .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
+            .limit(1)
+        )
+        for summary in rows.scalars().all():
+            if not reject_reason(summary.content):
+                story["background"] = {
+                    "text": summary.content[:360],
+                    "updatedAt": iso(summary.updated_at),
+                }
+    return story
+
+
 async def load_relation_graph(
     session: AsyncSession, group_id: int, *, guest: bool = False
 ) -> dict[str, Any]:
@@ -1075,8 +1153,17 @@ async def load_relation_graph(
         member_rows = member_rows[:RELATION_GRAPH_LIMIT]
 
     nodes: dict[int, dict[str, Any]] = {}
+    active = {
+        int(user.user_id): (
+            membership.group_nickname or user.nickname or str(user.user_id)
+        )
+        for membership, user in member_rows
+        if membership.is_active
+    }
     for membership, user in member_rows:
         user_id = int(user.user_id)
+        if user_id in opted_out:
+            continue
         if guest and user_id not in degrees:
             continue
         nodes[user_id] = {
@@ -1105,6 +1192,9 @@ async def load_relation_graph(
         # 这是管理员治理视图的成员表截断信息；访客没有必要知道群成员表规模。
         meta["memberTruncated"] = member_truncated
     return {
+        **await _group_story(
+            session, group_id, guest=guest, active=active, opted_out=opted_out
+        ),
         "nodes": [nodes[key] for key in sorted(nodes)],
         "edges": [relation_serializer(row) for row in relation_rows],
         "meta": meta,

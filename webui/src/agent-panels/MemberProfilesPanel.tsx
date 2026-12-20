@@ -42,6 +42,13 @@ export function MemberProfilesPanel({ groupId, readOnly = false }: { groupId: st
       <Button icon={<ArrowLeftOutlined />} onClick={() => show()}>成员列表</Button>
       <h3>{memberDisplayName(selected?.groupNickname, selected?.nickname, subject)}</h3>
       {selected && <span>{subject}</span>}
+      {!readOnly && <Button onClick={() => {
+        const next = new URLSearchParams(params);
+        next.set("tab", "relations");
+        next.set("relations.view", "graph");
+        next.set("relations.member", subject);
+        setParams(next);
+      }}>查看群内关系</Button>}
     </header> : <>
       <header>
         <h3>成员画像 <span>{query.data?.total ?? "—"}</span></h3>

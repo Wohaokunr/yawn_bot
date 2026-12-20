@@ -485,6 +485,7 @@ export interface AgentRelationItem {
 
 // 关系图谱节点：linked 表示该成员出现在关系边中，degree 为相关边数。
 export interface AgentRelationGraphNode {
+  agent?: GroupAgentPerspective;
   userId: string;
   nickname: string;
   groupNickname: string | null;
@@ -514,7 +515,16 @@ export interface AgentRelationSummary {
   sourceCounts?: Array<{ source: string; count: number }>;
 }
 
+export interface GroupAgentPerspective {
+  botId?: string;
+  name: string;
+  place: string;
+  contacts: Pick<AgentBondItem, "userId" | "name" | "stage" | "stageLabel" | "label" | "lastInteractionAt">[];
+}
+
 export interface AgentRelationGraph {
+  agents?: GroupAgentPerspective[];
+  background?: { text: string; updatedAt: string | null };
   nodes: AgentRelationGraphNode[];
   edges: AgentRelationItem[];
   meta: { relationTruncated: boolean; memberTruncated: boolean };

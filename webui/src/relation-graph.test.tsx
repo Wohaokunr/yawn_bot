@@ -23,6 +23,7 @@ import {
   type SimLink,
   type SimNode,
 } from "./relation-graph";
+import { isAgentNode, withAgentContacts } from "./relation-meta";
 import type { Simulation } from "d3-force";
 import type { AgentRelationGraph, AgentRelationGraphNode, AgentRelationItem } from "./types";
 
@@ -404,4 +405,19 @@ describe("图谱 2.0 辅助函数", () => {
     expect(width).toBeGreaterThan(200);
     expect(height).toBeGreaterThan(100);
   });
+});
+
+it("仅有 Bot 来往时也能画图，原始成员和可编辑关系不变", () => {
+  const graph = makeGraph([], []);
+  graph.agents = [{
+    name: "小眠", place: "有过直接交流",
+    contacts: [{ userId: "-12", name: "阿桃", stage: "friend", stageLabel: "朋友", label: "棋友", lastInteractionAt: null }],
+  }];
+  const rendered = withAgentContacts(graph, "-20");
+  expect(rendered.nodes.map((node) => node.nickname)).toEqual(["小眠", "阿桃"]);
+  expect(isAgentNode(rendered.edges[0].subjectUserId)).toBe(true);
+  expect(rendered.edges[0].note).toBe("朋友 · 棋友");
+  expect(isDashedRelationType(rendered.edges[0].type)).toBe(true);
+  expect(filterGraphData(rendered, "", false, new Set(["Bot 来往"])).nodes).toHaveLength(0);
+  expect([graph.nodes, graph.edges]).toEqual([[], []]);
 });
