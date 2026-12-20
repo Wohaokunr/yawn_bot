@@ -37,7 +37,12 @@ from . import private_memory
 from .context_repository import AgentContextRepository
 from .group_memory_scope import qq_memory_clauses
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
-from .memory_self import SELF_FACT_KEYS, forget_member_facts, remember_member_fact
+from .memory_self import (
+    SELF_FACT_KEYS,
+    forget_member_facts,
+    remaining_fact,
+    remember_member_fact,
+)
 from .private_computer import COMPUTER_TOOL_SPECS
 from .private_context import (
     SharedGroup,
@@ -148,11 +153,13 @@ PRIVATE_TOOLS: tuple[PrivateTool, ...] = (
     PrivateTool(
         "remember_about_me",
         "他明确让你记住关于他自己的长期特征时用（称呼、爱好、讨厌什么、近况……；一次性的事记进 notes）。"
-        "also_in_groups 只有他说“群里也这样”时才为 true",
+        "只有他明确同意这次同步到群时才设 also_in_groups=true。只同步本条内容，"
+        "指定了某个群就填 group，范围不明确先问他。省略群名会同步到所有允许的群。",
         {
             "key": _FACT_KEY_SCHEMA,
             "content": {"type": "string", "minLength": 1, "maxLength": 100},
             "also_in_groups": {"type": "boolean"},
+            "group": _GROUP_SCHEMA,
         },
         ("key", "content"),
         writes=True,
@@ -1003,18 +1010,33 @@ async def _remembered(ctx: PrivateToolContext) -> dict[str, Any]:
 
 
 async def _remember(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, Any]:
-    key = str(args["key"])
+    key, content = str(args["key"]), str(args["content"])
+    share = args.get("also_in_groups") is True
+    target = _single_group(ctx, str(args["group"])) if share and args.get("group") else None
     try:
         result = await private_memory.remember(
-            ctx.session, ctx.user_id, key, str(args["content"]), now=ctx.now
+            ctx.session, ctx.user_id, key, content, now=ctx.now
         )
     except ValueError as exc:
         raise ToolError(str(exc), code=ERROR_PERMISSION) from exc
+    if result.get("kept"):
+        return {"key": key, "saved": False, "reason": "管理员维护的资料，未覆盖或同步"}
     ctx.mutated = True
+    payload: dict[str, Any] = {"key": key, "content": result["content"], "saved": True}
+    if not share:
+        return payload
+
+    from . import memory_link
+
     synced: list[str] = []
-    if args.get("also_in_groups"):
+    if memory_link.share_enabled():
+        allowed = memory_link.load(ctx.user_id, now=ctx.now).share_groups
         for group in ctx.groups:
-            if not group.agent_readable:
+            if (
+                not group.agent_readable
+                or (target and group.group_id != target.group_id)
+                or (allowed and group.group_id not in allowed)
+            ):
                 continue
             try:
                 await remember_member_fact(
@@ -1022,23 +1044,21 @@ async def _remember(ctx: PrivateToolContext, args: dict[str, Any]) -> dict[str, 
                     group.group_id,
                     ctx.user_id,
                     key,
-                    result["content"],
+                    content,
                     now=ctx.now,
                 )
             except (ValueError, PermissionError):
                 continue
             synced.append(group.name)
-    payload: dict[str, Any] = {"key": key, "content": result["content"], "saved": True}
-    if args.get("also_in_groups"):
-        payload["synced_groups"] = synced
-        if synced:
-            from . import memory_link
-
-            # 他明确说“群里也这样”：解除“各处都忘掉”的旧记录，并记一笔流动。
-            memory_link.clear_tombstones_for(
-                ctx.user_id, key, result["content"], now=ctx.now, everywhere=True
-            )
-            memory_link.log_event(ctx.user_id, "share", now=ctx.now, keys=[key], groups=synced)
+    else:
+        payload["reason"] = "管理员已关闭私聊到群聊的记忆共享"
+    payload["synced_groups"] = synced
+    if synced:
+        # 仅本次明确告诉我的内容可同步，不能带上该类别的其他私聊资料。
+        memory_link.clear_tombstones_for(
+            ctx.user_id, key, content, now=ctx.now, everywhere=True
+        )
+        memory_link.log_event(ctx.user_id, "share", now=ctx.now, keys=[key], groups=synced)
     return payload
 
 
@@ -1106,7 +1126,7 @@ async def _still_in_groups(
     for fact in facts:
         if key and fact["key"] != key:
             continue
-        if keyword and keyword not in fact["content"]:
+        if keyword and remaining_fact(fact["key"], fact["content"], keyword) == fact["content"]:
             continue
         hit.add(names[fact["group_id"]])
     return sorted(hit)

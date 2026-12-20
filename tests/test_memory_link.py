@@ -670,3 +670,140 @@ def test_merged_lists_keep_whole_recent_facts() -> None:
     latest = "蓝色的海岸" * 12
     assert pmem.merge_list_items("以前的旅行" * 12, latest, max_items=8, max_chars=100) == latest
     assert pmem.merge_list_items("看日落、逛书店", "逛书店、泡温泉", max_items=2) == "逛书店、泡温泉"
+
+
+@pytest.mark.asyncio
+async def test_explicit_sync_only_carries_this_request(maker, monkeypatch) -> None:
+    monkeypatch.setattr(memory_handler, "now_beijing", lambda: NOW)
+    async with maker() as session:
+        ctx = await _tool_ctx(session)
+        await _run(ctx, "remember_about_me", key="skill", content="绘画")
+        await _run(ctx, "remember_about_me", key="skill", content="钢琴", also_in_groups=True)
+        group = await session.scalar(
+            select(AgentMemory).where(
+                AgentMemory.group_id == G_ON, AgentMemory.memory_key == "skill"
+            )
+        )
+        assert group.content == "钢琴"
+        private = await pmem.list_facts(session, USER, now=NOW)
+        assert private[0].content == "绘画、钢琴"
+
+        await _run(ctx, "forget_about_me", key="skill", keyword="钢琴")
+        await memory_handler.handle(
+            "remember_about_me", {"key": "skill", "content": "陶艺"},
+            _group_ctx(G_ON, USER, session),
+        )
+        assert group.content == "钢琴、陶艺"
+        assert private[0].content == "绘画、陶艺"
+        assert link.suppressed(USER, "skill", "钢琴", now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_explicit_sync_obeys_switch_and_manual_protection(maker, monkeypatch) -> None:
+    async with maker() as session:
+        ctx = await _tool_ctx(session)
+        monkeypatch.setattr(bridge.private_agent_config, "memory_link_share", False)
+        result = await _run(
+            ctx, "remember_about_me", key="skill", content="画画", also_in_groups=True
+        )
+        assert result["result"]["synced_groups"] == []
+        row = (await pmem.list_facts(session, USER, now=NOW))[0]
+        row.source_kind = "manual"
+        link.add_tombstone(USER, key="skill", keyword="滑冰", scope="private", now=NOW)
+        monkeypatch.setattr(bridge.private_agent_config, "memory_link_share", True)
+        result = await _run(
+            ctx, "remember_about_me", key="skill", content="滑冰", also_in_groups=True
+        )
+        assert not result["result"]["saved"] and row.content == "画画"
+        assert link.suppressed(USER, "skill", "滑冰", now=NOW)
+        assert await session.scalar(
+            select(AgentMemory).where(
+                AgentMemory.group_id == G_ON, AgentMemory.memory_key == "skill"
+            )
+        ) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_group", [True, False])
+async def test_append_does_not_revive_expired_items(maker, in_group) -> None:
+    async with maker() as session:
+        async def save(text, now):
+            if in_group:
+                return await memory_handler.remember_member_fact(
+                    session, G_ON, USER, "skill", text, now=now
+                )
+            return await pmem.remember(session, USER, "skill", text, now=now)
+
+        await save("钢琴", NOW - timedelta(days=1000))
+        await session.flush()
+        assert (await save("羽毛球", NOW))["content"] == "羽毛球"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_group", [True, False])
+async def test_forget_two_items_preserves_the_third(maker, in_group) -> None:
+    async with maker() as session:
+        items = "小提琴、长笛、书法"
+        if in_group:
+            await memory_handler.remember_member_fact(
+                session, G_ON, USER, "skill", items, now=NOW
+            )
+            outcome = await memory_handler.forget_member_facts(
+                session, G_ON, USER, raw_key="skill", keyword="提琴、长笛"
+            )
+        else:
+            await pmem.remember(session, USER, "skill", items, now=NOW)
+            outcome = await pmem.forget(session, USER, key="skill", keyword="提琴、长笛")
+        assert outcome["trimmed"] == ["skill"]
+        assert await session.scalar(
+            select(AgentMemory.content).where(AgentMemory.memory_key == "skill")
+        ) == "书法"
+
+
+def test_relearning_one_item_does_not_clear_others() -> None:
+    link.add_tombstone(USER, key="skill", keyword="提琴、长笛", scope="private", now=NOW)
+    assert link.suppressed(USER, "skill", "小提琴", now=NOW)
+    assert link.text_suppressed(USER, "我以前会吹长笛", now=NOW)
+    link.clear_tombstones_for(USER, "skill", "小提琴", now=NOW, everywhere=False)
+    assert not link.suppressed(USER, "skill", "小提琴", now=NOW)
+    assert link.suppressed(USER, "skill", "长笛", now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_compaction_starts_over_after_profile_expiry(maker) -> None:
+    async with maker() as session:
+        profiles = await memory._prefetch_profiles(session, G_ON)
+        row = profiles[USER, "hobby"]
+        row.expires_at = NOW - timedelta(days=1)
+        row.evidence_message_ids = [12, 13]
+        row.access_count = 8
+        facts = [
+            {"user_id": USER, "key": "hobby", "content": "读书", "evidence_message_ids": [20]}
+        ]
+        memory._store_model_facts(session, G_ON, facts, {20}, {USER}, {20: USER}, NOW, profiles)
+        assert row.content == "读书"
+        assert row.evidence_message_ids == [20]
+        assert row.access_count == 0
+
+
+@pytest.mark.asyncio
+async def test_one_time_sync_intersects_user_scope_and_named_group(maker) -> None:
+    async with maker() as session:
+        await _add_second_group(session)
+        ctx = await _tool_ctx(session)
+
+        async def share(text, **extra):
+            return await _run(
+                ctx, "remember_about_me", key="skill", content=text, also_in_groups=True, **extra
+            )
+
+        link.set_share_groups(USER, [G_TWO], now=NOW)
+        assert (await share("下棋"))["result"]["synced_groups"] == ["第二个群"]
+        assert (await share("书法", group="开着的群"))["result"]["synced_groups"] == []
+        link.set_share_groups(USER, [], now=NOW)
+        assert (await share("弹琴", group="开着的群"))["result"]["synced_groups"] == ["开着的群"]
+        assert not (await share("羽毛球", group="群"))["ok"]
+        rows = await session.execute(
+            select(AgentMemory.group_id, AgentMemory.content).where(AgentMemory.memory_key == "skill")
+        )
+        assert dict(rows.all()) == {None: "下棋、书法、弹琴", G_ON: "弹琴", G_TWO: "下棋"}

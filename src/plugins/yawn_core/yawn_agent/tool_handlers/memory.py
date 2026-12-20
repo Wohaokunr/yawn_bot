@@ -103,8 +103,8 @@ async def _shared_profile_items(
     return items
 
 
-async def _mirror_self_fact(
-    session: Any, group_id: int, user_id: int, result: dict[str, Any], *, now: Any
+async def _mirror_self_fact(  # noqa: PLR0913
+    session: Any, group_id: int, user_id: int, key: str, content: str, *, now: Any
 ) -> None:
     """群里亲口让我记住的关于他自己的事，私聊里也记着（单向：群 → 私聊，memory_link）。
 
@@ -114,10 +114,6 @@ async def _mirror_self_fact(
     from .. import memory_link, private_memory
 
     if not memory_link.enabled():
-        return
-    key = str(result.get("key") or "")
-    content = str(result.get("content") or "")
-    if not key or not content:
         return
     memory_link.clear_tombstones_for(
         user_id, key, content, now=now, everywhere=True, group_id=group_id
@@ -514,25 +510,27 @@ async def handle(  # noqa: C901, PLR0912, PLR0915
             raise PermissionError("记忆写入需要数据库会话")
         if context.actor_user_id is None:
             raise PermissionError("记忆写入需要明确的调用者")
+        # 只传这次自述。群里合并后的旧列表可能包含私聊已经忘掉的内容。
+        content = str(args.get("content") or "")
         result = await remember_member_fact(
             session,
             group_id,
             int(context.actor_user_id),
             str(args.get("key") or ""),
-            str(args.get("content") or ""),
+            content,
             now=now,
             receiver=receiver,
         )
         if receiver is None:
             await _mirror_self_fact(
-                session, group_id, int(context.actor_user_id), result, now=now
+                session, group_id, int(context.actor_user_id), result["key"], content, now=now
             )
         else:
             from ..group_memory_filters import update_filter
 
             await update_filter(
                 session, receiver, int(context.actor_user_id), now=now,
-                key=result["key"], remember=result["content"],
+                key=result["key"], remember=content,
             )
         dbg(
             f"群 {group_id} remember_about_me: 成员 {context.actor_user_id} "

@@ -594,6 +594,13 @@ def merge_daily_summary(existing: str, addition: str, *, max_chars: int = 2000) 
     return f"{old}\n{new}"[-max_chars:]
 
 
+def active_fact_content(row: AgentMemory, now: datetime) -> str:
+    """清理任务运行前，已过期的旧行只能复用主键，不能参与新事实合并。"""
+    if row.expires_at is not None and row.expires_at < now:
+        return ""
+    return str(row.content or "")
+
+
 def merge_profile_update(
     old_content: str,
     old_confidence: float,
@@ -952,7 +959,8 @@ def _store_model_facts(
             # 管理员手工维护与成员亲口要求记住的事实都优先于自动提取。
             if existing.source_kind in ("manual", "agent"):
                 continue
-            old_content = str(existing.content or "")
+            old_content = active_fact_content(existing, now)
+            correction = correction or not old_content
             if key in LIST_FACT_KEYS:
                 if correction:
                     # 对多值事实，明确纠正意味着用当前自述重建该键，避免被否定的
@@ -988,6 +996,8 @@ def _store_model_facts(
             if corrected:
                 # 被推翻的旧证据不再支撑新事实：只保留本批证据重新累计。
                 existing.evidence_message_ids = evidence[-50:]
+                existing.access_count = 0
+                existing.last_accessed_at = None
                 _demote_corrected_core(existing, now)
             else:
                 merged_ids: list[int] = list(

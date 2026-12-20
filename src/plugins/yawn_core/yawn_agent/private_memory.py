@@ -34,14 +34,14 @@ from ..private_chat_bridge import (
 )
 from .group_memory_filters import load_filters, private_receiver, update_filter
 from .log import dbg, dbg_exc
+from .memory import active_fact_content
 from .memory_hygiene import (
-    is_near_duplicate,
     merge_list_items,
     normalize_list_fact,
     reject_reason,
     sanitize_fact,
 )
-from .memory_self import SELF_FACT_KEYS, SELF_LIST_KEYS
+from .memory_self import SELF_FACT_KEYS, SELF_LIST_KEYS, forget_fact_rows
 from .private_prompt import PRIVATE_MEMORY_RECAP, PRIVATE_MEMORY_SYSTEM
 from .prompt_sections import system_messages
 
@@ -326,11 +326,6 @@ async def remember(  # noqa: PLR0913
     ):
         # 他让我忘掉的事，自动整理不再记回来（memory_link 墓碑）。
         return {"created": False, "key": key, "content": "", "suppressed": True}
-    if memory_scope == PRIVATE_SCOPE and source == "agent":
-        # 他又亲口让我记住：只解私聊里“忘掉”的那条（各处都忘掉的要他说“群里也这样”）。
-        memory_link.clear_tombstones_for(
-            user_id, key, content, now=now, everywhere=False
-        )
     receiver = private_receiver(memory_scope)
     if receiver and source == "auto":
         filters = await load_filters(session, receiver, {user_id}, now)
@@ -339,7 +334,16 @@ async def remember(  # noqa: PLR0913
         ):
             return {"created": False, "key": key, "content": "", "suppressed": True}
     row = await _row_for(session, user_id, key, memory_scope)
-    if receiver and source == "agent" and (row is None or row.source_kind != "manual"):
+    if row is not None and (
+        row.source_kind == "manual" or (source == "auto" and row.source_kind == "agent")
+    ):
+        return {"created": False, "key": key, "content": str(row.content), "kept": True}
+    if memory_scope == PRIVATE_SCOPE and source == "agent":
+        # 他又亲口让我记住：只解私聊里“忘掉”的那条（各处都忘掉的要他说“群里也这样”）。
+        memory_link.clear_tombstones_for(
+            user_id, key, content, now=now, everywhere=False
+        )
+    if receiver and source == "agent":
         await update_filter(
             session, receiver, user_id, now=now, key=key, remember=content
         )
@@ -366,9 +370,7 @@ async def remember(  # noqa: PLR0913
         )
         await session.flush()
         return {"created": True, "key": key, "content": content}
-    if row.source_kind == "manual" or (source == "auto" and row.source_kind == "agent"):
-        return {"created": False, "key": key, "content": str(row.content), "kept": True}
-    old = str(row.content or "")
+    old = active_fact_content(row, now)
     merged = (
         merge_list_items(old, content, max_items=list_keep(user_id))
         if key in LIST_KEYS and source == row.source_kind
@@ -396,37 +398,12 @@ async def forget(  # noqa: PLR0913
 
     if key and not _valid_key(key, memory_scope):
         raise ValueError(f"不支持的记忆类别：{key}")
-    needle = str(keyword or "").strip()
-    rows = (await session.execute(_base_query(user_id, memory_scope))).scalars().all()
-    removed: list[str] = []
-    trimmed: list[str] = []
-    protected: list[str] = []
-    for row in rows:
-        if expected_ids is not None and row.id not in expected_ids:
-            continue
-        row_key = str(row.memory_key)
-        content = str(row.content or "")
-        if key and row_key != key:
-            continue
-        if needle and needle not in content and not is_near_duplicate(needle, content):
-            continue
-        if row.source_kind == "manual":
-            protected.append(row_key)
-            continue
-        if needle and row_key in LIST_KEYS:
-            parts = [part for part in content.split("、") if part.strip()]
-            kept = [
-                p for p in parts if needle not in p and not is_near_duplicate(needle, p)
-            ]
-            if kept and len(kept) < len(parts):
-                row.content = "、".join(kept)
-                trimmed.append(row_key)
-                continue
-        await session.delete(row)
-        removed.append(row_key)
-    if (receiver := private_receiver(memory_scope)) is not None and (
-        removed or trimmed
-    ):
+    query = _base_query(user_id, memory_scope)
+    if expected_ids is not None:
+        query = query.where(AgentMemory.id.in_(expected_ids))
+    rows = (await session.execute(query)).scalars()
+    result = await forget_fact_rows(session, rows, key=key, keyword=keyword)
+    if (receiver := private_receiver(memory_scope)) is not None and result["changed"]:
         from .context import now_beijing
 
         await update_filter(
@@ -435,15 +412,10 @@ async def forget(  # noqa: PLR0913
             user_id,
             now=now or now_beijing(),
             key=key,
-            keyword=needle or None,
+            keyword=str(keyword or "").strip() or None,
         )
     await session.flush()
-    return {
-        "removed": sorted(removed),
-        "trimmed": sorted(trimmed),
-        "protected": sorted(protected),
-        "changed": bool(removed or trimmed),
-    }
+    return result
 
 
 async def purge_user(session: Any, user_id: int) -> int:

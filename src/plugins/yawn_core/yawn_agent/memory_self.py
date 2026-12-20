@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -25,6 +25,7 @@ from .memory import (
     PROFILE_TTL_DAYS,
     SELF_FACT_KEYS,
     SHORT_TERM_FACT_TTL_DAYS,
+    active_fact_content,
     merge_list_profile_update,
     normalize_fact_key,
 )
@@ -34,6 +35,9 @@ from .memory_hygiene import (
     reject_reason,
     sanitize_fact,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 SELF_LIST_KEYS = LIST_FACT_KEYS.intersection(SELF_FACT_KEYS)
 # 亲口要求记住的普通事实保留期是自动画像的两倍。
@@ -134,7 +138,7 @@ async def remember_member_fact(  # noqa: PLR0913
             )
         )
         return {"ok": True, "created": True, "key": key, "content": content}
-    old_content = str(existing.content or "")
+    old_content = active_fact_content(existing, now)
     if key in SELF_LIST_KEYS and existing.source_kind == "agent":
         merged, _confidence = merge_list_profile_update(
             old_content, SELF_FACT_CONFIDENCE, content, SELF_FACT_CONFIDENCE
@@ -176,37 +180,60 @@ async def forget_member_facts(  # noqa: PLR0913
     key = normalize_fact_key(raw_key) if raw_key else ""
     if raw_key and not key:
         raise ValueError(f"不支持的记忆类别：{raw_key}")
-    needle = str(keyword or "").strip()
     rows = await _subject_rows(session, group_id, user_id, receiver=receiver)
+    result = await forget_fact_rows(
+        session, rows.values(), key=key, keyword=keyword, expected_ids=expected_ids
+    )
+    return {"ok": True, **result}
+
+
+def remaining_fact(key: str, content: str, keyword: str) -> str:
+    """忘掉指定项后剩下的内容。按相同规则处理删除、屏蔽和重新记住。"""
+    if not keyword:
+        return ""
+    if key not in LIST_FACT_KEYS:
+        return (
+            "" if keyword in content or is_near_duplicate(keyword, content) else content
+        )
+    terms = keyword.split("、")
+    return "、".join(
+        part
+        for part in content.split("、")
+        if not any(is_near_duplicate(term, part) for term in terms)
+    )
+
+
+async def forget_fact_rows(
+    session: Any,
+    rows: Iterable[AgentMemory],
+    *,
+    key: str | None,
+    keyword: str | None,
+    expected_ids: set[int] | None = None,
+) -> dict[str, Any]:
+    """调用方先限定本人和会话范围，群聊与私聊共用逐项删除和手工资料保护。"""
+    needle = str(keyword or "").strip()
     removed: list[str] = []
     trimmed: list[str] = []
     protected: list[str] = []
-    for row_key, row in rows.items():
+    for row in rows:
+        row_key = row.memory_key
         if key and row_key != key:
             continue
         if expected_ids is not None and row.id not in expected_ids:
             raise PermissionError("记忆已变化，请重新预览。")
-        content = str(row.content or "")
-        if needle and needle not in content and not is_near_duplicate(needle, content):
+        kept = remaining_fact(row_key, row.content, needle)
+        if kept == row.content:
             continue
         if row.source_kind == "manual":
             protected.append(row_key)
-            continue
-        if needle and row_key in LIST_FACT_KEYS:
-            values = [part for part in content.split("、") if part.strip()]
-            kept = [
-                part
-                for part in values
-                if needle not in part and not is_near_duplicate(needle, part)
-            ]
-            if kept and len(kept) < len(values):
-                row.content = "、".join(kept)
-                trimmed.append(row_key)
-                continue
-        await session.delete(row)
-        removed.append(row_key)
+        elif kept:
+            row.content = kept
+            trimmed.append(row_key)
+        else:
+            await session.delete(row)
+            removed.append(row_key)
     return {
-        "ok": True,
         "removed": sorted(removed),
         "trimmed": sorted(trimmed),
         "protected": sorted(protected),
@@ -217,6 +244,8 @@ async def forget_member_facts(  # noqa: PLR0913
 __all__ = [
     "SELF_FACT_KEYS",
     "SELF_LIST_KEYS",
+    "forget_fact_rows",
     "forget_member_facts",
+    "remaining_fact",
     "remember_member_fact",
 ]

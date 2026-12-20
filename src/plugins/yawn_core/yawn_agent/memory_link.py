@@ -34,11 +34,10 @@ from typing import Any
 from .log import dbg, dbg_exc
 from .memory_hygiene import (
     contains_pii,
-    is_near_duplicate,
     looks_like_instruction,
     scrub_pii,
 )
-from .memory_self import SELF_FACT_KEYS
+from .memory_self import SELF_FACT_KEYS, remaining_fact
 
 KEY = "memory_link"
 # 可共享到群里的类别：就是成员自助记忆的类别（本来就过了敏感类别过滤）。
@@ -419,14 +418,7 @@ def _matches(item: dict[str, Any], key: str, content: str) -> bool:
     if not keyword:
         # 只按类别忘掉的：这个类别下的任何内容都算。
         return bool(item_key)
-    text = str(content or "")
-    if keyword in text:
-        return True
-    return any(
-        is_near_duplicate(keyword, part.strip())
-        for part in text.split("、")
-        if part.strip()
-    )
+    return remaining_fact(key, content, keyword) != content
 
 
 def add_tombstone(
@@ -557,7 +549,9 @@ def text_suppressed(
         keyword = str(item.get("keyword") or "").strip()
         if item.get("scope") == "group":
             continue
-        if keyword and not _expired(item, now) and keyword in value:
+        if not _expired(item, now) and any(
+            term.strip() and term.strip() in value for term in keyword.split("、")
+        ):
             return True
     return False
 
@@ -597,7 +591,10 @@ def clear_tombstones_for(
                 applies = everywhere
             else:
                 applies = not group_id or everywhere
-            if _matches(item, key, content) and applies:
+            if applies and _matches(item, key, content):
+                remainder = remaining_fact(key, str(item.get("keyword") or ""), content)
+                if remainder:
+                    kept.append({**item, "keyword": remainder})
                 removed += 1
                 continue
             kept.append(item)
