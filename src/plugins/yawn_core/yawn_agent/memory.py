@@ -61,6 +61,7 @@ from .memory_access import access_half_life_factor
 from .memory_hygiene import (
     contains_pii,
     is_near_duplicate,
+    merge_list_items,
     looks_like_instruction,
     normalize_list_fact,
     reject_reason,
@@ -196,7 +197,6 @@ _KNOWN_FACTS_LIMIT = 40
 _KNOWN_FACT_CHARS = 80
 # 调度器/手动整理一次最多连续处理的批次数，积压时不必等多个 tick。
 BACKLOG_MAX_BATCHES = 5
-_LIST_FACT_SEPARATOR = "、"
 _LIST_FACT_MAX = 5
 _RECURRING_TOPIC_MAX = 3
 _CORE_FACT_KEYS = frozenset({"display_name", "preferred_address"})
@@ -626,46 +626,10 @@ def merge_list_profile_update(
     *,
     max_items: int = _LIST_FACT_MAX,
 ) -> tuple[str, float]:
-    """多值画像合并：新值追加而非覆盖，超出上限时淘汰最旧值。
-
-    值以「、」连接存储；新旧互为子串视为同一事实的详略表述，保留更长
-    版本，避免"爬山"与"喜欢爬山"并存。
-    """
-
-    values = [
-        item.strip()
-        for item in (old_content or "").split(_LIST_FACT_SEPARATOR)
-        if item.strip()
-    ]
-    new = normalize_list_fact(new_content or "", separator=_LIST_FACT_SEPARATOR)
-    if _LIST_FACT_SEPARATOR in new:
-        # 模型一次给出多个值（"爬山、游泳"）时逐个合并，而不是当作一个整体值。
-        content, merged_confidence = _LIST_FACT_SEPARATOR.join(values), old_confidence
-        for part in new.split(_LIST_FACT_SEPARATOR):
-            content, merged_confidence = merge_list_profile_update(
-                content,
-                merged_confidence,
-                part,
-                new_confidence,
-                max_items=max_items,
-            )
-        return content, merged_confidence
-    confidence = max(old_confidence, new_confidence)
-    if not values:
-        return new, confidence
-    if not new:
-        return _LIST_FACT_SEPARATOR.join(values), confidence
-    for index, value in enumerate(values):
-        if new == value:
-            return _LIST_FACT_SEPARATOR.join(values), confidence
-        # 互为子串或只是轻微改写（"玩原神"/"在玩原神"）都视为同一事实。
-        if is_near_duplicate(new, value):
-            if len(new) > len(value):
-                values[index] = new
-            return _LIST_FACT_SEPARATOR.join(values), confidence
-    values.append(new)
-    del values[: max(0, len(values) - max(int(max_items), 1))]
-    return _LIST_FACT_SEPARATOR.join(values), confidence
+    return (
+        merge_list_items(old_content, new_content, max_items=max_items),
+        max(old_confidence, new_confidence),
+    )
 
 
 def _maybe_promote_core(row: AgentMemory) -> None:
@@ -955,7 +919,7 @@ def _store_model_facts(
             continue
         content = sanitize_fact(raw_content) or ""
         if key in _LIST_FACT_KEYS:
-            content = normalize_list_fact(content, separator=_LIST_FACT_SEPARATOR)
+            content = normalize_list_fact(content)
         if not content:
             continue
         if _forgotten_by_member(user_id, key, content, group_id=group_id, now=now, scoped_filters=scoped_filters):

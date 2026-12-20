@@ -279,16 +279,7 @@ async def load_context(
     shared_rows: list[AgentMemory] = []
     if config.cross_group_visibility == "public_summary":
         shared_rows = await repo.load_shared_public_summaries(group_id, now)
-        source_groups = {int(row.group_id or 0) for row in shared_rows}
-        shared_optouts = await repo.load_shared_optouts(source_groups)
-        shared_rows = [
-            row
-            for row in shared_rows
-            if not any(
-                (int(row.group_id or 0), int(user_id)) in shared_optouts
-                for user_id in row.related_user_ids or []
-            )
-        ]
+        shared_rows = await repo.exclude_opted_out(shared_rows)
         shared_rows = select_shared_summaries(shared_rows)
 
     ordered: list[tuple[AgentMemory, str]] = []

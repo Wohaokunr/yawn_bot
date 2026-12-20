@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -403,6 +404,7 @@ async def test_muted_group_and_no_group_talk(maker) -> None:
         recalled = await _run(ctx, "recall", query="爬山", where="groups")
     assert "爬山" not in quiet.render() and "group_profile" not in quiet.payload
     assert "bonds_in_groups" not in quiet.payload
+    assert "明哥" not in quiet.render_stable()
     assert quiet.payload["memory_rules"]["no_group_talk"] is True
     assert recalled["result"]["in_groups"] == []
 
@@ -599,3 +601,37 @@ async def test_my_data_summary_mentions_shared_categories(maker) -> None:
         shared = await _run(ctx, "my_data", action="summary")
     assert plain["result"]["where"] == "这些只在私聊里用，不会出现在群里"
     assert "「爱好」群里的我也知道" in shared["result"]["where"]
+
+
+@pytest.mark.asyncio
+async def test_private_prompt_keeps_namesakes_separate_and_excludes_other_scopes(maker) -> None:
+    async with maker() as session:
+        await _add_second_group(session)
+        second = await session.get(BotGroup, G_TWO)
+        second.group_name = "开着的群"
+        other_bot = _profile(G_ON, "skill", "其他分区的事实")
+        other_bot.scope = "gg00000000000001"
+        internal = _profile(G_ON, "dislike", "非公开笔记")
+        internal.visibility = "private"
+        session.add_all([other_bot, internal])
+        await session.commit()
+        context = await pctx.build_private_context(session, USER, bot_id=BOT, nickname="小明", now=NOW)
+        stable = context.render_stable()
+        member = await session.scalar(select(UserGroup).filter_by(user_id=USER, group_id=G_TWO))
+        member.last_seen_at = NOW + timedelta(minutes=5)
+        await session.commit()
+        later = await pctx.build_private_context(session, USER, bot_id=BOT, nickname="小明", now=NOW)
+
+    assert stable == later.render_stable()
+    assert "其他分区的事实" not in stable and "非公开笔记" not in stable
+    groups = [item for item in json.loads(stable)["groups"] if "开着的群" in item["name"]]
+    assert [g["name"] for g in groups] == ["开着的群（1）", "开着的群（2）"]
+    assert groups[0]["bot_bonds"]["calls_you"] == "眠眠" and "card" not in groups[0]
+    assert groups[1]["card"] == "明哥" and "bot_bonds" not in groups[1]
+    assert len(stable) <= pctx.CONTEXT_CHAR_BUDGET
+
+
+def test_merged_lists_keep_whole_recent_facts() -> None:
+    latest = "蓝色的海岸" * 12
+    assert pmem.merge_list_items("以前的旅行" * 12, latest, max_items=8, max_chars=100) == latest
+    assert pmem.merge_list_items("看日落、逛书店", "逛书店、泡温泉", max_items=2) == "逛书店、泡温泉"

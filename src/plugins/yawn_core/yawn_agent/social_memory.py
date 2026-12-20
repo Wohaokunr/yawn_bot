@@ -176,3 +176,50 @@ def speaker_view(speaker: dict[str, Any]) -> dict[str, Any]:
     if unassigned:
         view["memories"] = unassigned
     return view
+
+
+def private_view(stable: dict[str, Any]) -> dict[str, Any]:
+    """私聊先认人，再按共同群放回当时的称呼、关系和话题。群名在读取时已消歧。"""
+    view: dict[str, Any] = {}
+    user = dict(stable.get("user", {}))
+    if relationship := stable.get("relationship"):
+        user["bot_bonds"] = relationship
+    facts = [*stable.get("told_you_in_private", []), *stable.get("group_profile", [])]
+    if facts:
+        user["facts"] = facts
+    if user:
+        view["user"] = user
+
+    groups = _private_groups(stable)
+    if groups:
+        view["groups"] = groups
+    for key in ("memory_conflicts", "memory_rules"):
+        if key in stable:
+            view[key] = stable[key]
+    return view
+
+
+def _private_groups(stable: dict[str, Any]) -> list[dict[str, Any]]:
+    groups = {name: {"name": name} for name in stable.get("groups", [])}
+
+    def split(entry: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        item = dict(entry)
+        name = item.pop("group")
+        return groups.setdefault(name, {"name": name}), item
+
+    for entry in stable.get("names_in_groups", []):
+        group, card = split(entry)
+        group.update(card)
+    for entry in stable.get("bonds_in_groups", []):
+        group, bond = split(entry)
+        if place := bond.pop("my_place", None):
+            group["my_place"] = place
+        if bond:
+            group["bot_bonds"] = bond
+    for entry in stable.get("people_you_both_know", []):
+        group, peer = split(entry)
+        group.setdefault("people_you_both_know", []).append(peer)
+    for entry in stable.get("group_happenings", []):
+        group, happening = split(entry)
+        group["group_happenings"] = happening
+    return [groups[name] for name in sorted(groups)]

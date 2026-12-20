@@ -15,11 +15,12 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from .. import affinity
 from ..checkin_service import checkin_overview
@@ -32,9 +33,11 @@ from ..data_models.chat_session import ChatSession
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.user_group import UserGroup
 from .bot_bond import bond_summary
+from .context_repository import AgentContextRepository
+from .group_memory_scope import qq_memory_clauses
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
 from .private_memory import PRIVATE_SCOPE, person_facts
-from .social_memory import group_positions
+from .social_memory import group_positions, private_view
 
 # 每一层上下文的字符上限（JSON）：长期资料一份、本轮资料一份。
 CONTEXT_CHAR_BUDGET = 2400
@@ -120,7 +123,7 @@ class PrivateContext:
         }
 
     def render_stable(self) -> str:
-        stable = _fit_layer(self.stable(), _STABLE_TRIM)
+        stable = private_view(self.stable())
         return json.dumps(stable, ensure_ascii=False, separators=(",", ":")) if stable else ""
 
     def render_volatile(self) -> str:
@@ -153,19 +156,35 @@ async def shared_groups(session: Any, user_id: int) -> list[SharedGroup]:
                 (AgentPrivacy.group_id == UserGroup.group_id)
                 & (AgentPrivacy.user_id == UserGroup.user_id),
             )
-            .where(UserGroup.user_id == user_id, UserGroup.is_active.is_(True))
-            .order_by(UserGroup.last_seen_at.desc().nullslast())
+            .where(
+                BotGroup.platform == "qq",
+                UserGroup.user_id == user_id,
+                UserGroup.is_active.is_(True),
+            )
+            .order_by(UserGroup.last_seen_at.desc().nullslast(), UserGroup.group_id)
         )
     ).all()
-    return [
+    groups = [
         SharedGroup(
             group_id=int(group_id),
-            name=str(group_name or f"群 {group_id}"),
+            name=_safe_text(group_name, 40) or "未命名群",
             agent_readable=bool(enabled) and not bool(opted_out),
             nickname=str(nickname) if nickname else None,
         )
         for group_id, nickname, group_name, enabled, opted_out in rows
     ]
+    # 群名可重复且会变。消歧序号按内部 ID 排，与当轮活跃度无关，ID 不进长期资料。
+    names = Counter(item.name for item in groups)
+    taken = set(names)
+    for item in sorted(groups, key=lambda group: group.group_id):
+        if names[item.name] == 1:
+            continue
+        index = 1
+        while (name := f"{item.name}（{index}）") in taken:
+            index += 1
+        item.name = name
+        taken.add(name)
+    return groups
 
 
 async def superuser_tool_groups(
@@ -189,6 +208,7 @@ async def superuser_tool_groups(
                 .outerjoin(
                     GroupAgentConfig, GroupAgentConfig.group_id == BotGroup.group_id
                 )
+                .where(BotGroup.platform == "qq")
                 .order_by(BotGroup.last_active_at.desc().nullslast(), BotGroup.group_id)
             )
         ).all()
@@ -245,10 +265,11 @@ async def group_profile_facts(
                 select(AgentMemory)
                 .where(
                     AgentMemory.group_id.in_(group_ids),
+                    *qq_memory_clauses(),
                     AgentMemory.subject_user_id == user_id,
                     AgentMemory.memory_type.in_(_PROFILE_TYPES),
                 )
-                .order_by(AgentMemory.salience.desc(), AgentMemory.updated_at.desc())
+                .order_by(AgentMemory.salience.desc(), AgentMemory.updated_at.desc(), AgentMemory.id.desc())
                 .limit(60)
             )
         )
@@ -257,7 +278,7 @@ async def group_profile_facts(
     )
     by_key: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    for row in rows:
+    for row in await AgentContextRepository(session).exclude_opted_out(rows):
         if row.expires_at is not None and row.expires_at < now:
             continue
         key = str(row.memory_key)
@@ -331,7 +352,7 @@ async def group_bonds(
     except Exception:  # noqa: BLE001 - 关系表未迁移时整段跳过
         return []
     positions = await group_positions(
-        session, {int(bond.group_id) for bond in rows}, now=now, bot_id=bot_id
+        session, set(readable), now=now, bot_id=bot_id
     )
     views: list[tuple[float, dict[str, Any]]] = []
     for bond in rows:
@@ -340,7 +361,7 @@ async def group_bonds(
             "group": readable[int(bond.group_id)].name,
             "stage": summary["stage_label"],
         }
-        if place := positions.get((int(bond.group_id), bot_id)):
+        if place := positions.pop((int(bond.group_id), bot_id), None):
             view["my_place"] = place
         for source, target in (
             ("label", "label"),
@@ -364,15 +385,19 @@ async def group_bonds(
         if boundaries:
             view["boundaries"] = boundaries
         views.append((float(summary["familiarity"]), view))
-    views.sort(key=lambda item: -item[0])
+    for (group_id, _bot), place in positions.items():
+        views.append((0, {"group": readable[group_id].name, "my_place": place}))
+    views.sort(key=lambda item: (-item[0], item[1]["group"]))
     return [view for _score, view in views]
 
 
 def _fit(payload: dict[str, Any]) -> dict[str, Any]:
-    """去掉空列表；真正的裁剪按层做（``render_stable`` / ``render_volatile``）。"""
+    """长期层按最终投影裁剪一次；本轮层还会增加附件，留到渲染时再裁。"""
 
     for key in [key for key, value in payload.items() if value in ([], {}, None)]:
         payload.pop(key, None)
+    stable = {key: payload.pop(key) for key in STABLE_KEYS if key in payload}
+    payload.update(_fit_layer(stable, _STABLE_TRIM, personal=True))
     return payload
 
 
@@ -396,56 +421,26 @@ _VOLATILE_TRIM = (
 )
 
 
-def _fit_layer(layer: dict[str, Any], order: tuple[str, ...]) -> dict[str, Any]:
-    """按优先级把一层裁到字符预算（从列表尾部一条条去掉）；不改原 payload。"""
+def _fit_layer(
+    layer: dict[str, Any], order: tuple[str, ...], *, personal: bool = False
+) -> dict[str, Any]:
+    """调用方传入新字典，只替换超预算的列表，不改原列表及其中的记录。"""
 
-    layer = {
-        key: (list(value) if isinstance(value, list) else value)
-        for key, value in layer.items()
-    }
+    def fits() -> bool:
+        view = private_view(layer) if personal else layer
+        return len(json.dumps(view, ensure_ascii=False, separators=(",", ":"))) <= CONTEXT_CHAR_BUDGET
 
-    def size() -> int:
-        return len(json.dumps(layer, ensure_ascii=False, separators=(",", ":")))
-
+    if fits():
+        return layer
     for key in order:
-        while size() > CONTEXT_CHAR_BUDGET and isinstance(layer.get(key), list) and layer[key]:
-            layer[key] = layer[key][:-1]
-        if key in layer and not layer[key]:
-            layer.pop(key, None)
+        while isinstance(layer.get(key), list) and layer[key]:
+            if len(layer[key]) == 1:
+                del layer[key]
+            else:
+                layer[key] = layer[key][:-1]
+            if fits():
+                return layer
     return layer
-
-
-async def _names_in_group(
-    session: Any, group_id: int, user_ids: set[int]
-) -> dict[int, str]:
-    """群名片优先，没有就用 QQ 昵称；都没有的不给（不报 QQ 号）。"""
-
-    if not user_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(UserGroup.user_id, UserGroup.group_nickname, BotUser.nickname)
-            .outerjoin(BotUser, BotUser.user_id == UserGroup.user_id)
-            .where(UserGroup.group_id == group_id, UserGroup.user_id.in_(sorted(user_ids)))
-        )
-    ).all()
-    names: dict[int, str] = {}
-    for uid, card, nickname in rows:
-        name = _safe_text(card or nickname, 20)
-        if name:
-            names[int(uid)] = name
-    return names
-
-
-async def _opted_out(session: Any, group_id: int) -> set[int]:
-    rows = (
-        await session.execute(
-            select(AgentPrivacy.user_id).where(
-                AgentPrivacy.group_id == group_id, AgentPrivacy.opted_out.is_(True)
-            )
-        )
-    ).scalars()
-    return {int(uid) for uid in rows}
 
 
 async def people_you_both_know(
@@ -465,71 +460,53 @@ async def people_you_both_know(
     readable = {item.group_id: item for item in groups if item.agent_readable}
     if not readable:
         return []
+    other = case(
+        (AgentRelation.subject_user_id == user_id, AgentRelation.object_user_id),
+        else_=AgentRelation.subject_user_id,
+    )
     try:
-        rows = (
-            (
-                await session.execute(
-                    select(AgentRelation)
-                    .where(
-                        AgentRelation.group_id.in_(sorted(readable)),
-                        (AgentRelation.subject_user_id == user_id)
-                        | (AgentRelation.object_user_id == user_id),
-                        AgentRelation.relation_type.in_(RELATION_TYPE_CHOICES),
-                        AgentRelation.last_seen_at
-                        >= now - timedelta(days=RELATION_TTL_DAYS),
-                    )
-                    .order_by(
-                        AgentRelation.confidence.desc(),
-                        AgentRelation.evidence_count.desc(),
-                        AgentRelation.id.asc(),
-                    )
-                    .limit(40)
-                )
+        rows = await session.execute(
+            select(AgentRelation, UserGroup.group_nickname, BotUser.nickname)
+            .join(UserGroup, (UserGroup.group_id == AgentRelation.group_id) & (UserGroup.user_id == other))
+            .outerjoin(BotUser, BotUser.user_id == other)
+            .outerjoin(
+                AgentPrivacy,
+                (AgentPrivacy.group_id == AgentRelation.group_id) & (AgentPrivacy.user_id == other),
             )
-            .scalars()
-            .all()
+            .where(
+                AgentRelation.group_id.in_(sorted(readable)),
+                AgentRelation.receiver_bot_id == 0,
+                (AgentRelation.subject_user_id == user_id) | (AgentRelation.object_user_id == user_id),
+                AgentRelation.relation_type.in_(set(RELATION_TYPE_CHOICES) - _QUIET_RELATIONS),
+                AgentRelation.last_seen_at >= now - timedelta(days=RELATION_TTL_DAYS),
+                other != user_id,
+                UserGroup.is_active.is_(True),
+                AgentPrivacy.opted_out.is_not(True),
+            )
+            .order_by(AgentRelation.confidence.desc(), AgentRelation.evidence_count.desc(), AgentRelation.id.asc())
+            .limit(40)
         )
     except Exception:  # noqa: BLE001 - 关系表缺失时整段跳过
         return []
-    picked: list[tuple[int, int, str, str]] = []
-    seen: set[tuple[int, str]] = set()
-    for row in rows:
-        if str(row.relation_type) in _QUIET_RELATIONS:
-            continue
-        other = (
-            int(row.object_user_id)
-            if int(row.subject_user_id) == user_id
-            else int(row.subject_user_id)
-        )
-        if other == user_id or (other, str(row.relation_type)) in seen:
-            continue
-        seen.add((other, str(row.relation_type)))
-        picked.append((int(row.group_id), other, str(row.relation_type), str(row.note or "")))
-        if len(picked) >= MAX_PEOPLE * 2:
-            break
     people: list[dict[str, Any]] = []
-    by_group: dict[int, list[tuple[int, int, str, str]]] = {}
-    for item in picked:
-        by_group.setdefault(item[0], []).append(item)
-    for group_id, items in by_group.items():
-        blocked = await _opted_out(session, group_id)
-        names = await _names_in_group(
-            session, group_id, {other for _g, other, _t, _n in items} - blocked
-        )
-        for _g, other, relation, note in items:
-            name = names.get(other)
-            if not name or other in blocked:
-                continue
-            view: dict[str, Any] = {
-                "name": name,
-                "relation": relation,
-                "group": readable[group_id].name,
-            }
-            clean_note = _safe_text(note, 40)
-            if clean_note:
-                view["note"] = clean_note
-            people.append(view)
-    people = people[:MAX_PEOPLE]
+    seen: set[tuple[int, int, str]] = set()
+    for row, card, nickname in rows:
+        name = _safe_text(card or nickname, 20)
+        peer = row.object_user_id if row.subject_user_id == user_id else row.subject_user_id
+        key = (row.group_id, peer, row.relation_type)
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        view: dict[str, Any] = {
+            "name": name,
+            "relation": row.relation_type,
+            "group": readable[row.group_id].name,
+        }
+        if note := _safe_text(row.note, 40):
+            view["note"] = note
+        people.append(view)
+        if len(people) >= MAX_PEOPLE:
+            break
     people.sort(key=lambda item: (item["group"], item["name"], item["relation"]))
     return people
 
@@ -563,6 +540,8 @@ async def group_happenings(
                 select(AgentMemory)
                 .where(
                     AgentMemory.group_id.in_(sorted(readable)),
+                    AgentMemory.scope == "group",
+                    AgentMemory.visibility == "public",
                     AgentMemory.subject_user_id == 0,
                     AgentMemory.memory_type == "summary",
                     AgentMemory.memory_key.like("public_daily:%"),
@@ -576,7 +555,7 @@ async def group_happenings(
         .all()
     )
     picked: dict[int, dict[str, Any]] = {}
-    for row in rows:
+    for row in await AgentContextRepository(session).exclude_opted_out(rows):
         group_id = int(row.group_id or 0)
         if group_id in picked or (row.expires_at is not None and row.expires_at < now):
             continue
@@ -909,7 +888,6 @@ async def build_private_context(
     # 私聊里亲口说过的优先：同样内容的群画像不再重复，单值类别冲突时记下来。
     profile_all = list(profile)
     profile, conflicts = merge_with_private(profile, private_facts)
-    _record_injected(profile, now)
 
     payload = _base_private_payload(nickname or (user.nickname if user else None), now)
     payload["relationship"] = {
@@ -931,7 +909,7 @@ async def build_private_context(
         }
     _include_private_facts(payload, private_facts)
     if bonds:
-        payload["bonds_in_groups"] = bonds
+        payload["bonds_in_groups"] = bonds[:MAX_GROUPS]
     name_by_id = {item.group_id: item.name for item in groups}
     if profile:
         payload["group_profile"] = [_profile_view(item, name_by_id) for item in profile]
@@ -952,7 +930,9 @@ async def build_private_context(
     if groups:
         # 取最近活跃的几个群，但按群名排序：活跃顺序每说一句话都可能变，会击穿前缀缓存。
         payload["groups"] = sorted(item.name for item in groups[:MAX_GROUPS])
-        names_there = _names_in_groups_view(payload["user"]["name"], groups[:MAX_GROUPS])
+        names_there = _names_in_groups_view(
+            payload["user"]["name"], [item for item in seen_groups[:MAX_GROUPS] if item.agent_readable]
+        )
         if names_there:
             payload["names_in_groups"] = names_there
     rules = _link_digest(link, groups)
@@ -981,7 +961,9 @@ async def build_private_context(
         payload["user"]["call_them"] = call_them
     if assistant:
         payload["assistant"] = [assistant]
-    return PrivateContext(payload=_fit(payload), groups=groups, queries=8)
+    payload = _fit(payload)
+    _record_injected(profile[:len(payload.get("group_profile", []))], now)
+    return PrivateContext(payload=payload, groups=groups, queries=8)
 
 
 def _label(key: str) -> str:
@@ -1064,7 +1046,7 @@ def _record_injected(profile: list[dict[str, Any]], now: datetime) -> None:
     from .memory_access import record_access
 
     with contextlib.suppress(Exception):
-        record_access((int(item.get("id") or 0) for item in profile), now=now)
+        record_access((uid for item in profile for uid in item["ids"]), now=now)
 
 
 def _recap(user_id: int) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Scope Telegram's shared group-memory rows without changing the storage schema."""
+"""可见范围随会话确定。QQ 使用群分区，Telegram 另按实际接收消息的 Bot 分区。"""
 
 from __future__ import annotations
 
@@ -31,6 +31,13 @@ _CURSOR_KIND = "compaction_cursor"
 _CURSOR_KEY = "last_compacted_message"
 MEMORY_CONTRIBUTOR_LIMIT = 7
 MEMORY_MEMBER_CHECK_LIMIT = MEMORY_CONTRIBUTOR_LIMIT + 1
+
+
+def qq_memory_clauses() -> tuple[ColumnElement[bool], ...]:
+    return (
+        AgentMemory.scope == "group",
+        AgentMemory.visibility.in_(("group", "public")),
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -180,6 +180,28 @@ def is_near_duplicate(left: str, right: str, *, threshold: float = 0.75) -> bool
     return similarity(a, b) >= threshold
 
 
+def merge_list_items(
+    old: str, new: str, *, max_items: int, max_chars: int | None = None
+) -> str:
+    """群画像和私聊资料共用。轻微改写保留较完整的说法，超额时按整项淘汰最旧值。"""
+    items = [part.strip() for part in old.split("、") if part.strip()]
+    for part in normalize_list_fact(new).split("、"):
+        if not part:
+            continue
+        for index, value in enumerate(items):
+            if is_near_duplicate(part, value):
+                if len(part) > len(value):
+                    items[index] = part
+                break
+        else:
+            items.append(part)
+    items = items[-max(max_items, 1) :]
+    if max_chars is not None:
+        while len(items) > 1 and len("、".join(items)) > max_chars:
+            items.pop(0)
+    return "、".join(items)
+
+
 def reject_reason(text: str, *, allow_sensitive: bool = False) -> str | None:
     """事实写入前的拒绝原因；None 表示可以写入（写入前仍应 scrub_pii）。"""
 
@@ -235,6 +257,7 @@ __all__ = [
     "is_near_duplicate",
     "is_sensitive_fact",
     "looks_like_instruction",
+    "merge_list_items",
     "normalize_fact_content",
     "normalize_list_fact",
     "reject_reason",

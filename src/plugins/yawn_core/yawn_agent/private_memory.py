@@ -36,6 +36,7 @@ from .group_memory_filters import load_filters, private_receiver, update_filter
 from .log import dbg, dbg_exc
 from .memory_hygiene import (
     is_near_duplicate,
+    merge_list_items,
     normalize_list_fact,
     reject_reason,
     sanitize_fact,
@@ -127,8 +128,14 @@ async def linked_fact_rows(
                 or row.source_kind != "agent"
                 or row.visibility != "private"
                 or row.related_user_ids != [peer.user_id]
-                or reject_reason(row.content)
-                or sanitize_fact(row.content, max_chars=_CONTENT_LIMIT) != row.content
+                or any(
+                    sanitize_fact(part, max_chars=_CONTENT_LIMIT) != part
+                    for part in (
+                        row.content.split("、")
+                        if row.memory_key in LIST_KEYS
+                        else [row.content]
+                    )
+                )
             ):
                 continue
             if any(
@@ -165,15 +172,19 @@ async def person_facts(
     )
     rank = {"auto": 0, "agent": 1, "manual": 2}
     merged: dict[str, dict[str, Any]] = {}
+    keep = list_keep(user_id) if any(row.memory_key in LIST_KEYS for row in rows) else 0
     for row in sorted(
         rows, key=lambda r: (rank.get(r.source_kind, 0), r.updated_at, r.id)
     ):
         item = fact_view(row)
         key = item["key"]
-        if key in LIST_KEYS and key in merged:
-            item["content"] = _merge_list(merged[key]["content"], item["content"])[
-                :_CONTENT_LIMIT
-            ]
+        if key in LIST_KEYS:
+            item["content"] = merge_list_items(
+                merged.get(key, {}).get("content", ""),
+                item["content"],
+                max_items=keep,
+                max_chars=_CONTENT_LIMIT,
+            )
         merged[key] = item
     return [merged[key] for key in SELF_FACT_KEYS if key in merged]
 
@@ -292,15 +303,6 @@ def list_keep(user_id: int | None) -> int:
         return LIST_ITEMS
 
 
-def _merge_list(old: str, new: str, keep: int = LIST_ITEMS) -> str:
-    items = [part for part in old.split("、") if part.strip()]
-    for raw in new.split("、"):
-        part = raw.strip()
-        if part and not any(is_near_duplicate(part, item) for item in items):
-            items.append(part)
-    return "、".join(items[-max(keep, 1) :])
-
-
 async def remember(  # noqa: PLR0913
     session: Any,
     user_id: int,
@@ -367,7 +369,7 @@ async def remember(  # noqa: PLR0913
         return {"created": False, "key": key, "content": str(row.content), "kept": True}
     old = str(row.content or "")
     merged = (
-        _merge_list(old, content, list_keep(user_id))
+        merge_list_items(old, content, max_items=list_keep(user_id))
         if key in LIST_KEYS and source == row.source_kind
         else content
     )

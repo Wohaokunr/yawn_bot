@@ -14,7 +14,11 @@ from typing import Any
 from sqlalchemy import select
 
 from ..data_models.agent_memory import AgentMemory, AgentPrivacy
-from .group_memory_scope import SCOPED_GROUP_VISIBILITY, TelegramMemoryReceiver
+from .group_memory_scope import (
+    SCOPED_GROUP_VISIBILITY,
+    TelegramMemoryReceiver,
+    qq_memory_clauses,
+)
 from .memory import (
     PROFILE_TTL_DAYS,
     SHORT_TERM_FACT_TTL_DAYS,
@@ -79,7 +83,7 @@ async def _subject_rows(
                             AgentMemory.related_user_ids == [user_id],
                         )
                         if receiver
-                        else ()
+                        else qq_memory_clauses()
                     ),
                 )
             )

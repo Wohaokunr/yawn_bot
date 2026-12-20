@@ -34,6 +34,8 @@ from ..permission import check_feature_permission
 from ..platform.identity import Platform
 from ..superuser import superuser_full_access
 from . import private_memory
+from .context_repository import AgentContextRepository
+from .group_memory_scope import qq_memory_clauses
 from .memory_hygiene import contains_pii, looks_like_instruction, scrub_pii
 from .memory_self import SELF_FACT_KEYS, forget_member_facts, remember_member_fact
 from .private_computer import COMPUTER_TOOL_SPECS
@@ -1239,6 +1241,7 @@ async def _group_recent(ctx: PrivateToolContext, raw: str) -> dict[str, Any]:
                 select(AgentMemory)
                 .where(
                     AgentMemory.group_id == group.group_id,
+                    *qq_memory_clauses(),
                     AgentMemory.subject_user_id == 0,
                     AgentMemory.memory_type == "summary",
                     AgentMemory.memory_key.like("daily:%")
@@ -1251,7 +1254,8 @@ async def _group_recent(ctx: PrivateToolContext, raw: str) -> dict[str, Any]:
         .scalars()
         .all()
     )
-    summaries = [item for _, item in recent_summary_projection(rows, ctx.now)]
+    visible = await AgentContextRepository(ctx.session).exclude_opted_out(rows)
+    summaries = [item for _, item in recent_summary_projection(visible, ctx.now)]
     payload: dict[str, Any] = {"group": group.name, "summaries": summaries, "empty": not summaries}
     link = _link(ctx)
     if link is not None and not link.group_visible_in_private(group.group_id):

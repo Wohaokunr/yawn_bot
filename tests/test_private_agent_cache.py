@@ -22,6 +22,7 @@ from test_private_agent import (
     AgentPrivacy,
     ChatMessage,
     ChatSession,
+    UserGroup,
     _Bot,
     _message,
     _no_sleep,
@@ -356,7 +357,14 @@ async def test_group_memory_flows_into_private_context(maker) -> None:
     lines = payload["recent_in_groups"]
     assert [item["said"] for item in lines] == ["我明天要去面试了好紧张"]
     # 长期资料里有关系和近况，本轮资料里有他刚说的话。
-    assert "people_you_both_know" in context.render_stable()
+    stable = json.loads(context.render_stable())
+    group = next(item for item in stable["groups"] if item["name"] == "开着的群")
+    assert "group_profile" not in stable and "bonds_in_groups" not in stable
+    assert stable["user"]["facts"][0]["content"] == "喜欢猫"
+    assert group["bot_bonds"]["calls_you"] == "眠眠"
+    assert group["people_you_both_know"][0]["name"] == "别人"
+    assert group["group_happenings"]["what"] == happenings[0]["what"]
+    assert "recent_in_groups" not in stable
     assert "recent_in_groups" in context.render_volatile()
 
 
@@ -835,3 +843,23 @@ def test_usage_snapshot_includes_tool_disclosure_counts():
     pcache.record_tool("open", "time")
     snap = pcache.usage_snapshot()
     assert snap["tools"]["open"] == {"time": 2}
+
+
+@pytest.mark.asyncio
+async def test_private_context_drops_departed_peers_and_summaries_with_optouts(maker) -> None:
+    from sqlalchemy import select
+
+    async with maker() as session:
+        await _seed_group_memory(session)
+        peer = await session.scalar(select(UserGroup).filter_by(group_id=G_ON, user_id=OTHER))
+        peer.is_active = False
+        await session.commit()
+        groups = await pctx.shared_groups(session, USER)
+        assert not await pctx.people_you_both_know(session, USER, groups, now=NOW)
+        summary = await session.scalar(select(AgentMemory).where(
+            AgentMemory.group_id == G_ON, AgentMemory.memory_key.startswith("public_daily:")
+        ))
+        summary.related_user_ids = [USER, OTHER]
+        session.add(AgentPrivacy(group_id=G_ON, user_id=OTHER, opted_out=True))
+        await session.commit()
+        assert not await pctx.group_happenings(session, groups, now=NOW, user_id=USER)

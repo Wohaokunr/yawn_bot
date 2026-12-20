@@ -22,6 +22,7 @@ from ..data_models.group_agent_config import GroupAgentConfig
 from ..data_models.group_agent_message import GroupAgentMessage
 from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
+from .group_memory_scope import qq_memory_clauses
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -237,7 +238,7 @@ class AgentContextRepository:
         base = [
             AgentMemory.group_id == group_id,
             AgentMemory.memory_type != "bond",
-            AgentMemory.visibility.in_(("group", "public")),
+            *qq_memory_clauses(),
             (AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now)),
         ]
         focus_condition = (
@@ -292,6 +293,7 @@ class AgentContextRepository:
                     .where(
                         AgentMemory.group_id != group_id,
                         AgentMemory.memory_type == "summary",
+                        AgentMemory.scope == "group",
                         AgentMemory.visibility == "public",
                         AgentMemory.memory_key.startswith("public_daily:"),
                         AgentMemory.expires_at.is_not(None),
@@ -311,21 +313,26 @@ class AgentContextRepository:
             .all()
         )
 
-    async def load_shared_optouts(
-        self, source_groups: set[int]
-    ) -> set[tuple[int, int]]:
-        if not source_groups:
-            return set()
-        return set(
+    async def exclude_opted_out(self, rows: Sequence[AgentMemory]) -> list[AgentMemory]:
+        """同一条跨群/私聊读取规则，按来源群批量排除已退出的主体和关联人。"""
+        if not rows:
+            return []
+        blocked = set(
             (
                 await self._execute(
                     select(AgentPrivacy.group_id, AgentPrivacy.user_id).where(
-                        AgentPrivacy.group_id.in_(source_groups),
+                        AgentPrivacy.group_id.in_({row.group_id for row in rows}),
                         AgentPrivacy.opted_out.is_(True),
                     )
                 )
             ).all()
         )
+        return [
+            row
+            for row in rows
+            if (row.group_id, row.subject_user_id) not in blocked
+            and not any((row.group_id, int(uid)) in blocked for uid in row.related_user_ids or [])
+        ]
 
     async def load_relations(
         self,

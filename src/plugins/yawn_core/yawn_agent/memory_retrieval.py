@@ -19,6 +19,7 @@ from ..data_models.agent_memory import AgentMemory, AgentPrivacy
 from ..data_models.group_agent_message import GroupAgentMessage
 from .group_memory_scope import (
     group_memory_members,
+    qq_memory_clauses,
     summary_visible_to_group,
 )
 from .memory import rank_memories
@@ -107,7 +108,7 @@ async def opted_out_user_ids(session: Any, group_id: int) -> set[int]:
 def active_group_memory_clauses(group_id: int, now: datetime) -> list[Any]:
     return [
         AgentMemory.group_id == group_id,
-        AgentMemory.visibility.in_(("group", "public")),
+        *qq_memory_clauses(),
         (AgentMemory.expires_at.is_(None) | (AgentMemory.expires_at >= now)),
     ]
 
