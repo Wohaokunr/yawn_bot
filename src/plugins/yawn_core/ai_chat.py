@@ -45,7 +45,7 @@ from .chat_state import (
 from .command_catalog import CommandSpec, PluginCommandGroup, register_command_group
 from .data_models.chat_message import ChatMessage
 from .data_models.chat_session import ChatSession
-from .llm import _COMPLETION_CONCURRENCY
+from .llm import _COMPLETION_CONCURRENCY, _record_ai_usage, classify_llm_error
 from .llm import ai_config as _ai_config
 from .llm import get_client as _get_client
 from .llm import resolve_llm_request as _resolve_llm_request
@@ -406,11 +406,12 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
             )
     except OpenAIError as e:
         _record_stream_metric("error", started)
-        logger.error(f"AI 调用失败: {e}")
+        logger.error(f"AI 调用失败（{classify_llm_error(e)}）")
         await send("抱歉，AI 服务暂时不可用，请稍后再试~")
         return None
 
     try:
+        is_response = request_config.api == "responses"
         chunk_iter = stream.__aiter__()
         while True:
             try:
@@ -420,21 +421,31 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
                     timeout=_STREAM_IDLE_TIMEOUT,
                 )
             except StopAsyncIteration:
+                # Responses 正常结束必须有明确的终态，连接提前关闭只算部分成功。
+                stream_error = is_response
                 break
             except asyncio.TimeoutError:
                 logger.error("AI 流式响应超时（无新分块）")
                 timed_out = True
                 break
 
-            # 部分兼容 API 在流结束时发送空 choices chunk
-            if request_config.api == "responses":
-                if chunk.type in {"response.failed", "error"}:
-                    stream_error = True
+            if is_response:
+                if chunk.type in {
+                    "response.completed",
+                    "response.failed",
+                    "response.incomplete",
+                    "error",
+                }:
+                    _record_ai_usage("chat_stream", getattr(chunk, "response", None))
+                    stream_error = chunk.type != "response.completed"
                     break
                 if chunk.type != "response.output_text.delta":
                     continue
                 text = chunk.delta
             else:
+                # 部分 Chat 兼容端点用空 choices 尾帧报告用量。
+                if getattr(chunk, "usage", None):
+                    _record_ai_usage("chat_stream", chunk)
                 text = chunk.choices[0].delta.content if chunk.choices else None
             if not text:
                 continue
@@ -455,7 +466,7 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
                 pending = ""
     except OpenAIError as e:
         stream_error = True
-        logger.error(f"AI 流中断: {e}")
+        logger.error(f"AI 流中断（{classify_llm_error(e)}）")
     except Exception as e:  # noqa: BLE001
         # 发送可能在拆分后的任意一段失败。保留此前已经送达的片段，
         # 丢弃尚未送达的 pending，避免重试导致重复消息或污染历史。
@@ -499,8 +510,9 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
         _record_stream_metric("timeout_partial", started)
     else:
         _record_stream_metric("success", started)
-    if timed_out:
-        await send("（生成超时，以上为部分内容）")
+    if not delivery_failed and (timed_out or stream_error):
+        reason = "生成超时" if timed_out else "生成中断"
+        await send(f"（{reason}，以上为部分内容）")
     return text
 
 

@@ -162,8 +162,9 @@ async def test_actual_responses_roundtrip_and_cache(wire: Any) -> None:
     assert snapshot["messageStats"][1]["media"] == 1
     assert snapshot["messageStats"][-1]["chars"] == len("result")
     assert snapshot["toolNames"] == ["read"]
-    assert snapshot["response"]["usage"]["cache_write_tokens"] == (
-        USAGE["input_tokens_details"]["cache_write_tokens"]
+    assert (
+        snapshot["response"]["usage"]["cache_write_tokens"]
+        == (USAGE["input_tokens_details"]["cache_write_tokens"])
     )
     assert "not-for-trace" not in str(snapshot) and "AA==" not in str(snapshot)
     replay = calls[1][1]
@@ -233,8 +234,9 @@ async def test_decisions_tool_plan_and_cache_isolation(wire: Any) -> None:
     assert snapshot["api"] == "decisions"
     response = snapshot["response"]
     assert response["contentChars"] == len(response["content"])
-    assert response["usage"]["cached_tokens"] == (
-        USAGE["input_tokens_details"]["cached_tokens"]
+    assert (
+        response["usage"]["cached_tokens"]
+        == (USAGE["input_tokens_details"]["cached_tokens"])
     )
     assert response["usage"]["prompt_tokens"] == USAGE["input_tokens"]
     assert plan.request and plan.toolpacks == ("web",) and plan.segments == {"image"}
@@ -280,16 +282,35 @@ async def test_decisions_only_generate_for_speak(wire: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_responses_stream_ignores_nontext_events(wire: Any) -> None:
+@pytest.mark.parametrize("terminal", ["completed", "incomplete", "failed", None])
+async def test_responses_stream_terminal_events(
+    wire: Any, terminal: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls, replies = wire
-    body = (
-        "event: response.output_text.delta\n"
-        'data: {"type":"response.output_text.delta","delta":"收到"}\n\n'
-    )
+    events: list[dict[str, Any]] = [
+        {"type": "response.reasoning_summary_text.delta", "delta": "不发送"},
+        {"type": "response.output_text.delta", "delta": "收到"},
+    ]
+    if terminal:
+        events.append(
+            {
+                "type": f"response.{terminal}",
+                "response": _response(status=terminal),
+            }
+        )
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
     replies.append(
         httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=body)
     )
-    sent = []
+    sent, metrics, usage = [], [], []
+    monkeypatch.setattr(
+        ai_chat, "_record_stream_metric", lambda outcome, _: metrics.append(outcome)
+    )
+    monkeypatch.setattr(
+        ai_chat,
+        "_record_ai_usage",
+        lambda _, value: usage.append(llm.usage_tokens(value)),
+    )
 
     async def send(text: str) -> None:
         sent.append(text)
@@ -298,8 +319,44 @@ async def test_responses_stream_ignores_nontext_events(wire: Any) -> None:
         await ai_chat.stream_chat_text(send, [{"role": "user", "content": "hello"}])
         == "收到"
     )
-    assert sent == ["收到"]
+    if terminal == "completed":
+        assert sent == ["收到"] and metrics == ["success"]
+    else:
+        assert sent == ["收到", "（生成中断，以上为部分内容）"]
+        assert metrics == ["error_partial"]
+    if terminal:
+        assert (
+            usage[0]["cached_tokens"] == USAGE["input_tokens_details"]["cached_tokens"]
+        )
+    else:
+        assert usage == []
     assert calls[0][1]["stream"] and calls[0][1]["store"] is False
+
+
+@pytest.mark.asyncio
+async def test_tool_batches_are_atomic_on_refusal_and_partial_output(wire: Any) -> None:
+    _, replies = wire
+    call = {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "read",
+        "arguments": "{}",
+    }
+    tools: list[Any] = [{"type": "function", "function": {"name": "read"}}]
+    refused = {**_text(""), "content": [{"type": "refusal", "refusal": "拒绝"}]}
+    replies.extend(
+        [
+            _response(call, {**call, "call_id": "call_2", "status": "incomplete"}),
+            _response(call, call),
+            _response(call, refused),
+            _response(call, status="failed"),
+        ]
+    )
+    for expected in ("empty", "invalid_tool_calls", "refused", "server"):
+        result = await llm.complete_with_tools_result(
+            [{"role": "user", "content": "检查状态"}], tools
+        )
+        assert result.message is None and result.error_kind == expected
 
 
 def test_wire_cache_key_includes_actual_schema_and_settings() -> None:

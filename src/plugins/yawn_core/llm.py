@@ -1063,6 +1063,13 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
                     raw = await asyncio.wait_for(
                         llm_client.responses.create(**create_kwargs), timeout=remaining
                     )
+                    if raw.error or raw.status in {"failed", "cancelled", "queued", "in_progress"}:
+                        _record_ai_usage(task, raw)
+                        error_kind = "server" if raw.status == "failed" else "incomplete"
+                        return _tool_completion_result(
+                            message=None, outcome=outcome, started=started,
+                            response=raw, error_kind=error_kind,
+                        )
                     response = llm_openai.response_completion(raw)
                 else:
                     response = await asyncio.wait_for(
@@ -1132,10 +1139,11 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         choice = response.choices[0]
         message = choice.message
-        if request.provider == PROVIDER and choice.finish_reason == "content_filter":
+        if choice.finish_reason == "content_filter" or getattr(message, "refusal", None):
             outcome = "refused"
             return _tool_completion_result(
-                message=ChatCompletionMessage(role="assistant", content=REFUSAL),
+                message=ChatCompletionMessage(role="assistant", content=REFUSAL)
+                if request.provider == PROVIDER else None,
                 finish_reason=choice.finish_reason,
                 response=response,
                 outcome=outcome,
@@ -1143,6 +1151,15 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         content = (message.content or "").strip()
         calls = getattr(message, "tool_calls", None)
+        if calls and (
+            choice.finish_reason == "length"
+            or len({call.id for call in calls if call.id}) != len(calls)
+        ):
+            outcome, error_kind = "error", "invalid_tool_calls"
+            return _tool_completion_result(
+                message=None, finish_reason=choice.finish_reason, response=response,
+                outcome=outcome, started=started, error_kind=error_kind,
+            )
         if not content and (not calls or tools is None):
             outcome = "empty"
             # 既无文本又无工具调用：推理截断或端点异常，留诊断信息

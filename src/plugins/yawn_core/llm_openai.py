@@ -151,7 +151,10 @@ def response_completion(response: Response) -> ChatCompletion:
     calls = []
     texts = []
     refused = False
+    partial = response.status == "incomplete" or response.incomplete_details is not None
     for item in response.output:
+        if getattr(item, "status", None) in {"in_progress", "incomplete"}:
+            partial = True
         if item.type == "function_call":
             calls.append(
                 {
@@ -167,8 +170,10 @@ def response_completion(response: Response) -> ChatCompletion:
                 elif part.type == "refusal":
                     refused = True
     finish = "tool_calls" if calls else "stop"
-    if refused or response.status not in {None, "completed"}:
-        finish = "length" if response.status == "incomplete" else "content_filter"
+    if partial or refused or response.status not in {None, "completed"}:
+        why = getattr(response.incomplete_details, "reason", None)
+        truncated = partial and why != "content_filter" and not refused
+        finish = "length" if truncated else "content_filter"
         calls.clear()
         texts.clear()
     message = _ResponseMessage.model_validate(
