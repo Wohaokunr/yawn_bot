@@ -146,11 +146,11 @@ def speaker_view(speaker: dict[str, Any]) -> dict[str, Any]:
 
     for entry in speaker.get("members", []):
         member(entry.get("user_id"), entry.get("name")).update(entry)
-    topics = []
+    unassigned = []
     for item in speaker.get("memories", []):
         uid = item.get("subject_user_id")
-        if not uid or item.get("source_scope") == "topic":
-            topics.append(item)
+        if not uid:
+            unassigned.append(item)
             continue
         person = member(uid, item.get("subject_name"))
         if item.get("source_scope") == "speaker":
@@ -173,6 +173,6 @@ def speaker_view(speaker: dict[str, Any]) -> dict[str, Any]:
     }
     if people:
         view["members"] = list(people.values())
-    if topics:
-        view["memories"] = topics
+    if unassigned:
+        view["memories"] = unassigned
     return view

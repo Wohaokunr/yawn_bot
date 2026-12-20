@@ -309,7 +309,7 @@ SECTIONS: tuple[PromptSection, ...] = (
         "context",
         "speaker",
         KIND_DATA,
-        "本群中的我、按成员归拢的画像与共同经历、群友之间的关系和话题记忆（JSON）。",
+        "本群中的我、按成员归拢的画像与共同经历、群友之间的关系（JSON）。",
         when="有相关成员资料时",
         tasks=_DP,
     ),
@@ -473,7 +473,7 @@ SECTIONS: tuple[PromptSection, ...] = (
         "context",
         "realtime",
         KIND_DATA,
-        "最近消息、话题、情绪、时钟、Bot 身份等（JSON）。",
+        "最近消息、本轮话题与召回记忆、情绪、时钟、Bot 身份等（JSON）。",
         tasks=_DP,
     ),
     PromptSection(
@@ -2366,7 +2366,7 @@ def locate_sections(  # noqa: C901
             text = "".join(
                 str(part.get("text") or "")
                 for part in content
-                if isinstance(part, Mapping) and part.get("type") == "text"
+                if isinstance(part, Mapping) and part.get("type") in {"text", "input_text", "output_text"}
             )
         else:
             text = str(content or "")

@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from src.plugins.yawn_core.deepseek import TRANSCRIPT_PREFIX
+from src.plugins.yawn_core.llm import usage_tokens
 
 from .context import now_beijing
 from .context_budget import estimate_tokens
@@ -56,7 +57,10 @@ _POSIX_PATH_RE = re.compile(
     r"(?<![\w:./])/(?:home|root|mnt|tmp|var|opt|usr|etc|srv|data|app|Users)/[^\s\]\[\)\(\}\{<>\"'，。]+"
 )
 _DATA_URL_RE = re.compile(r"^data:([\w/+.-]+)?;base64,", re.IGNORECASE)
-_MEDIA_KEYS = frozenset({"url", "image_url", "file_data", "file_id", "data", "input_audio"})
+_TEXT_PARTS = frozenset({"text", "input_text", "output_text"})
+_MEDIA_KEYS = frozenset({
+    "url", "image_url", "file_data", "file_id", "file_url", "data", "input_audio",
+})
 
 _lock = threading.Lock()
 _holders: OrderedDict[str, ExecutionTrace] = OrderedDict()
@@ -146,13 +150,20 @@ def _jsonable(value: Any, redactor: _Redactor, *, depth: int = 0, key: str = "")
     return redactor.text(str(value))
 
 
+def _text_field(message: Mapping[str, Any]) -> str:
+    return {
+        "function_call": "arguments",
+        "function_call_output": "output",
+    }.get(str(message.get("type")), "content")
+
+
 def message_text(message: Mapping[str, Any]) -> str:
-    content = message.get("content")
+    content = message.get(_text_field(message))
     if isinstance(content, list):
         return "".join(
             str(part.get("text") or "")
             for part in content
-            if isinstance(part, Mapping) and part.get("type") == "text"
+            if isinstance(part, Mapping) and part.get("type") in _TEXT_PARTS
         )
     return str(content or "")
 
@@ -181,31 +192,31 @@ def _shrink(messages: list[dict[str, Any]], tools_chars: int) -> tuple[int, bool
             parts = [
                 part
                 for part in longest["content"]
-                if not (isinstance(part, Mapping) and part.get("type") == "text")
+                if not (isinstance(part, Mapping) and part.get("type") in _TEXT_PARTS)
             ]
-            longest["content"] = [{"type": "text", "text": replacement}, *parts]
+            kind = next(
+                (part["type"] for part in longest["content"]
+                 if isinstance(part, Mapping) and part.get("type") in _TEXT_PARTS),
+                "text",
+            )
+            longest["content"] = [{"type": kind, "text": replacement}, *parts]
         else:
-            longest["content"] = replacement
+            longest[_text_field(longest)] = replacement
     return omitted, omitted > 0
 
 
 def _response_payload(response: Any, redactor: _Redactor) -> dict[str, Any] | None:
-    if hasattr(response, "answers"):
-        return {
-            "content": redactor.text(json.dumps([
-                answer.model_dump(exclude_none=True) for answer in response.answers
-            ], ensure_ascii=False))[:MAX_RESPONSE_CHARS],
-            "usage": response.usage.model_dump() if response.usage else {},
-            "toolCalls": [],
-        }
-    return _completion_payload(response, redactor) if response is not None else None
-
-
-def _completion_payload(response: Any, redactor: _Redactor) -> dict[str, Any]:
+    if response is None:
+        return None
     choices = list(getattr(response, "choices", None) or [])
     choice = choices[0] if choices else None
     message = getattr(choice, "message", None)
     content = str(getattr(message, "content", "") or "")
+    if hasattr(response, "answers"):
+        content = json.dumps(
+            [answer.model_dump(exclude_none=True) for answer in response.answers],
+            ensure_ascii=False,
+        )
     reasoning = ""
     for name in ("reasoning_content", "reasoning"):
         value = getattr(message, name, None)
@@ -227,20 +238,6 @@ def _completion_payload(response: Any, redactor: _Redactor) -> dict[str, Any]:
                 )[:MAX_RESPONSE_CHARS],
             }
         )
-    usage = getattr(response, "usage", None)
-    usage_payload: dict[str, Any] = {}
-    for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
-        value = getattr(usage, name, None)
-        if isinstance(value, int):
-            usage_payload[name] = value
-    details = getattr(usage, "prompt_tokens_details", None)
-    cached = getattr(details, "cached_tokens", None)
-    if isinstance(cached, int):
-        usage_payload["cached_tokens"] = cached
-    reasoning_details = getattr(usage, "completion_tokens_details", None)
-    reasoning_tokens = getattr(reasoning_details, "reasoning_tokens", None)
-    if isinstance(reasoning_tokens, int):
-        usage_payload["reasoning_tokens"] = reasoning_tokens
     return {
         "id": str(getattr(response, "id", "") or "") or None,
         "model": str(getattr(response, "model", "") or "") or None,
@@ -252,7 +249,7 @@ def _completion_payload(response: Any, redactor: _Redactor) -> dict[str, Any]:
         else None,
         "reasoningChars": len(reasoning) if reasoning else 0,
         "toolCalls": calls,
-        "usage": usage_payload,
+        "usage": usage_tokens(response),
     }
 
 
@@ -264,16 +261,17 @@ def _message_stats(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         media = sum(
             1
             for part in (content if isinstance(content, list) else [])
-            if isinstance(part, Mapping) and part.get("type") not in {None, "text"}
+            if isinstance(part, Mapping) and part.get("type") not in _TEXT_PARTS
         )
         stats.append(
             {
                 "index": index,
-                "role": str(message.get("role") or ""),
+                "role": str(message.get("role") or message.get("type") or ""),
                 "chars": len(text),
                 "tokens": estimate_tokens(text) if text else 0,
                 "media": media,
-                "toolCalls": len(list(message.get("tool_calls") or [])),
+                "toolCalls": len(message.get("tool_calls") or [])
+                + int(message.get("type") == "function_call"),
             }
         )
     return stats

@@ -42,6 +42,7 @@ class ContextPack:
     messages: list[dict[str, Any]]
     members: list[dict[str, Any]]
     memories: list[dict[str, Any]]
+    memory_ids: list[int]
     relations: list[str]
     budget: ContextBudget
     trace: list[dict[str, Any]]
@@ -113,6 +114,7 @@ def build_context_budget(
     model: str | None = None,
     completion_reserve: int = 2048,
     target_context_limit: int | None = None,
+    social_tokens: int = 0,
 ) -> ContextBudget:
     window = model_context_window(model)
     reserve = max(256, min(int(completion_reserve), max(256, window // 2)))
@@ -121,14 +123,16 @@ def build_context_budget(
     # 必须留空间。
     default_context_limit = max(1200, min(8000, int(prompt_limit * 0.58)))
     context_limit = (
-        max(1600, min(int(target_context_limit), default_context_limit))
+        min(max(1600, int(target_context_limit)), default_context_limit)
         if target_context_limit is not None
         else default_context_limit
     )
-    history = max(500, int(context_limit * 0.34))
-    memory = max(500, int(context_limit * 0.38))
-    members = max(160, int(context_limit * 0.10))
-    relations = max(240, context_limit - history - memory - members)
+    # 已裁剪的相处边界优先占位。尽量保持群摘要预算固定，避免换人就破坏群前缀。
+    available = max(0, context_limit - social_tokens)
+    history = int(available * 0.34)
+    memory = min(int(context_limit * 0.38), available // 2)
+    members = int(available * 0.10)
+    relations = available - history - memory - members
     return ContextBudget(
         model=str(model or "unknown"),
         context_window=window,
@@ -150,7 +154,7 @@ def _fit_mapping(
     raw = str(item.get(text_field) or "")
     if not raw:
         return None
-    low, high = 0, len(raw)
+    low, high = 1, len(raw)
     best: dict[str, Any] | None = None
     while low <= high:
         middle = (low + high) // 2
@@ -223,8 +227,13 @@ def pack_context(
     model: str | None = None,
     completion_reserve: int = 2048,
     target_context_limit: int | None = None,
+    bot_bonds: Sequence[dict[str, Any]] = (),
+    my_place: str = "",
 ) -> ContextPack:
+    social = estimate_tokens(bot_bonds) if bot_bonds else 0
+    social += estimate_tokens(my_place)
     budget = build_context_budget(
+        social_tokens=social,
         model=model,
         completion_reserve=completion_reserve,
         target_context_limit=target_context_limit,
@@ -250,7 +259,8 @@ def pack_context(
     packed_relations, relations_used, relations_dropped = _pack_strings(
         relations, budget=budget.relations_limit
     )
-    total_used = history_used + memory_used + members_used + relations_used
+    memory_ids = [item.pop("_id") for item in packed_memories if "_id" in item]
+    total_used = history_used + memory_used + members_used + relations_used + social
     trace = [
         {
             "model": budget.model,
@@ -289,8 +299,17 @@ def pack_context(
             "dropped": relations_dropped,
         },
     ]
+    if social:
+        trace.append({
+            "component": "bot_bonds",
+            "budgetTokens": social,
+            "usedTokens": social,
+            "kept": len(bot_bonds) + int(bool(my_place)),
+            "dropped": 0,
+        })
     return ContextPack(
         messages=packed_messages,
+        memory_ids=memory_ids,
         members=packed_members,
         memories=packed_memories,
         relations=packed_relations,

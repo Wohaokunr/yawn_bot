@@ -456,6 +456,11 @@ def split_volatile_context(
         for key, value in volatile.items()
         if key not in _SPEAKER_CONTEXT_KEYS
     }
+    # 话题召回取决于本条问题。即使成员没变也不能把它放在人物资料前缀里。
+    if memories := speaker.pop("memories", None):
+        for item in memories:
+            layer = realtime if item.get("source_scope") == "topic" else speaker
+            layer.setdefault("memories", []).append(item)
     return speaker, realtime
 
 
@@ -555,7 +560,7 @@ def _context_group_id(context: dict[str, Any]) -> int | None:
         value = int(context.get("group_id") or 0)
     except (TypeError, ValueError):
         return None
-    return value if value > 0 else None
+    return value or None
 
 
 def _builder_from_parts(parts: Sequence[tuple[str | None, str]]) -> ContentBuilder:

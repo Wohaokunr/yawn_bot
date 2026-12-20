@@ -378,3 +378,47 @@ def test_reasoning_effort_kwargs_and_no_output_limit(monkeypatch: pytest.MonkeyP
     assert llm.resolve_llm_request("agent_dialogue").reasoning_kwargs == {"reasoning_effort": "low"}
     monkeypatch.setattr(llm.ai_config, "agent_dialogue_reasoning_effort", "auto")
     assert llm.resolve_llm_request("agent_dialogue").reasoning_kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_same_group_coalesces_routing_without_cross_group_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def classify(messages: list[Any], **kwargs: Any) -> str:
+        nonlocal calls
+        calls += 1
+        started.set()
+        await resume.wait()
+        return '{"request":true,"toolpacks":["web"]}'
+
+    monkeypatch.setattr(planner, "complete", classify)
+    first = asyncio.create_task(planner.plan_tools("看天气", group_id=123))
+    await started.wait()
+    follower = asyncio.create_task(planner.plan_tools("看天气", group_id=123))
+    aborted = asyncio.create_task(planner.plan_tools("看天气", group_id=123))
+    await asyncio.sleep(0)
+    aborted.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await aborted
+    resume.set()
+    assert (await first).toolpacks == ("web",)
+    assert (await follower).source == "cache"
+    assert calls == 1
+    assert (await planner.plan_tools("看天气", group_id=-123)).source == "model"
+    assert (await planner.plan_tools("看天气", group_id=123, signals={"file": True})).source == "model"
+    assert calls == 3 and not planner._inflight
+
+    resume.clear()
+    started.clear()
+    leader = asyncio.create_task(planner.plan_tools("新消息"))
+    await started.wait()
+    other = asyncio.create_task(planner.plan_tools("新消息"))
+    await asyncio.sleep(0)
+    leader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leader
+    assert (await other).reason == "cancelled"
+    resume.set()
+    assert (await planner.plan_tools("新消息")).source == "model"
+    assert not planner._inflight

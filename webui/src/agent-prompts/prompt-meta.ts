@@ -82,7 +82,9 @@ export interface PromptSpan {
 }
 
 export interface PromptMessage {
-  role: string;
+  role?: string;
+  type?: string;
+  call_id?: string;
   content?: unknown;
   tool_calls?: Array<Record<string, unknown>>;
   tool_call_id?: string;
@@ -94,6 +96,7 @@ export interface PromptSnapshot {
   round: number;
   capturedAt: string;
   kind: "complete" | "tools" | "unsent" | string;
+  api?: "chat" | "responses" | "decisions" | null;
   task: string;
   provider: string | null;
   profile: string | null;
@@ -310,11 +313,18 @@ export function parseImport(raw: string): { changes: Array<{ sectionId: string; 
 
 // ---------- 完整提示词视图 ----------
 
+const TEXT_PARTS = new Set(["text", "input_text", "output_text"]);
+
+export function messageRole(message: PromptMessage): string {
+  return message.role ?? message.type ?? "unknown";
+}
+
 export function messageText(message: PromptMessage): string {
-  const content = message.content;
+  const content = message.type === "function_call" ? message.arguments
+    : message.type === "function_call_output" ? message.output : message.content;
   if (Array.isArray(content)) {
     return content
-      .filter((part): part is { type: string; text?: string } => Boolean(part) && typeof part === "object" && (part as { type?: unknown }).type === "text")
+      .filter((part): part is { type: string; text?: string } => Boolean(part) && typeof part === "object" && TEXT_PARTS.has(String((part as { type?: unknown }).type)))
       .map((part) => String(part.text ?? ""))
       .join("");
   }
@@ -326,10 +336,10 @@ export function messageMedia(message: PromptMessage): string[] {
   const content = message.content;
   if (!Array.isArray(content)) return [];
   return content
-    .filter((part) => part && typeof part === "object" && (part as { type?: unknown }).type !== "text")
+    .filter((part) => part && typeof part === "object" && !TEXT_PARTS.has(String((part as { type?: unknown }).type)))
     .map((part) => {
       const record = part as Record<string, unknown>;
-      const inner = record.image_url ?? record.url ?? record.file_data ?? record.input_audio;
+      const inner = record.image_url ?? record.url ?? record.file_data ?? record.file_url ?? record.file_id ?? record.input_audio;
       const label = typeof inner === "string" ? inner : typeof inner === "object" && inner ? String((inner as Record<string, unknown>).url ?? JSON.stringify(inner)) : "";
       return `${String(record.type)} ${label}`.trim();
     });
@@ -374,25 +384,26 @@ export function newMessageIndexes(previous: PromptSnapshot | null, current: Prom
   if (!previous || previous.task !== current.task) return added;
   current.messages.forEach((message, index) => {
     const before = previous.messages[index];
-    if (!before || before.role !== message.role || messageText(before) !== messageText(message)) added.add(index);
+    if (!before || messageRole(before) !== messageRole(message) || messageText(before) !== messageText(message)) added.add(index);
   });
   return added;
 }
 
-/** 还原成可直接粘进 OpenAI 兼容接口的请求体（不含密钥）。 */
+/** 按真实协议导出脱敏请求。二进制和加密推理项不会写入快照。 */
 export function requestBody(snapshot: PromptSnapshot): Record<string, unknown> {
   return {
     model: snapshot.model,
-    messages: snapshot.messages,
+    [snapshot.api === "responses" || snapshot.api === "decisions" ? "input" : "messages"]: snapshot.messages,
     ...(snapshot.tools.length ? { tools: snapshot.tools } : {}),
     ...snapshot.params,
   };
 }
 
 export function curlCommand(snapshot: PromptSnapshot): string {
+  const path = snapshot.api === "responses" || snapshot.api === "decisions" ? snapshot.api : "chat/completions";
   const body = JSON.stringify(requestBody(snapshot)).replace(/'/g, "'\\''");
   return [
-    "curl -sS \"$AI_BASE_URL/chat/completions\" \\",
+    `curl -sS "$AI_BASE_URL/${path}" \\`,
     "  -H 'Content-Type: application/json' \\",
     "  -H \"Authorization: Bearer $AI_API_KEY\" \\",
     `  -d '${body}'`,
@@ -406,7 +417,7 @@ export function snapshotAsText(snapshot: PromptSnapshot): string {
       const fn = (call.function ?? {}) as Record<string, unknown>;
       return `→ ${String(fn.name ?? "")}(${String(fn.arguments ?? "")})`;
     });
-    return [`### #${index + 1} ${message.role}${message.tool_call_id ? ` (${message.tool_call_id})` : ""}`, messageText(message), ...media, ...calls].filter(Boolean).join("\n");
+    return [`### #${index + 1} ${messageRole(message)}${message.call_id || message.tool_call_id ? ` (${message.call_id || message.tool_call_id})` : ""}`, messageText(message), ...media, ...calls].filter(Boolean).join("\n");
   });
   if (snapshot.tools.length) lines.push(`### tools (${snapshot.tools.length})\n${snapshot.toolNames.join(", ")}`);
   return lines.join("\n\n");
@@ -414,6 +425,7 @@ export function snapshotAsText(snapshot: PromptSnapshot): string {
 
 export function snapshotLabel(snapshot: PromptSnapshot): string {
   const base = taskLabel(snapshot.task);
+  if (snapshot.api === "decisions") return `${base} · Decisions`;
   if (snapshot.kind === "unsent") return `${base} · 未发送`;
   return snapshot.task === "agent_dialogue" || snapshot.task === "agent_proactive" ? `${base} 第 ${snapshot.round} 轮` : base;
 }

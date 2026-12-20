@@ -993,6 +993,13 @@ def test_activity_changes_only_realtime_layer_for_same_speaker() -> None:
 
     assert first[:3] == second[:3]
     assert first[3] != second[3]
+    topic = {"type": "fact", "source_scope": "topic", "content": "今天去打羽毛球"}
+    recalled, _ = build_messages(
+        persona={"name": "Yawn"}, tools=[],
+        context={**base, "memories": [*base["memories"], topic]}, user_prompt="球呢",
+    )
+    assert recalled[:3] == first[:3]
+    assert "羽毛球" in recalled[3]["content"] and "羽毛球" not in recalled[2]["content"]
 
 
 def test_dialogue_turn_usage_accumulates_rounds(

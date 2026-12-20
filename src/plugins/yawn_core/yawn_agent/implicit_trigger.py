@@ -111,6 +111,7 @@ async def resolve_implicit_trigger(
         return None, None
     plan = await plan_tools(
         text,
+        group_id=group_id,
         signals=plan_signals(
             has_reply=bool(normalized.reply_chain),
             has_media=bool(normalized.media_refs),

@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -36,6 +37,7 @@ from ..llm import (
     decide,
     decision_request,
     resolve_llm_request,
+    resolve_provider,
 )
 from .log import dbg
 from .prompt_sections import system_messages
@@ -121,6 +123,7 @@ class ToolPlan:
 
 FALLBACK_PLAN = ToolPlan()
 _cache: OrderedDict[str, tuple[float, ToolPlan]] = OrderedDict()
+_inflight: dict[str, asyncio.Future[ToolPlan]] = {}
 
 
 _DECISION_SYSTEM = (
@@ -159,7 +162,8 @@ def _decision_plan(values: dict[str, Any], families: tuple[str, ...]) -> ToolPla
 
 
 def build_router_messages(
-    text: str, *, signals: dict[str, bool], families: tuple[str, ...], decisions: bool = False
+    text: str, *, signals: dict[str, bool], families: tuple[str, ...],
+    decisions: bool = False, group_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """只含当前消息与工具包目录的 Prompt；不含任何群上下文。"""
 
@@ -170,8 +174,8 @@ def build_router_messages(
         "message": text[:_MAX_TEXT_CHARS],
     }
     return [
-        *(system_messages("router.decisions", _DECISION_SYSTEM) if decisions
-          else system_messages("router.system", _SYSTEM_PROMPT)),
+        *(system_messages("router.decisions", _DECISION_SYSTEM, group_id=group_id) if decisions
+          else system_messages("router.system", _SYSTEM_PROMPT, group_id=group_id)),
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
 
@@ -190,7 +194,7 @@ def parse_router_reply(raw: str | None, *, families: tuple[str, ...]) -> ToolPla
         parsed = json.loads(text[start : end + 1])
     except ValueError:
         return None
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) or not parsed.keys() & {"request", "image", "toolpacks", "segments"}:
         return None
     allowed = set(families)
     raw_packs = parsed.get("toolpacks")
@@ -223,12 +227,14 @@ async def plan_tools(
     *,
     signals: dict[str, bool] | None = None,
     families: tuple[str, ...] | None = None,
+    group_id: int | None = None,
 ) -> ToolPlan:
     """对当前消息做一次工具路由；任何失败都返回 ``FALLBACK_PLAN`` 而不是抛异常。"""
 
     started = time.monotonic()
     message = " ".join(str(text or "").split())
-    resolved_families = tuple(families if families is not None else TOOLPACK_CATALOG)
+    requested = families if families is not None else tuple(TOOLPACK_CATALOG)
+    resolved_families = tuple(dict.fromkeys(name for name in requested if name in TOOLPACK_CATALOG))
     resolved_signals = {key: bool(value) for key, value in (signals or {}).items()}
     if not getattr(ai_config, "agent_router_enabled", True):
         return ToolPlan(source="fallback", reason="disabled", available=resolved_families)
@@ -237,21 +243,34 @@ async def plan_tools(
     decision = decision_request("agent_router")
     route = decision or resolve_llm_request("agent_router")
     messages = build_router_messages(
-        message, signals=resolved_signals, families=resolved_families, decisions=decision is not None
+        message, signals=resolved_signals, families=resolved_families,
+        decisions=decision is not None, group_id=group_id,
     )
     questions = _questions(resolved_families) if decision else []
     # 按实际生效的分段、目录、协议与模型隔离；缓存不持有正文。
-    raw_key = json.dumps([str(route), messages, questions], ensure_ascii=False)
+    endpoint = resolve_provider(route.provider)[0]
+    raw_key = json.dumps([group_id, endpoint, str(route), messages, questions], ensure_ascii=False)
     key = hashlib.sha256(raw_key.encode()).hexdigest()
     cached = _cache.get(key)
     if cached is not None and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
         _cache.move_to_end(key)
         return replace(cached[1], source="cache", duration_ms=0)
-    raw = None
+    # 同群同时来的相同意图共用一次判断。等候者取消不影响发起者，发起者
+    # 取消时等候者走正常的工具发现，不把失败结论缓存下来。
+    if waiting := _inflight.get(key):
+        shared = await asyncio.shield(waiting)
+        return replace(shared, source="cache", duration_ms=0) if shared.planned else shared
+    if len(_inflight) >= _CACHE_LIMIT:
+        return ToolPlan(reason="busy", available=resolved_families)
+    future = asyncio.get_running_loop().create_future()
+    _inflight[key] = future
+    plan = None
+    reason = "cancelled"
     try:
         if decision:
             values = await decide(decision, messages, questions, timeout=ROUTER_TIMEOUT_SECONDS)
             plan = _decision_plan(values, resolved_families) if values else None
+            reason = "no_reply"
         else:
             raw = await complete(
                 messages,  # pyright: ignore[reportArgumentType]
@@ -261,27 +280,23 @@ async def plan_tools(
                 timeout=ROUTER_TIMEOUT_SECONDS,
             )
             plan = parse_router_reply(raw, families=resolved_families)
+            reason = "unparsable" if raw else "no_reply"
     except Exception as exc:  # noqa: BLE001
-        dbg(f"工具路由失败,退回渐进披露: {type(exc).__name__}")
-        return ToolPlan(
-            source="fallback",
-            reason=type(exc).__name__,
+        reason = type(exc).__name__
+        dbg(f"工具路由失败,退回渐进披露: {reason}")
+    finally:
+        result = replace(
+            plan or ToolPlan(reason=reason, available=resolved_families),
             duration_ms=(time.monotonic() - started) * 1000,
-            available=resolved_families,
         )
-    duration_ms = (time.monotonic() - started) * 1000
-    if plan is None:
-        return ToolPlan(
-            source="fallback",
-            reason="unparsable" if not decision and raw else "no_reply",
-            duration_ms=duration_ms,
-            available=resolved_families,
-        )
-    plan = replace(plan, duration_ms=duration_ms)
-    _cache[key] = (time.monotonic(), plan)
-    while len(_cache) > _CACHE_LIMIT:
-        _cache.popitem(last=False)
-    return plan
+        _inflight.pop(key)
+        future.set_result(result)
+    if result.planned:
+        _cache[key] = (time.monotonic(), result)
+        _cache.move_to_end(key)
+        while len(_cache) > _CACHE_LIMIT:
+            _cache.popitem(last=False)
+    return result
 
 
 def reset_cache_for_tests() -> None:

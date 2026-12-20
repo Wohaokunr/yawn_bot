@@ -23,7 +23,6 @@ from .context_history import select_context_messages
 from .context_repository import AgentContextRepository
 from .emotion import emotion_context_state
 from .log import dbg
-from .member_standing import merge_speaker_standing
 from .memory import (
     rank_memories,
 )
@@ -191,7 +190,6 @@ async def load_context(
             "name": row.group_nickname,
             "role": row.role,
             "title": row.title,
-            "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None,
         }
         for row in member_rows
     ]
@@ -328,7 +326,6 @@ async def load_context(
         if item.get("name") and user_id not in name_by_id:
             name_by_id[user_id] = str(item["name"])
     memories: list[dict[str, Any]] = []
-    injected_memory_ids: list[int] = []
     # 以最终 JSON 数组的真实字符数计预算（含 [] 和条目间的 ", "）。
     memory_chars = 2
     for row, source in ordered:
@@ -352,15 +349,7 @@ async def load_context(
             "content": "",
             # 两位小数足够模型判断强弱，长浮点只是浪费 token 并让稳定层抖动。
             "salience": round(float(row.salience or 0.0), 2),
-            "confidence": round(float(row.confidence or 0.0), 2),
-            "source": "shared_by_member" if shared_fact else row.source_kind,
-            "evidence_count": len(row.evidence_message_ids or []),
-            "first_observed_date": (row.created_at or now).date().isoformat(),
-            "last_confirmed_date": (row.updated_at or row.created_at or now).date().isoformat(),
             "source_scope": source,
-            "source_date": str(row.memory_key).rsplit(":", 1)[-1]
-            if "daily:" in str(row.memory_key)
-            else (row.updated_at or row.created_at or now).date().isoformat(),
         }
         overhead = len(json.dumps(item, ensure_ascii=False))
         separator_chars = 2 if memories else 0
@@ -374,10 +363,8 @@ async def load_context(
             break
         item["content"] = content[:remaining]
         item_chars = len(json.dumps(item, ensure_ascii=False))
-        memories.append(item)
-        injected_memory_ids.append(int(row.id or 0))
+        memories.append({**item, "_id": int(row.id or 0)})
         memory_chars += separator_chars + item_chars
-    record_access(injected_memory_ids, now=now)
     dbg(
         f"群 {group_id} 加载上下文: 记忆 {len(memories)} 条/"
         f"{memory_chars} 字(预算 {_MEMORY_CONTEXT_CHAR_BUDGET},当前发言人={speaker_id})"
@@ -403,16 +390,15 @@ async def load_context(
         name_by_id=name_by_id,
         recent_texts=recent_texts,
         now=context_now,
+        standing=repo.member_standing.get(speaker_id) if speaker_id is not None else None,
     )
     repo.query_count += context_bonds.queries
-    record_access(context_bonds.memory_ids, now=now)
-    bot_bonds = merge_speaker_standing(
-        context_bonds.views,
-        speaker_id=speaker_id if speaker_id not in opted_out else None,
-        speaker_name=name_by_id.get(speaker_id) if speaker_id is not None else None,
-        standing=repo.member_standing.get(speaker_id) if speaker_id is not None else None,
-        now=context_now,
-    )
+    bot_bonds = context_bonds.views
+    place = ""
+    if bot_id is not None:
+        positions = await group_positions(session, {group_id}, bot_id=bot_id, now=context_now)
+        repo.query_count += 1
+        place = positions.get((group_id, bot_id), "")
     dbg(
         f"群 {group_id} 加载上下文: Bot 关系 {len(bot_bonds)} 条"
         f"(发言人={speaker_id})"
@@ -423,12 +409,15 @@ async def load_context(
         memories=memories,
         relations=relations,
         model=context_model,
+        bot_bonds=bot_bonds,
+        my_place=place,
         completion_reserve=completion_reserve,
         target_context_limit=context_token_limit,
     )
     messages = context_pack.messages
     members = context_pack.members
     memories = context_pack.memories
+    record_access([*context_bonds.memory_ids, *context_pack.memory_ids], now=now)
     relations = context_pack.relations
     if budget_trace is not None:
         budget_trace.extend(context_pack.trace)
@@ -473,10 +462,6 @@ async def load_context(
         f"今日主动发言={activity.proactive_today} 最后消息={activity.last_message_at} "
         f"最后发言={activity.last_agent_at}"
     )
-    positions = {}
-    if bot_id is not None:
-        positions = await group_positions(session, {group_id}, bot_id=bot_id, now=context_now)
-        repo.query_count += 1
     (_record_db_queries or record_agent_context_db_queries)(repo.query_count)
     dbg(f"群 {group_id} 上下文组装完成: 群名={group.group_name if group else None!r}")
     context = build_context(
@@ -497,7 +482,7 @@ async def load_context(
         ),
         reference_at=context_now,
     )
-    if bot_id is not None and (place := positions.get((group_id, bot_id))):
+    if place:
         context["my_place"] = place
     if wake := wake_prompt_payload(group_id):
         # 定时任务到点：任务事实放进实时状态层（易变），不进稳定前缀。

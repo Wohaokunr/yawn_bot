@@ -86,15 +86,23 @@ def input_items(messages: Sequence[Any]) -> list[dict[str, Any]]:
     return items
 
 
-def prefix_key(task: str, model: str, messages: Sequence[Any]) -> str:
-    """只取首条固定指令，排除本轮用户输入、媒体、工具结果和活跃成员。"""
+def prefix_key(
+    task: str, model: str, messages: Sequence[Any], *, settings: dict[str, Any]
+) -> str:
+    """按实际工具、推理档和输出约束路由，不含用户输入、媒体或工具结果。"""
 
     head = (
         messages[0]
         if messages and messages[0].get("role") in {"system", "developer"}
         else None
     )
-    raw = json.dumps([task, model, head], ensure_ascii=False, sort_keys=True)
+    prefix = {
+        key: settings[key] for key in ("tools", "text", "reasoning", "questions")
+        if key in settings
+    }
+    raw = json.dumps(
+        [task, model, head, prefix], ensure_ascii=False, separators=(",", ":")
+    )
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -107,7 +115,6 @@ def response_args(task: str, params: dict[str, Any]) -> dict[str, Any]:
         "input": input_items(messages),
         "store": False,
         "stream": params.get("stream", False),
-        "prompt_cache_key": prefix_key(task, model, messages),
     }
     if "max_tokens" in params:
         args["max_output_tokens"] = max(16, params["max_tokens"])
@@ -134,6 +141,7 @@ def response_args(task: str, params: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(choice, dict)
                 else choice
             )
+    args["prompt_cache_key"] = prefix_key(task, model, messages, settings=args)
     return args
 
 

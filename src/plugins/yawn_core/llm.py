@@ -224,10 +224,11 @@ def _record_ai_metric(
         logger.debug("AI 指标更新失败", exc_info=True)
 
 
-def _usage_value(value: object, name: str) -> object:
-    if isinstance(value, dict):
-        return value.get(name)
-    return getattr(value, name, None)
+def _usage_value(value: object, name: str, alternate: str = "") -> object:
+    item = value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+    if item is None and alternate:
+        return _usage_value(value, alternate)
+    return item
 
 
 def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
@@ -241,7 +242,7 @@ def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
 
     if usage is None:
         return None, None
-    prompt_tokens = _usage_value(usage, "prompt_tokens") or _usage_value(usage, "input_tokens")
+    prompt_tokens = _usage_value(usage, "prompt_tokens", "input_tokens")
     deepseek_hit = _usage_value(usage, "prompt_cache_hit_tokens")
     deepseek_miss = _usage_value(usage, "prompt_cache_miss_tokens")
     if isinstance(deepseek_hit, int) or isinstance(deepseek_miss, int):
@@ -249,7 +250,7 @@ def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
             int(deepseek_hit) if isinstance(deepseek_hit, int) else None,
             int(deepseek_miss) if isinstance(deepseek_miss, int) else None,
         )
-    details = _usage_value(usage, "prompt_tokens_details") or _usage_value(usage, "input_tokens_details")
+    details = _usage_value(usage, "prompt_tokens_details", "input_tokens_details")
     cached = _usage_value(details, "cached_tokens") if details else None
     hit = int(cached) if isinstance(cached, int) else None
     miss = (
@@ -260,25 +261,41 @@ def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
     return hit, miss
 
 
+def usage_tokens(response: object | None) -> dict[str, int]:
+    """同一份用量用于指标、回合预算和调试。未报告与报告为零分开。"""
+    usage = _usage_value(response, "usage")
+    if usage is None:
+        return {}
+    hit, miss = _prompt_cache_usage(usage)
+    inputs = _usage_value(usage, "prompt_tokens_details", "input_tokens_details")
+    outputs = _usage_value(usage, "completion_tokens_details", "output_tokens_details")
+    values = {
+        "prompt_tokens": _usage_value(usage, "prompt_tokens", "input_tokens"),
+        "completion_tokens": _usage_value(usage, "completion_tokens", "output_tokens"),
+        "total_tokens": _usage_value(usage, "total_tokens"),
+        "cached_tokens": hit,
+        "cache_miss_tokens": miss,
+        "cache_write_tokens": _usage_value(inputs, "cache_write_tokens"),
+        "reasoning_tokens": _usage_value(outputs, "reasoning_tokens"),
+    }
+    return {key: value for key, value in values.items() if isinstance(value, int)}
+
+
 def _record_ai_usage(operation: str, response: object) -> None:
     """记录兼容端点可选的 usage；字段缺失时保持静默。"""
 
     try:
         from .metrics import record_ai_tokens
 
-        usage = _usage_value(response, "usage")
-        if usage is None:
-            return
-        prompt_tokens = _usage_value(usage, "prompt_tokens") or _usage_value(usage, "input_tokens")
-        completion_tokens = _usage_value(usage, "completion_tokens") or _usage_value(usage, "output_tokens")
-        cached_tokens, cache_miss_tokens = _prompt_cache_usage(usage)
-        for source, value in (
-            ("input", prompt_tokens),
-            ("output", completion_tokens),
-            ("cached", cached_tokens),
-            ("cache_miss", cache_miss_tokens),
+        usage = usage_tokens(response)
+        for source, key in (
+            ("input", "prompt_tokens"),
+            ("output", "completion_tokens"),
+            ("cached", "cached_tokens"),
+            ("cache_miss", "cache_miss_tokens"),
+            ("cache_write", "cache_write_tokens"),
         ):
-            if isinstance(value, int) and value > 0:
+            if (value := usage.get(key, 0)) > 0:
                 record_ai_tokens(operation, source, value)
     except Exception:  # noqa: BLE001
         logger.debug("AI token 指标更新失败", exc_info=True)
@@ -860,8 +877,10 @@ async def decide(
         params = {
             "model": request.model, "questions": questions,
             "input": llm_openai.input_items(messages),
-            "prompt_cache_key": llm_openai.prefix_key(request.task, request.model, messages),
         }
+        params["prompt_cache_key"] = llm_openai.prefix_key(
+            request.task, request.model, messages, settings=params
+        )
         async with _completion_slot(timeout, priority=lane) as remaining:
             response = await asyncio.wait_for(
                 client.decisions.create(**params), timeout=remaining
@@ -951,19 +970,14 @@ def _tool_completion_result(
     started: float,
     error_kind: str = "",
 ) -> LLMToolCompletionResult:
-    usage = _usage_value(response, "usage") if response is not None else None
-    cached_tokens, cache_miss_tokens = _prompt_cache_usage(usage)
-
-    def optional_int(value: object) -> int | None:
-        return int(value) if isinstance(value, int) else None
-
+    usage = usage_tokens(response)
     return LLMToolCompletionResult(
         message=message,
         finish_reason=str(finish_reason) if finish_reason is not None else None,
-        prompt_tokens=optional_int(_usage_value(usage, "prompt_tokens")),
-        completion_tokens=optional_int(_usage_value(usage, "completion_tokens")),
-        cached_tokens=cached_tokens,
-        cache_miss_tokens=cache_miss_tokens,
+        prompt_tokens=usage.get("prompt_tokens"),
+        completion_tokens=usage.get("completion_tokens"),
+        cached_tokens=usage.get("cached_tokens"),
+        cache_miss_tokens=usage.get("cache_miss_tokens"),
         outcome=outcome,
         duration_ms=max(time.perf_counter() - started, 0.0) * 1000,
         error_kind=_error_kind_for(outcome, error_kind),

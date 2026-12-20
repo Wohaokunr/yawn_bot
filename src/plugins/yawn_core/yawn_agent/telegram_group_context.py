@@ -360,13 +360,14 @@ async def telegram_group_text_context(  # noqa: PLR0913
         members=[],
         memories=context.get("memories", []),
         relations=context.get("relations", []),
+        bot_bonds=context.get("bot_bonds", []),
+        my_place=context.get("my_place", ""),
         model=model,
         completion_reserve=800,
         target_context_limit=2400,
     )
     if "memories" in context:
-        ids = [item.pop("_id") for item in packed.memories if "_id" in item]
-        record_access(ids, now=now)
+        record_access(packed.memory_ids, now=now)
         context["memories"] = packed.memories
         context["relations"] = packed.relations
     context["messages"] = packed.messages

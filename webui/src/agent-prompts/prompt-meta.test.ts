@@ -218,6 +218,22 @@ describe("full prompt helpers", () => {
     expect(curl).toContain("it'\\''s");
   });
 
+  it("还原 Responses 与 Decisions 的真实接口和输入，文本块不计为媒体", () => {
+    const input = [
+      { role: "user", content: [{ type: "input_text", text: "读书" }, { type: "input_image", image_url: "[图片]" }] },
+      { type: "function_call_output", call_id: "call-1", output: "检索结果" },
+    ];
+    expect(messageMedia(input[0])).toEqual(["input_image [图片]"]);
+    expect(messageText(input[0])).toBe("读书");
+    expect(messageText(input[1])).toBe("检索结果");
+    for (const api of ["responses", "decisions"] as const) {
+      const shot = snapshot({ api, messages: input, tools: [] });
+      expect(requestBody(shot)).toMatchObject({ input });
+      expect(requestBody(shot)).not.toHaveProperty("messages");
+      expect(curlCommand(shot)).toContain(`$AI_BASE_URL/${api}`);
+    }
+  });
+
   it("renders text exports, labels and coverage", () => {
     const shot = snapshot();
     expect(snapshotAsText(shot)).toContain("### #1 system");

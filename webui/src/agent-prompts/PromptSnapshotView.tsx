@@ -8,6 +8,7 @@ import { downloadJson, formatDuration } from "../agent-debug/trace-analysis";
 import {
   curlCommand,
   messageMedia,
+  messageRole,
   messageText,
   modeLabel,
   newMessageIndexes,
@@ -148,11 +149,11 @@ function SnapshotMessages({
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const spanMap = useMemo(() => spansByMessage(snapshot.sections), [snapshot]);
   const added = useMemo(() => newMessageIndexes(previous, snapshot), [previous, snapshot]);
-  const roles = useMemo(() => [...new Set(snapshot.messages.map((item) => item.role))], [snapshot]);
+  const roles = useMemo(() => [...new Set(snapshot.messages.map(messageRole))], [snapshot]);
   const needle = query.trim();
   const rows = snapshot.messages
     .map((message, index) => ({ message, index, text: messageText(message), stat: snapshot.messageStats[index] }))
-    .filter((row) => (role === "all" || row.message.role === role)
+    .filter((row) => (role === "all" || messageRole(row.message) === role)
       && (!onlyNew || added.has(row.index))
       && (!needle || `${row.text}\n${debugJson(row.message.tool_calls ?? "")}`.toLowerCase().includes(needle.toLowerCase())));
 
@@ -173,10 +174,11 @@ function SnapshotMessages({
         const media = messageMedia(message);
         return <li key={index} className={`dbg-prompt-item${added.has(index) ? " ps-is-new" : ""}`} data-message-index={index}>
           <div className="dbg-prompt-head">
-            <Tag color={ROLE_COLORS[message.role]}>{message.role}</Tag>
+            <Tag color={ROLE_COLORS[messageRole(message)]}>{messageRole(message)}</Tag>
+            {message.type === "function_call" && <Text code>{String(message.name)}</Text>}
             <Text type="secondary">#{index + 1}</Text>
             {stat && <Text type="secondary">{stat.chars.toLocaleString()} 字符 · 约 {stat.tokens.toLocaleString()} Token</Text>}
-            {message.tool_call_id && <Text type="secondary" code>{message.tool_call_id}</Text>}
+            {(message.call_id || message.tool_call_id) && <Text type="secondary" code>{message.call_id || message.tool_call_id}</Text>}
             {added.has(index) && <Tag color="green">本轮新增</Tag>}
             <span className="dbg-grow" />
             <CopyButton text={text} label="复制这条消息" />
@@ -203,7 +205,7 @@ function SnapshotTools({ snapshot, onOpenSection }: { snapshot: PromptSnapshot; 
   return <Collapse
     size="small"
     items={snapshot.tools.map((tool, index) => {
-      const fn = (tool.function ?? {}) as { name?: string; description?: string; parameters?: unknown };
+      const fn = (tool.function ?? tool) as { name?: string; description?: string; parameters?: unknown };
       const name = String(fn.name ?? `tool-${index}`);
       return {
         key: name,
@@ -230,10 +232,11 @@ function SnapshotResponse({ snapshot }: { snapshot: PromptSnapshot }): React.JSX
       { key: "prompt", label: "输入 Token", children: response.usage.prompt_tokens ?? "—" },
       { key: "completion", label: "输出 Token", children: response.usage.completion_tokens ?? "—" },
       { key: "cached", label: "缓存命中 Token", children: response.usage.cached_tokens ?? "—" },
+      { key: "writes", label: "缓存写入 Token", children: response.usage.cache_write_tokens ?? "—" },
       { key: "reasoning", label: "推理 Token", children: response.usage.reasoning_tokens ?? "—" },
     ]} />
     {response.reasoning && <Collapse size="small" items={[{ key: "reasoning", label: `推理内容（${response.reasoningChars.toLocaleString()} 字符）`, children: <pre className="agent-debug-prompt-content">{response.reasoning}</pre> }]} />}
-    <div className="dbg-prompt-head"><Tag color="magenta">assistant</Tag><Text type="secondary">{response.contentChars.toLocaleString()} 字符</Text><span className="dbg-grow" /><CopyButton text={response.content} label="复制回复正文" /></div>
+    <div className="dbg-prompt-head"><Tag color="magenta">{snapshot.api === "decisions" ? "answers" : "assistant"}</Tag><Text type="secondary">{response.contentChars.toLocaleString()} 字符</Text><span className="dbg-grow" /><CopyButton text={response.content} label="复制回复正文" /></div>
     {response.content ? <pre className="agent-debug-prompt-content">{response.content}</pre> : <Text type="secondary">（没有正文）</Text>}
     {response.toolCalls.length > 0 && <>
       <Text strong>工具调用 {response.toolCalls.length}</Text>
@@ -286,6 +289,7 @@ export function PromptSnapshotView({
       <div className="ps-head-tags">
         <Tag color={outcome.color}>{outcome.label}</Tag>
         <Tag className="dbg-tag-soft">{snapshotLabel(snapshot)}</Tag>
+        {snapshot.api === "responses" && <Tag>Responses</Tag>}
         {snapshot.model && <Text code>{snapshot.model}</Text>}
         {snapshot.provider && <Text type="secondary">服务商 {snapshot.provider}{snapshot.profile ? ` · ${snapshot.profile} 档` : ""}</Text>}
         <Text type="secondary">{formatDuration(snapshot.durationMs)}</Text>

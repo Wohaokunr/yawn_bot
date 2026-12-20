@@ -1263,3 +1263,32 @@ async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch)
     with pytest.raises(HTTPException) as denied:
         await webui.routes.reset_bond(group, user, ADMIN, bot_id=-9)
     assert denied.value.status_code == 404
+
+
+def test_relationship_budget_reserves_boundaries_and_accounts_for_real_memory() -> None:
+    import json
+
+    from src.plugins.yawn_core.yawn_agent.context_budget import pack_context
+
+    full = {
+        "user_id": 1, "stage": "朋友", "calls_you": "小白", "you_call": "阿眠",
+        "boundaries": [f"别提这件事{i}" for i in range(5)],
+        "note": "旧事" * 60, "inside_jokes": ["旧梗" * 20] * 3,
+        "shared_moments": ["故事" * 60] * 2, "last_moment": "昨天" * 80,
+        "overall": "熟悉" * 65, "gifts_today": ["点心"] * 5,
+    }
+    fitted = bond_mod._fit_bonds([full, {"user_id": 2, "stage": "朋友"}])
+    assert len(json.dumps(fitted, ensure_ascii=False)) <= bond_mod.CONTEXT_CHAR_BUDGET
+    assert fitted[0]["boundaries"] == full["boundaries"]
+    assert fitted[0]["you_call"] == "阿眠"
+    packed = pack_context(
+        messages=[{"text": "对话" * 500}], members=[{"user_id": 1}],
+        memories=[{"_id": i, "content": "甲" * 300} for i in range(1, 10)],
+        relations=["同学" * 500], target_context_limit=1600,
+        bot_bonds=fitted, my_place="群友找我聊过几次",
+    )
+    total, *parts = packed.trace
+    assert sum(item["usedTokens"] for item in parts) == total["usedTokens"] <= 1600
+    assert parts[-1]["component"] == "bot_bonds"
+    assert 0 < len(packed.memory_ids) == len(packed.memories) < 9
+    assert all("_id" not in item for item in packed.memories)

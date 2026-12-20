@@ -665,6 +665,8 @@ export interface AgentDebugResponse {
     messages?: Array<Record<string, unknown>>;
     members?: Array<Record<string, unknown>>;
     memories?: Array<Record<string, unknown>>;
+    my_place?: string;
+    bot_bonds?: Array<Record<string, unknown>>;
     relations?: string[];
     [key: string]: unknown;
   };

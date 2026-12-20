@@ -85,7 +85,8 @@ const BUDGET_COMPONENT_LABELS: Record<string, string> = {
   history: "历史消息",
   memory: "记忆",
   members: "成员画像",
-  relations: "关系",
+  relations: "群友关系",
+  bot_bonds: "Bot 的位置与来往",
 };
 
 /** 展示后端 context_budget 的 Token 装箱结果：第一行是总预算，其余是分项。 */
@@ -194,6 +195,7 @@ export function ContextInspector({
   const members = context.members ?? [];
   const memories = context.memories ?? [];
   const relations = context.relations ?? [];
+  const bonds = context.bot_bonds ?? [];
   return <Tabs size="small" items={[
     {
       key: "messages",
@@ -253,12 +255,28 @@ export function ContextInspector({
           const row = debugRecord(item);
           return <List.Item key={String(row.id ?? index)}>
             <div className="agent-debug-list-item">
-              <Space wrap size={6}><Text strong>{debugDisplay(row.subject_name || row.subject || row.memory_type, "记忆")}</Text>{row.memory_type ? <Tag>{debugDisplay(row.memory_type)}</Tag> : null}</Space>
+              <Space wrap size={6}><Text strong>{debugDisplay(row.subject_name || row.subject || row.memory_type, "记忆")}</Text>{row.type || row.memory_type ? <Tag>{debugDisplay(row.type || row.memory_type)}</Tag> : null}</Space>
               <Text>{debugDisplay(row.content)}</Text>
             </div>
           </List.Item>;
         }}
       />,
+    },
+    {
+      key: "perspective",
+      label: `Bot 来往 ${bonds.length}`,
+      children: <>
+        {context.my_place && <p>{context.my_place}</p>}
+        <List size="small" dataSource={bonds} locale={{ emptyText: "这轮没有带入成员来往" }} renderItem={(bond) => (
+          <List.Item><div className="agent-debug-list-item">
+            <Space wrap><Text strong>{debugDisplay(bond.name || bond.user_id)}</Text>
+              {[bond.stage, bond.label, bond.tone].filter(Boolean).map((field, i) => <Text key={i}>{debugDisplay(field)}</Text>)}
+            </Space>
+            {Array.isArray(bond.boundaries) && <Text type="secondary">相处边界　{bond.boundaries.join("、")}</Text>}
+            {Array.isArray(bond.shared_moments) && <Text>共同经历　{bond.shared_moments.join("、")}</Text>}
+          </div></List.Item>
+        )} />
+      </>,
     },
     {
       key: "relations",

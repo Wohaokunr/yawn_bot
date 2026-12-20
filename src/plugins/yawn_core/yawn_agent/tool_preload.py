@@ -117,6 +117,7 @@ async def preload_planned_tools(
 def start_tool_plan(
     text: str,
     *,
+    group_id: int,
     has_reply: bool,
     has_media: bool,
     mentions_others: bool,
@@ -127,6 +128,7 @@ def start_tool_plan(
     return asyncio.create_task(
         plan_tools(
             text,
+            group_id=group_id,
             signals=plan_signals(
                 has_reply=has_reply,
                 has_media=has_media,

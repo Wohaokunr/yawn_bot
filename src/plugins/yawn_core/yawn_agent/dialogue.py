@@ -515,6 +515,7 @@ async def _prepare_turn(
     # 工具路由只看这一条消息，和上下文加载并发。
     plan_task = start_tool_plan(
         tool_intent_text,
+        group_id=group_id,
         has_reply=has_reply_context,
         has_media=has_media_context,
         mentions_others=has_target_mentions,

@@ -10,10 +10,15 @@ import pytest
 import test_agent_group_dialogue  # noqa: F401
 from openai import AsyncOpenAI
 
-from src.plugins.yawn_core import ai_chat, llm
-from src.plugins.yawn_core.yawn_agent import private_agent, proactive, tool_planner
+from src.plugins.yawn_core import ai_chat, llm, llm_openai
+from src.plugins.yawn_core.yawn_agent import (
+    private_agent,
+    proactive,
+    prompt_capture,
+    tool_planner,
+)
 
-USAGE = {
+USAGE: dict[str, Any] = {
     "input_tokens": 120,
     "input_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 4},
     "output_tokens": 6,
@@ -151,6 +156,16 @@ async def test_actual_responses_roundtrip_and_cache(wire: Any) -> None:
     assert body["tool_choice"] == {"type": "function", "name": "read"}
     assert body["tools"][0]["strict"] is False and "max_output_tokens" not in body
     assert body["input"][1]["content"][1]["type"] == "input_image"
+    snapshot = prompt_capture.build_snapshot(snapshots[1], round_index=2)
+    assert snapshot["api"] == "responses"
+    assert snapshot["messageStats"][1]["chars"] == len("图片")
+    assert snapshot["messageStats"][1]["media"] == 1
+    assert snapshot["messageStats"][-1]["chars"] == len("result")
+    assert snapshot["toolNames"] == ["read"]
+    assert snapshot["response"]["usage"]["cache_write_tokens"] == (
+        USAGE["input_tokens_details"]["cache_write_tokens"]
+    )
+    assert "not-for-trace" not in str(snapshot) and "AA==" not in str(snapshot)
     replay = calls[1][1]
     assert replay["prompt_cache_key"] == body["prompt_cache_key"]
     assert replay["input"][-3:] == [
@@ -208,7 +223,20 @@ async def test_decisions_tool_plan_and_cache_isolation(wire: Any) -> None:
             },
         ]
     )
-    plan = await tool_planner.plan_tools("查今天的天气", families=families)
+    observed = []
+    llm.add_request_observer(observed.append)
+    try:
+        plan = await tool_planner.plan_tools("查今天的天气", families=families)
+    finally:
+        llm.remove_request_observer(observed.append)
+    snapshot = prompt_capture.build_snapshot(observed[0], round_index=1)
+    assert snapshot["api"] == "decisions"
+    response = snapshot["response"]
+    assert response["contentChars"] == len(response["content"])
+    assert response["usage"]["cached_tokens"] == (
+        USAGE["input_tokens_details"]["cached_tokens"]
+    )
+    assert response["usage"]["prompt_tokens"] == USAGE["input_tokens"]
     assert plan.request and plan.toolpacks == ("web",) and plan.segments == {"image"}
     assert calls[0][0] == "/v1/decisions"
     assert (
@@ -272,3 +300,27 @@ async def test_responses_stream_ignores_nontext_events(wire: Any) -> None:
     )
     assert sent == ["收到"]
     assert calls[0][1]["stream"] and calls[0][1]["store"] is False
+
+
+def test_wire_cache_key_includes_actual_schema_and_settings() -> None:
+    args = {
+        "model": "example",
+        "messages": [
+            {"role": "system", "content": "固定"},
+            {"role": "user", "content": "用户输入"},
+        ],
+    }
+
+    def key(**options: Any) -> str:
+        return llm_openai.response_args("agent_dialogue", {**args, **options})[
+            "prompt_cache_key"
+        ]
+
+    keys = [
+        key(),
+        key(reasoning_effort="low"),
+        key(response_format={"type": "json_object"}),
+        key(tools=[{"function": {"name": "read"}}]),
+        key(tools=[{"function": {"name": "write"}}]),
+    ]
+    assert len(set(keys)) == len(keys)

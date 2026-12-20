@@ -1063,6 +1063,37 @@ class ContextBonds:
     queries: int = 0
 
 
+def _fit_bonds(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """先保留说话人的边界和称呼，长备注、旧梗和次要成员依次让位。"""
+    kept: list[dict[str, Any]] = []
+    def fits(item: dict[str, Any]) -> bool:
+        data = json.dumps([*kept, item], ensure_ascii=False)
+        return len(data) <= CONTEXT_CHAR_BUDGET
+
+    for entry in views:
+        view = dict(entry)
+        if not fits(view) and not kept:
+            for key in (
+                "note", "inside_jokes", "shared_moments", "last_moment",
+                "gifts_today", "known_days", "last_talk_days_ago", "your_mood",
+            ):
+                view.pop(key, None)
+                if fits(view):
+                    break
+            if not fits(view):
+                view = {
+                    key: value
+                    for key, value in view.items()
+                    if key in {
+                        "user_id", "stage", "boundaries", "call_them",
+                        "you_call", "calls_you",
+                    }
+                }
+        if fits(view):
+            kept.append(view)
+    return kept
+
+
 async def load_context_bonds(
     session: Any,
     group_id: int,
@@ -1075,6 +1106,7 @@ async def load_context_bonds(
     recent_texts: list[str],
     now: datetime,
     receiver: TelegramMemoryReceiver | None = None,
+    standing: Any = None,
 ) -> ContextBonds:
     """当前发言人的完整关系 + 其他相关成员的一行概况。
 
@@ -1089,21 +1121,19 @@ async def load_context_bonds(
         )
         if user_id and user_id not in opted_out
     ]
-    if not wanted or bot_id is None:
+    if not wanted:
         return result
-    result.queries += 1
-    bonds = await prefetch_bonds(session, group_id, user_ids=set(wanted), bot_id=bot_id)
-    if not bonds:
-        return result
-    by_user = {
-        user_id: bond
-        for (bond_bot, user_id), bond in bonds.items()
-        if bond_bot == bot_id
-    }
-    budget = CONTEXT_CHAR_BUDGET
+    bonds = {}
+    if bot_id is not None:
+        result.queries += 1
+        bonds = await prefetch_bonds(
+            session, group_id, user_ids=set(wanted), bot_id=bot_id
+        ) or {}
     peers = 0
     for user_id in wanted:
-        bond = by_user.get(user_id)
+        if bot_id is None:
+            break
+        bond = bonds.get((bot_id, user_id))
         if bond is None:
             continue
         full = user_id == speaker_id
@@ -1133,13 +1163,20 @@ async def load_context_bonds(
             and view.get("stage") == BOND_STAGE_LABELS["stranger"]
         ):
             continue
-        size = len(json.dumps(view, ensure_ascii=False))
-        if size > budget:
-            continue
-        budget -= size
         result.views.append(view)
         if not full:
             peers += 1
+    if standing is not None and speaker_id is not None and speaker_id in wanted:
+        from .member_standing import merge_speaker_standing
+
+        result.views = merge_speaker_standing(
+            result.views, speaker_id=speaker_id,
+            speaker_name=name_by_id.get(speaker_id),
+            standing=standing, now=now,
+        )
+    result.views = _fit_bonds(result.views)
+    if not any(item.get("shared_moments") for item in result.views):
+        result.memory_ids.clear()
     return result
 
 
