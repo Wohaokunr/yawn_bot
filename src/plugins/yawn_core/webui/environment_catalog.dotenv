@@ -121,7 +121,7 @@ AI_DEFAULT_THINKING=auto
 AI_LIGHT_THINKING=disabled
 # 识图档位全局推理策略
 AI_VISION_THINKING=disabled
-# 默认档位推理等级（auto 不发送；none/minimal/low/medium/high/xhigh 作为 reasoning_effort 发送）
+# 默认档位推理等级（auto 不发送；none/minimal/low/medium/high/xhigh/max 按接口发送，请先确认模型支持）
 AI_DEFAULT_REASONING_EFFORT=auto
 # 轻量档位推理等级
 AI_LIGHT_REASONING_EFFORT=auto

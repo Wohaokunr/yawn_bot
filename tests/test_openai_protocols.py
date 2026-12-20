@@ -15,6 +15,7 @@ from src.plugins.yawn_core.yawn_agent import (
     private_agent,
     proactive,
     prompt_capture,
+    prompt_sections,
     tool_planner,
 )
 
@@ -241,6 +242,12 @@ async def test_decisions_tool_plan_and_cache_isolation(wire: Any) -> None:
     assert response["usage"]["prompt_tokens"] == USAGE["input_tokens"]
     assert plan.request and plan.toolpacks == ("web",) and plan.segments == {"image"}
     assert calls[0][0] == "/v1/decisions"
+    payload = calls[0][1]
+    questions = {entry["name"]: entry["instructions"] for entry in payload["questions"]}
+    assert "联网搜索" in questions["pack_web"]
+    assert "发送图片" in questions["segment_image"]
+    assert "pack_moderation" not in questions
+    assert "toolpacks" not in json.loads(payload["input"][-1]["content"])
     assert (
         await tool_planner.plan_tools("查今天的天气", families=families)
     ).source == "cache"
@@ -251,6 +258,68 @@ async def test_decisions_tool_plan_and_cache_isolation(wire: Any) -> None:
     assert calls[1][0] == "/v1/responses"
     llm.ai_config.agent_router_decisions = True
     assert not (await tool_planner.plan_tools("改天呢", families=families)).planned
+
+
+@pytest.mark.asyncio
+async def test_named_decisions_preserve_types_and_reject_ambiguous_batches(
+    wire: Any,
+) -> None:
+    calls, replies = wire
+    llm.ai_config.agent_router_decisions = True
+    request = llm.decision_request("agent_router")
+    assert request is not None
+    questions = [
+        {
+            "name": "urgency",
+            "type": "score",
+            "instructions": "紧急程度",
+            "levels": [{"label": level} for level in ("低", "中", "高")],
+        },
+        {
+            "name": "accept",
+            "type": "choice",
+            "instructions": "是否接受",
+            "choices": [{"value": False}, {"value": "false"}],
+        },
+    ]
+    sample = {"confidence": 0.8, "probabilities": []}
+    flag = {**sample, "type": "choice", "name": "accept", "choice": False}
+    level = {**sample, "type": "score", "name": "urgency", "score": 1.2}
+    for answers, expected in (
+        ([flag, level], {"accept": False, "urgency": 1.2}),
+        ([level, {**flag, "choice": "false"}], {"accept": "false", "urgency": 1.2}),
+        ([flag], None),
+        ([level, level], None),
+        ([level, {**flag, "choice": "other"}], None),
+        ([{**level, "score": 2.1}, flag], None),
+        ([flag, {"type": "refusal", "name": "urgency"}], None),
+    ):
+        replies.append({"model": request.model, "usage": USAGE, "answers": answers})
+        actual = await llm.decide(
+            request, [{"role": "user", "content": "今天要交了"}], questions
+        )
+        assert actual == expected
+        assert calls[-1][0] == "/v1/decisions"
+        assert calls[-1][1]["questions"] == questions
+    assert not replies
+
+
+def test_responses_sampling_only_when_reasoning_is_off() -> None:
+    params = {
+        "messages": [{"role": "user", "content": "你好"}],
+        "model": "example",
+        "temperature": 0.3,
+    }
+    assert "temperature" not in llm_openai.response_args("agent_dialogue", params)
+    args = llm_openai.response_args(
+        "agent_dialogue", {**params, "reasoning_effort": "none"}
+    )
+    assert args["temperature"] == params["temperature"]
+    llm.AIChatConfig(agent_dialogue_reasoning_effort="max")
+    args = llm_openai.response_args(
+        "agent_dialogue", {**params, "reasoning_effort": "max"}
+    )
+    assert args["reasoning"] == {"effort": "max"} and "temperature" not in args
 
 
 @pytest.mark.asyncio
@@ -269,10 +338,19 @@ async def test_decisions_only_generate_for_speak(wire: Any) -> None:
         ]
         replies.append({"model": "gpt-6-luna", "usage": USAGE, "answers": answers})
     replies.append(_response(_text("你好")))
+    override = {"proactive.decisions": {"mode": "disable"}}
+    with prompt_sections.use_draft_overrides(override, group_id=-100):
+        silent = await proactive._generate_proactive_reply([], group_id=-100)
+        assert silent and json.loads(silent)["action"] == "wait" and not calls
     for action in ("wait", "close"):
-        raw = await proactive._generate_proactive_reply(
-            [{"role": "user", "content": "聊天"}]
-        )
+        draft = {"proactive.decisions": {"mode": "append", "text": "等棋局结束再说。"}}
+        with prompt_sections.use_draft_overrides(draft, group_id=-100):
+            group = -100 if action == "wait" else 100
+            raw = await proactive._generate_proactive_reply(
+                [{"role": "user", "content": "聊天"}], group_id=group
+            )
+        question = calls[-1][1]["questions"][0]
+        assert ("等棋局结束再说" in question["instructions"]) is (group < 0)
         assert raw and json.loads(raw)["action"] == action
     assert (
         await proactive._generate_proactive_reply([{"role": "user", "content": "聊天"}])

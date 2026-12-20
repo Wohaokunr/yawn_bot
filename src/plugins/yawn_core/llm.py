@@ -37,11 +37,9 @@ LLMProfile = Literal["default", "light", "vision"]
 ThinkingMode = Literal["auto", "enabled", "disabled"]
 TaskThinkingMode = Literal["inherit", "auto", "enabled", "disabled"]
 MultimodalMode = Literal["auto", "supported", "unsupported"]
-# 推理等级：auto 不发送参数（由服务商决定）；其余原样作为 reasoning_effort 发送。
-ReasoningEffort = Literal["auto", "none", "minimal", "low", "medium", "high", "xhigh"]
-TaskReasoningEffort = Literal[
-    "inherit", "auto", "none", "minimal", "low", "medium", "high", "xhigh"
-]
+# auto 交由模型决定。协议层负责转换推理字段。
+ReasoningEffort = Literal["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+TaskReasoningEffort = Literal["inherit", ReasoningEffort]
 # 传给 max_tokens 表示“不限制输出长度”：请求里不带 max_tokens，交给推理等级控制。
 NO_OUTPUT_LIMIT = -1
 LLMTask = Literal[
@@ -847,6 +845,10 @@ async def complete(
     return (result.message.content or "").strip() or None if result.message else None
 
 
+def _in_range(value: object, upper: int) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= upper
+
+
 def _decision_values(
     answers: list[Any], questions: list[dict[str, Any]]
 ) -> dict[str, float | bool | str] | None:
@@ -858,13 +860,13 @@ def _decision_values(
         question = expected.pop(answer.name, None)
         if not question or answer.type != question["type"]:
             return None
-        if answer.type == "predicate" and 0 <= answer.probability <= 1:
+        if answer.type == "predicate" and _in_range(answer.probability, 1):
             values[answer.name] = answer.probability
-        elif answer.type == "choice" and answer.choice in [
+        elif answer.type == "choice" and isinstance(answer.choice, (str, bool)) and answer.choice in [
             option["value"] for option in question["choices"]
         ]:
             values[answer.name] = answer.choice
-        elif answer.type == "score" and 0 <= answer.score <= len(question["levels"]) - 1:
+        elif answer.type == "score" and _in_range(answer.score, len(question["levels"]) - 1):
             values[answer.name] = answer.score
         else:
             return None

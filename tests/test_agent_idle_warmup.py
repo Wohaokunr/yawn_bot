@@ -373,7 +373,7 @@ class _Sim:
         async def load_context(*_a, **_k):
             return {"messages": []}
 
-        async def generate(_messages):
+        async def generate(_messages, **_kwargs):
             self.llm_calls += 1
             return self.replies(self.llm_calls)
 

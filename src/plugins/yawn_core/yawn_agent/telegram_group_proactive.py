@@ -323,7 +323,7 @@ async def consider_active_interjection(  # noqa: C901, PLR0911 - independent nat
                 user_prompt="",
                 user_prompt_parts=build_user_prompt_parts(scene, config, turn=turn),
             )
-            raw = await proactive._generate_proactive_reply(prompt)
+            raw = await proactive._generate_proactive_reply(prompt, group_id=group)
             if not await allowed():
                 return
             decision = apply_persona_behavior_to_decision(

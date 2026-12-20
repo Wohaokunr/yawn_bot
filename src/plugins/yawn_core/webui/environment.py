@@ -112,7 +112,9 @@ _PROFILE_KEYS = {
     "WW_SPEECH_LLM_PROFILE",
 }
 _MULTIMODAL_KEYS = {"AI_DEFAULT_MULTIMODAL", "AI_LIGHT_MULTIMODAL"}
-_REASONING_EFFORTS = ["auto", "none", "minimal", "low", "medium", "high", "xhigh"]
+_REASONING_EFFORTS = [
+    "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+]
 _GLOBAL_EFFORT_KEYS = {
     "AI_DEFAULT_REASONING_EFFORT",
     "AI_LIGHT_REASONING_EFFORT",

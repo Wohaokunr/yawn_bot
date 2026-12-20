@@ -113,12 +113,17 @@ _PROACTIVE_TIMEOUT_SECONDS = 45.0
 _PROACTIVE_CONCURRENCY = 3
 
 
-async def _generate_proactive_reply(messages: list[Any]) -> str | None:
+async def _generate_proactive_reply(
+    messages: list[Any], *, group_id: int | None = None
+) -> str | None:
     """用统一预算生成主动首轮或短会话续聊决策。"""
 
     budget = _PROACTIVE_TIMEOUT_SECONDS
     route = decision_request("agent_proactive")
-    if route and (questions := participation_questions()):
+    if route:
+        questions = participation_questions(group_id)
+        if not questions:
+            return json.dumps({"action": "wait", "reason": "已停用主动决策分段"})
         started = time.monotonic()
         values = await decide(route, messages, questions)
         if not values:
@@ -593,7 +598,7 @@ async def _process_candidate_impl(candidate: dict[str, Any], bots: list[Any]) ->
             )
             dbg(f"群 {group_id} 主动发言生成: 场景={scene}, 请求 LLM")
             llm_started = time.monotonic()
-            raw = await _generate_proactive_reply(prompt)
+            raw = await _generate_proactive_reply(prompt, group_id=group_id)
             now = now_beijing()
             if raw is None:
                 failure_reason, failure_code = _llm_failure_reason()
@@ -1011,7 +1016,7 @@ async def _process_followup_impl(batch: ConversationBatch) -> str:
                 f"turn={batch.bot_turns + 1} users={batch.user_ids}"
             )
             llm_started = time.monotonic()
-            raw = await _generate_proactive_reply(prompt)
+            raw = await _generate_proactive_reply(prompt, group_id=group_id)
             if raw is None:
                 reason, failure_code = _llm_failure_reason()
                 trace_event(

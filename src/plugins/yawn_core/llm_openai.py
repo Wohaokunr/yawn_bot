@@ -120,7 +120,8 @@ def response_args(task: str, params: dict[str, Any]) -> dict[str, Any]:
         args["max_output_tokens"] = max(16, params["max_tokens"])
     if "reasoning_effort" in params:
         args["reasoning"] = {"effort": params["reasoning_effort"]}
-    if "temperature" in params and params.get("reasoning_effort", "none") == "none":
+    # 未显式关闭推理的模型可能默认开启推理并拒绝采样参数。
+    if "temperature" in params and params.get("reasoning_effort") == "none":
         args["temperature"] = params["temperature"]
     if fmt := params.get("response_format"):
         args["text"] = {
