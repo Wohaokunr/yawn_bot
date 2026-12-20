@@ -294,7 +294,3 @@ async def _worker_loop(  # noqa: C901
         if _states.get(user_id) is state and not state.in_mode:
             _states.pop(user_id, None)
         logger.info(f"对话 worker 停止: 用户 {user_id}")
-
-
-
-

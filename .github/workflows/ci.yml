@@ -208,7 +208,7 @@ jobs:
         run: uv sync --all-groups --locked --python 3.10
       - name: Test runtime and plugins without SPA build output
         run: >-
-          uv run --python 3.10 pytest -q
+          uv run --python 3.10 python -m pytest -q
           --durations=30 --durations-min=0.05
           --ignore=tests/test_webui_spa.py
 
@@ -460,6 +460,8 @@ jobs:
     env:
       ENVIRONMENT: prod
       LOCALSTORE_USE_CWD: "true"
+      YAWN_GAME_RPG: "true"
+      YAWN_GAME_WEREWOLF: "true"
       RPG_AI_ENABLED: "false"
       WW_AI_ENABLED: "false"
     steps:

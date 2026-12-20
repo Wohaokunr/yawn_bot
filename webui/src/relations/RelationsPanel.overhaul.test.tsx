@@ -22,6 +22,7 @@ vi.mock("../relation-graph", () => ({
 import { RelationsPanel } from "../agent-panels/RelationsPanel";
 
 beforeAll(() => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-24T10:00:00+08:00"));
   vi.stubGlobal("ResizeObserver", class {
     observe(): void {}
     unobserve(): void {}
@@ -37,7 +38,10 @@ beforeAll(() => {
     dispatchEvent: vi.fn(),
   })));
 });
-afterAll(() => vi.unstubAllGlobals());
+afterAll(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const edges = [
   { id: "11", groupId: "100", subjectUserId: "1", objectUserId: "2", type: "好友", sourceKind: "manual", note: "常聊天", confidence: 0.9, evidenceCount: 3, lastSeenAt: "2026-10-22T10:00:00+08:00" },
@@ -71,7 +75,7 @@ beforeEach(() => {
     if (path.endsWith("/relations/types")) return envelope(["好友", "对立"]);
     if (path.endsWith("/relations/graph")) return envelope({ nodes, edges, meta: { relationTruncated: false, memberTruncated: false } });
     if (path.endsWith("/relations/batch-delete")) {
-      const body = JSON.parse(String(init?.body)) as { ids: number[] };
+      const body = JSON.parse(String(init?.body)) as { ids: string[] };
       return envelope({ deleted: body.ids.length, missing: 0 });
     }
     throw new Error(`unexpected api path: ${path}`);
@@ -121,7 +125,7 @@ describe("RelationsPanel 2.0", () => {
     await waitFor(() => {
       const call = apiMock.mock.calls.find(([path]) => String(path).endsWith("/relations/batch-delete"));
       expect(call).toBeTruthy();
-      expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({ ids: [11, 12, 13] });
+      expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({ ids: ["11", "12", "13"] });
     });
   });
 
