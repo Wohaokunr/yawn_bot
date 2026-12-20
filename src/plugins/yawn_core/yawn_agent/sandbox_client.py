@@ -12,6 +12,7 @@ runner 跑在独立容器里（只接一张挡住内网的出网网络，或完�
 from __future__ import annotations
 
 import os
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,6 +88,8 @@ def _client(endpoint: SandboxEndpoint, timeout: float) -> httpx.AsyncClient:
     if endpoint.token:
         headers["Authorization"] = f"Bearer {endpoint.token}"
     if endpoint.url.startswith("unix://"):
+        if not hasattr(socket, "AF_UNIX"):
+            raise SandboxError("misconfigured", "当前系统不支持 Unix socket，请配置 HTTP 沙箱地址")
         socket_path = endpoint.url[len("unix://") :]
         transport = httpx.AsyncHTTPTransport(uds=socket_path)
         return httpx.AsyncClient(

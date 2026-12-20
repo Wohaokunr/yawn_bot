@@ -249,6 +249,7 @@ async def test_llm(
                 base_url=validated.base_url,
                 api_key=api_key,
                 model=body.model.strip(),
+                api=body.api,
                 timeout=10.0,
             )
     except ValidationError as exc:

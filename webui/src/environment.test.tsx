@@ -326,6 +326,7 @@ it("模型档位连接测试使用当前草稿路由且不回填已有密钥", a
       providerId: "default",
       baseUrl: "https://example.test/v1",
       model: "default-model",
+      api: "chat",
     });
   });
   expect(await screen.findByText(/测试成功/)).toBeInTheDocument();

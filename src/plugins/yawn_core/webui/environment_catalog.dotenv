@@ -101,6 +101,20 @@ AI_DEFAULT_PROVIDER=default
 AI_LIGHT_PROVIDER=default
 # 识图档位绑定的提供商 ID
 AI_VISION_PROVIDER=default
+# 生成协议。轻量或识图模型留空时连同协议一起继承默认模型
+AI_DEFAULT_API=chat
+# 轻量模型生成协议
+AI_LIGHT_API=chat
+# 识图模型生成协议
+AI_VISION_API=chat
+# Decisions API 提供商 ID，须支持 /v1/decisions
+AI_DECISION_PROVIDER=default
+# 决策模型 ID，只做分类与判断
+AI_DECISION_MODEL=gpt-6-luna
+# 用 Decisions 预选工具包与图片意图
+AGENT_ROUTER_DECISIONS=false
+# 用 Decisions 判断是否接话，只有需要开口才生成正文
+AGENT_PROACTIVE_DECISIONS=false
 # 默认档位全局推理策略
 AI_DEFAULT_THINKING=auto
 # 轻量档位全局推理策略

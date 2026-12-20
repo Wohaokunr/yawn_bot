@@ -642,7 +642,9 @@ def _assistant_with_calls(message: Any) -> dict[str, Any]:
     reasoning = getattr(message, "reasoning_content", None)
     if reasoning:
         payload["reasoning_content"] = reasoning
-    return payload
+    from ..llm_openai import assistant_turn
+
+    return assistant_turn(message, payload)
 
 
 def _parse_args(raw: str) -> Any:

@@ -27,7 +27,6 @@ _REVIEWED_COPYLEFT = {
     ),
     # Exact upstream wheel retains the license; see THIRD_PARTY_NOTICES.md.
     "certifi": ("2026.11.20", ("MPL-2.0",)),
-    "tqdm": ("4.70.0", ("MPL", "Mozilla Public License")),
 }
 
 _RESTRICTIVE_RE = re.compile(

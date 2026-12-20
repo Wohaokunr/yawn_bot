@@ -27,6 +27,7 @@ from nonebot_plugin_orm import get_session
 from .. import deepseek
 from ..data_models.agent_memory import AgentPrivacy
 from ..data_models.group_agent_config import GroupAgentConfig
+from ..llm_openai import assistant_turn
 from ..llm import (
     complete_with_tools_result,
     resolve_llm_request,
@@ -901,8 +902,7 @@ async def _run_turn(turn: _DialogueTurn) -> None:
                 await _finalize_turn_reply(turn, content)
             return
         try:
-            reasoning = getattr(response, "reasoning_content", None)
-            if await _run_tool_round(turn, content, tool_calls, reasoning=reasoning):
+            if await _run_tool_round(turn, content, tool_calls, response=response):
                 return
         except _TurnAbortedError:
             return
@@ -1210,7 +1210,7 @@ async def _run_tool_round(
     content: str,
     tool_calls: Sequence[Any],
     *,
-    reasoning: str | None = None,
+    response: object = None,
 ) -> bool:
     """执行一轮模型给出的 tool_calls；返回本轮对话是否已经结束。"""
 
@@ -1219,8 +1219,8 @@ async def _run_tool_round(
         "content": content or None,
         "tool_calls": [],
     }
-    deepseek.add_tool_reasoning(assistant, reasoning)
-    turn.messages.append(assistant)
+    deepseek.add_tool_reasoning(assistant, getattr(response, "reasoning_content", None))
+    turn.messages.append(assistant_turn(response, assistant))
     state = _RoundState()
     progress = current_progress()
     if progress is not None and content:

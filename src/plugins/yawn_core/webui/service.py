@@ -32,7 +32,7 @@ from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
 from ..data_models.web_admin_audit import WebAdminAudit
 from ..game_registry import game_module
-from ..llm import resolve_llm_request, resolve_provider
+from ..llm import decision_request, resolve_llm_request, resolve_provider
 from ..metrics import ai_health_snapshot, snapshot_metrics, summarize_ai_metrics
 from ..permission import managed_features
 from ..platform.identity import Platform
@@ -169,14 +169,26 @@ def _llm_runtime_status() -> dict[str, Any]:
     missing: set[str] = set()
     for task in tasks:
         request = resolve_llm_request(task)
+        decision = (
+            decision_request(task)
+            if task in {"agent_router", "agent_proactive"}
+            else None
+        )
         base_url, api_key = resolve_provider(request.provider)
         configured = bool(base_url.strip() and api_key and request.model.strip())
         if not configured:
             missing.add(request.provider)
+        if decision and not resolve_provider(decision.provider)[1]:
+            missing.add(decision.provider)
         routes.append(
             {
                 "task": task,
                 "profile": request.profile,
+                "api": request.api,
+                "decision": {
+                    "provider": decision.provider, "model": decision.model,
+                    "configured": bool(resolve_provider(decision.provider)[1]),
+                } if decision else None,
                 "provider": request.provider,
                 "model": request.model,
                 "thinking": request.thinking,

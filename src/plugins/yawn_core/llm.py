@@ -29,6 +29,10 @@ from openai.types.chat import (
 )
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
+from . import llm_openai
+
+GenerationAPI = Literal["chat", "responses"]
+DecisionTask = Literal["agent_router", "agent_proactive"]
 LLMProfile = Literal["default", "light", "vision"]
 ThinkingMode = Literal["auto", "enabled", "disabled"]
 TaskThinkingMode = Literal["inherit", "auto", "enabled", "disabled"]
@@ -86,6 +90,13 @@ class LLMRoutingConfig(BaseModel):
     ai_default_provider: str = "default"
     ai_light_provider: str = "default"
     ai_vision_provider: str = "default"
+    ai_default_api: GenerationAPI = "chat"
+    ai_light_api: GenerationAPI = "chat"
+    ai_vision_api: GenerationAPI = "chat"
+    ai_decision_provider: str = "default"
+    ai_decision_model: str = Field(default="gpt-6-luna", min_length=1)
+    agent_router_decisions: bool = False
+    agent_proactive_decisions: bool = False
     ai_default_thinking: ThinkingMode = "auto"
     ai_light_thinking: ThinkingMode = "disabled"
     ai_vision_thinking: ThinkingMode = "disabled"
@@ -163,6 +174,7 @@ class LLMRoutingConfig(BaseModel):
             "ai_default_provider",
             "ai_light_provider",
             "ai_vision_provider",
+            "ai_decision_provider",
         ):
             provider_id = getattr(self, field_name)
             if not _PROVIDER_ID_RE.fullmatch(provider_id) or provider_id not in known:
@@ -229,7 +241,7 @@ def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
 
     if usage is None:
         return None, None
-    prompt_tokens = _usage_value(usage, "prompt_tokens")
+    prompt_tokens = _usage_value(usage, "prompt_tokens") or _usage_value(usage, "input_tokens")
     deepseek_hit = _usage_value(usage, "prompt_cache_hit_tokens")
     deepseek_miss = _usage_value(usage, "prompt_cache_miss_tokens")
     if isinstance(deepseek_hit, int) or isinstance(deepseek_miss, int):
@@ -237,7 +249,7 @@ def _prompt_cache_usage(usage: object | None) -> tuple[int | None, int | None]:
             int(deepseek_hit) if isinstance(deepseek_hit, int) else None,
             int(deepseek_miss) if isinstance(deepseek_miss, int) else None,
         )
-    details = _usage_value(usage, "prompt_tokens_details")
+    details = _usage_value(usage, "prompt_tokens_details") or _usage_value(usage, "input_tokens_details")
     cached = _usage_value(details, "cached_tokens") if details else None
     hit = int(cached) if isinstance(cached, int) else None
     miss = (
@@ -257,8 +269,8 @@ def _record_ai_usage(operation: str, response: object) -> None:
         usage = _usage_value(response, "usage")
         if usage is None:
             return
-        prompt_tokens = _usage_value(usage, "prompt_tokens")
-        completion_tokens = _usage_value(usage, "completion_tokens")
+        prompt_tokens = _usage_value(usage, "prompt_tokens") or _usage_value(usage, "input_tokens")
+        completion_tokens = _usage_value(usage, "completion_tokens") or _usage_value(usage, "output_tokens")
         cached_tokens, cache_miss_tokens = _prompt_cache_usage(usage)
         for source, value in (
             ("input", prompt_tokens),
@@ -286,12 +298,13 @@ class LLMRequestConfig:
     """一次任务调用最终使用的模型档位和请求参数。"""
 
     task: LLMTask
-    profile: LLMProfile
+    profile: LLMProfile | Literal["decision"]
     provider: str
     model: str
     thinking: ThinkingMode
     multimodal: MultimodalMode
     reasoning_effort: ReasoningEffort = "auto"
+    api: Literal["chat", "responses", "decisions"] = "chat"
 
     @property
     def extra_body(self) -> dict[str, Any] | None:
@@ -352,6 +365,7 @@ def resolve_llm_request(task: LLMTask = "core_chat") -> LLMRequestConfig:
         task_thinking = getattr(ai_config, f"{task}_thinking")
         task_effort = getattr(ai_config, f"{task}_reasoning_effort", "inherit")
 
+    api = ai_config.ai_default_api
     if profile == "light":
         configured_model = _configured_text("ai_light_model")
         model = configured_model or ai_config.ai_model
@@ -360,6 +374,8 @@ def resolve_llm_request(task: LLMTask = "core_chat") -> LLMRequestConfig:
             if configured_model
             else ai_config.ai_default_provider
         )
+        if configured_model:
+            api = ai_config.ai_light_api
         global_thinking = ai_config.ai_light_thinking
         global_effort: ReasoningEffort = ai_config.ai_light_reasoning_effort
         multimodal = ai_config.ai_light_multimodal
@@ -372,6 +388,8 @@ def resolve_llm_request(task: LLMTask = "core_chat") -> LLMRequestConfig:
             if configured_model
             else ai_config.ai_default_provider
         )
+        if configured_model:
+            api = ai_config.ai_vision_api
         global_thinking = ai_config.ai_vision_thinking
         global_effort = ai_config.ai_vision_reasoning_effort
         multimodal = "supported"
@@ -391,6 +409,23 @@ def resolve_llm_request(task: LLMTask = "core_chat") -> LLMRequestConfig:
         thinking=thinking,
         multimodal=multimodal,
         reasoning_effort=global_effort if task_effort == "inherit" else task_effort,
+        api=api,
+    )
+
+
+def decision_request(task: DecisionTask) -> LLMRequestConfig | None:
+    """仅明确开启的场景使用独立决策档位，正文和工具调用仍走生成档位。"""
+
+    if not getattr(ai_config, f"{task}_decisions", False):
+        return None
+    return LLMRequestConfig(
+        task=task,
+        profile="decision",
+        provider=ai_config.ai_decision_provider,
+        model=ai_config.ai_decision_model.strip(),
+        thinking="auto",
+        multimodal="supported",
+        api="decisions",
     )
 
 
@@ -472,22 +507,29 @@ def get_client(provider_id: str = "default") -> Optional[AsyncOpenAI]:
 
 
 async def test_llm_connection(
-    *, base_url: str, api_key: str, model: str, timeout: float = 10.0
+    *, base_url: str, api_key: str, model: str, timeout: float = 10.0,
+    api: Literal["chat", "responses", "decisions"] = "chat"
 ) -> float:
     """用极短补全验证一组草稿配置，返回毫秒耗时。"""
 
     started = time.perf_counter()
     temporary = AsyncOpenAI(api_key=api_key, base_url=base_url)
     try:
-        await asyncio.wait_for(
-            temporary.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "Reply with OK."}],
-                stream=False,
-                max_tokens=8,
-            ),
-            timeout=timeout,
-        )
+        if api == "decisions":
+            probe = temporary.decisions.create(
+                model=model, input="OK",
+                questions=[{"type": "predicate", "name": "ok", "instructions": "Is the input OK?"}],
+            )
+        elif api == "responses":
+            probe = temporary.responses.create(
+                model=model, input="Reply with OK.", store=False, max_output_tokens=16
+            )
+        else:
+            probe = temporary.chat.completions.create(
+                model=model, messages=[{"role": "user", "content": "Reply with OK."}],
+                stream=False, max_tokens=8,
+            )
+        await asyncio.wait_for(probe, timeout=timeout)
     finally:
         await temporary.close()
     return max(time.perf_counter() - started, 0.0) * 1000
@@ -693,6 +735,10 @@ def _observe(
     if not _REQUEST_OBSERVERS:
         return
     kwargs = dict(create_kwargs or {})
+    messages = kwargs.pop("messages", None)
+    if "input" in kwargs:
+        messages = [item for item in kwargs.pop("input") if item.get("type") != "reasoning"]
+
     _notify_request_observers(
         {
             "kind": kind,
@@ -700,7 +746,8 @@ def _observe(
             "provider": request.provider if request is not None else None,
             "profile": request.profile if request is not None else None,
             "model": request.model if request is not None else None,
-            "messages": kwargs.pop("messages", None),
+            "messages": messages,
+            "api": request.api if request else None,
             "tools": kwargs.pop("tools", None),
             "params": kwargs,
             "timeout": timeout,
@@ -745,7 +792,7 @@ def _error_kind_for(outcome: str, error_kind: str) -> str:
     return error_kind or ("unknown" if outcome == "error" else outcome)
 
 
-async def complete(  # noqa: PLR0911, PLR0915
+async def complete(
     messages: list[ChatCompletionMessageParam],
     *,
     max_tokens: Optional[int] = None,
@@ -761,118 +808,92 @@ async def complete(  # noqa: PLR0911, PLR0915
     ``priority`` 选并发车道：``background`` 的调用最多占 ``BACKGROUND_SLOTS`` 个名额；
     不传时按 ``background_priority()`` 绑定或 task 的默认值。
     """
-    _ = multimodal  # reserved for role-specific provider capability handling
+    result = await complete_with_tools_result(
+        messages, None, max_tokens=max_tokens, temperature=temperature, timeout=timeout,
+        task=task, response_format=response_format, multimodal=multimodal, priority=priority,
+    )
+    _LAST_COMPLETION_OUTCOME.set(result.outcome)
+    _LAST_COMPLETION_ERROR_KIND.set(result.error_kind)
+    return (result.message.content or "").strip() or None if result.message else None
+
+
+def _decision_values(
+    answers: list[Any], questions: list[dict[str, Any]]
+) -> dict[str, float | bool | str] | None:
+    """按名称核对整批答案。拒答、缺项、越界或重复都不视为肯定判断。"""
+
+    expected = {q["name"]: q for q in questions}
+    values: dict[str, float | bool | str] = {}
+    for answer in answers:
+        question = expected.pop(answer.name, None)
+        if not question or answer.type != question["type"]:
+            return None
+        if answer.type == "predicate" and 0 <= answer.probability <= 1:
+            values[answer.name] = answer.probability
+        elif answer.type == "choice" and answer.choice in [
+            option["value"] for option in question["choices"]
+        ]:
+            values[answer.name] = answer.choice
+        elif answer.type == "score" and 0 <= answer.score <= len(question["levels"]) - 1:
+            values[answer.name] = answer.score
+        else:
+            return None
+    return values if not expected and len(values) == len(questions) else None
+
+
+async def decide(
+    request: LLMRequestConfig, messages: list[dict[str, Any]],
+    questions: list[dict[str, Any]], *, timeout: float = 12.0,
+) -> dict[str, float | bool | str] | None:
+    """批量判定共享输入，复用生成请求的超时、并发、用量与诊断边界。"""
+
     started = time.perf_counter()
-    outcome = "error"
-    error_kind = ""
-    lane = resolve_priority(task, priority)
-    result: Optional[str] = None
-    # 部分 OpenAI 兼容端点会把显式 null 的 temperature 拒成 400，
-    # 仅在调用方显式给值时才加入请求参数
-    extra: dict[str, Any] = {}
-    if temperature is not None:
-        extra["temperature"] = temperature
-    request: LLMRequestConfig | None = None
-    create_kwargs: dict[str, Any] | None = None
-    response: Any = None
+    lane = resolve_priority(request.task)
+    outcome, error_kind = "error", ""
+    response = None
+    params: dict[str, Any] = {}
     try:
-        request = resolve_llm_request(task)
-        llm_client = get_client(request.provider)
-        if llm_client is None:
+        client = get_client(request.provider)
+        if not client or request.api != "decisions" or not questions:
             outcome = "not_configured"
-            logger.warning(
-                f"LLM 提供商未配置密钥（task={task}, provider={request.provider}）"
-            )
             return None
-        create_kwargs = {
-            "model": request.model,
-            "messages": messages,
-            "stream": False,
-            **_max_tokens_kwargs(max_tokens),
-            **request.reasoning_kwargs,
-            **({"response_format": response_format} if response_format else {}),
-            **(
-                {"extra_body": request.extra_body}
-                if request.extra_body is not None
-                else {}
-            ),
-            **extra,
+        params = {
+            "model": request.model, "questions": questions,
+            "input": llm_openai.input_items(messages),
+            "prompt_cache_key": llm_openai.prefix_key(request.task, request.model, messages),
         }
-        try:
-            async with _completion_slot(timeout, priority=lane) as remaining:
-                response = await asyncio.wait_for(
-                    llm_client.chat.completions.create(**create_kwargs),
-                    timeout=remaining,
-                )
-                _record_ai_usage(task, response)
-        except asyncio.TimeoutError:
-            outcome = "timeout"
-            logger.warning(
-                f"LLM 非流式补全超时（task={task}, model={request.model}, "
-                f"timeout={timeout}s）",
-                exc_info=True,
+        async with _completion_slot(timeout, priority=lane) as remaining:
+            response = await asyncio.wait_for(
+                client.decisions.create(**params), timeout=remaining
             )
-            return None
-        except OpenAIError as exc:
-            error_kind = classify_llm_error(exc)
-            logger.warning(
-                f"LLM 非流式补全失败（task={task}, model={request.model}, "
-                f"timeout={timeout}s, 原因={error_kind}）",
-                exc_info=True,
-            )
-            return None
-        if not response.choices:
-            outcome = "empty"
-            logger.warning(f"LLM 未返回任何 choice（task={task}, model={request.model}）")
-            return None
-        choice = response.choices[0]
-        content = (choice.message.content or "").strip()
-        if not content:
-            outcome = "empty"
-            # 推理模型可能把 token 全部耗在 reasoning 上，或被 max_tokens
-            # 截断（finish_reason="length"）：留下诊断信息而不是静默 None
-            logger.warning(
-                f"LLM 返回空内容"
-                f"（task={task}, model={request.model}, finish_reason={choice.finish_reason}）"
-            )
-            return None
-        outcome = "success"
-        logger.debug(
-            f"LLM 补全成功（task={task}, model={request.model}, 长度={len(content)}）"
-        )
-        result = content
+        _record_ai_usage(request.task, response)
+        values = _decision_values(response.answers, questions)
+        outcome = "success" if values is not None else "empty"
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise
-    except Exception:  # noqa: BLE001
-        outcome = "error"
-        logger.warning(
-            "LLM 非流式补全发生未预期异常（task=%s）",
-            task,
-            exc_info=True,
-        )
+    except Exception as exc:  # noqa: BLE001
+        error_kind = classify_llm_error(exc)
+        if error_kind == "timeout":
+            outcome = "timeout"
+        logger.warning(f"决策请求失败（task={request.task}, model={request.model}, 原因={error_kind}）")
         return None
+    else:
+        return values
     finally:
-        _record_ai_metric(task, outcome, started, _error_kind_for(outcome, error_kind))
+        error_kind = _error_kind_for(outcome, error_kind)
         _LAST_COMPLETION_OUTCOME.set(outcome)
-        _LAST_COMPLETION_ERROR_KIND.set(_error_kind_for(outcome, error_kind))
+        _LAST_COMPLETION_ERROR_KIND.set(error_kind)
+        _record_ai_metric(request.task, outcome, started, error_kind)
         _observe(
-            kind="complete",
-            task=task,
-            request=request,
-            create_kwargs=create_kwargs,
-            response=response,
-            outcome=outcome,
-            started=started,
-            timeout=timeout,
-            error_kind=_error_kind_for(outcome, error_kind),
-            priority=lane,
+            kind="decisions", task=request.task, request=request, create_kwargs=params,
+            response=response, outcome=outcome, started=started, timeout=timeout,
+            error_kind=error_kind, priority=lane,
         )
-    return result
 
 
 # 拒收过 tool_choice 的模型（进程内记住，避免每轮都先失败一次）。
-_TOOL_CHOICE_UNSUPPORTED: set[str] = set()
+_TOOL_CHOICE_UNSUPPORTED: set[tuple[str, str, str]] = set()
 
 
 def _without_tool_choice(
@@ -951,7 +972,7 @@ def _tool_completion_result(
 
 async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
     messages: list[ChatCompletionMessageParam],
-    tools: list[ChatCompletionToolParam],
+    tools: list[ChatCompletionToolParam] | None,
     *,
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
@@ -999,7 +1020,8 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
             return _tool_completion_result(
                 message=None, outcome=outcome, started=started
             )
-        if tool_choice is not None and tools and request.model in _TOOL_CHOICE_UNSUPPORTED:
+        route = (request.provider, request.api, request.model)
+        if tool_choice is not None and tools and route in _TOOL_CHOICE_UNSUPPORTED:
             tools = _without_tool_choice(tools, tool_choice)
             tool_choice = None
         create_kwargs = {
@@ -1022,10 +1044,17 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
         }
         try:
             async with _completion_slot(timeout, priority=lane) as remaining:
-                response = await asyncio.wait_for(
-                    llm_client.chat.completions.create(**create_kwargs),
-                    timeout=remaining,
-                )
+                if request.api == "responses":
+                    create_kwargs = llm_openai.response_args(task, create_kwargs)
+                    raw = await asyncio.wait_for(
+                        llm_client.responses.create(**create_kwargs), timeout=remaining
+                    )
+                    response = llm_openai.response_completion(raw)
+                else:
+                    response = await asyncio.wait_for(
+                        llm_client.chat.completions.create(**create_kwargs),
+                        timeout=remaining,
+                    )
                 _record_ai_usage(task, response)
         except asyncio.TimeoutError:
             outcome = "timeout"
@@ -1052,18 +1081,18 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
                 outcome = "unsupported_multimodal"
                 if raise_on_unsupported:
                     raise LLMMultimodalUnsupportedError(str(exc)) from exc
-            elif "tool_choice" in create_kwargs and _looks_like_tool_choice_unsupported(exc):
+            elif tools and tool_choice is not None and _looks_like_tool_choice_unsupported(exc):
                 # 端点不认 tool_choice：记住，换回旧做法再请求一次。
-                _TOOL_CHOICE_UNSUPPORTED.add(request.model)
+                _TOOL_CHOICE_UNSUPPORTED.add(route)
                 logger.warning(
                     f"模型 {request.model} 不支持 tool_choice，改为换工具表的旧做法"
                 )
                 return await complete_with_tools_result(
                     messages,
-                    _without_tool_choice(tools, create_kwargs["tool_choice"]),
+                    _without_tool_choice(tools, tool_choice),
                     max_tokens=max_tokens,
                     temperature=temperature,
-                    timeout=timeout,
+                    timeout=max(0, timeout - (time.perf_counter() - started)),
                     task=task,
                     response_format=response_format,
                     multimodal=multimodal,
@@ -1099,7 +1128,8 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
                 started=started,
             )
         content = (message.content or "").strip()
-        if not content and not message.tool_calls:
+        calls = getattr(message, "tool_calls", None)
+        if not content and (not calls or tools is None):
             outcome = "empty"
             # 既无文本又无工具调用：推理截断或端点异常，留诊断信息
             logger.warning(
@@ -1116,7 +1146,7 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
         outcome = "success"
         logger.debug(
             f"LLM 工具补全成功（task={task}, model={request.model}, "
-            f"tool_calls={len(message.tool_calls or [])}, 文本长度={len(content)}）"
+            f"tool_calls={len(calls or [])}, 文本长度={len(content)}）"
         )
         return _tool_completion_result(
             message=message,
@@ -1142,7 +1172,7 @@ async def complete_with_tools_result(  # noqa: C901, PLR0911, PLR0912, PLR0915
         _record_ai_metric(task, outcome, started, _error_kind_for(outcome, error_kind))
         if observe_payload:
             _observe(
-                kind="tools",
+                kind="tools" if tools is not None else "complete",
                 task=task,
                 request=request,
                 create_kwargs=create_kwargs,

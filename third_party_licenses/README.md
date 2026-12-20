@@ -45,7 +45,6 @@ The current manual-review exceptions are documented in `THIRD_PARTY_NOTICES.md`:
 - `cookiecutter`: scanner metadata may report `UNKNOWN`; upstream is BSD-licensed.
 - `nonestorage`: scanner metadata may report `UNKNOWN`; upstream is MIT-licensed.
 - `certifi`: MPL-2.0 and retains a standalone license file in the installed wheel.
-- `tqdm==4.70.0`: MPL-2.0 AND MIT; its wheel has no standalone `LICENSE`/`COPYING` file, so the reviewed version/license expression is enforced by `tools/license_audit.py` and the exception is recorded in `THIRD_PARTY_NOTICES.md`.
 
 This directory is intentionally limited to components where an extra top-level notice, missing upstream wheel notice, or provenance record is useful.
 

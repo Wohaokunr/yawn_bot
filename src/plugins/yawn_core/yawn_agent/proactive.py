@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -22,6 +23,8 @@ from ..llm import (
     NO_OUTPUT_LIMIT,
     ai_config,
     complete,
+    decide,
+    decision_request,
     last_completion_outcome,
     resolve_llm_request,
 )
@@ -97,6 +100,7 @@ from .proactive_policy import (
     apply_persona_behavior_to_decision as _apply_persona_behavior_to_decision,
     build_user_prompt_parts as _build_user_prompt_parts,
     decide_proactive_reply as _decide_proactive_reply,
+    participation_questions,
     recent_proactive_lines as _recent_proactive_lines,
     should_proactively_speak,
     skip_backoff_timestamp as _skip_backoff_timestamp,
@@ -112,11 +116,22 @@ _PROACTIVE_CONCURRENCY = 3
 async def _generate_proactive_reply(messages: list[Any]) -> str | None:
     """用统一预算生成主动首轮或短会话续聊决策。"""
 
+    budget = _PROACTIVE_TIMEOUT_SECONDS
+    route = decision_request("agent_proactive")
+    if route and (questions := participation_questions()):
+        started = time.monotonic()
+        values = await decide(route, messages, questions)
+        if not values:
+            return None
+        action = values["participation"]
+        if action != "speak":
+            return json.dumps({"action": action, "reason": "Decisions"})
+        budget -= time.monotonic() - started
     return await complete(  # pyright: ignore[reportArgumentType]
         messages,  # pyright: ignore[reportArgumentType]
         task="agent_proactive",
         max_tokens=NO_OUTPUT_LIMIT,
-        timeout=_PROACTIVE_TIMEOUT_SECONDS,
+        timeout=budget,
     )
 
 

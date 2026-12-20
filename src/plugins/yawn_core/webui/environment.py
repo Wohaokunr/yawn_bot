@@ -138,6 +138,9 @@ _ENUM_OPTIONS: dict[str, list[str]] = {
         key: ["auto", "supported", "unsupported"]
         for key in _MULTIMODAL_KEYS
     },
+    "AI_DEFAULT_API": ["chat", "responses"],
+    "AI_LIGHT_API": ["chat", "responses"],
+    "AI_VISION_API": ["chat", "responses"],
     **EXTRA_ENUM_OPTIONS,
 }
 _TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -156,6 +159,7 @@ _PROFILE_PROVIDER_KEYS = {
     "AI_DEFAULT_PROVIDER",
     "AI_LIGHT_PROVIDER",
     "AI_VISION_PROVIDER",
+    "AI_DECISION_PROVIDER",
 }
 
 

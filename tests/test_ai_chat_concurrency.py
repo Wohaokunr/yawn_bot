@@ -189,6 +189,8 @@ async def test_partial_delivery_only_persists_sent_segments(
         lambda task: SimpleNamespace(
             provider="default",
             model="configured-default",
+            api="chat",
+            reasoning_kwargs={},
             extra_body={"thinking": {"type": "disabled"}},
             task=task,
         ),

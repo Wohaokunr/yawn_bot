@@ -300,6 +300,7 @@ def test_environment_routes_require_csrf_and_report_conflicts(
         "base_url": "https://draft.test/v1",
         "api_key": "secret-value",
         "model": "draft-model",
+        "api": "chat",
         "timeout": 10.0,
     }
     assert "secret-value" not in connection.text

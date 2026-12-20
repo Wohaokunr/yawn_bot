@@ -12,7 +12,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import (
@@ -49,6 +49,7 @@ from .llm import _COMPLETION_CONCURRENCY
 from .llm import ai_config as _ai_config
 from .llm import get_client as _get_client
 from .llm import resolve_llm_request as _resolve_llm_request
+from .llm_openai import response_args
 from .permission import check_feature_permission, require_feature
 from .private_chat_bridge import (
     PrivateTurnRequest,
@@ -391,13 +392,18 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
             _record_stream_metric("not_configured", started)
             await send("抱歉，AI 服务尚未配置，请联系管理员~")
             return None
-        stream = await llm_client.chat.completions.create(
-            model=request_config.model,
-            messages=history,  # type: ignore[arg-type]
-            stream=True,
-            max_tokens=_ai_config.ai_max_tokens,
-            extra_body=request_config.extra_body,
-        )
+        params: dict[str, Any] = {
+            "model": request_config.model, "messages": history, "stream": True,
+            "max_tokens": _ai_config.ai_max_tokens, **request_config.reasoning_kwargs,
+        }
+        if request_config.api == "responses":
+            stream = await llm_client.responses.create(
+                **response_args("core_chat", params)
+            )
+        else:
+            stream = await llm_client.chat.completions.create(
+                **params, extra_body=request_config.extra_body,
+            )
     except OpenAIError as e:
         _record_stream_metric("error", started)
         logger.error(f"AI 调用失败: {e}")
@@ -421,13 +427,18 @@ async def _deliver_stream(  # noqa: C901, PLR0912, PLR0915
                 break
 
             # 部分兼容 API 在流结束时发送空 choices chunk
-            if not chunk.choices:
+            if request_config.api == "responses":
+                if chunk.type in {"response.failed", "error"}:
+                    stream_error = True
+                    break
+                if chunk.type != "response.output_text.delta":
+                    continue
+                text = chunk.delta
+            else:
+                text = chunk.choices[0].delta.content if chunk.choices else None
+            if not text:
                 continue
-            delta = chunk.choices[0].delta
-            if not delta.content:
-                continue
-
-            pending += delta.content
+            pending += text
 
             # 段落成型（出现空行且已有足够长度）→ 立即发送
             idx = pending.rfind("\n\n")

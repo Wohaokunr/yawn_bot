@@ -650,6 +650,7 @@ def test_llm_tool_choice_fallback_helpers():
 
 @pytest.mark.asyncio
 async def test_llm_retries_without_tool_choice_when_rejected(monkeypatch) -> None:
+    import httpx2
     from openai import BadRequestError
 
     calls: list[dict] = []
@@ -660,7 +661,7 @@ async def test_llm_retries_without_tool_choice_when_rejected(monkeypatch) -> Non
             if "tool_choice" in kwargs:
                 raise BadRequestError(
                     "tool_choice is not supported",
-                    response=SimpleNamespace(status_code=400, request=None, headers={}),  # pyright: ignore[reportArgumentType]
+                    response=httpx2.Response(400, request=httpx2.Request("POST", "https://test.invalid")),
                     body=None,
                 )
             message = SimpleNamespace(content="好", tool_calls=None)

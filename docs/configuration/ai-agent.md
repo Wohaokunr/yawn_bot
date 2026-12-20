@@ -13,6 +13,29 @@ AI_MAX_TOKENS=1024
 
 默认值由 `src/plugins/yawn_core/llm.py` 定义。Key 使用 SecretStr，不应出现在日志或版本库中。
 
+## Responses 与 Decisions
+
+管理台的「环境配置 → 模型档位」可以为每个生成档位选协议并测试。已有配置默认使用 Chat Completions。显式设置的轻量、识图模型各自选协议，模型留空时继承默认模型的提供商和协议。DeepSeek 专用会话仍使用它自己的 Chat 端点。
+
+以下例子假设已有名为 `openai` 的提供商，地址为 `https://api.openai.com/v1`，密钥在提供商设置中单独填写。只需开启所用场景，改完按现有流程重启。
+
+```dotenv
+AI_DEFAULT_PROVIDER=openai
+AI_MODEL=your-responses-model
+AI_DEFAULT_API=responses
+AI_LIGHT_API=chat
+AI_VISION_API=chat
+AI_DECISION_PROVIDER=openai
+AI_DECISION_MODEL=gpt-6-luna
+AGENT_ROUTER_DECISIONS=true
+AGENT_PROACTIVE_DECISIONS=true
+```
+
+- [Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 使用 `store=false`。工具结果通过 `call_id` 续接，推理项只在当前回合内回放。推理等级映射到 `reasoning.effort`。兼容端点的 `thinking` 扩展只发给 Chat。
+- [Decisions](https://developers.openai.com/api/docs/guides/decisions) 默认关闭。工具路由只提供本条消息、结构信号和可选目录，一次判断请求、图片、工具包和消息段。达到 0.6 的工具包按概率取前三个，仍执行本地权限检查。决策不可用时保留按需发现工具。
+- 主动发言判断会向选择的决策提供商发送本轮群上下文。请确认该提供商可以处理这些数据。选择 `wait`、`close` 或请求失败都不会发送正文，只有 `speak` 继续调用生成模型。生成模型仍可选择沉默。两个开关可以独立使用。
+- 前缀缓存键取任务、模型和首条固定指令的摘要。命中量以服务商实际返回的 `cached_tokens` 为准。进程内工具路由缓存只保存解析后的判断，按生效提示词、协议、模型和目录区分，最多 256 项、10 分钟。
+
 ## 模型档位
 
 YawnBot 有 default / light / vision 三档：

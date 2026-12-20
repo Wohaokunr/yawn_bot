@@ -73,11 +73,7 @@ either GPL/GPLv2+ or the Artistic License. YawnBot redistributes the unmodified
 package under the Artistic License option supplied by upstream; the installed
 package's own license file remains in its Python distribution metadata.
 
-## certifi and tqdm
-
-These runtime packages expose MPL-related license metadata (`certifi`: MPL-2.0;
-`tqdm==4.70.0`: MPL-2.0 AND MIT). YawnBot does not modify or relicense either
-package.
+## certifi
 
 The reviewed `certifi==2026.11.20` wheel retains its standalone license file
 in `certifi-2026.11.20.dist-info/licenses/LICENSE` and declares MPL-2.0 in the
@@ -86,15 +82,6 @@ package metadata. The audit remains pinned to this exact version.
 - certifi upstream source: `https://github.com/certifi/python-certifi/tree/bf6a4859116b0cba96673893e394298bbe529b1f`
 - Exact source archive: `certifi-2026.11.20.tar.gz`, from `https://pypi.org/project/certifi/2026.11.20/#files`
 - Source archive SHA256: `af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e`
-
-The `tqdm==4.70.0` wheel does not include a separate `LICENSE`/`COPYING` file,
-but it does ship the reviewed license expression in package metadata and its
-unmodified Python sources are redistributed in `/app/.venv`. YawnBot therefore
-records this exception here and pins the reviewed `tqdm` version/license
-expression in `tools/license_audit.py`; a future version or expression change
-fails the compliance check until it is reviewed again.
-
-- tqdm upstream source: `https://github.com/tqdm/tqdm`
 
 ## cookiecutter and nonestorage
 

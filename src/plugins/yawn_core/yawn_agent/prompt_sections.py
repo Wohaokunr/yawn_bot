@@ -1306,7 +1306,19 @@ SECTIONS: tuple[PromptSection, ...] = (
         when="子智能体有未读团队消息时",
         tasks=_PV,
     ),
+    PromptSection(
+        "proactive.decisions", "是否参与群聊", "proactive", "proactive_user",
+        default_ref="proactive_policy:_DECISION_INSTRUCTIONS",
+        description="Decisions 对当前参与时机三选一，只有 speak 才继续生成。",
+        tasks=_P, safety=True, protocol=True,
+    ),
     # ── 辅助模型 ──
+    PromptSection(
+        "router.decisions", "多项工具判断", "router", "aux_system",
+        default_ref="tool_planner:_DECISION_SYSTEM",
+        description="Decisions 以字段名为问题，独立判断请求、图片、工具包和消息段。",
+        tasks=("agent_router",), safety=True, protocol=True,
+    ),
     PromptSection(
         "router.system",
         "路由器 system",

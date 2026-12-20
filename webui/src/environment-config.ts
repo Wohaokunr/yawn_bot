@@ -6,6 +6,7 @@ export const MODEL_CONFIGS = [
     description: "复杂对话、KP 与狼人杀决策",
     modelKey: "AI_MODEL",
     providerKey: "AI_DEFAULT_PROVIDER",
+    apiKey: "AI_DEFAULT_API",
     thinkingKey: "AI_DEFAULT_THINKING",
     effortKey: "AI_DEFAULT_REASONING_EFFORT",
     multimodalKey: "AI_DEFAULT_MULTIMODAL",
@@ -15,6 +16,7 @@ export const MODEL_CONFIGS = [
     description: "高频短文本与结构化任务；留空回退默认模型",
     modelKey: "AI_LIGHT_MODEL",
     providerKey: "AI_LIGHT_PROVIDER",
+    apiKey: "AI_LIGHT_API",
     thinkingKey: "AI_LIGHT_THINKING",
     effortKey: "AI_LIGHT_REASONING_EFFORT",
     multimodalKey: "AI_LIGHT_MULTIMODAL",
@@ -24,8 +26,19 @@ export const MODEL_CONFIGS = [
     description: "图片描述与不支持图片时的转述降级",
     modelKey: "AI_VISION_MODEL",
     providerKey: "AI_VISION_PROVIDER",
+    apiKey: "AI_VISION_API",
     thinkingKey: "AI_VISION_THINKING",
     effortKey: "AI_VISION_REASONING_EFFORT",
+    multimodalKey: undefined,
+  },
+  {
+    title: "决策模型",
+    description: "Decisions API · 独立判断工具需求和参与时机，正文沿用生成模型",
+    modelKey: "AI_DECISION_MODEL",
+    providerKey: "AI_DECISION_PROVIDER",
+    apiKey: undefined,
+    thinkingKey: undefined,
+    effortKey: undefined,
     multimodalKey: undefined,
   },
 ] as const;
@@ -61,8 +74,7 @@ export const TASK_CONFIGS = [
 export const MODEL_PANEL_KEYS = MODEL_CONFIGS.flatMap((item) => [
   item.modelKey,
   item.providerKey,
-  item.thinkingKey,
-  item.effortKey,
+  ...(item.apiKey ? [item.apiKey, item.thinkingKey, item.effortKey] : ["AGENT_ROUTER_DECISIONS", "AGENT_PROACTIVE_DECISIONS"]),
   ...(item.multimodalKey ? [item.multimodalKey] : []),
 ]);
 
@@ -80,6 +92,8 @@ export const LLM_CONFIG_KEYS = new Set<string>([
 ]);
 
 const ENUM_LABELS: Record<string, string> = {
+  chat: "Chat Completions",
+  responses: "Responses API",
   default: "默认模型",
   light: "轻量模型",
   vision: "识图模型",

@@ -190,8 +190,18 @@ def _shrink(messages: list[dict[str, Any]], tools_chars: int) -> tuple[int, bool
 
 
 def _response_payload(response: Any, redactor: _Redactor) -> dict[str, Any] | None:
-    if response is None:
-        return None
+    if hasattr(response, "answers"):
+        return {
+            "content": redactor.text(json.dumps([
+                answer.model_dump(exclude_none=True) for answer in response.answers
+            ], ensure_ascii=False))[:MAX_RESPONSE_CHARS],
+            "usage": response.usage.model_dump() if response.usage else {},
+            "toolCalls": [],
+        }
+    return _completion_payload(response, redactor) if response is not None else None
+
+
+def _completion_payload(response: Any, redactor: _Redactor) -> dict[str, Any]:
     choices = list(getattr(response, "choices", None) or [])
     choice = choices[0] if choices else None
     message = getattr(choice, "message", None)
@@ -307,7 +317,7 @@ def build_snapshot(
     spans = locate_sections(messages, known=manifest_for(raw_messages))
     params = _jsonable(dict(record.get("params") or {}), redactor)
     tool_names = [
-        str(item.get("function", {}).get("name") or "")
+        str(item.get("name") or item.get("function", {}).get("name") or "")
         for item in tools
         if isinstance(item, Mapping)
     ]
@@ -317,6 +327,7 @@ def build_snapshot(
         "round": round_index,
         "capturedAt": now_beijing().isoformat(timespec="milliseconds"),
         "kind": record.get("kind"),
+        "api": record.get("api"),
         "task": record.get("task"),
         "provider": record.get("provider"),
         "profile": record.get("profile"),

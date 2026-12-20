@@ -212,10 +212,10 @@ export function EnvironmentPage(): React.JSX.Element {
 
   const resolvedProfile = (profile: typeof MODEL_CONFIGS[number]) => {
     const configuredModel = currentValue(profile.modelKey).trim();
-    if (profile.modelKey !== "AI_MODEL" && !configuredModel) {
-      return { providerId: currentValue("AI_DEFAULT_PROVIDER") || "default", model: currentValue("AI_MODEL").trim(), fallback: true };
+    if (profile.apiKey && profile.modelKey !== "AI_MODEL" && !configuredModel) {
+      return { providerId: currentValue("AI_DEFAULT_PROVIDER") || "default", model: currentValue("AI_MODEL").trim(), api: currentValue("AI_DEFAULT_API") || "chat", fallback: true };
     }
-    return { providerId: currentValue(profile.providerKey) || "default", model: configuredModel, fallback: false };
+    return { providerId: currentValue(profile.providerKey) || "default", model: configuredModel, api: profile.apiKey ? currentValue(profile.apiKey) || "chat" : "decisions", fallback: false };
   };
 
   const providerUsage = (providerId: string): string[] => {
@@ -521,6 +521,7 @@ export function EnvironmentPage(): React.JSX.Element {
           providerId: provider.id,
           baseUrl: provider.baseUrl,
           model: resolved.model,
+          api: resolved.api,
           ...(Object.hasOwn(provider, "apiKey") ? { apiKey: provider.apiKey } : {}),
         }),
       });
@@ -566,7 +567,7 @@ export function EnvironmentPage(): React.JSX.Element {
       {MODEL_CONFIGS.map((model, index) => {
         const resolved = resolvedProfile(model);
         return (
-          <Col xs={24} xl={8} key={model.modelKey}>
+          <Col xs={24} lg={12} xl={6} key={model.modelKey}>
             <ModelProfileCard
               title={model.title}
               description={model.description}
@@ -574,11 +575,17 @@ export function EnvironmentPage(): React.JSX.Element {
               editors={[
                 compactEditor(model.providerKey, "提供商"),
                 compactEditor(model.modelKey, "模型 ID"),
-                compactEditor(model.thinkingKey, "推理"),
-                compactEditor(model.effortKey, "推理等级"),
+                ...(model.apiKey ? [
+                  compactEditor(model.apiKey, "生成协议"),
+                  ...(resolved.api === "chat" ? [compactEditor(model.thinkingKey, "推理")] : []),
+                  compactEditor(model.effortKey, "推理等级"),
+                ] : [
+                  compactEditor("AGENT_ROUTER_DECISIONS", "工具路由"),
+                  compactEditor("AGENT_PROACTIVE_DECISIONS", "主动发言判断"),
+                ]),
                 ...(model.multimodalKey ? [compactEditor(model.multimodalKey, "图片能力")] : []),
               ]}
-              resolvedRoute={`${resolved.providerId} / ${resolved.model || "未配置"}`}
+              resolvedRoute={`${resolved.providerId} / ${resolved.model || "未配置"} · ${resolved.api}`}
               fallback={resolved.fallback}
               testing={testingProfile === model.modelKey}
               testResult={testResults[model.modelKey]}

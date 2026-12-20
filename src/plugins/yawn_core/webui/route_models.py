@@ -120,6 +120,7 @@ class EnvironmentPatch(BaseModel):
 
 
 class LLMConnectionTestBody(BaseModel):
+    api: Literal["chat", "responses", "decisions"] = "chat"
     model_config = ConfigDict(populate_by_name=True)
 
     provider_id: str = Field(

@@ -652,7 +652,11 @@ async def _append_round(
         "tool_calls": request_calls,
     }
     deepseek.add_tool_reasoning(assistant, getattr(result, "reasoning_content", None))
-    messages.append(cast("ChatCompletionMessageParam", assistant))
+    from ..llm_openai import assistant_turn  # noqa: TID252
+
+    messages.append(
+        cast("ChatCompletionMessageParam", assistant_turn(result, assistant))
+    )
     messages.extend(
         [reply async for reply in private_tool_replies(request_calls, execute_scoped)]
     )
