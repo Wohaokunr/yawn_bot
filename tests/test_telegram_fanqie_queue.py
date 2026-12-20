@@ -38,6 +38,7 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     from sqlalchemy import select
 
     from src.plugins.yawn_core.data_models.bot_group import BotGroup
+    from src.plugins.yawn_core.platform import runtime as platform_runtime
     from src.plugins.yawn_core.webui import fanqie as web
     from src.plugins.yawn_core.yawn_agent import telegram_group_member
     from src.plugins.yawn_core.yawn_fanqie import state
@@ -75,6 +76,9 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
                 )
             )
         await db.commit()
+    monkeypatch.setattr(
+        platform_runtime, "active_platforms", lambda: ["qq", "telegram"]
+    )
     monkeypatch.setenv("FANQIE_TELEGRAM_CATALOG_ENABLED", "true")
     monkeypatch.setenv("FANQIE_TELEGRAM_DOWNLOAD_ENABLED", "true")
     monkeypatch.setattr(state, "get_session", chat.factory)

@@ -84,13 +84,15 @@ async def test_configured_dispatch_limits_toolbox_and_keeps_delivered_history(
         chat=SimpleNamespace(completions=SimpleNamespace(create=provider_create))
     )
 
-    def resolve(task: Any) -> SimpleNamespace:
+    def resolve(task: Any) -> boot.llm.LLMRequestConfig:
         assert task == "agent_dialogue"
-        return SimpleNamespace(
+        return boot.llm.LLMRequestConfig(
+            task=task,
+            profile="default",
             provider="synthetic",
             model="synthetic",
-            extra_body={},
-            reasoning_kwargs={},
+            thinking="auto",
+            multimodal="auto",
         )
 
     def unexpected_observer(*_args: Any, **_kwargs: Any) -> None:

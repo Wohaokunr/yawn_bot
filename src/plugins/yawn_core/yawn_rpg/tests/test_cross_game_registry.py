@@ -84,9 +84,19 @@ def test_shared_short_command_context_is_mutually_exclusive(
     assert not game_command_routing.game_context_matches(event, "rpg")
 
 
-def test_no_context_signup_message_does_not_guess_a_plugin() -> None:
+def test_no_context_signup_message_does_not_guess_a_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugins = {"werewolf": WW_PACKAGE, "rpg": RPG_PACKAGE}
+    monkeypatch.setattr(
+        sys.modules["yawn_core"], "loaded_sub_plugin", plugins.get, raising=False
+    )
     assert game_command_routing.no_active_game_message("报名") == (
         "当前没有正在报名的玩法。可使用 /狼人杀 或 /跑团 创建房间。"
+    )
+    plugins.pop("werewolf")
+    assert game_command_routing.no_active_game_message("报名") == (
+        "当前没有正在报名的玩法。可使用 /跑团 创建房间。"
     )
 
 
