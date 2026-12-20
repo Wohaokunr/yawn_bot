@@ -18,6 +18,8 @@ from src.plugins.yawn_core.private_chat_bridge import PRIVATE_MEMORY_SCOPE
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
 from src.yawn_binding import BIND, BINDING_CODE, CONFIRM, STATUS, UNBIND
 
+from . import memory_link
+
 _TTL = 300
 _MAX_PENDING = 512
 _PAIR_SIZE = 2
@@ -79,10 +81,16 @@ def _issue(challenge: _Pending) -> str:
     return code
 
 
-def _cancel(owner: Owner) -> None:
+def _cancel(owner: Owner) -> bool:
+    cancelled = False
+    now = time.monotonic()
     for key, item in list(_pending.items()):
-        if owner in (item.initiator, item.peer) or item.expires <= time.monotonic():
+        if item.expires <= now:
             del _pending[key]
+        elif owner in (item.initiator, item.peer):
+            del _pending[key]
+            cancelled = True
+    return cancelled
 
 
 async def _authorized(db: Any, owner: Owner) -> bool:
@@ -113,6 +121,8 @@ async def _authorized(db: Any, owner: Owner) -> bool:
 async def linked_owners(db: Any, user_id: int, scope: str) -> list[Owner]:
     """Read through the current mapping on every turn, including revocation checks."""
 
+    if not memory_link.enabled():
+        return []
     try:
         current = await db.get(MemoryAccount, user_id, populate_existing=True)
     except OperationalError as exc:
@@ -170,10 +180,20 @@ async def _bind(db: Any, owner: Owner, peer: Owner) -> str:
 
 async def _manage(db: Any, owner: Owner, action: str) -> str:
     row = await db.get(MemoryAccount, owner.user_id)
-    if action == UNBIND:
-        _cancel(owner)
+    cancelled = action == UNBIND and _cancel(owner)
     if row is None or Owner.from_row(row) != owner:
+        if cancelled:
+            return "已取消待确认的账号绑定，验证码已失效。"
         return "当前私聊没有绑定其他账号。发 /绑定账号 开始。"
+    if action == STATUS:
+        peers = await linked_owners(db, owner.user_id, owner.scope)
+        if not peers:
+            return (
+                "绑定记录仍在，跨平台共享已暂停。"
+                "请检查两端的私聊记忆权限，或发 /解除绑定。"
+            )
+        linked = "、".join(peer.label() for peer in peers)
+        return f"已关联 {linked}。{_DISCLOSURE} 发 /解除绑定 可停止共享。"
     rows = (
         await db.scalars(
             select(MemoryAccount)
@@ -181,14 +201,6 @@ async def _manage(db: Any, owner: Owner, action: str) -> str:
             .with_for_update()
         )
     ).all()
-    if action == STATUS:
-        labels = [
-            Owner.from_row(other).label()
-            for other in rows
-            if other.user_id != owner.user_id
-        ]
-        linked = "、".join(labels) or "无其他账号"
-        return f"已关联 {linked}。{_DISCLOSURE} 发 /解除绑定 可停止共享。"
     statement = delete(MemoryAccount).where(MemoryAccount.person_id == row.person_id)
     if len(rows) > _PAIR_SIZE:
         statement = statement.where(MemoryAccount.user_id == owner.user_id)
@@ -200,13 +212,11 @@ async def _manage(db: Any, owner: Owner, action: str) -> str:
 async def handle_binding(db: Any, owner: Owner, text: str) -> str:  # noqa: PLR0911
     """调用方只传当前已验证的、未转发的本人私聊事件。"""
 
-    from .memory_link import enabled
-
     command, *args = text.split()
     try:
         if command in {STATUS, UNBIND} and not args:
             return await _manage(db, owner, command)
-        if not enabled() or not await _authorized(db, owner):
+        if not memory_link.enabled() or not await _authorized(db, owner):
             return "当前账号尚未启用私聊记忆，无法绑定。"
         if command == BIND and not args:
             _cancel(owner)

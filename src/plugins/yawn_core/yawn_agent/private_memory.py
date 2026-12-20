@@ -102,8 +102,6 @@ async def linked_fact_rows(
     from . import memory_link
     from .account_binding import linked_owners
 
-    if not memory_link.enabled():
-        return False, []
     peers = await linked_owners(session, user_id, memory_scope)
     if not peers:
         return False, []
@@ -179,8 +177,11 @@ async def person_facts(
         item = fact_view(row)
         key = item["key"]
         if key in LIST_KEYS:
+            prior = merged.get(key)
+            if prior and prior["source"] != item["source"]:
+                item["source"] = "综合资料"
             item["content"] = merge_list_items(
-                merged.get(key, {}).get("content", ""),
+                prior["content"] if prior else "",
                 item["content"],
                 max_items=keep,
                 max_chars=_CONTENT_LIMIT,

@@ -481,7 +481,9 @@ async def test_scoped_context_includes_only_allowed_bot_and_canonical_facts(make
 
     assert context.stable() == {
         "user": {"name": "这位用户", "call_them": "阿海"},
-        "told_you_in_private": [{"what": "希望的称呼", "content": "阿海"}],
+        "told_you_in_private": [
+            {"key": "preferred_address", "content": "阿海", "source": "你让我记的"}
+        ],
     }
     assert context.volatile() == {"now": "2026-10-31 20:00", "time_of_day": "晚上"}
     assert context.readable_group_ids() == [] and context.queries == 1

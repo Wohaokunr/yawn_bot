@@ -389,6 +389,21 @@ async def test_group_memory_respects_switch_and_other_member_opt_out(
     )
 
 
+def test_tight_private_budget_keeps_boundaries_and_sources_before_jokes(monkeypatch) -> None:
+    bonds = [
+        {"group": "开着的群", "stage": "朋友", "inside_jokes": ["猫猫税" * 20]},
+        {"group": "读书群", "stage": "初识", "boundaries": ["别剧透"]},
+    ]
+    facts = [{"key": "hobby", "content": "素描", "source": "本人在群中自述"}]
+    payload = {"bonds_in_groups": bonds, "group_profile": facts}
+    monkeypatch.setattr(pctx, "CONTEXT_CHAR_BUDGET", 200)
+    context = pctx.PrivateContext(payload=pctx._fit(payload))
+    text = context.render_stable()
+    assert len(text) <= pctx.CONTEXT_CHAR_BUDGET
+    assert "猫猫税" not in text and "猫猫税" in bonds[0]["inside_jokes"][0]
+    assert "别剧透" in text and "素描" in text and "本人在群中自述" in text
+
+
 @pytest.mark.asyncio
 async def test_private_fact_hides_duplicate_group_profile(maker) -> None:
     async with maker() as session:

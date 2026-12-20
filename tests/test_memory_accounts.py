@@ -111,6 +111,9 @@ async def test_verified_link_resolves_only_personal_facts_on_live_turn(  # noqa:
         assert "ybm_" not in prompt and "另一个机器人" not in prompt
         monkeypatch.delenv("YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT")
         assert "陶艺" not in await view(qq)
+        async with chat.factory() as db:
+            suspended = await binding.handle_binding(db, qq, "/绑定状态")
+            assert "已暂停" in suspended and tg.label() not in suspended
         monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT", enrollment)
         async with chat.factory() as db:
             await private_memory.forget_person(
@@ -164,7 +167,7 @@ async def test_binding_expiration_and_cancellation(
         await db.commit()
         code = (await binding.handle_binding(db, owner, "/绑定账号")).split()[-1]
         assert "未通过" in await binding.handle_binding(db, owner, f"/绑定账号 {code}")
-        await binding.handle_binding(db, owner, "/解除绑定")
+        assert "已取消" in await binding.handle_binding(db, owner, "/解除绑定")
         assert not binding._pending
         monkeypatch.setattr(binding, "_TTL", -1)
         code = (await binding.handle_binding(db, owner, "/绑定账号")).split()[-1]

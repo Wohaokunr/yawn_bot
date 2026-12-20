@@ -100,9 +100,8 @@ async def _memory_payload(user_id: int) -> dict[str, Any]:
         rows = []
         platforms = []
         if available:
-            if memory_link.enabled():
-                peers = await linked_owners(db, user_id, private_memory.PRIVATE_SCOPE)
-                platforms = [peer.platform for peer in peers]
+            peers = await linked_owners(db, user_id, private_memory.PRIVATE_SCOPE)
+            platforms = [peer.platform for peer in peers]
             for row in await private_memory.list_facts(db, user_id, now=now):
                 rows.append(
                     {

@@ -399,8 +399,8 @@ _STABLE_TRIM = (
     "group_happenings",
     "people_you_both_know",
     "group_profile",
-    "bonds_in_groups",
     "groups",
+    "bonds_in_groups",
     "told_you_in_private",
 )
 _VOLATILE_TRIM = (
@@ -423,6 +423,14 @@ def _fit_layer(
 
     if fits():
         return layer
+    if personal and (bonds := layer.get("bonds_in_groups")):
+        # 先舍弃群梗。预算紧张时，明确说过的边界比熟悉度更重要。
+        layer["bonds_in_groups"] = [
+            {key: value for key, value in bond.items() if key != "inside_jokes"}
+            for bond in sorted(bonds, key=lambda item: not item.get("boundaries"))
+        ]
+        if fits():
+            return layer
     for key in order:
         while isinstance(layer.get(key), list) and layer[key]:
             if len(layer[key]) == 1:
@@ -805,7 +813,7 @@ def _include_private_facts(
 ) -> None:
     if private_facts:
         payload["told_you_in_private"] = [
-            {"what": item["label"], "content": item["content"]}
+            {"key": item["key"], "content": item["content"], "source": item["source"]}
             for item in private_facts
         ]
 
@@ -907,7 +915,7 @@ async def build_private_context(
         payload["bonds_in_groups"] = bonds[:MAX_GROUPS]
     name_by_id = {item.group_id: item.name for item in groups}
     if profile:
-        payload["group_profile"] = [_profile_view(item, name_by_id) for item in profile]
+        payload["group_profile"] = [profile_view(item, name_by_id) for item in profile]
     if conflicts:
         payload["memory_conflicts"] = [
             {
@@ -967,7 +975,7 @@ def _label(key: str) -> str:
     return PRIVATE_MEMORY_LABELS.get(key, key)
 
 
-def _profile_view(item: dict[str, Any], name_by_id: dict[int, str]) -> dict[str, Any]:
+def profile_view(item: dict[str, Any], name_by_id: dict[int, str]) -> dict[str, Any]:
     """群画像条目：哪个群（合并的给几个群名）、他亲口说的还是我看出来的、记到哪天为止。"""
 
     group_names = [name_by_id.get(gid, "") for gid in item.get("group_ids") or [item["group_id"]]]
@@ -976,8 +984,7 @@ def _profile_view(item: dict[str, Any], name_by_id: dict[int, str]) -> dict[str,
         "content": item["content"],
         "group": "、".join(sorted(name for name in group_names if name)),
     }
-    if item.get("self_told"):
-        view["he_told_you"] = True
+    view["source"] = "本人在群中自述" if item.get("self_told") else "群内资料"
     if item.get("as_of"):
         view["as_of"] = item["as_of"]
     return view

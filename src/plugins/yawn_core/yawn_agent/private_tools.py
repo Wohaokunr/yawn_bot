@@ -44,6 +44,7 @@ from .private_context import (
     group_bonds,
     group_profile_facts,
     group_profile_rows,
+    profile_view,
 )
 from .private_offers import TOOL_DESCRIPTION as _OFFERS_DESCRIPTION
 from .private_offers import TOOL_PROPERTIES as _OFFERS_PROPERTIES
@@ -982,17 +983,7 @@ async def _remembered(ctx: PrivateToolContext) -> dict[str, Any]:
     facts = await group_profile_facts(
         ctx.session, ctx.user_id, list(names), now=ctx.now, link=link
     )
-    learned = []
-    for f in facts:
-        item: dict[str, Any] = {
-            "key": f["key"],
-            "content": f["content"],
-            "group": "、".join(sorted(names.get(gid, "") for gid in f.get("group_ids") or [f["group_id"]])),
-        }
-        item["how"] = "他在群里亲口说的" if f.get("self_told") else "群聊里看出来的"
-        if f.get("as_of"):
-            item["as_of"] = f["as_of"]
-        learned.append(item)
+    learned = [profile_view(fact, names) for fact in facts]
     payload: dict[str, Any] = {
         "told_you_in_private": private,
         "learned_in_groups": learned,

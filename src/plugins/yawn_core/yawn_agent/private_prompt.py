@@ -115,7 +115,7 @@ PRIVATE_CONTEXT_GUIDE = (
     "earlier_chat 是更早聊到的事，follow_up 是他提过还没下文的事，时机合适关心一句，别每轮都问。"
     "他问起群里的事、你记得他什么、以前聊过什么，用 recall 查到再说，查不到就直说不记得。"
     "群内 my_place 是你和整个群的来往，bot_bonds 只描述你和他在那个群里的关系，留意相处分寸，别把群里的称呼套到别处。"
-    "事实带 group 就来自群里，he_told_you 是他在群里亲口说的，as_of 是记到哪天，旧近况别当成现在；"
+    "事实带 group 就来自群里，source 标明来历，不把推测当自述。as_of 是记到哪天，旧近况别当成现在；"
     "memory_conflicts 是私聊和群里记的不一样，以私聊为准，合适时可以确认一句。"
     "memory_rules 是他定的规矩：no_group_talk 就别主动提群里的事，skip_groups 里的群别提，groups_also_know 是他允许群里也知道的类别；"
     "私聊里其余内容不会带到群里，他担心时可以这样告诉他；他想改这些用 memory_link。"
