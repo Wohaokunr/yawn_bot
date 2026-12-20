@@ -25,6 +25,7 @@ from .context import now_beijing
 from .group_memory_scope import TelegramMemoryReceiver
 from .memory_hygiene import contains_pii, reject_reason
 from .memory_retrieval import query_terms
+from .private_context import SharedGroup, group_bonds
 from .private_tools import _clean_summary, chat_recall_projection
 from .schedule_hub import confirm_seconds
 from .telegram_group_capture import _allowed_member, _mapped_user
@@ -63,7 +64,7 @@ _HELP = (
     "回复自己发的纯文字发送 /授权记忆原文，允许本 Bot 跨会话记忆和检索这一条。"
     "用 /查我的记忆 私聊 关键词 或 /预览忘记 私聊和绑定群 关键词。"
     "范围可选私聊、绑定群或私聊和绑定群；可明选 群=-123,-456。"
-    "最多 5 群。关键词可写「全部」。"
+    "最多 5 群。关键词可写「全部」。用 /查我的记忆 绑定群 关系 查看本群允许的关系资料。"
 )
 _SEARCH = re.compile(
     r"(/查我的记忆|/预览忘记) (私聊和绑定群|私聊|绑定群)"
@@ -154,6 +155,7 @@ class _Preview:
 class _Snapshot:
     entries: list[AgentMemory]
     legacy: str | None = None
+    relationships: tuple[str, ...] = ()
 
     def signature(self) -> bytes:
         values = sorted(
@@ -171,7 +173,9 @@ class _Snapshot:
             )
             for r in self.entries
         )
-        return hashlib.sha256(repr((values, self.legacy)).encode()).digest()
+        return hashlib.sha256(
+            repr((values, self.legacy, self.relationships)).encode()
+        ).digest()
 
     def display(self, rooms: dict[int, int]) -> list[str]:
         rows = []
@@ -192,7 +196,39 @@ class _Snapshot:
             rows.append(f"{kind}·{label}：{text[:64]}")
         if self.legacy:
             rows.append(f"旧命令：{self.legacy[:64]}")
+        rows.extend(self.relationships)
         return rows
+
+
+async def _own_relationship(
+    db: AsyncSession, receiver: TelegramMemoryReceiver, user: int, now: datetime
+) -> str | None:
+    """只在本人选定、额外允许跨场景读关系的群里读取本 Bot 和本人的来往。"""
+    cfg = await db.get(GroupAgentConfig, receiver.group_id, populate_existing=True)
+    if not cfg or not allowlist_covers(
+        "get_my_relationship", set(cfg.tool_allowlist or ())
+    ):
+        return None
+    group = SharedGroup(
+        receiver.group_id, f"绑定群 {receiver.native_chat_id}", agent_readable=True
+    )
+    views = await group_bonds(db, user, receiver.bot_id, [group], now=now)
+    if not views:
+        return None
+    view = views[0]
+    details = [view["stage"]]
+    for key, label in (
+        ("label", "印象"),
+        ("calls_you", "你叫我"),
+        ("you_call", "我叫你"),
+        ("tone", "相处方式"),
+        ("inside_jokes", "共同的梗"),
+        ("boundaries", "边界"),
+    ):
+        if value := view.get(key):
+            text = "、".join(value) if isinstance(value, list) else value
+            details.append(f"{label} {text}")
+    return f"{group.name}·我们的关系（只读）：" + "，".join(details)
 
 
 @dataclass(slots=True)
@@ -309,6 +345,12 @@ class MemoryTurn:
         for source in sources:
             filters = await group_memory_filters.load_filters(db, source, {user}, now)
             states[source.group_id] = filters.get(user, memory_link.LinkState())
+        relationships: list[str] = []
+        if not deleting:
+            for receiver in receivers:
+                line = await _own_relationship(db, receiver, user, now)
+                if line and (not request.keyword or request.keyword in line):
+                    relationships.append(line)
         return _Snapshot(
             [
                 row
@@ -346,6 +388,7 @@ class MemoryTurn:
                 )
             ],
             legacy,
+            tuple(relationships),
         )
 
     async def clear(
@@ -561,12 +604,23 @@ class MemoryActions:
 
             async def valid() -> bool:
                 try:
-                    return (
-                        await turn.authorized()
-                        and await turn.receivers(request, deleting=deleting)
-                        == receivers
-                        and (not deleting or memory_link.enabled())
-                    )
+                    if (
+                        not await turn.authorized()
+                        or await turn.receivers(request, deleting=deleting) != receivers
+                        or (deleting and not memory_link.enabled())
+                    ):
+                        return False
+                    # 确认删除已在同一事务核对预览。查询/预览还得防止生成后解绑、
+                    # 关系重置或群撤销许可后仍投递旧内容。
+                    if plan:
+                        return True
+                    async with turn.session() as fresh:
+                        if not await turn.current_actor(fresh):
+                            return False
+                        latest = await turn.snapshot(
+                            fresh, request, receivers, deleting=deleting
+                        )
+                        return latest.signature() == signature
                 except (PermissionError, SQLAlchemyError, ValueError):
                     return False
 

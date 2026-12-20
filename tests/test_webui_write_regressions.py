@@ -130,6 +130,23 @@ def test_unconfigured_agent_config_uses_model_default_allowlist() -> None:
     assert "set_essence_message" in result["toolAllowlist"]
 
 
+@pytest.mark.asyncio
+async def test_bound_group_grants_round_trip_and_require_profile_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config_routes, "agent_runtime_enabled", _no_notify)
+    grants = ["get_person_profile", "get_my_relationship", "forget_about_me"]
+    with pytest.raises(ValidationError):
+        route_models.AgentConfigPatch.model_validate({"toolAllowlist": grants[1:]})
+    body = route_models.AgentConfigPatch.model_validate({"toolAllowlist": grants})
+    result = await config_routes._config_payload(
+        None, _persisted_config(tool_allowlist=body.tool_allowlist), -8, "telegram"
+    )
+    assert result["toolAllowlist"] == grants
+    assert all(key in result["limits"]["privilegedTools"] for key in grants)
+    assert not set(grants).intersection(group_agent_config.default_tool_allowlist())
+
+
 def test_content_versions_ignore_runtime_writes() -> None:
     row = _persisted_config()
     config_version = service.agent_config_version(row)

@@ -1213,6 +1213,16 @@ async def _check_bound_profile_erase(  # noqa: PLR0915
     cfg = await db.get(models["GroupAgentConfig"], -8)
     original = cfg.tool_allowlist
     cfg.tool_allowlist = ["get_person_profile", "forget_about_me"]
+    db.add_all(
+        models["AgentBotBond"](
+            group_id=-8, bot_id=bot_id, user_id=user_id, member_calls_bot=nickname
+        )
+        for bot_id, user_id, nickname in (
+            (-4, -5, "小眠"),
+            (-9, -5, "另一机器人"),
+            (-4, -3, "另一成员"),
+        )
+    )
     now = now_beijing()
     for destination, who, content in (
         (receiver, -5, "钢琴、绘画"),
@@ -1242,6 +1252,16 @@ async def _check_bound_profile_erase(  # noqa: PLR0915
         )
         assert matcher is not None
         try:
+            request = f"/查我的记忆 绑定群 群={GROUP_ID} 关系"
+            hidden = await say(request)
+            assert hidden and "小眠" not in hidden["text"]
+            cfg.tool_allowlist = [*cfg.tool_allowlist, "get_my_relationship"]
+            await db.commit()
+            view = await say(request)
+            assert view and "你叫我 小眠" in view["text"]
+            assert "另一" not in view["text"]
+            preview = await say(f"/预览忘记 绑定群 群={GROUP_ID} 全部")
+            assert preview and "小眠" not in preview["text"]
             query = f"私聊和绑定群 群={GROUP_ID} 钢琴"
             listing = await say("/查我的记忆 " + query)
             assert (

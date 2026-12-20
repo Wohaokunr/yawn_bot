@@ -87,6 +87,21 @@ afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => apiMock.mockReset());
 
 describe("AgentConfigPanel regression safety", () => {
+  it("shows only the Telegram owner's explicit private memory grants", async () => {
+    const grants = ["get_person_profile", "get_my_relationship", "forget_about_me"];
+    apiMock.mockResolvedValue({ data: {
+      ...baseConfig,
+      groupId: "-8",
+      toolAllowlist: grants,
+      limits: { maxDaily: 3, minCooldown: 10, privilegedTools: grants },
+    } });
+    render(<AntApp><AgentConfigPanel groupId="-8" platform="telegram" /></AntApp>);
+    await screen.findByText("绑定群 · 私聊查看本人与 Bot 的关系");
+    expect(screen.getByText("绑定群 · 私聊查询本人画像")).toBeTruthy();
+    expect(screen.getByText("绑定群 · 私聊确认删除本人画像")).toBeTruthy();
+    expect(screen.queryByText("高风险 · 踢出成员")).toBeNull();
+  });
+
   it("does not refresh group A for an entity event from group B", async () => {
     apiMock.mockResolvedValue({ data: baseConfig, meta: {} });
     renderPanel();

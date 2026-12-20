@@ -374,7 +374,18 @@ export function AgentConfigPanel({
                 <Form.Item name="criticalToolDailyLimit" label="每日高风险工具上限" extra="踢人、管理员变更、全员禁言和破坏性群文件操作单独计数">
                   <InputNumber min={1} max={100} />
                 </Form.Item>
-                <Form.Item name="toolAllowlist" label="允许的特权工具">
+                <Form.Item
+                  name="toolAllowlist"
+                  label={qq ? "允许的特权工具" : "特权工具与绑定群私聊授权"}
+                  extra={!qq && "绑定群只允许本人私聊查自己的资料。查看关系或确认删除前，须先允许查询本人画像。仍需启用 Telegram 私聊记忆并授权绑定群。"}
+                  rules={qq ? [] : [{
+                    validator: async (_, tools: string[] = []) => {
+                      if (!tools.includes("get_person_profile") && tools.some((tool) => tool === "get_my_relationship" || tool === "forget_about_me")) {
+                        throw new Error("请先允许私聊查询本人画像，或移除依赖此项的授权");
+                      }
+                    },
+                  }]}
+                >
                   <Select
                     mode="multiple"
                     placeholder="未选择时不允许调用特权工具"
@@ -399,6 +410,11 @@ export function AgentConfigPanel({
                       { value: "move_group_file", label: "高风险 · 移动群文件" },
                       { value: "rename_group_file", label: "高风险 · 重命名群文件" },
                       { value: "delete_group_folder", label: "高风险 · 删除群文件夹" },
+                      ...(!qq ? [
+                        { value: "get_person_profile", label: "绑定群 · 私聊查询本人画像" },
+                        { value: "get_my_relationship", label: "绑定群 · 私聊查看本人与 Bot 的关系" },
+                        { value: "forget_about_me", label: "绑定群 · 私聊确认删除本人画像" },
+                      ] : []),
                     ].filter((option) => !limits || limits.privilegedTools.includes(option.value))}
                   />
                 </Form.Item>

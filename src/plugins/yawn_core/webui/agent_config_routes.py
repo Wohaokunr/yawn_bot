@@ -25,6 +25,7 @@ from .manager_audit import note_manager_change
 from .route_helpers import check_version, optimistic_write_lock, require_group
 from .route_models import AgentConfigPatch
 from .service import (
+    TELEGRAM_MEMORY_GRANTS,
     agent_config_version,
     serialize_agent_config,
     telegram_agent_limits,
@@ -68,6 +69,13 @@ async def patch_agent_config(
         group = await require_group(db, group_id)
         row = await db.get(GroupAgentConfig, group_id)
         check_version(row, body.version, version_of=agent_config_version)
+        if group.platform != Platform.TELEGRAM and set(
+            TELEGRAM_MEMORY_GRANTS
+        ).intersection(body.tool_allowlist or ()):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "绑定群私聊授权仅适用于 Telegram 群",
+            )
         if row is None:
             row = GroupAgentConfig(group_id=group_id)
             db.add(row)

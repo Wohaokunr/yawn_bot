@@ -1301,6 +1301,13 @@ async def agent_memory_status(
     }
 
 
+TELEGRAM_MEMORY_GRANTS = (
+    "get_person_profile",
+    "get_my_relationship",
+    "forget_about_me",
+)
+
+
 def telegram_agent_limits() -> dict[str, Any]:
     from ..yawn_agent.telegram_group_manage import MODEL_COMMANDS
     from ..yawn_agent.telegram_group_proactive import DAILY_CAP, MIN_GAP
@@ -1308,7 +1315,7 @@ def telegram_agent_limits() -> dict[str, Any]:
     return {
         "maxDaily": DAILY_CAP,
         "minCooldown": int(MIN_GAP.total_seconds() / 60),
-        "privilegedTools": [*MODEL_COMMANDS, "send_file"],
+        "privilegedTools": [*MODEL_COMMANDS, "send_file", *TELEGRAM_MEMORY_GRANTS],
     }
 
 

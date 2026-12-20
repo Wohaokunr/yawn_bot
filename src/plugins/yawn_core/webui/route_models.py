@@ -216,12 +216,21 @@ class AgentConfigPatch(BaseModel):
             "move_group_file",
             "rename_group_file",
             "delete_group_folder",
+            "get_person_profile",
+            "get_my_relationship",
+            "forget_about_me",
         ]
     ] | None = Field(default=None, alias="toolAllowlist")
 
     @field_validator("tool_allowlist")
     @classmethod
     def unique_tools(cls, value: list[str] | None) -> list[str] | None:
+        if (
+            value
+            and "get_person_profile" not in value
+            and {"get_my_relationship", "forget_about_me"}.intersection(value)
+        ):
+            raise ValueError("请先允许成员在私聊查询本群自己的画像")
         return list(dict.fromkeys(value)) if value is not None else None
 
     @field_validator("*")
