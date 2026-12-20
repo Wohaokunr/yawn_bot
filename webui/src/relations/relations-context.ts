@@ -1,5 +1,5 @@
-import type { AgentRelationItem } from "../types";
-import type { RelationGraphState } from "./use-relation-graph";
+import type { ApiQuery } from "../shared";
+import type { AgentRelationGraph, AgentRelationItem } from "../types";
 
 export type RelationsView = "table" | "graph" | "members" | "matrix" | "insights" | "bot";
 
@@ -8,7 +8,7 @@ export const RELATION_VIEWS: Array<{ key: RelationsView; label: string; hint: st
   { key: "graph", label: "图谱", hint: "力导向关系网，支持搜索定位、路径与邻域" },
   { key: "members", label: "成员", hint: "以人为中心的关系卡片" },
   { key: "matrix", label: "矩阵", hint: "核心成员两两关系热力图" },
-  { key: "insights", label: "洞察", hint: "健康分、社群、关键人物与待复核队列" },
+  { key: "insights", label: "洞察", hint: "群近况、Bot 的位置与来往、社群和待复核关系" },
   { key: "bot", label: "Bot", hint: "Bot 自己和每位成员的关系：熟悉度、称呼、梗与边界" },
 ];
 
@@ -35,7 +35,7 @@ export interface RelationsContext {
   readOnly: boolean;
   /** readOnly 或数据正在刷新时为 true，写按钮应禁用。 */
   locked: boolean;
-  graph: RelationGraphState;
+  graph: ApiQuery<AgentRelationGraph>;
   filters: RelationFilters;
   nameOf: (userId: string) => string;
   patchFilters: (patch: Partial<RelationFilters>, target?: RelationsView) => void;

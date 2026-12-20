@@ -24,7 +24,6 @@ import {
   activeFilterCount, RELATION_VIEWS, type RelationCreatePrefill, type RelationFilters,
   type RelationsContext, type RelationsView,
 } from "../relations/relations-context";
-import { useRelationGraph } from "../relations/use-relation-graph";
 
 const { Text } = Typography;
 
@@ -144,10 +143,17 @@ export function RelationsPanel({
     return () => window.clearTimeout(timer);
   }, [searchDraft, filters.search, patchFilters]);
 
-  const graphNeeded = (view !== "table" && view !== "bot") || memberId !== null;
-  const graph = useRelationGraph(groupId, graphNeeded);
+  // 洞察、图谱、Bot 视图各自展示概况，首屏不重复加载关系表与统计区。
+  const showMetrics = view === "table" || view === "members" || view === "matrix";
+  const graph = useApiQuery({
+    enabled: (view !== "table" && view !== "bot") || memberId !== null,
+    queryKey: ["agent-relation-graph", groupId],
+    fetcher: (signal) => api<AgentRelationGraph>(`/agent/groups/${groupId}/relations/graph`, { signal }).then((response) => response.data),
+    invalidation: { resources: ["agent_relation", "agent_bond", "agent_memory", "agent_config", "agent_member_data", "agent_group_data"], scope: { groupId } },
+  });
 
   const listQuery = useApiQuery({
+    enabled: view === "table",
     queryKey: ["agent-relations", groupId, table, filters],
     fetcher: (signal) => {
       const params = new URLSearchParams({
@@ -168,6 +174,7 @@ export function RelationsPanel({
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
   const summaryQuery = useApiQuery({
+    enabled: showMetrics,
     queryKey: ["agent-relation-summary", groupId],
     fetcher: (signal) => api<AgentRelationSummary>(`/agent/groups/${groupId}/relations/summary`, { signal }).then((response) => response.data),
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
@@ -189,7 +196,7 @@ export function RelationsPanel({
   }
   const nameOf = useCallback((userId: string) => nameCache.current.get(userId) ?? userId, []);
 
-  const locked = readOnly || listQuery.stale;
+  const locked = readOnly || listQuery.stale || graph.stale;
   const refreshAll = useCallback(() => {
     listQuery.reload();
     summaryQuery.reload();
@@ -355,7 +362,7 @@ export function RelationsPanel({
   }, [view, filters.member]);
 
   const renderGraphBody = (render: () => React.ReactNode) => {
-    if (graph.error && !graph.data) return <QueryErrorAlert error={graph.error} onRetry={graph.reload} />;
+    if (graph.error) return <QueryErrorAlert error={graph.error} onRetry={graph.reload} />;
     if (!graph.data) return <div className="rg-loading-wrap"><Spin /></div>;
     return <Suspense fallback={<div className="rg-loading-wrap"><Spin /></div>}>{render()}</Suspense>;
   };
@@ -367,7 +374,7 @@ export function RelationsPanel({
           <LazyRelationGraphView
             graph={graphFiltered}
             typeFilter={filters.type}
-            readOnly={locked || graph.stale}
+            readOnly={locked}
             focusRequest={focusRequest}
             onOpenEdge={ctx.openEdge}
             onOpenMember={ctx.openMember}
@@ -433,7 +440,7 @@ export function RelationsPanel({
 
   return (
     <div className="rel" ref={rootRef}>
-      {summaryQuery.data?.edgeCount !== 0 && <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />}
+      {showMetrics && summaryQuery.data?.edgeCount !== 0 && <RelationMetrics ctx={ctx} summary={summaryQuery.data} error={summaryQuery.error} />}
       <section className="rel-card">
         <div className="rel-toolbar">
           <div className="rel-toolbar-row">

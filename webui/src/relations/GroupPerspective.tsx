@@ -13,6 +13,7 @@ const { Text } = Typography;
 
 export function GroupPerspective({ ctx, graph }: { ctx: RelationsContext; graph: AgentRelationGraph }) {
   const { agents = [], background } = graph;
+  const term = ctx.filters.search.trim().toLowerCase();
   return (
     <section className="rel-story" aria-label="群背景与 Bot 的位置">
       {!ctx.readOnly && background && <div>
@@ -21,7 +22,9 @@ export function GroupPerspective({ ctx, graph }: { ctx: RelationsContext; graph:
       </div>}
       {!agents.length && <Text type="secondary">还没有足够的互动记录判断 Bot 在群里的位置。</Text>}
       {agents.map(({ contacts, place }, index) => {
-        const recent = [...contacts]
+        const recent = contacts
+          .filter((person) => !ctx.filters.member || person.userId === ctx.filters.member)
+          .filter((person) => !term || person.name.toLowerCase().includes(term) || person.userId.includes(term))
           .sort((a, b) => (b.lastInteractionAt ?? "").localeCompare(a.lastInteractionAt ?? ""))
           .slice(0, 5);
         return <div key={agentNodeId(index)}>
@@ -32,7 +35,9 @@ export function GroupPerspective({ ctx, graph }: { ctx: RelationsContext; graph:
           </div>
           <p>{place || "互动记录还不够多，暂时看不出固定的相处方式。"}</p>
           <div className="rel-story-contacts">
-            <Text type="secondary" className="rel-small">最近来往</Text>
+            <Text type="secondary" className="rel-small">
+              {term || ctx.filters.member ? (recent.length ? "匹配的来往" : "没有匹配的来往") : "最近来往"}
+            </Text>
             {recent.map((person) => <button type="button" key={person.userId} onClick={() => ctx.openMember(person.userId)}>
               {person.name} <span>{person.stageLabel}</span>
             </button>)}
@@ -84,10 +89,7 @@ export function MemberPerspective({ ctx, userId }: { ctx: RelationsContext; user
           {contact.lastInteractionAt && <Text type="secondary" className="rel-small">{relativeTime(contact.lastInteractionAt)}</Text>}
         </Space>
         {contact.label && <div>{contact.label}</div>}
-        <Space wrap>
-          <Button type="link" size="small" onClick={() => ctx.focusInGraph(userId)}>在图中查看</Button>
-          {!ctx.readOnly && botId && <Button type="link" size="small" onClick={() => selectBot(botId)}>查看相处细节与共同经历</Button>}
-        </Space>
+        {!ctx.readOnly && botId && <Button type="link" size="small" onClick={() => selectBot(botId)}>查看相处细节与共同经历</Button>}
       </section>;
     })}
     {!ctx.readOnly && selectedBot && <BondDetailDrawer

@@ -10,6 +10,27 @@ it("同一时段的曲线与详情使用北京时间，兼容 UTC 与无时区�
 });
 
 describe("useApiQuery", () => {
+  it("关闭面板后中止在途请求，忽略刷新与过时返回，重新打开时再取数", async () => {
+    let reply!: (value: string) => void;
+    const fetcher = vi.fn((_: AbortSignal) => new Promise<string>((resolve) => { reply = resolve; }));
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => useApiQuery({ enabled, queryKey: ["relations"], fetcher }),
+      { initialProps: false },
+    );
+    expect(result.current.loading).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+    rerender(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    rerender(false);
+    expect(fetcher.mock.calls[0][0].aborted).toBe(true);
+    await act(async () => { result.current.reload(); reply("old"); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(result.current.data).toBeNull();
+    rerender(true);
+    await act(async () => { reply("new"); });
+    expect(result.current.data).toBe("new");
+  });
+
   it("轮询从上次请求完成再计时，慢请求不会被下一轮取消", async () => {
     vi.useFakeTimers();
     let finish!: (value: number) => void;

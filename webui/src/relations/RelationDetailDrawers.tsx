@@ -6,7 +6,7 @@ import { Button, Descriptions, Drawer, Empty, Popconfirm, Segmented, Space, Spin
 import { useMemo, useState } from "react";
 import { RELATION_SOURCE_META } from "../agent-meta";
 import { relationTypeColor } from "../relation-meta";
-import { formatTime } from "../shared";
+import { formatTime, QueryErrorAlert } from "../shared";
 import type { AgentRelationItem, AgentRelationListItem } from "../types";
 import { MemberPerspective } from "./GroupPerspective";
 import { Meter } from "./RelationCharts";
@@ -167,8 +167,9 @@ export function MemberDrawer({
 
   return (
     <Drawer open={!!userId} size={480} title={userId ? `${name} · 关系档案` : ""} onClose={onClose} className="rel-member-drawer">
-      {userId && !graph && <div className="rel-center"><Spin /></div>}
-      {userId && graph && (
+      {userId && ctx.graph.error && <QueryErrorAlert error={ctx.graph.error} onRetry={ctx.graph.reload} />}
+      {userId && !graph && !ctx.graph.error && <div className="rel-center"><Spin /></div>}
+      {userId && graph && !ctx.graph.error && (
         <div className="rel-drawer-stack">
           <div className="rel-member-hero">
             <span className="rel-avatar is-lg" aria-hidden="true" data-initial={name.slice(0, 1)} />
@@ -178,6 +179,13 @@ export function MemberDrawer({
             </div>
           </div>
           <MemberPerspective key={userId} ctx={ctx} userId={userId} />
+          <Space wrap>
+            {(profile?.total || graph.agents?.some((agent) => agent.contacts.some((person) => person.userId === userId))) ? (
+              <Button size="small" icon={<AimOutlined />} onClick={() => ctx.focusInGraph(userId)}>图谱中聚焦</Button>
+            ) : null}
+            {!!profile?.total && <Button size="small" icon={<FilterOutlined />} onClick={() => { ctx.patchFilters({ member: userId }, "table"); onClose(); }}>列表只看 TA</Button>}
+            {!ctx.readOnly && <Button size="small" icon={<PlusOutlined />} disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>新增与 TA 的关系</Button>}
+          </Space>
           {profile && profile.total > 0 ? (
             <>
               <div className="rel-stat-grid">
@@ -195,11 +203,6 @@ export function MemberDrawer({
                   最铁的关系：{ctx.nameOf(profile.strongest.otherId)}（{profile.strongest.edge.type} · {Math.round(profile.strongest.edge.confidence * 100)}%）· 最近一次 {relativeTime(profile.lastSeenAt)}
                 </Text>
               )}
-              <Space wrap>
-                <Button size="small" icon={<AimOutlined />} onClick={() => ctx.focusInGraph(userId)}>图谱中聚焦</Button>
-                <Button size="small" icon={<FilterOutlined />} onClick={() => { ctx.patchFilters({ member: userId }, "table"); onClose(); }}>列表只看 TA</Button>
-                {!ctx.readOnly && <Button size="small" icon={<PlusOutlined />} disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>新增与 TA 的关系</Button>}
-              </Space>
               <div className="rel-member-edges-head">
                 <div className="rel-section-title">关系明细</div>
                 <Segmented
@@ -240,9 +243,7 @@ export function MemberDrawer({
               ))}
             </>
           ) : (
-            <Empty description="暂无与其他群友的关系记录">
-              {!ctx.readOnly && <Button type="primary" disabled={ctx.locked} onClick={() => ctx.openCreate({ subjectUserId: userId })}>为 TA 新增关系</Button>}
-            </Empty>
+            <Empty description="暂无与其他群友的关系记录" />
           )}
         </div>
       )}

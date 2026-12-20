@@ -677,7 +677,8 @@ label.rg-settings-row { cursor: pointer; }
   .rel-view-option .rel-view-short { display: inline; }
   .rel-view-option .anticon { display: none; }
   .rel-view-switch .ant-segmented-group { width: 100%; }
-  .rel-view-switch .ant-segmented-item { flex: 1; }
+  .rel-view-switch .ant-segmented-item { flex: 1; min-width: 0; }
+  .rel-view-switch .ant-segmented-item-label { padding-inline: 2px; }
   .rel-toolbar-filters > * { flex: 1 1 140px; }
   .rel .rel-search { width: 100%; flex-basis: 100%; }
   .rel-toolbar-actions { width: 100%; }

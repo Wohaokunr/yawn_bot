@@ -96,6 +96,7 @@ export function useVisiblePolling(reload: () => void, intervalMs: number | null)
 }
 
 export interface ApiQueryConfig<T> {
+  enabled?: boolean;
   queryKey: readonly unknown[];
   fetcher: (signal: AbortSignal) => Promise<T>;
   invalidation?: EntityInvalidation;
@@ -110,7 +111,7 @@ function isAbortError(reason: unknown): boolean {
 // 统一取数 Hook：queryKey 决定数据身份，fetcher 接收 AbortSignal；
 // queryKey 变化立即取消旧请求并进入 transitioning，普通 reload/entity.changed 进入 refreshing。
 export function useApiQuery<T>({
-  queryKey, fetcher, invalidation, keepPreviousData = true, pollMs = null,
+  queryKey, fetcher, invalidation, enabled = true, keepPreviousData = true, pollMs = null,
 }: ApiQueryConfig<T>): ApiQuery<T> {
   const keyToken = JSON.stringify(queryKey);
   const [data, setData] = useState<T | null>(null);
@@ -126,6 +127,7 @@ export function useApiQuery<T>({
   fetcherRef.current = fetcher;
 
   const run = useCallback((mode: "initial" | "transition" | "refresh") => {
+    if (!enabled) return;
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -167,7 +169,7 @@ export function useApiQuery<T>({
         setRefreshing(false);
         setTransitioning(false);
       });
-  }, [keepPreviousData]);
+  }, [enabled, keepPreviousData]);
 
   useEffect(() => {
     run(dataRef.current === null ? "initial" : "transition");
@@ -175,19 +177,19 @@ export function useApiQuery<T>({
   }, [keyToken, run]);
 
   const reload = useCallback(() => run(dataRef.current === null ? "initial" : "refresh"), [run]);
-  useEntityRefresh(reload, invalidation);
+  useEntityRefresh(reload, enabled ? invalidation : undefined);
   // 上个请求完成后再开始下一轮，慢请求不会被定时刷新反复取消。
-  useVisiblePolling(reload, initialLoading || refreshing || transitioning ? null : pollMs);
+  useVisiblePolling(reload, !enabled || initialLoading || refreshing || transitioning ? null : pollMs);
 
   return {
-    data,
-    loading: initialLoading || transitioning,
-    initialLoading,
-    refreshing,
-    transitioning,
-    stale,
-    error,
-    updatedAt,
+    data: enabled ? data : null,
+    loading: enabled && (initialLoading || transitioning),
+    initialLoading: enabled && initialLoading,
+    refreshing: enabled && refreshing,
+    transitioning: enabled && transitioning,
+    stale: enabled && stale,
+    error: enabled ? error : "",
+    updatedAt: enabled ? updatedAt : null,
     reload,
   };
 }

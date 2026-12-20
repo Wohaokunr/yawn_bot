@@ -61,7 +61,8 @@ export function RelationInsightsView({ ctx, graph }: { ctx: RelationsContext; gr
     minConfidence: filters.minConfidence ?? undefined,
     maxConfidence: filters.maxConfidence ?? undefined,
     member: filters.member || undefined,
-  }), [graph.edges, filters.type, filters.source, filters.minConfidence, filters.maxConfidence, filters.member]);
+    search: filters.search,
+  }, ctx.nameOf), [graph.edges, filters, ctx.nameOf]);
   const scoped = useMemo<AgentRelationGraph>(() => ({ ...graph, edges }), [graph, edges]);
 
   const analysis = useMemo(() => {

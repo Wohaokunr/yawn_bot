@@ -167,8 +167,21 @@ describe("RelationsPanel 2.0", () => {
     renderPanel("/agent/100?tab=relations&relations.view=insights&relations.member=1");
     expect(await screen.findByText("周五有读书会")).toBeInTheDocument();
     expect(screen.getByText("我和群友已有一来一回的交流")).toBeInTheDocument();
+    expect(screen.queryByLabelText("关系概况")).toBeNull();
+    expect(listCalls()).toHaveLength(0);
+    expect(apiMock.mock.calls.some(([path]) => String(path).endsWith("/relations/summary"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "在全图查看" }));
     expect(await screen.findByText("graph focus:agent:0")).toBeInTheDocument();
+  });
+
+  it("洞察搜索同时过滤成员关系和 Bot 来往，保留群背景", async () => {
+    renderPanel("/agent/100?tab=relations&relations.view=insights&relations.q=未知成员");
+    expect(await screen.findByText("暂无符合条件的成员间关系")).toBeInTheDocument();
+    expect(screen.getByText("周五有读书会")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /阿一 朋友/ })).toBeNull();
+    fireEvent.click(screen.getByText("清除全部"));
+    expect(await screen.findByRole("button", { name: /阿一 朋友/ })).toBeInTheDocument();
+    expect(listCalls()).toHaveLength(0);
   });
 
   it("只读洞悉可以看相处概况，不查看群摘要、个人画像和经历详情", async () => {
