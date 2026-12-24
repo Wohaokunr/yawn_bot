@@ -32,6 +32,7 @@ planner = importlib.import_module(f"{_PKG}.tools.planner")
 preload = importlib.import_module(f"{_PKG}.tools.preload")
 implicit = importlib.import_module(f"{_PKG}.group.implicit_trigger")
 prompt = importlib.import_module(f"{_PKG}.prompts.group")
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 parser = importlib.import_module(f"{_PKG}.adapters.qq.message_parser")
 
@@ -277,7 +278,7 @@ async def test_preload_uses_discovery_permissions(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(tools, "_discover_tools_for_actor", fake_discover)
     plan = planner.ToolPlan(request=True, toolpacks=("sandbox", "moderation", "history"), segments=frozenset({"at"}), source="model")
-    caps = tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset())
+    caps = group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset())
     result = await preload.preload_planned_tools(
         plan, bot=object(), group_id=1, actor_user_id=2, session=None, capabilities=caps, actor_can_manage=False, privileged_allowlist=frozenset()
     )
@@ -290,7 +291,7 @@ async def test_preload_uses_discovery_permissions(monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.asyncio
 async def test_preload_skips_fallback_plans() -> None:
-    caps = tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset())
+    caps = group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset())
     result = await preload.preload_planned_tools(
         planner.FALLBACK_PLAN, bot=object(), group_id=1, actor_user_id=2, session=None, capabilities=caps, actor_can_manage=False, privileged_allowlist=frozenset()
     )

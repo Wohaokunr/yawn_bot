@@ -36,6 +36,7 @@ jobs = importlib.import_module(f"{_PKG}.stickers.label_jobs")
 markup = importlib.import_module(f"{_PKG}.stickers.markup")
 sticker_send = importlib.import_module(f"{_PKG}.stickers.send")
 claims = importlib.import_module(f"{_PKG}.speech.claims")
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 registry = importlib.import_module(f"{_PKG}.tools.registry")
 inbox = importlib.import_module(f"{_PKG}.sandbox.inbox")
@@ -285,7 +286,7 @@ def _context(*, attachments: tuple[Any, ...] = (), opted_out: list[int] | None =
         group_id=GROUP,
         actor_user_id=USER,
         session=_MemberSession(opted_out),
-        capabilities=tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
+        capabilities=group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
         actor_can_manage=admin,
         privileged_allowlist=frozenset(),
     )

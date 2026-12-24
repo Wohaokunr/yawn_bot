@@ -46,6 +46,7 @@ function TabHarness(): React.JSX.Element {
 
 describe("Shell realtime stream isolation", () => {
   beforeEach(() => {
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
     state.api.mockReset();
     state.openStatusStream.mockReset();
     state.setCsrfToken.mockReset();

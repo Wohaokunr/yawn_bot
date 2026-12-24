@@ -22,11 +22,12 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 router = importlib.import_module(f"{_PKG}.tools.router")
 audit_outcome = importlib.import_module(f"{_PKG}.runtime.audit_outcome")
 
-NOTICE_CAPS = tools.BotGroupCapabilities(
+NOTICE_CAPS = group_caps.BotGroupCapabilities(
     role="admin",
     can_manage=True,
     actions=frozenset({"_send_group_notice", "_get_group_notice", "_del_group_notice"}),

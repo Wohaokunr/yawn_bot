@@ -20,6 +20,9 @@ except ValueError:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
+group_caps = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.group.capabilities"
+)
 tools = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.executor")
 dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.dialogue")
 handlers = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.handlers")
@@ -30,7 +33,7 @@ registry = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.regis
 async def test_normal_multi_tool_batch_reuses_turn_capability_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    caps = tools.BotGroupCapabilities(
+    caps = group_caps.BotGroupCapabilities(
         role="member",
         can_manage=False,
         actions=frozenset({"get_group_info", "get_group_member_list"}),
@@ -78,7 +81,7 @@ async def test_normal_multi_tool_batch_reuses_turn_capability_snapshot(
 async def test_normal_permission_levels_never_force_capability_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    caps = tools.BotGroupCapabilities(
+    caps = group_caps.BotGroupCapabilities(
         role="member",
         can_manage=False,
         actions=frozenset(),
@@ -127,12 +130,12 @@ async def test_normal_permission_levels_never_force_capability_refresh(
 async def test_privileged_tool_forces_fresh_bot_capability_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stale = tools.BotGroupCapabilities(
+    stale = group_caps.BotGroupCapabilities(
         role="member",
         can_manage=False,
         actions=frozenset(),
     )
-    fresh = tools.BotGroupCapabilities(
+    fresh = group_caps.BotGroupCapabilities(
         role="admin",
         can_manage=True,
         actions=frozenset({"set_group_name"}),
@@ -176,7 +179,7 @@ async def test_privileged_tool_forces_fresh_bot_capability_before_dispatch(
 async def test_discover_tools_reuses_turn_actor_permission_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    caps = tools.BotGroupCapabilities(
+    caps = group_caps.BotGroupCapabilities(
         role="admin",
         can_manage=True,
         actions=frozenset({"get_essence_msg_list", "set_essence_msg"}),

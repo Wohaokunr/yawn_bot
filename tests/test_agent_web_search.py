@@ -27,6 +27,7 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 router = importlib.import_module(f"{_PKG}.tools.router")
 planner = importlib.import_module(f"{_PKG}.tools.planner")
@@ -93,7 +94,7 @@ def _context(*, admin: bool = False, user: int | None = USER) -> Any:
         group_id=GROUP,
         actor_user_id=user,
         session=None,
-        capabilities=tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
+        capabilities=group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
         actor_can_manage=admin,
         privileged_allowlist=frozenset(),
     )
@@ -240,6 +241,7 @@ def test_fetch_url_validation_rejects_unsafe_targets(url: str) -> None:
 
 
 def test_api_key_resolution_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm.ai_config, "ai_providers", [])
     assert client_mod.find_api_key().source == "AGENT_WEB_SEARCH_API_KEY"
     monkeypatch.delenv("AGENT_WEB_SEARCH_API_KEY")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek-xxxx")
@@ -251,6 +253,7 @@ def test_api_key_resolution_order(monkeypatch: pytest.MonkeyPatch) -> None:
     info = client_mod.find_api_key()
     assert info is not None and info.source == "AI_API_KEY"
     assert info.masked == "sk-…1234"
+    assert info.key not in repr(info)
     monkeypatch.setattr(llm.ai_config, "ai_base_url", "https://other.example.com/v1")
     assert client_mod.find_api_key() is None
 

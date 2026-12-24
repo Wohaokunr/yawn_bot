@@ -38,6 +38,7 @@ outbound = importlib.import_module(f"{_PKG}.adapters.qq.outbound")
 reactions = importlib.import_module(f"{_PKG}.stickers.reactions")
 proactive_policy = importlib.import_module(f"{_PKG}.group.proactive_policy")
 claims = importlib.import_module(f"{_PKG}.speech.claims")
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 registry = importlib.import_module(f"{_PKG}.tools.registry")
 sections = importlib.import_module(f"{_PKG}.prompts.sections")
@@ -416,7 +417,7 @@ def _context(*, admin: bool = False, attachments: tuple[Any, ...] = (), opted_ou
         group_id=GROUP,
         actor_user_id=USER,
         session=_MemberSession(opted_out),
-        capabilities=tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
+        capabilities=group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
         actor_can_manage=admin,
         privileged_allowlist=frozenset(),
     )

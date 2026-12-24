@@ -27,6 +27,7 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 policy = importlib.import_module(f"{_PKG}.sandbox.policy")
 client_mod = importlib.import_module(f"{_PKG}.sandbox.client")
@@ -113,7 +114,7 @@ def _context(bot: Any = None, *, attachments: tuple[Any, ...] = (), user: int | 
         group_id=GROUP,
         actor_user_id=user,
         session=None,
-        capabilities=tools.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
+        capabilities=group_caps.BotGroupCapabilities(role="member", can_manage=False, actions=frozenset()),
         actor_can_manage=False,
         privileged_allowlist=frozenset(),
     )

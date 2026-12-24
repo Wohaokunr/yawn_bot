@@ -26,6 +26,7 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
+group_caps = importlib.import_module(f"{_PKG}.group.capabilities")
 tools = importlib.import_module(f"{_PKG}.tools.executor")
 tool_args = importlib.import_module(f"{_PKG}.tools.args")
 registry = importlib.import_module(f"{_PKG}.tools.registry")
@@ -46,7 +47,7 @@ GROUP_ID = 1
 BOT_ID = 100
 ACTOR_ID = 200
 TARGET_ID = 300
-ADMIN_CAPS = tools.BotGroupCapabilities(
+ADMIN_CAPS = group_caps.BotGroupCapabilities(
     role="admin",
     can_manage=True,
     actions=frozenset(
@@ -640,7 +641,7 @@ async def test_recall_message_checks_target_hierarchy(
 async def test_title_bytes_and_single_line_names(
     quota: QuotaSpy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    owner_caps = tools.BotGroupCapabilities(role="owner", can_manage=True, actions=ADMIN_CAPS.actions)
+    owner_caps = group_caps.BotGroupCapabilities(role="owner", can_manage=True, actions=ADMIN_CAPS.actions)
 
     async def owner_probe(*_args: Any, **_kwargs: Any) -> Any:
         return owner_caps

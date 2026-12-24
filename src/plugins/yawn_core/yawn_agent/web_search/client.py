@@ -68,7 +68,7 @@ class WebSearchError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ApiKeyInfo:
-    key: str
+    key: str = field(repr=False)
     source: str
 
     @property
