@@ -34,6 +34,9 @@ capture = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.capt
 tracing = importlib.import_module(
     "src.plugins.yawn_core.yawn_agent.runtime.execution_trace"
 )
+group_caps = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.group.capabilities"
+)
 tools_module = importlib.import_module(
     "src.plugins.yawn_core.yawn_agent.tools.executor"
 )
@@ -255,7 +258,7 @@ def test_data_sections_are_not_editable_and_never_sampled() -> None:
 
 
 def test_tool_description_can_be_overridden() -> None:
-    capabilities = tools_module.BotGroupCapabilities(
+    capabilities = group_caps.BotGroupCapabilities(
         role="member", can_manage=False, actions=frozenset()
     )
     schemas = tools_module.build_tool_schemas(capabilities)

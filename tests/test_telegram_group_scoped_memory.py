@@ -41,6 +41,7 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
+    from src.plugins.yawn_core.platform import runtime
     from src.plugins.yawn_core.webui.service import delete_one_memory
     from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
         dialogue as telegram_group_dialogue,
@@ -59,6 +60,7 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
     adapter_type, bot = _bot()
     adapter = bot.adapter
     other = TelegramBot(adapter, "601", config=BotConfig(token="601:stub"))
+    monkeypatch.setattr(runtime, "active_platforms", lambda: ["telegram"])
     monkeypatch.setattr(nb_message, "_event_preprocessors", set())
     monkeypatch.setattr(nb_message, "_run_preprocessors", set())
     monkeypatch.setattr(adapter, "_startup_check_groups", (GROUP_ID,))
