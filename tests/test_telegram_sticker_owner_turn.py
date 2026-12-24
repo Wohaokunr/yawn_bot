@@ -28,18 +28,22 @@ async def test_member_private_sticker_crud_via_scoped_router(  # noqa: PLR0915
     pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_sticker_tool,
-        sticker_policy,
-        sticker_self_service,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_intake as intake,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_sticker_intake as intake,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        sticker_tool as private_sticker_tool,
     )
-    from src.plugins.yawn_core.yawn_agent.sticker_library import (
+    from src.plugins.yawn_core.yawn_agent.stickers import (
+        policy as sticker_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers import (
+        self_service as sticker_self_service,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers.library import (
         read_scoped_private_stickers,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot

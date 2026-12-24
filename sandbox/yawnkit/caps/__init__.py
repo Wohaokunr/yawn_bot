@@ -7,7 +7,7 @@ dict。Bot 生成的代码只有一行::
 
 ``run`` 把结果包在 ``<<YAWNKIT_RESULT>>`` 标记里打印出来，Bot 据此解析；生成的文件
 照常由 runner 的文件快照报告给 Bot。参数说明（给模型看的）在 Bot 侧的
-``yawn_agent/computer_kits.py``，两边的能力名由测试保证一致。
+``yawn_agent/sandbox/computer_kits.py``，两边的能力名由测试保证一致。
 
 约定：
 - 路径都是工作区里的相对路径；输出默认放在 ``out/`` 下，可用 ``output`` 指定；

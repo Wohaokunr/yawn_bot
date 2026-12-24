@@ -223,6 +223,9 @@ const TRACE_OUTCOME_LABELS: Record<string, string> = {
   timeout: "模型调用超时",
   snapshot: "仅生成调试快照",
   delivery_unknown: "消息投递结果未知",
+  interrupted: "现场已变化，放弃本轮",
+  skipped: "本轮未进入模型判断",
+  send_failed: "消息发送失败",
 };
 
 export function traceOutcomeLabel(value: unknown): string {
@@ -244,6 +247,18 @@ export function traceMetric(value: unknown, fallback = 0): number {
 }
 
 export const TRACE_FIELD_LABELS: Record<string, string> = {
+  gate: "时机判断",
+  probability: "进入判断的概率",
+  roll: "本轮抽样值",
+  mood_scale: "心情系数",
+  people: "活跃群友",
+  turns: "群友发言轮数",
+  bot_turns: "Bot 发言轮数",
+  median_gap_s: "话轮间隔中位数（秒）",
+  pause_s: "计划等待（秒）",
+  continuing: "末位群友连续发言",
+  unanswered: "无人回应的次数",
+  idle_minutes: "安静时长（分钟）",
   model: "模型",
   text_preview: "文本预览",
   content_preview: "模型输出预览",

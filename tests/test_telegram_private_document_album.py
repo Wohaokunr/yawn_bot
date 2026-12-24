@@ -50,8 +50,8 @@ async def test_registered_document_album_is_one_turn_after_shared_local_extracti
 ) -> None:
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
@@ -183,7 +183,7 @@ def _part(number: int, size: int, name: str = "report.txt") -> Any:
 async def test_known_limits_and_format_reject_whole_album_before_io(
     wire: Any, case: str, notice: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         prepare_telegram_private_document_album,
     )
 
@@ -205,7 +205,7 @@ async def test_known_limits_and_format_reject_whole_album_before_io(
 
 @pytest.mark.asyncio
 async def test_document_album_stops_before_next_download_if_revoked(wire: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         prepare_telegram_private_document_album,
     )
 
@@ -227,22 +227,24 @@ async def test_document_parts_never_cross_canonical_actors(wire: Any) -> None:
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media_turn import (
         TelegramPrivateMediaTurn,
         private_media_input,
     )
     from src.yawn_telegram_media_update import parse_media_update
 
     user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID))
-    owner = TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(user, _STORAGE_ID))
+    owner = TelegramTextHistoryKey(
+        12, agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    )
     remapped = TelegramTextHistoryKey(
-        12, TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1)
+        12, agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1)
     )
     scope = TelegramPrivateMediaTurn(lambda: False, lambda: True)
     payload = b"associated text"

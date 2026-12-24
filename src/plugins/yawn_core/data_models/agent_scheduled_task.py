@@ -20,7 +20,7 @@ from .timeutil import beijing_now
 class AgentScheduledTask(Model):
     """Agent 定时任务：到点唤醒群聊 Agent 执行一段任务说明，或直接发一句提醒。
 
-    时间规则存在 ``schedule``（形状见 ``yawn_agent.schedule_spec``），调度器只看
+    时间规则存在 ``schedule``（形状见 ``yawn_agent.schedule.spec``），调度器只看
     ``status='active'`` 且 ``next_run_at`` 到期的行；领取时先把 ``next_run_at``
     推进到下一次并写 ``lease_until``，所以进程在执行中途重启也不会重复触发。
     """

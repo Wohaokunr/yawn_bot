@@ -1,7 +1,7 @@
 # ruff: noqa: TID252, FAST002, FBT001, FBT002, PLR0913, PLR0917
 """群管理员在网页上让 Bot 代办群管理：``/me/groups/{group_id}/manage``。
 
-和私聊工具 ``group_manage`` 共用 ``yawn_agent.group_manage``：同一套双重实时校验
+和私聊工具 ``group_manage`` 共用 ``yawn_agent.group.group_manage``：同一套双重实时校验
 （他是群主/管理员、Bot 也是群主/管理员）、处置边界、每日额度和操作记录。网页没有
 “下一条消息再确认”，改由前端弹窗确认，踢人和改群名还要求请求里带 ``confirm: true``。
 
@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..data_models.bot_group import BotGroup
 from ..platform.qq_bots import get_qq_bots as get_bots
 from ..superuser import role_label, superuser_full_access
-from ..yawn_agent import group_manage as gm
+from ..yawn_agent.group import group_manage as gm
 from .config import API_PATH
 from .deps import AdminReadSession, UserReadSession, UserWriteSession, ok
 from .hub import hub

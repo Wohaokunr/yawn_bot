@@ -55,7 +55,7 @@ async def test_photo_album_waits_and_preserves_order_only_for_bound_bot(
     wire: Any,
 ) -> None:
     from src.plugins.yawn_core.platform.telegram_album_queue import PrivateAlbumQueue
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         take_telegram_private_photo_album,
     )
 
@@ -100,7 +100,7 @@ async def test_whole_album_preflight_rejects_before_any_download(
     wire: Any, size: int | None, kind: str, notice: str
 ) -> None:
     from src.plugins.yawn_core.platform.telegram_album_queue import PrivateAlbumQueue
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         take_telegram_private_photo_album,
     )
 
@@ -121,7 +121,7 @@ async def test_whole_album_preflight_rejects_before_any_download(
 @pytest.mark.asyncio
 async def test_second_download_failure_does_not_expose_partial_album(wire: Any) -> None:
     from src.plugins.yawn_core.platform.telegram_album_queue import PrivateAlbumQueue
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         take_telegram_private_photo_album,
     )
 
@@ -142,7 +142,7 @@ async def test_second_download_failure_does_not_expose_partial_album(wire: Any) 
 @pytest.mark.asyncio
 async def test_photo_album_stops_before_next_download_if_revoked(wire: Any) -> None:
     from src.plugins.yawn_core.platform.telegram_album import AlbumPart
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         prepare_telegram_private_photo_album,
     )
 

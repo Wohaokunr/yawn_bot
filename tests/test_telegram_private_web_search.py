@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
@@ -24,19 +27,16 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
     pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_store,
-        private_tool_catalog,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        store as private_store,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        web_search_client as client,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tool_catalog as private_tool_catalog,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        web_search_policy as policy,
-    )
+    from src.plugins.yawn_core.yawn_agent.web_search import client, policy
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -167,24 +167,27 @@ async def test_registered_private_search_fetch_off_quota_and_revocation(  # noqa
 async def test_scoped_web_bonus_and_config_never_use_qq_or_another_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from dataclasses import replace
-    from datetime import datetime, timezone
-    from unittest.mock import AsyncMock
 
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core import affinity_perks, affinity_policy
-    from src.plugins.yawn_core.yawn_agent import (
-        private_services,
-        private_store,
-        web_search_client,
-        web_search_policy,
-    )
-    from src.plugins.yawn_core.yawn_agent.private_tools import PrivateToolContext
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
         telegram_private_web_scope,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import (
+        services as private_services,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        store as private_store,
+    )
+    from src.plugins.yawn_core.yawn_agent.private.tools import PrivateToolContext
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
+    from src.plugins.yawn_core.yawn_agent.web_search import (
+        client as web_search_client,
+    )
+    from src.plugins.yawn_core.yawn_agent.web_search import (
+        policy as web_search_policy,
+    )
 
     allowed = AsyncMock(return_value=True)
     monkeypatch.setattr(web_search_policy, "STATE_DIR", tmp_path / "usage")

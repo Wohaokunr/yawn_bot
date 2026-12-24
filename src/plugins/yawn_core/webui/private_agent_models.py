@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..yawn_agent.persona import PersonaCard  # noqa: TC001
+from ..yawn_agent.prompts.persona import PersonaCard  # noqa: TC001
 from .route_models import PromptBulkChange, PromptOverrideMode  # noqa: TC001
 
 PrivateScope = Literal["global", "user"]

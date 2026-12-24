@@ -11,13 +11,15 @@ import test_agent_group_dialogue  # noqa: F401
 from openai import AsyncOpenAI
 
 from src.plugins.yawn_core import ai_chat, llm, llm_openai
-from src.plugins.yawn_core.yawn_agent import (
-    private_agent,
-    proactive,
-    prompt_capture,
-    prompt_sections,
-    tool_planner,
+from src.plugins.yawn_core.yawn_agent.group import proactive
+from src.plugins.yawn_core.yawn_agent.private import agent as private_agent
+from src.plugins.yawn_core.yawn_agent.prompts import (
+    capture as prompt_capture,
 )
+from src.plugins.yawn_core.yawn_agent.prompts import (
+    sections as prompt_sections,
+)
+from src.plugins.yawn_core.yawn_agent.tools import planner as tool_planner
 
 USAGE: dict[str, Any] = {
     "input_tokens": 120,

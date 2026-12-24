@@ -20,22 +20,22 @@ from test_private_agent import (  # noqa: F401  (fixture)
 )
 
 _PKG = "src.plugins.yawn_core"
-bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
-handler = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.bridge")
-handlers = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers")
-bridge_turn = importlib.import_module(f"{_PKG}.yawn_agent.private_bridge_turn")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-pcontext = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
-private_store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-gm = importlib.import_module(f"{_PKG}.yawn_agent.group_manage")
-tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tool_execution")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
-planner = importlib.import_module(f"{_PKG}.yawn_agent.tool_planner")
-router = importlib.import_module(f"{_PKG}.yawn_agent.tool_router")
-prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
-speech_claims = importlib.import_module(f"{_PKG}.yawn_agent.speech_claims")
+bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
+handler = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers.bridge")
+handlers = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers")
+bridge_turn = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.turns")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+pcontext = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
+private_store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+gm = importlib.import_module(f"{_PKG}.yawn_agent.group.group_manage")
+tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tools.execution")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
+planner = importlib.import_module(f"{_PKG}.yawn_agent.tools.planner")
+router = importlib.import_module(f"{_PKG}.yawn_agent.tools.router")
+prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
+speech_claims = importlib.import_module(f"{_PKG}.yawn_agent.speech.claims")
 private_bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 
 GID = 880001
@@ -63,8 +63,10 @@ class FakeBot:
             return {"message_id": self.next_id}
         return {}
 
-    async def send_private_msg(self, *, user_id: int, message: Any) -> None:
+    async def send_private_msg(self, *, user_id: int, message: Any) -> dict[str, int]:
         self.private.append((user_id, str(message)))
+        self.next_id += 1
+        return {"message_id": self.next_id}
 
     async def send(self, _event, message) -> None:
         self.private.append((USER, str(message)))
@@ -86,7 +88,7 @@ def _env(tmp_path, monkeypatch):
     async def no_record(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(importlib.import_module(f"{_PKG}.yawn_agent.private_scheduler"), "record_outgoing", no_record)
+    monkeypatch.setattr(importlib.import_module(f"{_PKG}.yawn_agent.private.history"), "record_outgoing", no_record)
     arrivals = {"n": 0}
     monkeypatch.setattr(bridge, "_arrivals", lambda _uid: arrivals["n"])
     monkeypatch.setattr(gm, "_arrivals", lambda _uid: arrivals["n"])
@@ -352,6 +354,29 @@ async def test_open_handoff_runs_full_turn_and_marks_opened(maker, monkeypatch) 
 
 
 @pytest.mark.asyncio
+async def test_handoff_paused_during_generation_does_not_open_or_fallback(maker, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("nonebot_plugin_orm.get_session", maker)
+    monkeypatch.setattr(pagent, "now_beijing", lambda: NOW)
+    row, _ = bridge.create_handoff(USER, group_id=GID, group_name="猫猫群", topic="转到私聊继续", asked="私聊发我", now=NOW)
+    bot = FakeBot()
+    permitted = True
+
+    async def reply(*_args, **_kwargs):
+        nonlocal permitted
+        permitted = False
+        return SimpleNamespace(message=_message("这是刚才说的事"), outcome="success")
+
+    complete = AsyncMock(side_effect=reply)
+    monkeypatch.setattr(pagent.llm, "complete_with_tools_result", complete)
+    monkeypatch.setattr(bridge, "can_message_privately", lambda _: None if permitted else "已暂停")
+    assert not await bridge_turn.open_handoff(bot, USER, row)
+    complete.assert_awaited_once()
+    assert not bot.private and bridge.handoffs(USER)[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_normal_turn_carries_bridge_state_in_turn_layer(maker, monkeypatch) -> None:
     monkeypatch.setattr(pagent, "now_beijing", lambda: NOW)
     bridge.record_relay(USER, group_id=GID, group_name="猫猫群", kind="ask", text="谁有空？", message_id=4242, now=NOW)
@@ -392,7 +417,7 @@ def test_overview_lists_records_without_replies_text():
 @pytest.mark.asyncio
 async def test_reply_delivery_retries_and_confirms_only_sent_snapshot(monkeypatch):
     relay = bridge.record_relay(USER, group_id=GID, group_name="test", kind="ask", text="q", message_id=1)
-    bridge.add_reply(USER, relay["id"], from_id=REPLIER, from_name="one", text="first", message_id=2)
+    bridge.add_reply(USER, relay["id"], from_id=REPLIER, from_name="one", text="first[CQ:at,qq=123]", message_id=2)
     attempts = []
     sent = []
 
@@ -405,12 +430,15 @@ async def test_reply_delivery_retries_and_confirms_only_sent_snapshot(monkeypatc
             if len(attempts) == 2:
                 assert bridge.pending_replies(USER)
                 bridge.add_reply(USER, relay["id"], from_id=REPLIER, from_name="two", text="new-arrival", message_id=3)
-            sent.append(str(message))
+            sent.append(message)
+            return {"message_id": len(sent)}
 
     monkeypatch.setattr(bridge, "REPLY_RETRY_SECONDS", (0.0,))
     bridge.schedule_reply_delivery(FlakyBot(), USER)
     await bridge._delivery_tasks[USER]
     assert len(attempts) == 3
-    assert "first" in sent[0] and "new-arrival" not in sent[0]
-    assert "new-arrival" in sent[1] and "first" not in sent[1]
+    (part,) = sent[0]
+    assert part.type == "text" and part.data["text"].endswith("one：first")
+    assert "new-arrival" not in str(sent[0])
+    assert "new-arrival" in str(sent[1]) and "first" not in str(sent[1])
     assert bridge.pending_replies(USER) == []

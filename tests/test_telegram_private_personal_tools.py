@@ -42,8 +42,8 @@ async def _client(
     settings: dict[str, str] | None = None,
 ) -> tuple[Any, Any, Any]:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
@@ -106,13 +106,13 @@ async def test_original_private_tools_use_fresh_actor_and_bot_scoped_facts(
     clock: datetime,
 ) -> None:
     from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
-    from src.plugins.yawn_core.yawn_agent import private_memory
-    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.personal import (
         personal_fact_scope,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         telegram_note_scope,
     )
+    from src.plugins.yawn_core.yawn_agent.private import memory as private_memory
 
     await _db_tables(chat, AgentMemory)
     matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
@@ -222,15 +222,19 @@ async def test_self_checkin_reuses_qq_service_only_for_current_bound_group(  # n
     from src.plugins.yawn_core.data_models.group_feature import GroupFeature
     from src.plugins.yawn_core.data_models.user_feature import UserFeature
     from src.plugins.yawn_core.data_models.user_group import UserGroup
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_greetings as greetings,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        greetings,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_text_pilot as pilot_module,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_pilot as pilot_module,
     )
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         handle_telegram_chat_prefs,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private.proactive.greetings import (
+        checkin_nudge_text,
     )
 
     _, _, _, bot = pilot
@@ -302,12 +306,12 @@ async def test_self_checkin_reuses_qq_service_only_for_current_bound_group(  # n
             if change_target:
                 target = native - 1
             if not await before_attempt():
-                raise greetings.TelegramOutboundAuthorizationError
+                raise delivery.TelegramOutboundAuthorizationError
             wires.append((message.target, message.text))
             return "345"
 
         monkeypatch.setattr(
-            greetings.TelegramTextOutbound, "send_guarded_private_text", wire,
+            delivery.TelegramTextOutbound, "send_guarded_private_text", wire,
         )
 
         async def nudge(folder: str) -> int:
@@ -317,6 +321,14 @@ async def test_self_checkin_reuses_qq_service_only_for_current_bound_group(  # n
                 root, scope, "/聊天偏好 签到提醒 12:00", 1,
             )
             guard = AsyncMock(return_value=True)
+            if folder == "due":
+                with monkeypatch.context() as probe:
+                    probe.setattr(
+                        greetings, "_checkin_status", AsyncMock(return_value=None)
+                    )
+                    assert not await greetings.dispatch_telegram_private_greetings(
+                        root, scope, bot, now, guard,
+                    )
             result = await greetings.dispatch_telegram_private_greetings(
                 root, scope, bot, now, guard,
             )
@@ -330,7 +342,7 @@ async def test_self_checkin_reuses_qq_service_only_for_current_bound_group(  # n
         assert await nudge("changed") == 0
         change_target = False
         target = native
-        assert wires == [(scope.actor.user, greetings.checkin_nudge_text(1))]
+        assert wires == [(scope.actor.user, checkin_nudge_text(1))]
         signed = await ask("帮我签到", "checkin", {})
         assert await nudge("signed") == 0
         for label, view in (
@@ -365,7 +377,7 @@ async def test_bound_todo_model_uses_exact_request_and_native_clear_confirmation
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as agenda
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import agenda
 
     _, _, sent, bot = pilot
     own = _scope(bot.self_id)

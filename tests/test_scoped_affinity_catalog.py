@@ -18,7 +18,7 @@ async def test_scoped_affinity_reads_shared_policy_without_account_or_wallet(
 ) -> None:
     from src.plugins.yawn_core.affinity_policy import AffinityPolicy
     from src.plugins.yawn_core.data_models.global_user_feature import GlobalUserFeature
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import affinity
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import affinity
 
     _, key, _ = setup
     own = key()
@@ -78,12 +78,12 @@ async def test_scoped_affinity_reads_shared_policy_without_account_or_wallet(
 async def test_scoped_affinity_denies_wrong_scope_feature_and_mutations(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.tool_args import (
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
         ERROR_INVALID_ARGS,
         ERROR_PERMISSION,
         ToolError,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import affinity
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import affinity
 
     _, key, _ = setup
     own = key()

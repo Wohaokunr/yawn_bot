@@ -72,7 +72,7 @@ def _leaves(tools: Any) -> list[str]:
 async def test_register_todo_matches_shared_leaf_and_commits_literal_once(  # noqa: PLR0915
     pilot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -157,11 +157,11 @@ async def test_register_todo_matches_shared_leaf_and_commits_literal_once(  # no
 async def test_todo_not_exposed_for_guessed_forwarded_media_or_disabled_agenda(
     pilot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media_turn import (
         TelegramMediaReply,
         TelegramPrivateMediaTurn,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot

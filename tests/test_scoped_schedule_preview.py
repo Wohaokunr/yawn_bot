@@ -20,12 +20,16 @@ _NOW = datetime(2026, 12, 7, 23, 50, tzinfo=timezone.utc)
 async def test_scoped_preview_is_the_existing_private_rule_and_never_reads_records(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_schedule,
-        private_schedule_tool,
-        schedule_policy,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule_tool as private_schedule_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import policy as schedule_policy
 
     _, key, _ = setup
     own = key()
@@ -81,11 +85,13 @@ async def test_scoped_preview_is_the_existing_private_rule_and_never_reads_recor
 async def test_preview_rejects_other_scopes_my_data_and_any_mutation(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_schedule_tool,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import (
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule_tool as private_schedule_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
         ERROR_INVALID_ARGS,
         ERROR_PERMISSION,
         ToolError,
@@ -129,12 +135,14 @@ async def test_preview_rejects_other_scopes_my_data_and_any_mutation(
 async def test_reuses_original_rule_limits(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_schedule_tool,
-        schedule_policy,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ERROR_QUOTA, ToolError
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule_tool as private_schedule_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import policy as schedule_policy
+    from src.plugins.yawn_core.yawn_agent.tools.args import ERROR_QUOTA, ToolError
 
     _, key, _ = setup
     own = key()

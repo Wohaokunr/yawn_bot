@@ -14,15 +14,16 @@ import { AgentSheet, AgentViews } from "../agent-workspace/AgentSheet";
 import { useAgentPage } from "../agent-workspace/PagedRows";
 import { hasWorkspaceOverlay } from "../agent-workspace/shortcuts";
 import { api } from "../api";
-import { RELATION_SOURCE_META, RELATION_TYPE_PRESETS } from "../agent-meta";
-import { nodeDisplayName, relationTypeColor, withAgentContacts } from "../relation-meta";
+import { RELATION_SOURCE_META } from "../agent-meta";
+import { nodeDisplayName, relationTypeColor, relationTypeLabel, withAgentContacts } from "../relation-meta";
 import { QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentRelationGraph, AgentRelationItem, AgentRelationListItem, AgentRelationSummary } from "../types";
 import { EdgeDetailDrawer, MemberDrawer } from "../relations/RelationDetailDrawers";
 import { RelationEditorDrawer } from "../relations/RelationEditorDrawer";
 import { RelationMetrics } from "../relations/RelationMetrics";
 import { RelationTableView, type RelationTableState } from "../relations/RelationTableView";
-import { downloadText, filterEdges, relationsToCsv } from "../relations/relation-analysis";
+import { downloadText, relationsToCsv } from "../relations/analysis/export";
+import { filterEdges, RELATION_TYPE_PRESETS } from "../relations/analysis/records";
 import {
   activeFilterCount, RELATION_VIEWS, type RelationCreatePrefill, type RelationFilters,
   type RelationsContext, type RelationsView,
@@ -36,7 +37,7 @@ const LazyRelationGraphView = lazy(() =>
 );
 const LazyMembersView = lazy(() => import("../relations/RelationMembersView").then((mod) => ({ default: mod.RelationMembersView })));
 const LazyMatrixView = lazy(() => import("../relations/RelationMatrixView").then((mod) => ({ default: mod.RelationMatrixView })));
-const LazyInsightsView = lazy(() => import("../relations/RelationInsightsView").then((mod) => ({ default: mod.RelationInsightsView })));
+const LazyInsightsView = lazy(() => import("../relations/insights/RelationInsightsView").then((mod) => ({ default: mod.RelationInsightsView })));
 const LazyBondView = lazy(() => import("../relations/RelationBondView").then((mod) => ({ default: mod.RelationBondView })));
 
 const VIEW_ICONS: Record<RelationsView, React.ReactNode> = {
@@ -49,7 +50,7 @@ const VIEW_ICONS: Record<RelationsView, React.ReactNode> = {
 };
 const VIEW_KEYS = new Set(RELATION_VIEWS.map((view) => view.key));
 
-function readFilters(params: URLSearchParams): RelationFilters {
+function readFilters(params: URLSearchParams, readOnly: boolean): RelationFilters {
   const number = (key: string) => {
     const raw = params.get(key);
     if (raw === null || raw === "") return null;
@@ -58,7 +59,7 @@ function readFilters(params: URLSearchParams): RelationFilters {
   };
   return {
     type: params.get("relations.type") ?? "",
-    source: params.get("relations.source") ?? "",
+    source: readOnly ? "" : params.get("relations.source") ?? "",
     member: params.get("relations.member") ?? "",
     search: params.get("relations.q") ?? "",
     minConfidence: number("relations.min"),
@@ -95,7 +96,7 @@ export function RelationsPanel({
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedView = searchParams.get("relations.view") ?? defaultView;
   const view: RelationsView = VIEW_KEYS.has(requestedView as RelationsView) ? requestedView as RelationsView : defaultView;
-  const filters = useMemo(() => readFilters(searchParams), [searchParams]);
+  const filters = useMemo(() => readFilters(searchParams, readOnly), [searchParams, readOnly]);
   const [sheet, setSheet] = useState("");
   const [options, setOptions] = useState<Omit<RelationTableState, "page">>({ pageSize: 20, sort: "confidence", order: "desc" });
   const { phone, page, pageSize, setPage } = useAgentPage(5, options.pageSize);
@@ -114,7 +115,6 @@ export function RelationsPanel({
   const [focusRequest, setFocusRequest] = useState<{ userId: string; nonce: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<InputRef>(null);
-  const nameCache = useRef(new Map<string, string>());
 
   const writeParams = useCallback((mutate: (next: URLSearchParams) => void) => {
     setSearchParams((current) => {
@@ -125,7 +125,11 @@ export function RelationsPanel({
   }, [setSearchParams]);
 
   const setView = useCallback((value: RelationsView) => {
-    writeParams((next) => next.set("relations.view", value));
+    setSheet("");
+    writeParams((next) => {
+      next.set("relations.view", value);
+      next.delete("relations.topic");
+    });
   }, [writeParams]);
 
   const patchFilters = useCallback((patch: Partial<RelationFilters>, target?: RelationsView) => {
@@ -158,14 +162,15 @@ export function RelationsPanel({
   const showMetrics = view === "table" || view === "members" || view === "matrix";
   const graph = useApiQuery({
     enabled: (view !== "table" && view !== "bot") || memberId !== null,
-    queryKey: ["agent-relation-graph", groupId],
+    queryKey: ["agent-relation-graph", groupId, readOnly],
+    keepPreviousData: false,
     fetcher: (signal) => api<AgentRelationGraph>(`/agent/groups/${groupId}/relations/graph`, { signal }).then((response) => response.data),
     invalidation: { resources: ["agent_relation", "agent_bond", "agent_memory", "agent_config", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
 
   const listQuery = useApiQuery({
     enabled: view === "table",
-    queryKey: ["agent-relations", groupId, table, filters],
+    queryKey: ["agent-relations", groupId, readOnly, table, filters],
     fetcher: (signal) => {
       const params = new URLSearchParams({
         page: String(table.page),
@@ -186,26 +191,29 @@ export function RelationsPanel({
   });
   const summaryQuery = useApiQuery({
     enabled: showMetrics && (!phone || sheet === "summary"),
-    queryKey: ["agent-relation-summary", groupId],
+    queryKey: ["agent-relation-summary", groupId, readOnly],
+    keepPreviousData: false,
     fetcher: (signal) => api<AgentRelationSummary>(`/agent/groups/${groupId}/relations/summary`, { signal }).then((response) => response.data),
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
   const typesQuery = useApiQuery({
-    queryKey: ["agent-relation-types", groupId],
+    queryKey: ["agent-relation-types", groupId, readOnly],
     fetcher: (signal) => api<string[]>(`/agent/groups/${groupId}/relations/types`, { signal }).then((response) => response.data),
     invalidation: { resources: ["agent_relation", "agent_member_data", "agent_group_data"], scope: { groupId } },
   });
 
-  // 名字缓存：图谱节点 + 列表行里的昵称都记下来，任何视图都能把编号显示成人名。
-  for (const agent of graph.data?.agents ?? []) {
-    for (const contact of agent.contacts) nameCache.current.set(contact.userId, contact.name);
-  }
-  for (const node of graph.data?.nodes ?? []) nameCache.current.set(node.userId, nodeDisplayName(node, node.userId));
-  for (const row of listQuery.data?.rows ?? []) {
-    if (row.subjectName && !nameCache.current.has(row.subjectUserId)) nameCache.current.set(row.subjectUserId, row.subjectName);
-    if (row.objectName && !nameCache.current.has(row.objectUserId)) nameCache.current.set(row.objectUserId, row.objectName);
-  }
-  const nameOf = useCallback((userId: string) => nameCache.current.get(userId) ?? userId, []);
+  const nameOf = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const row of listQuery.data?.rows ?? []) {
+      if (row.subjectName) names.set(row.subjectUserId, row.subjectName);
+      if (row.objectName) names.set(row.objectUserId, row.objectName);
+    }
+    for (const node of graph.data?.nodes ?? []) names.set(node.userId, nodeDisplayName(node, node.userId));
+    for (const agent of graph.data?.agents ?? []) {
+      for (const contact of agent.contacts) names.set(contact.userId, contact.name);
+    }
+    return (userId: string) => names.get(userId) ?? userId;
+  }, [graph.data, listQuery.data]);
 
   const locked = readOnly || listQuery.stale || graph.stale;
   const refreshAll = useCallback(() => {
@@ -293,31 +301,35 @@ export function RelationsPanel({
     createReverse,
     focusInGraph,
     setView,
+    openReview: () => {
+      setSearchDraft("");
+      setSheet("");
+      writeParams((next) => {
+        Object.values(FILTER_PARAM).forEach((key) => next.delete(key));
+        next.set("relations.view", "insights");
+        next.set("relations.topic", "review");
+      });
+    },
   };
 
   const exportData = async (format: "csv" | "json") => {
     setExporting(true);
     try {
-      // 导出总是取一次最新全量，不依赖当前视图是否已加载图谱。
+      // 导出总是取一次最新可见记录，不依赖当前视图是否已加载图谱。
       const response = await api<AgentRelationGraph>(`/agent/groups/${groupId}/relations/graph`);
       const names = new Map(response.data.nodes.map((node) => [node.userId, nodeDisplayName(node, node.userId)]));
-      const edges = filterEdges(response.data.edges, {
-        types: filters.type ? new Set([filters.type]) : undefined,
-        source: filters.source || undefined,
-        member: filters.member || undefined,
-        minConfidence: filters.minConfidence ?? undefined,
-        maxConfidence: filters.maxConfidence ?? undefined,
-        search: filters.search || undefined,
-      }, (userId) => names.get(userId) ?? userId);
+      const edges = filterEdges(response.data, filters);
+      const partial = response.data.meta.relationTruncated;
       const stamp = new Date().toISOString().slice(0, 10);
       if (format === "csv") {
-        downloadText(`relations-${groupId}-${stamp}.csv`, relationsToCsv(edges, (userId) => names.get(userId) ?? userId, !readOnly), "text/csv;charset=utf-8");
+        downloadText(`relations-${groupId}-${stamp}${partial ? "-partial" : ""}.csv`, relationsToCsv(edges, (userId) => names.get(userId) ?? userId, !readOnly), "text/csv;charset=utf-8");
       } else {
         const ids = new Set(edges.flatMap((edge) => [edge.subjectUserId, edge.objectUserId]));
         const nodes = response.data.nodes.filter((node) => ids.has(node.userId));
-        downloadText(`relations-${groupId}-${stamp}.json`, JSON.stringify({ groupId, exportedAt: new Date().toISOString(), filters, nodes, edges }, null, 2), "application/json");
+        downloadText(`relations-${groupId}-${stamp}${partial ? "-partial" : ""}.json`, JSON.stringify({ groupId, exportedAt: new Date().toISOString(), filters, partial, nodes, edges }, null, 2), "application/json");
       }
-      message.success(`已导出 ${edges.length} 条关系`);
+      if (partial) message.warning(`已达到图谱上限，仅导出最近记录中符合筛选的 ${edges.length} 条`);
+      else message.success(`已导出 ${edges.length} 条关系`);
     } catch (error) {
       message.error(`导出失败：${(error as Error).message}`);
     } finally {
@@ -350,22 +362,22 @@ export function RelationsPanel({
     const counts = new Map((summaryQuery.data?.typeCounts ?? []).map((item) => [item.type, item.count]));
     return Array.from(new Set([...(typesQuery.data ?? []), ...RELATION_TYPE_PRESETS])).map((value) => ({
       value,
-      label: <span className="rel-select-type"><span className="rel-type-dot" style={{ background: relationTypeColor(value) }} />{value}{counts.has(value) ? <span className="rel-legend-count">{counts.get(value)}</span> : null}</span>,
+      label: <span className="rel-select-type"><span className="rel-type-dot" style={{ background: relationTypeColor(value) }} />{relationTypeLabel(value)}{counts.has(value) ? <span className="rel-legend-count">{counts.get(value)}</span> : null}</span>,
     }));
   }, [typesQuery.data, summaryQuery.data]);
 
   const filterCount = activeFilterCount(filters);
   const confidenceActive = filters.minConfidence !== null || filters.maxConfidence !== null;
   const graphFiltered = useMemo(() => {
-    if (!graph.data || view !== "graph") return null;
-    if (!filters.type && !filters.source && !confidenceActive) return withAgentContacts(graph.data, groupId);
-    const edges = filterEdges(graph.data.edges, {
-      source: filters.source || undefined,
-      minConfidence: filters.minConfidence ?? undefined,
-      maxConfidence: filters.maxConfidence ?? undefined,
-    });
+    if (!graph.data) return null;
+    // 图谱内的类型由图例控制，成员用于聚焦，其他视图与导出使用完整筛选。
+    if (view === "graph" && !filters.type && !filters.source && !confidenceActive && !filters.search) {
+      return withAgentContacts(graph.data, groupId);
+    }
+    const scope = view === "graph" ? { ...filters, type: "", member: "" } : filters;
+    const edges = filterEdges(graph.data, scope);
     return edges.length === graph.data.edges.length ? graph.data : { ...graph.data, edges };
-  }, [graph.data, groupId, view, filters.type, filters.source, filters.minConfidence, filters.maxConfidence, confidenceActive]);
+  }, [graph.data, groupId, view, filters, confidenceActive]);
 
   // 成员筛选在图谱里表现为“聚焦该成员”，而不是把其它人藏掉。
   useEffect(() => {
@@ -375,7 +387,15 @@ export function RelationsPanel({
   const renderGraphBody = (render: () => React.ReactNode) => {
     if (graph.error) return <QueryErrorAlert error={graph.error} onRetry={graph.reload} />;
     if (!graph.data) return <div className="rg-loading-wrap"><Spin /></div>;
-    return <Suspense fallback={<div className="rg-loading-wrap"><Spin /></div>}>{render()}</Suspense>;
+    const { relationTruncated, memberTruncated, receiverUnavailable } = graph.data.meta;
+    if (receiverUnavailable) {
+      return <Text type="secondary">本群暂无可用的 Telegram 接收 Bot，暂时无法加载群洞悉。</Text>;
+    }
+    return <>
+      {relationTruncated && view !== "graph" && <Text type="warning">仅载入最近 {graph.data.edges.length} 条记录，筛选和统计限于这些记录。</Text>}
+      {memberTruncated && <Text type="warning">成员名单已截断，成员资料和 Bot 来往仅覆盖已载入的名单。</Text>}
+      <Suspense fallback={<div className="rg-loading-wrap"><Spin /></div>}>{render()}</Suspense>
+    </>;
   };
 
   const viewBody = () => {
@@ -393,11 +413,11 @@ export function RelationsPanel({
           />
         ));
       case "members":
-        return renderGraphBody(() => graph.data && <LazyMembersView ctx={ctx} graph={graph.data} />);
+        return renderGraphBody(() => graphFiltered && <LazyMembersView ctx={ctx} graph={graphFiltered} />);
       case "matrix":
-        return renderGraphBody(() => graph.data && <LazyMatrixView ctx={ctx} graph={graph.data} />);
+        return renderGraphBody(() => graphFiltered && <LazyMatrixView ctx={ctx} graph={graphFiltered} />);
       case "insights":
-        return renderGraphBody(() => graph.data && <LazyInsightsView ctx={ctx} graph={graph.data} />);
+        return renderGraphBody(() => graphFiltered && <LazyInsightsView ctx={ctx} graph={graphFiltered} />);
       case "bot":
         return <Suspense fallback={<div className="rg-loading-wrap"><Spin /></div>}><LazyBondView ctx={ctx} /></Suspense>;
       default:
@@ -434,16 +454,16 @@ export function RelationsPanel({
         }}
       />
       <Space size={4} wrap>
-        <Tag.CheckableTag checked={filters.maxConfidence === 0.39 && filters.minConfidence === null} onChange={() => patchFilters({ minConfidence: null, maxConfidence: 0.39 })}>存疑 &lt;40%</Tag.CheckableTag>
+        <Tag.CheckableTag checked={filters.maxConfidence === 0.39 && filters.minConfidence === null} onChange={() => patchFilters({ minConfidence: null, maxConfidence: 0.39 })}>低于 40%</Tag.CheckableTag>
         <Tag.CheckableTag checked={filters.minConfidence === 0.4 && filters.maxConfidence === 0.74} onChange={() => patchFilters({ minConfidence: 0.4, maxConfidence: 0.74 })}>较可信</Tag.CheckableTag>
-        <Tag.CheckableTag checked={filters.minConfidence === 0.75 && filters.maxConfidence === null} onChange={() => patchFilters({ minConfidence: 0.75, maxConfidence: null })}>确定 ≥75%</Tag.CheckableTag>
+        <Tag.CheckableTag checked={filters.minConfidence === 0.75 && filters.maxConfidence === null} onChange={() => patchFilters({ minConfidence: 0.75, maxConfidence: null })}>较高 ≥75%</Tag.CheckableTag>
         {confidenceActive && <Button size="small" type="link" onClick={() => patchFilters({ minConfidence: null, maxConfidence: null })}>不限</Button>}
       </Space>
     </div>
   );
 
   const chips: Array<{ key: keyof RelationFilters | "confidence"; label: React.ReactNode; clear: () => void }> = [];
-  if (filters.type) chips.push({ key: "type", label: <><span className="rel-type-dot" style={{ background: relationTypeColor(filters.type) }} />类型：{filters.type}</>, clear: () => patchFilters({ type: "" }) });
+  if (filters.type) chips.push({ key: "type", label: <><span className="rel-type-dot" style={{ background: relationTypeColor(filters.type) }} />类型：{relationTypeLabel(filters.type)}</>, clear: () => patchFilters({ type: "" }) });
   if (filters.source && !readOnly) chips.push({ key: "source", label: `来源：${RELATION_SOURCE_META[filters.source]?.label ?? filters.source}`, clear: () => patchFilters({ source: "" }) });
   if (filters.member) chips.push({ key: "member", label: `成员：${nameOf(filters.member)}`, clear: () => patchFilters({ member: "" }) });
   if (filters.search) chips.push({ key: "search", label: `搜索：${filters.search}`, clear: () => patchFilters({ search: "" }) });
@@ -453,6 +473,7 @@ export function RelationsPanel({
     <Input
       ref={searchRef}
       className="rel-search"
+      maxLength={24}
       allowClear
       placeholder={phone ? "搜索成员" : "搜索成员昵称或编号（/）"}
       value={searchDraft}
@@ -514,7 +535,7 @@ export function RelationsPanel({
           <AgentSheet title={sheet === "summary" ? "关系统计" : "筛选关系"} open={!!sheet} onClose={() => setSheet("")}
             extra={sheet === "filter" && <Button type="primary" onClick={() => setSheet("")}>完成</Button>}>
             {sheet === "summary" ? metrics : <div className="rel-mobile-filter">
-              {view === "insights" && search}
+              {view !== "table" && search}
               {selectors}
               {confidencePopover}
               {view === "table" && <>

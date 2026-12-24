@@ -57,8 +57,10 @@ def _message(  # noqa: PLR0913 - vary authenticated message dimensions independe
 @pytest_asyncio.fixture
 async def harness(capture_db: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     from src.plugins.yawn_core import telegram_reminder
-    from src.plugins.yawn_core.yawn_agent import telegram_group_schedule_tools as bridge
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule_tools as bridge,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, db, models, _ = capture_db
     factory = async_sessionmaker(db.bind, expire_on_commit=False)
@@ -273,11 +275,15 @@ async def test_native_agent_confirmation_wake_and_manage_without_reminder_id_col
     from openai.types.chat import ChatCompletionMessage
 
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import (
-        dialogue,
-        schedule_runner,
-        schedule_store,
-        telegram_group_schedule_wake,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule_wake as telegram_group_schedule_wake,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
+    from src.plugins.yawn_core.yawn_agent.schedule import (
+        runner as schedule_runner,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import (
+        store as schedule_store,
     )
 
     h = harness
@@ -286,6 +292,14 @@ async def test_native_agent_confirmation_wake_and_manage_without_reminder_id_col
     monkeypatch.setattr(
         schedule_store.runtime, "active_platforms", lambda: ["telegram"]
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule as tg_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import execution
+
+    monkeypatch.setattr(tg_schedule, "get_session", h.factory)
+    monkeypatch.setattr(tg_schedule, "now_beijing", lambda: now)
+    monkeypatch.setattr(tg_schedule, "load_settings", h.ScheduleSettings)
     monkeypatch.setattr(schedule_runner, "get_session", h.factory)
     monkeypatch.setattr(schedule_runner, "now_beijing", lambda: now)
     monkeypatch.setattr(schedule_runner, "load_settings", h.ScheduleSettings)
@@ -360,7 +374,7 @@ async def test_native_agent_confirmation_wake_and_manage_without_reminder_id_col
     assert await schedule_runner.run_due_tasks(now=now) == 1
     assert h.sent[-1] == "本周读第 4 章"
     await h.db.refresh(row)
-    assert row.last_result == schedule_runner.RESULT_SPOKE
+    assert row.last_result == execution.RESULT_SPOKE
     assert await schedule_runner.run_due_tasks(now=now) == 0
 
     form = {k: v for k, v in agent.items() if k != "mode"}
@@ -422,7 +436,7 @@ async def test_agent_interval_preview_preserves_original_rule_and_caps(
 async def test_agent_schedule_duplicate_is_reused_only_for_the_same_bot(
     harness: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import schedule_store as store
+    from src.plugins.yawn_core.yawn_agent.schedule import store
 
     h = harness
     original = store.TaskDraft(
@@ -464,7 +478,7 @@ async def _try_foreign_agent(h: Any, foreign_id: int) -> str:
 async def test_group_agent_read_requires_native_confirmation(
     harness: Any, tool: str, target: str, notice: str, *, family: bool,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.schedule_wake import (
         NATIVE_READ_GRANT,
     )
 
@@ -541,7 +555,7 @@ async def test_schedule_one_public_input_and_multiple_group_reads_is_one_grant(
 async def test_both_public_grants_disclosed_and_persisted_with_fingerprint(
     harness: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.schedule_wake import (
         read_fingerprint,
         scheduled_read_plan,
     )
@@ -575,7 +589,7 @@ async def test_both_public_grants_disclosed_and_persisted_with_fingerprint(
 async def test_scheduled_file_and_group_reads_confirm_one_exact_grant(
     harness: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.schedule_wake import (
         NATIVE_READ_FINGERPRINT,
         read_fingerprint,
     )
@@ -698,7 +712,9 @@ async def test_group_computer_proposal_is_claimed_once_by_original_admin(
 
     from test_telegram_group_transport import _bot
 
-    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        file_proposals as port,
+    )
 
     _, bot = _bot()
     scope = (-5, -8, -4)
@@ -753,10 +769,12 @@ async def test_agent_file_proposal_cannot_execute_the_qq_computer(  # noqa: PLR0
     from unittest.mock import AsyncMock
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
-    from src.plugins.yawn_core.yawn_agent import tools
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.tool_execution import NativeGroupReader
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        file_proposals as port,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
+    from src.plugins.yawn_core.yawn_agent.tools.execution import NativeGroupReader
 
     _, bot = _bot()
     names = {"computer_do"}
@@ -838,10 +856,12 @@ async def test_send_file_proposal_pins_original_group_artifact(  # noqa: PLR0915
     from unittest.mock import AsyncMock, Mock
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import telegram_group_file_proposals as port
-    from src.plugins.yawn_core.yawn_agent import tools
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.tool_execution import NativeGroupReader
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        file_proposals as port,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
+    from src.plugins.yawn_core.yawn_agent.tools.execution import NativeGroupReader
 
     _, bot = _bot()
     scope = (-5, -8, -4)

@@ -34,10 +34,10 @@ async def test_configured_affinity_catalog_and_live_revocation(  # noqa: PLR0915
 ) -> None:
     from src.plugins.yawn_core.affinity_policy import AffinityPolicy
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import affinity
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import affinity
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -211,8 +211,8 @@ async def test_owner_projected_views_are_read_only_and_exclude_group_events(
     from src.plugins.yawn_core import affinity as core_affinity
     from src.plugins.yawn_core import affinity_store
     from src.plugins.yawn_core.data_models.affinity_event import AffinityEvent
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import affinity
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import affinity
 
     monkeypatch.setattr(affinity_store, "affinity_root", lambda: tmp_path)
     monkeypatch.setattr(core_affinity, "_missing_since", None)

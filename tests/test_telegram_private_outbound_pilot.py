@@ -24,16 +24,16 @@ async def test_opted_in_native_voice_and_file_use_guarded_same_chat(  # noqa: PL
 ) -> None:
     from src.plugins.yawn_core.metrics import render_prometheus, reset_metrics_for_tests
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_generated_voice_delivery as voice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        generated_voice_delivery as voice,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_outbound_turn as outbound,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        outbound_turn as outbound,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_voice_transcode import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.voice_transcode import (
         TelegramVoiceConversion,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot

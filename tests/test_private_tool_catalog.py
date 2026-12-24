@@ -23,13 +23,13 @@ from test_private_agent import (
 )
 
 _PKG = "src.plugins.yawn_core"
-catalog = importlib.import_module(f"{_PKG}.yawn_agent.private_tool_catalog")
-private_cache = importlib.import_module(f"{_PKG}.yawn_agent.private_cache")
-pvoice = importlib.import_module(f"{_PKG}.yawn_agent.private_voice")
-pworker = importlib.import_module(f"{_PKG}.yawn_agent.private_worker")
-pmemory = importlib.import_module(f"{_PKG}.yawn_agent.private_memory")
-sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt")
+catalog = importlib.import_module(f"{_PKG}.yawn_agent.private.tool_catalog")
+private_cache = importlib.import_module(f"{_PKG}.yawn_agent.private.cache")
+pvoice = importlib.import_module(f"{_PKG}.yawn_agent.private.voice")
+pworker = importlib.import_module(f"{_PKG}.yawn_agent.private.worker")
+pmemory = importlib.import_module(f"{_PKG}.yawn_agent.private.memory")
+sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt")
 
 FLAGS = {"is_superuser": False, "computer": True, "tasks": True, "manage": False}
 
@@ -434,7 +434,7 @@ def test_infer_toolsets_prefers_computer_over_toolbox() -> None:
 
 
 def test_worker_swaps_toolbox_for_computer(monkeypatch) -> None:
-    computer = importlib.import_module(f"{_PKG}.yawn_agent.private_computer")
+    computer = importlib.import_module(f"{_PKG}.yawn_agent.private.computer")
     monkeypatch.setattr(computer, "computer_ready", lambda: True)
     assert pworker._effective_toolsets(["toolbox", "web"]) == ["web", "computer"]
     assert pworker._effective_toolsets(["computer", "toolbox"]) == ["computer"]

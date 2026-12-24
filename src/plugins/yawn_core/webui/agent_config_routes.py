@@ -11,8 +11,11 @@ from nonebot_plugin_orm import get_session
 from ..data_models.group_agent_config import GroupAgentConfig
 from ..llm import ai_config
 from ..platform.identity import Platform
-from ..yawn_agent.config_store import agent_runtime_enabled, set_agent_runtime_enabled
-from ..yawn_agent.conversation import close_group_conversations
+from ..yawn_agent.group.conversation import close_group_conversations
+from ..yawn_agent.runtime.config_store import (
+    agent_runtime_enabled,
+    set_agent_runtime_enabled,
+)
 from .config import API_PATH
 from .deps import (
     AdminReadSession,
@@ -123,8 +126,9 @@ async def get_agent_vision_status(_session: AdminReadSession) -> dict[str, Any]:
     只返回原因码、计数和非敏感配置，不含任何图片链接、本机路径或密钥。
     """
 
-    from ..yawn_agent import media_fetch, media_memory
-    from ..yawn_agent.turn_media import vision_route
+    from ..yawn_agent.group.turn_media import vision_route
+    from ..yawn_agent.media import fetch as media_fetch
+    from ..yawn_agent.media import memory as media_memory
 
     route = vision_route()
     stats = media_fetch.stats()

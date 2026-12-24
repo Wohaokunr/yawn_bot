@@ -32,13 +32,15 @@ def _load_modules() -> dict[str, Any]:
     from src.plugins.yawn_core.data_models.agent_media_asset import AgentMediaAsset
     from src.plugins.yawn_core.data_models.bot_group import BotGroup
     from src.plugins.yawn_core.data_models.group_agent_message import GroupAgentMessage
-    from src.plugins.yawn_core.yawn_agent import (
-        context_history,
-        media,
-        media_context,
-        prompt,
-        tool_support,
+    from src.plugins.yawn_core.yawn_agent.context import history as context_history
+    from src.plugins.yawn_core.yawn_agent.media import (
+        context as media_context,
     )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        inputs as media,
+    )
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
+    from src.plugins.yawn_core.yawn_agent.tools import support as tool_support
 
     return {
         "AgentMediaAsset": AgentMediaAsset,

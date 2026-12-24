@@ -18,7 +18,9 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 async def test_timeout_sends_one_plain_notice_and_manual_retry_remains_usable(
     pilot: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_text_turn as turn
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_turn as turn,
+    )
     from src.plugins.yawn_telegram_ai_chat import try_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -83,8 +85,8 @@ async def test_dispatcher_retries_only_own_plain_text(  # noqa: PLR0915 - ordere
     from test_telegram_private_text_pilot import _STORAGE_ID
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 

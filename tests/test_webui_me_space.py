@@ -29,8 +29,8 @@ _PKG = "src.plugins.yawn_core"
 space = importlib.import_module(f"{_PKG}.webui.me_space_routes")
 insight = importlib.import_module(f"{_PKG}.webui.me_insight_routes")
 users_routes = importlib.import_module(f"{_PKG}.webui.users")
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-memory_link = importlib.import_module(f"{_PKG}.yawn_agent.memory_link")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+memory_link = importlib.import_module(f"{_PKG}.yawn_agent.memory.link")
 bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 ChatSession = importlib.import_module(f"{_PKG}.data_models.chat_session").ChatSession
 ChatMessage = importlib.import_module(f"{_PKG}.data_models.chat_message").ChatMessage
@@ -60,6 +60,8 @@ def me(env, monkeypatch, tmp_path):
     bridge.reset_state_for_tests()
     accounts.set_password(OWNER, GOOD_PASSWORD, source="test")
     client = env["client"]
+    # 与本机的安全 Cookie 设置无关，测试始终通过 HTTPS 的内存客户端登录。
+    client.base_url = "https://testserver"
     assert _login(client).status_code == 200
     yield SimpleNamespace(client=client, factory=factory)
     memory_link.reset()
@@ -149,7 +151,11 @@ def test_chat_prefs_and_pause(me):
     assert paused["agent"]["paused"] is True and bridge.auto_paused(OWNER)
 
 
-def test_offers_prefs_are_his_own(me):
+def test_offers_prefs_are_his_own(me, monkeypatch, tmp_path):
+    monkeypatch.setenv("PRIVATE_AGENT_OFFER_DIR", str(tmp_path / "offers"))
+    monkeypatch.setattr(bridge.private_agent_config, "private_agent_proactive", False)
+    assert not _get(me, "/me/offers")["siteEnabled"]
+    monkeypatch.setattr(bridge.private_agent_config, "private_agent_proactive", True)
     data = _get(me, "/me/offers")
     assert data["on"] is True and data["ownChoice"] is False and data["kinds"]
     kind = data["kinds"][0]["kind"]

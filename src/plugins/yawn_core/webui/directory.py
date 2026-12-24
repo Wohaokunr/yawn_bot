@@ -27,7 +27,7 @@ from ..data_models.user_feature import UserFeature
 from ..data_models.user_group import UserGroup
 from ..permission import managed_features
 from ..platform.runtime import selected_platforms
-from ..yawn_agent.config_store import agent_switches_clause, agent_switches_on
+from ..yawn_agent.runtime.config_store import agent_switches_clause, agent_switches_on
 from .route_helpers import search_clause
 from .service import BEIJING_TZ, iso
 

@@ -9,13 +9,15 @@ from typing import Any
 import pytest
 from test_agent_speech_rhythm import _Clock, _ok, _prepared
 
-from src.plugins.yawn_core.yawn_agent import (
-    group_rhythm,
-    outbound,
-    prompt_sections,
-    speech_delivery,
-    speech_policy,
-    speech_rhythm,
+from src.plugins.yawn_core.yawn_agent.adapters.qq import delivery as qq_delivery
+from src.plugins.yawn_core.yawn_agent.adapters.qq import outbound
+from src.plugins.yawn_core.yawn_agent.group import rhythm as group_rhythm
+from src.plugins.yawn_core.yawn_agent.prompts import sections as prompt_sections
+from src.plugins.yawn_core.yawn_agent.speech import (
+    policy as speech_policy,
+)
+from src.plugins.yawn_core.yawn_agent.speech import (
+    rhythm as speech_rhythm,
 )
 
 R = speech_rhythm
@@ -150,7 +152,7 @@ async def test_deliver_parts_records_planned_count_even_when_hurried() -> None:
     async def send_one(part: Any, index: int) -> outbound.SendResult:
         return _ok(part.normalized_text, 10 + index)
 
-    await speech_delivery.deliver_parts(
+    await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二"), _prepared("三")],
         delays=(0.0, 1.0, 1.0),
         send_one=send_one,
@@ -167,7 +169,7 @@ async def test_deliver_parts_skips_record_when_first_fails() -> None:
     async def send_one(part: Any, index: int) -> outbound.SendResult:
         return outbound.SendResult(sent=False, message_id=None, normalized_text=part.normalized_text, segment_types=("text",))
 
-    await speech_delivery.deliver_parts([_prepared("一"), _prepared("二")], send_one=send_one, group_id=GROUP)
+    await qq_delivery.deliver_prepared([_prepared("一"), _prepared("二")], send_one=send_one, group_id=GROUP)
     assert group_rhythm.recent_group_counts(GROUP) == []
 
 
@@ -176,7 +178,7 @@ async def test_single_deliveries_are_recorded_too() -> None:
     async def send_one(part: Any, index: int) -> outbound.SendResult:
         return _ok(part.normalized_text, 1)
 
-    await speech_delivery.deliver_parts([_prepared("好")], send_one=send_one, group_id=GROUP)
+    await qq_delivery.deliver_prepared([_prepared("好")], send_one=send_one, group_id=GROUP)
     assert group_rhythm.recent_group_counts(GROUP) == [1]
 
 

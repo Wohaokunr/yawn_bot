@@ -14,17 +14,23 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..data_models.group_agent_config import GroupAgentConfig
-from ..yawn_agent import (
-    agent_bridge,
-    memory_link,
-    private_cache,
-    private_persona,
-    private_prompt_registry,
-    private_rhythm,
-    prompt_capture,
-    prompt_sections,
+from ..yawn_agent.group import agent_bridge
+from ..yawn_agent.memory import link as memory_link
+from ..yawn_agent.private import (
+    cache as private_cache,
 )
-from ..yawn_agent.persona import (
+from ..yawn_agent.private import (
+    persona as private_persona,
+)
+from ..yawn_agent.private import (
+    prompt_registry as private_prompt_registry,
+)
+from ..yawn_agent.private import (
+    rhythm as private_rhythm,
+)
+from ..yawn_agent.prompts import capture as prompt_capture
+from ..yawn_agent.prompts import sections as prompt_sections
+from ..yawn_agent.prompts.persona import (
     PERSONA_PROMPT_TOKEN_LIMIT,
     PersonaCard,
     effective_persona_card,
@@ -32,7 +38,7 @@ from ..yawn_agent.persona import (
     persona_preset_payloads,
     persona_preview,
 )
-from ..yawn_agent.persona_library import (
+from ..yawn_agent.prompts.persona_library import (
     PersonaLibraryError,
     create_template,
     refresh_global_persona,
@@ -404,11 +410,11 @@ def _disclosure_summary() -> dict[str, Any]:
 
     import json
 
-    from ..yawn_agent.private_agent import tool_table
-    from ..yawn_agent.private_computer import computer_ready
-    from ..yawn_agent.private_tasks import tasks_enabled
-    from ..yawn_agent.private_tool_catalog import direct_names, disclosure_mode
-    from ..yawn_agent.private_tools import tool_schemas
+    from ..yawn_agent.private.agent import tool_table
+    from ..yawn_agent.private.computer import computer_ready
+    from ..yawn_agent.private.tasks import tasks_enabled
+    from ..yawn_agent.private.tool_catalog import direct_names, disclosure_mode
+    from ..yawn_agent.private.tools import tool_schemas
 
     flags = {
         "is_superuser": False,
@@ -499,7 +505,7 @@ async def post_memory_link_unshare(
 ) -> dict[str, Any]:
     """撤掉他全部“群里也知道”的共享（管理员只能收紧，不能替他打开）。"""
 
-    from ..yawn_agent.context import now_beijing
+    from ..yawn_agent.context.models import now_beijing
 
     state = memory_link.load(user_id)
     if state.share_keys:
@@ -515,7 +521,7 @@ async def post_memory_link_reset(
 ) -> dict[str, Any]:
     """恢复默认（不共享、不静音、私聊里可以提群里的事）；“忘掉”的记录保留。"""
 
-    from ..yawn_agent.context import now_beijing
+    from ..yawn_agent.context.models import now_beijing
 
     memory_link.admin_reset(user_id, now=now_beijing())
     return ok(await _memory_link_detail(user_id))
@@ -527,7 +533,7 @@ async def delete_memory_link_tombstone(
 ) -> dict[str, Any]:
     """删掉一条“忘掉”记录（之后自动整理可能重新记起这件事）。"""
 
-    from ..yawn_agent.context import now_beijing
+    from ..yawn_agent.context.models import now_beijing
 
     if not memory_link.drop_tombstone(user_id, index, now=now_beijing()):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这条记录")

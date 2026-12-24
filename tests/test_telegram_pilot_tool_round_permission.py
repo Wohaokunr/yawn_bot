@@ -19,7 +19,9 @@ _NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 async def test_revoked_guest_cannot_run_tool_or_send_followup_to_model(
     pilot: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_text_turn as turn
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_turn as turn,
+    )
 
     build, enable, sent, bot = pilot
     await enable()

@@ -28,12 +28,12 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-proactive = importlib.import_module(f"{_PKG}.proactive")
-policy = importlib.import_module(f"{_PKG}.proactive_policy")
-warmup = importlib.import_module(f"{_PKG}.idle_warmup")
-activity = importlib.import_module(f"{_PKG}.activity")
-outbound = importlib.import_module(f"{_PKG}.outbound")
-context_mod = importlib.import_module(f"{_PKG}.context")
+proactive = importlib.import_module(f"{_PKG}.group.proactive")
+policy = importlib.import_module(f"{_PKG}.group.proactive_policy")
+warmup = importlib.import_module(f"{_PKG}.group.idle_warmup")
+activity = importlib.import_module(f"{_PKG}.group.activity")
+outbound = importlib.import_module(f"{_PKG}.adapters.qq.outbound")
+context_mod = importlib.import_module(f"{_PKG}.context.models")
 memory_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory")
 message_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_message"
@@ -41,6 +41,7 @@ message_models = importlib.import_module(
 config_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_config"
 )
+member_models = importlib.import_module("src.plugins.yawn_core.data_models.user_group")
 audit_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_audit")
 
 GroupAgentConfig = config_models.GroupAgentConfig
@@ -267,6 +268,7 @@ async def _session_factory() -> tuple[Any, Any]:
         GroupAgentMessage.__table__,
         AgentAudit.__table__,
         memory_models.AgentPrivacy.__table__,
+        member_models.UserGroup.__table__,
     ]
     async with engine.begin() as connection:
         await connection.run_sync(
@@ -346,6 +348,27 @@ async def test_warmup_state_includes_opted_out_humans_and_close() -> None:
     await engine.dispose()
     assert state.last_human_at == base
     assert state.closed
+
+
+@pytest.mark.asyncio
+async def test_warmup_waits_for_opted_out_chat_without_retaining_it() -> None:
+    engine, factory = await _session_factory()
+    now = DAY.replace(hour=11)
+    try:
+        async with factory() as session:
+            session.add_all([
+                _message(now - timedelta(minutes=25)),
+                memory_models.AgentPrivacy(group_id=GROUP, user_id=9, opted_out=True),
+                member_models.UserGroup(group_id=GROUP, user_id=9, last_seen_at=now),
+                member_models.UserGroup(group_id=GROUP + 1, user_id=9, last_seen_at=now + timedelta(minutes=1)),
+            ])
+            await session.commit()
+            state = await activity.warmup_state(session, GROUP, now + timedelta(minutes=2))
+            assert state.last_human_at == now
+            assert not warmup.evaluate_warmup_gate(_config(), state, now + timedelta(minutes=2)).allowed
+            assert await session.scalar(select(GroupAgentMessage.id).where(GroupAgentMessage.user_id == 9)) is None
+    finally:
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------- 端到端模拟
@@ -548,7 +571,7 @@ async def test_near_duplicate_warmup_is_not_sent(monkeypatch) -> None:
 
 
 def test_runtime_summary_lists_warmup_rules() -> None:
-    commands = importlib.import_module(f"{_PKG}.commands")
+    commands = importlib.import_module(f"{_PKG}.adapters.qq.commands")
     text = commands._format_agent_runtime_summary(_config(), True)
     assert "连续 2 条没人接就停到有人说话" in text
     assert "1–8 点不暖场" in text

@@ -25,8 +25,8 @@ if str(PROJECT_ROOT) not in sys.path:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
-persona = importlib.import_module("src.plugins.yawn_core.yawn_agent.persona")
-library = importlib.import_module("src.plugins.yawn_core.yawn_agent.persona_library")
+persona = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.persona")
+library = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.persona_library")
 template_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.agent_persona_template"
 )

@@ -27,17 +27,9 @@ import {
 import { AgentSheet, useAgentPhone } from "./agent-workspace/AgentSheet";
 import type { Simulation } from "d3-force";
 import type { AgentRelationGraph, AgentRelationGraphNode, AgentRelationItem } from "./types";
-import { isAgentNode, isDashedRelationType, nodeDisplayName, relationTypeColor } from "./relation-meta";
-import {
-  communityColor,
-  detectCommunities,
-  egoNetwork,
-  freshnessTier,
-  pathEdgeIds,
-  relationSentence,
-  relativeTime,
-  shortestPath,
-} from "./relations/relation-analysis";
+import { isAgentNode, isDashedRelationType, nodeDisplayName, relationTypeColor, relationTypeLabel } from "./relation-meta";
+import { communityColor, detectCommunities, egoNetwork, memberNetwork, pathEdgeIds, shortestPath } from "./relations/analysis/network";
+import { freshnessTier, relationSentence, relativeTime } from "./relations/analysis/records";
 export {
   RELATION_TYPE_GRAPH_COLORS,
   isDashedRelationType,
@@ -612,9 +604,8 @@ export function RelationGraphView({
     [filtered],
   );
   const communities = useMemo(
-    () => detectCommunities(filtered.nodes.map((node) => node.userId), filtered.edges),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layoutSignature],
+    () => graph.meta.relationTruncated ? new Map<string, number>() : detectCommunities(memberNetwork(filtered.edges)),
+    [filtered.edges, graph.meta.relationTruncated],
   );
   const layout = useMemo(() => {
     void relayoutCounter; // 重新布局按钮递增此值触发重算
@@ -1145,7 +1136,7 @@ export function RelationGraphView({
             className="rg-edge-label"
             pointerEvents="none"
           >
-            {edge.type}
+            {relationTypeLabel(edge.type)}
           </text>
         )}
       </g>
@@ -1601,7 +1592,7 @@ export function RelationGraphView({
                   onDoubleClick={() => setHiddenTypes(new Set(legendTypes.map(([item]) => item).filter((item) => item !== type)))}
                 >
                   <span className={`rg-legend-dot${isDashedRelationType(type) ? " is-dashed" : ""}`} style={{ background: color }} />
-                  {type}
+                  {relationTypeLabel(type)}
                   <span className="rg-legend-count">{count}</span>
                 </button>
               </Tooltip>

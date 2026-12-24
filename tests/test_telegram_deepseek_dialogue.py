@@ -21,8 +21,8 @@ async def test_private_deepseek_routes_only_the_telegram_dialogue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.plugins.yawn_core import deepseek, llm
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
-        _complete,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap,
     )
 
     assert not deepseek.DeepSeekConfig().deepseek_telegram_private
@@ -74,7 +74,7 @@ async def test_private_deepseek_routes_only_the_telegram_dialogue(
         )
 
     monkeypatch.setattr(llm, "get_client", client)
-    result = await run(_complete)
+    result = await run(pilot_bootstrap._complete)
     assert result.text == "完成"
     assert providers == [deepseek.PROVIDER if use_deepseek else original.provider] * 2
     assert [req["model"] for req in requests] == [

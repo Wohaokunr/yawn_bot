@@ -21,7 +21,7 @@ async def test_preview_and_approve_only_one_enrolled_pending_sticker(
 ) -> None:
     from src.plugins.yawn_core.webui import deps
     from src.plugins.yawn_core.webui import telegram_private_access as review
-    from src.plugins.yawn_core.yawn_agent.sticker_library import (
+    from src.plugins.yawn_core.yawn_agent.stickers.library import (
         digest_of,
         read_scoped_private_stickers,
     )

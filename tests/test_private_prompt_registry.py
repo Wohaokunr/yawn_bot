@@ -24,12 +24,12 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-sections = importlib.import_module(f"{_PKG}.prompt_sections")
-registry = importlib.import_module(f"{_PKG}.private_prompt_registry")
-capture = importlib.import_module(f"{_PKG}.prompt_capture")
-pp = importlib.import_module(f"{_PKG}.private_persona")
-ptools = importlib.import_module(f"{_PKG}.private_tools")
-persona = importlib.import_module(f"{_PKG}.persona")
+sections = importlib.import_module(f"{_PKG}.prompts.sections")
+registry = importlib.import_module(f"{_PKG}.private.prompt_registry")
+capture = importlib.import_module(f"{_PKG}.prompts.capture")
+pp = importlib.import_module(f"{_PKG}.private.persona")
+ptools = importlib.import_module(f"{_PKG}.private.tools")
+persona = importlib.import_module(f"{_PKG}.prompts.persona")
 Model = importlib.import_module("nonebot_plugin_orm").Model
 BotUser = importlib.import_module("src.plugins.yawn_core.data_models.bot_user").BotUser
 

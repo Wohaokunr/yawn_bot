@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 @pytest_asyncio.fixture
 async def capture_db(core: Any) -> AsyncIterator[Any]:  # noqa: ARG001
-    module = importlib.import_module(PKG + "yawn_agent.telegram_group_capture")
+    module = importlib.import_module(PKG + "yawn_agent.adapters.telegram.group.capture")
     ingress = importlib.import_module("src.yawn_telegram_media_update")
     models = {
         name: getattr(importlib.import_module(PKG + "data_models." + path), name)
@@ -172,7 +172,7 @@ async def test_metadata_only_never_copies_quotes_or_third_party_forwards(
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capture, db, models, _ = capture_db
-    qq = importlib.import_module(PKG + "yawn_agent.agent")
+    qq = importlib.import_module(PKG + "yawn_agent.adapters.qq.agent")
     download = AsyncMock(side_effect=AssertionError("unexpected QQ media resolution"))
     monkeypatch.setattr(qq, "prepare_media_inputs", download)
     doc = _group_update("")
@@ -270,8 +270,8 @@ async def test_qq_entry_still_ingests_media_and_keeps_native_ids(
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capture, db, models, _ = capture_db
-    qq = importlib.import_module(PKG + "yawn_agent.agent")
-    parser = importlib.import_module(PKG + "yawn_agent.message_parser")
+    qq = importlib.import_module(PKG + "yawn_agent.adapters.qq.agent")
+    parser = importlib.import_module(PKG + "yawn_agent.adapters.qq.message_parser")
     prepare = AsyncMock(return_value=([], [], []))
     monkeypatch.setattr(qq, "prepare_media_inputs", prepare)
     monkeypatch.setattr(qq, "schedule_auto_caption", lambda *_: None)
@@ -411,7 +411,9 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
     assert adapter.allows_group_dialogue(bot, GROUP_ID)
     assert adapter.allows_group_dialogue(bot, diagnostic_group) is multi
     assert adapter.current_group_agent_target(bot) == (None if multi else GROUP_ID)
-    wake = importlib.import_module(PKG + "yawn_agent.telegram_group_schedule_wake")
+    wake = importlib.import_module(
+        PKG + "yawn_agent.adapters.telegram.group.schedule_wake"
+    )
     monkeypatch.setattr(wake, "get_bots", lambda: {bot.self_id: bot})
     monkeypatch.setenv(wake.TELEGRAM_GROUP_SCHEDULE_SWITCH, "1")
     primary_wake = wake.TelegramWakeRoute(bot, adapter, GROUP_ID, TELEGRAM_ID)
@@ -474,18 +476,24 @@ async def test_real_group_ingress_only_stores_after_exact_startup_check(  # noqa
 async def test_raw_capture_is_not_given_to_group_models_and_still_expires(
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+
     capture, db, models, _ = capture_db
-    store = importlib.import_module(PKG + "yawn_agent.group_message_store")
-    memory = importlib.import_module(PKG + "yawn_agent.memory")
-    proactive = importlib.import_module(PKG + "yawn_agent.proactive")
+    store = importlib.import_module(
+        PKG + "yawn_agent.adapters.telegram.group.retention"
+    )
+    memory = importlib.import_module(PKG + "yawn_agent.memory.compaction")
+    proactive = importlib.import_module(PKG + "yawn_agent.group.proactive")
     compact = AsyncMock(side_effect=AssertionError("raw capture entered compaction"))
     candidate = AsyncMock(side_effect=AssertionError("raw capture entered proactive"))
     monkeypatch.setattr(memory, "_compact_group_memory_locked", compact)
-    monkeypatch.setattr(proactive, "_activity_window_counts", candidate)
+    monkeypatch.setattr(proactive, "latest_activity", candidate)
     assert await capture(_group_update("synthetic retained content")) == "stored"
     assert await memory.compact_group_memory_backlog(db, -8) == 0
-    assert not await proactive._memory_due(db, -8, store.now_beijing(), force=True)
-    assert await proactive._collect_candidates(db, store.now_beijing()) == []
+    now = now_beijing()
+    assert not await proactive._memory_due(db, -8, now, force=True)
+    assert await proactive._collect_candidates(db, now) == []
+    candidate.assert_not_awaited()
     (row,) = (await db.scalars(select(models["GroupAgentMessage"]))).all()
     await store.expire_telegram_group_messages(
         db, row.expires_at - timedelta(seconds=1)
@@ -502,9 +510,11 @@ async def test_shared_compaction_waits_for_separate_grant_and_preserves_failed_i
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capture, db, models, _ = capture_db
-    store = importlib.import_module(PKG + "yawn_agent.group_message_store")
-    memory = importlib.import_module(PKG + "yawn_agent.memory")
-    proactive = importlib.import_module(PKG + "yawn_agent.proactive")
+    store = importlib.import_module(
+        PKG + "yawn_agent.adapters.telegram.group.retention"
+    )
+    memory = importlib.import_module(PKG + "yawn_agent.memory.compaction")
+    proactive = importlib.import_module(PKG + "yawn_agent.group.proactive")
     model = AsyncMock(return_value=None)
     monkeypatch.setattr(memory, "_model_summary", model)
     adapter_type, fake = _bot()

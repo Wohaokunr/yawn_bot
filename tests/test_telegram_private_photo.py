@@ -38,10 +38,10 @@ async def test_sdk_photo_becomes_existing_inline_input_without_paths_or_ids(
     from src.plugins.yawn_core.platform.telegram_private_file import (
         download_telegram_private_file,
     )
-    from src.plugins.yawn_core.yawn_agent.media_provider import InlineMediaProvider
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo import (
         telegram_private_photo_input,
     )
+    from src.plugins.yawn_core.yawn_agent.media.provider import InlineMediaProvider
 
     image = _png()
     wire.body.parts = [image]
@@ -64,7 +64,7 @@ def test_photo_input_rejects_other_kinds_and_unsafe_headers() -> None:
     from src.plugins.yawn_core.platform.message import AttachmentKind
     from src.plugins.yawn_core.platform.outbound import MediaSizeLimitError
     from src.plugins.yawn_core.platform.telegram_private_file import TelegramPrivateFile
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo import (
         telegram_private_photo_input,
     )
 

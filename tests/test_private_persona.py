@@ -23,13 +23,13 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-pp = importlib.import_module(f"{_PKG}.private_persona")
-persona = importlib.import_module(f"{_PKG}.persona")
-store = importlib.import_module(f"{_PKG}.private_store")
-ptools = importlib.import_module(f"{_PKG}.private_tools")
-pagent = importlib.import_module(f"{_PKG}.private_agent")
-sections = importlib.import_module(f"{_PKG}.prompt_sections")
-delivery = importlib.import_module(f"{_PKG}.private_delivery")
+pp = importlib.import_module(f"{_PKG}.private.persona")
+persona = importlib.import_module(f"{_PKG}.prompts.persona")
+store = importlib.import_module(f"{_PKG}.private.store")
+ptools = importlib.import_module(f"{_PKG}.private.tools")
+pagent = importlib.import_module(f"{_PKG}.private.agent")
+sections = importlib.import_module(f"{_PKG}.prompts.sections")
+delivery = importlib.import_module(f"{_PKG}.private.delivery")
 bridge = importlib.import_module("src.plugins.yawn_core.private_chat_bridge")
 
 USER = 7001

@@ -20,15 +20,17 @@ __all__ = ["clock", "platform", "ports", "wire"]
 
 def _bind(ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import (
-        sticker_policy,
-        sticker_self_service,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_intake as intake,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_sticker_intake as intake,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_owner as owner,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_sticker_owner as owner,
+    from src.plugins.yawn_core.yawn_agent.stickers import (
+        policy as sticker_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers import (
+        self_service as sticker_self_service,
     )
     from src.yawn_telegram_media_update import parse_media_update
 
@@ -110,8 +112,10 @@ def _bind(ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 async def test_only_own_group_stickers_uses_original_service(
     ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_group_sticker_intake as intake
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_intake as intake,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     bindings, ctx, member, catalog = _bind(ports, wire, monkeypatch)
     download = AsyncMock(return_value=_PNG)
@@ -166,7 +170,7 @@ async def test_only_own_group_stickers_uses_original_service(
 async def test_tg_reaction_binds_literal_emoji_and_exact_actor_receipt(
     ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     bindings, ctx, _, _ = _bind(ports, wire, monkeypatch)
     _, calls, replies = wire
@@ -197,8 +201,10 @@ async def test_tg_reaction_binds_literal_emoji_and_exact_actor_receipt(
 async def test_group_labels_bound_to_actual_owner_request(
     ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch, prefix: str, name: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_group_sticker_intake as intake
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_intake as intake,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     bindings, ctx, _, catalog = _bind(ports, wire, monkeypatch)
     download = AsyncMock(return_value=_PNG)
@@ -222,16 +228,14 @@ async def test_group_labels_bound_to_actual_owner_request(
 async def test_owner_admin_vision_is_explicit_scoped_and_pending(
     ports: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        sticker_labeler,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_intake as intake,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_sticker_intake as intake,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_intake as shared,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_sticker_intake as shared,
-    )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.stickers import labeler as sticker_labeler
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     bindings, ctx, member, catalog = _bind(ports, wire, monkeypatch)
     request = "识图并收藏表情 自动命名"

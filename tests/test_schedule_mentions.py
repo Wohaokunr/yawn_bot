@@ -21,7 +21,7 @@ store = base.store
 runner = base.runner
 handler = base.handler
 wake_mod = base.wake_mod
-outbound = importlib.import_module(f"{base._PKG}.outbound")
+outbound = importlib.import_module(f"{base._PKG}.adapters.qq.outbound")
 reminder = importlib.import_module("src.plugins.yawn_core.reminder")
 Settings = policy.ScheduleSettings
 GROUP, ALICE, BOB, NOW = base.GROUP, base.ALICE, base.BOB, base.NOW
@@ -217,7 +217,7 @@ async def test_notify_run_mentions_all_and_members(monkeypatch: pytest.MonkeyPat
         sent.append(prepared)
         return SimpleNamespace(sent=True, message_id=8001, normalized_text=prepared.normalized_text, segments=prepared.segment_records, may_have_delivered=True, outcome="success")
 
-    monkeypatch.setattr(runner, "send_prepared_outbound", _send)
+    monkeypatch.setattr(base.qq_schedule, "send_prepared_outbound", _send)
     try:
         async with factory() as session:
             await base._create(
@@ -247,7 +247,7 @@ async def test_agent_run_opens_mentions_and_announces_all(monkeypatch: pytest.Mo
     base._patch_runtime(monkeypatch, factory, bot)
     seen: dict[str, Any] = {}
     announced: list[Any] = []
-    dialogue = importlib.import_module(f"{base._PKG}.dialogue")
+    dialogue = importlib.import_module(f"{base._PKG}.group.dialogue")
 
     async def _process(bot_obj, event, normalized, **_kwargs):
         seen["wake"] = wake_mod.current_wake()
@@ -258,7 +258,7 @@ async def test_agent_run_opens_mentions_and_announces_all(monkeypatch: pytest.Mo
         return SimpleNamespace(sent=True, message_id=8002, normalized_text=prepared.normalized_text, segments=prepared.segment_records, may_have_delivered=True, outcome="success")
 
     monkeypatch.setattr(dialogue, "process_group_message", _process)
-    monkeypatch.setattr(runner, "send_prepared_outbound", _send)
+    monkeypatch.setattr(base.qq_schedule, "send_prepared_outbound", _send)
     try:
         async with factory() as session:
             await base._create(session, {"kind": "daily", "times": ["08:50"]}, instruction="提醒大家交作业", title="交作业", mention_all=True, mention_user_ids=[BOB])
@@ -281,7 +281,7 @@ def test_degraded_message_drops_mention_all() -> None:
         normalized_text="提醒",
         segment_records=({"type": "at", "data": {"qq": str(BOB)}}, {"type": "text", "data": {"text": "提醒"}, "text": "提醒"}),
     )
-    with_all = runner.with_mention_all(prepared)
+    with_all = base.qq_schedule.with_mention_all(prepared)
     assert with_all.segment_records[0]["data"] == {"qq": "all"}
     fallback = outbound._build_degraded_message(with_all, allow_at=True)
     qqs = [item["data"]["qq"] for item in fallback.segment_records if item["type"] == "at"]

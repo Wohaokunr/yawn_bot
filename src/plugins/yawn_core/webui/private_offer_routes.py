@@ -7,17 +7,19 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..platform.qq_bots import get_qq_bots as get_bots
-from ..yawn_agent import private_offer_policy as policy
-from ..yawn_agent import private_offer_turn as turn
-from ..yawn_agent import private_offers as po
-from ..yawn_agent import private_store as store
-from ..yawn_agent.context import now_beijing
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.private import store
+from ..yawn_agent.private.proactive import feedback as po
+from ..yawn_agent.private.proactive import offers as turn
+from ..yawn_agent.private.proactive import policy
+from ..yawn_agent.private.schedule import parse
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 
@@ -59,8 +61,9 @@ def _status() -> dict[str, Any]:
 
 
 def _user_row(user_id: int, record: dict[str, Any], settings: policy.OfferSettings, now: Any) -> dict[str, Any]:
+    po.expire_pending(record, now, settings)
     data = po.peek(record)
-    last = next((row for row in reversed(data["log"]) if row.get("status") in {"sent", "skipped", "failed", "user_spoke"}), None)
+    last = data["log"][-1] if data["log"] else None
     return {
         "user_id": user_id,
         "prefs": po.prefs_view(record, settings, now),
@@ -68,7 +71,7 @@ def _user_row(user_id: int, record: dict[str, Any], settings: policy.OfferSettin
         "last_check": data.get("last_check") or None,
         "stats": po.stats(record),
         "today": po.sent_today(data, now),
-        "pending": bool(data.get("pending")),
+        "pending": po.pending_offer(record, now, settings) is not None,
     }
 
 
@@ -134,9 +137,12 @@ async def get_offer_user(user_id: int, _session: AdminReadSession) -> dict[str, 
     _check_user(user_id)
     settings = policy.load_settings()
     now = now_beijing()
-    plan = await turn.plan_for(_bot(), user_id, now, settings=settings)
+    plan = await turn.plan_for(_bot(), user_id, now, settings=settings, preview=True)
     record = store.load(user_id)
+    po.expire_pending(record, now, settings)
     data = po.peek(record)
+    cutoff = now - timedelta(hours=settings.item_cooldown_hours)
+    cooling = [(key, at) for key, at in data["seen"].items() if (parse(at) or cutoff) > cutoff]
     return ok(
         {
             **_status(),
@@ -150,7 +156,7 @@ async def get_offer_user(user_id: int, _session: AdminReadSession) -> dict[str, 
             },
             "log": [_log_view(row) for row in reversed(data["log"])],
             "stats": po.stats(record),
-            "cooling": [{"key": key, "at": at} for key, at in sorted(data["seen"].items(), key=lambda kv: str(kv[1]), reverse=True)[:30]],
+            "cooling": [{"key": key, "at": at} for key, at in sorted(cooling, key=lambda kv: str(kv[1]), reverse=True)[:30]],
         }
     )
 

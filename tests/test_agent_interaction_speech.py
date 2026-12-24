@@ -22,14 +22,17 @@ def _load_modules() -> dict[str, Any]:
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent import (
-        context_history,
-        speech_act,
-        speech_policy,
-        speech_quality,
-        speech_runtime,
+    from src.plugins.yawn_core.yawn_agent.context import history as context_history
+    from src.plugins.yawn_core.yawn_agent.speech import (
+        act as speech_act,
+        policy as speech_policy,
+        quality as speech_quality,
+        runtime as speech_runtime,
     )
-    from src.plugins.yawn_core.yawn_agent.speech import SpeechStyle, speech_plan_from_text
+    from src.plugins.yawn_core.yawn_agent.speech.plan import (
+        SpeechStyle,
+        speech_plan_from_text,
+    )
 
     return {
         "context_history": context_history,

@@ -9,6 +9,7 @@ import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -20,19 +21,22 @@ from test_private_agent import (  # noqa: F401 - pytest fixture
 )
 
 _PKG = "src.plugins.yawn_core"
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-po = importlib.import_module(f"{_PKG}.yawn_agent.private_offers")
-policy = importlib.import_module(f"{_PKG}.yawn_agent.private_offer_policy")
-turn = importlib.import_module(f"{_PKG}.yawn_agent.private_offer_turn")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt_registry")
-prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+candidates = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.candidates")
+gates = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.gates")
+decision = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.decision")
+po = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.feedback")
+policy = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.policy")
+turn = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.offers")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt_registry")
+prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
 private_bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 routes = importlib.import_module(f"{_PKG}.webui.private_offer_routes")
 
 Settings = policy.OfferSettings
-Facts = po.Facts
+Facts = gates.Facts
 ADMIN = SimpleNamespace(role="admin", user_id=None, actor_fingerprint="t")
 # 周二下午 3 点：不在夜间时段、不是周末
 AT = datetime(2026, 11, 3, 15, 0)
@@ -92,6 +96,7 @@ def test_policy_defaults_roundtrip_and_kind_normalization() -> None:
     (policy.state_dir() / "settings.json").write_text("{坏的", encoding="utf-8")
     policy.reset_settings_cache()
     assert policy.load_settings().interval_hours == 3
+    assert not policy.load_settings().enabled
 
 
 def test_policy_user_lists_and_usage() -> None:
@@ -110,17 +115,17 @@ def test_policy_user_lists_and_usage() -> None:
 
 def test_todo_candidates_cover_overdue_today_stale_pile_and_plans() -> None:
     record = _record(todos=_todos())
-    found = {c.kind: c for c in po.collect_candidates(record, AT)}
+    found = {c.kind: c for c in candidates.collect_candidates(record, AT)}
     assert found["todo_overdue"].what == "交实验报告" and found["todo_overdue"].details["days_late"] == 2
     assert found["todo_today"].what == "买猫粮" and found["todo_today"].score == 80  # 高优先级加分
     assert found["todo_stale"].what == "学吉他"
     assert "todo_pile" not in found  # 只有 3 件没做完
-    morning = {c.kind for c in po.collect_candidates(record, AT.replace(hour=9))}
+    morning = {c.kind for c in candidates.collect_candidates(record, AT.replace(hour=9))}
     assert "day_plan" in morning
     many = _record(todos=[{"id": i, "content": f"事{i}", "done": False, "at": "2026-11-03 09:00"} for i in range(8)])
-    assert any(c.kind == "todo_pile" for c in po.collect_candidates(many, AT))
+    assert any(c.kind == "todo_pile" for c in candidates.collect_candidates(many, AT))
     sunday_evening = datetime(2026, 11, 8, 19, 0)
-    assert any(c.kind == "weekly_plan" for c in po.collect_candidates(record, sunday_evening))
+    assert any(c.kind == "weekly_plan" for c in candidates.collect_candidates(record, sunday_evening))
 
 
 def test_reminder_countdown_thread_task_mood_notes_handoff_checkin() -> None:
@@ -134,8 +139,8 @@ def test_reminder_countdown_thread_task_mood_notes_handoff_checkin() -> None:
         countdowns=[{"id": 20, "title": "考试", "date": "2026-11-05"}, {"id": 21, "title": "远的", "date": "2026-12-25"}],
         recap={"summary": "", "open_threads": ["周五面试"], "updated_at": "2026-11-02 21:00"},
         tasks=[
-            {"id": "t1", "title": "整理论文", "status": "blocked", "question": "要中文还是英文？"},
-            {"id": "t2", "title": "做表格", "status": "failed", "finished_at": "2026-11-03 12:00", "error": "网页打不开"},
+            {"id": "t1", "title": "整理论文", "status": "blocked", "reported_state": "blocked", "question": "要中文还是英文？"},
+            {"id": "t2", "title": "做表格", "status": "failed", "reported_state": "failed", "finished_at": "2026-11-03 12:00", "error": "网页打不开"},
             {"id": "t3", "title": "旧的", "status": "failed", "finished_at": "2026-10-30 12:00"},
         ],
         moods=[{"at": "2026-11-02 20:00", "score": 1}, {"at": "2026-11-03 09:00", "score": 2}],
@@ -143,10 +148,10 @@ def test_reminder_countdown_thread_task_mood_notes_handoff_checkin() -> None:
         flags={"reminder_log": [{"at": "2026-11-03 08:00", "id": 14, "content": "吃药", "result": "failed"}]},
     )
     handoffs = [{"id": "h1", "topic": "帮我找论文", "group_name": "开着的群", "created": "2026-11-03 10:00"}]
-    found = po.collect_candidates(record, AT.replace(hour=19), unchecked_groups=2, handoffs=handoffs)
+    found = candidates.collect_candidates(record, AT.replace(hour=19), unchecked_groups=2, handoffs=handoffs)
     kinds = [c.kind for c in found]
     assert kinds.count("reminder_prep") == 0  # 19 点时组会已经过了
-    found_afternoon = {c.key: c for c in po.collect_candidates(record, AT)}
+    found_afternoon = {c.key: c for c in candidates.collect_candidates(record, AT)}
     assert "rem:10:2026-11-03 17:00" in found_afternoon  # 3 小时内、notify 模式
     assert not any(k.startswith("rem:11:") for k in found_afternoon)  # agent 模式会自己去办
     assert "rem:13:broken" in found_afternoon and "rem:14:failed:2026-11-03" in found_afternoon
@@ -155,10 +160,10 @@ def test_reminder_countdown_thread_task_mood_notes_handoff_checkin() -> None:
     assert sum(1 for c in found if c.kind == "task_failed") == 1  # 一天以前的不算
     assert next(c for c in found if c.kind == "task_blocked").details["question"] == "要中文还是英文？"
     # 15 点还没到傍晚：不提签到
-    assert not any(c.kind == "checkin" for c in po.collect_candidates(record, AT, unchecked_groups=2))
+    assert not any(c.kind == "checkin" for c in candidates.collect_candidates(record, AT, unchecked_groups=2))
     # 群里刚转来（不到 2 小时）的事不问
     fresh = [{"id": "h2", "topic": "新的", "group_name": "群", "created": "2026-11-03 14:30"}]
-    assert not any(c.kind == "handoff_open" for c in po.collect_candidates(_record(), AT, handoffs=fresh))
+    assert not any(c.kind == "handoff_open" for c in candidates.collect_candidates(_record(), AT, handoffs=fresh))
 
 
 def test_filter_drops_kind_off_muted_cooldown_low_score_and_sorts() -> None:
@@ -167,19 +172,19 @@ def test_filter_drops_kind_off_muted_cooldown_low_score_and_sorts() -> None:
     data["seen"]["todo:2:today"] = "2026-11-03 10:00"
     po.mute_kind(record, "todo_stale", AT, 3)
     settings = Settings(kinds={"todo_overdue": True}, min_score=0, max_candidates=4)
-    kept, dropped = po.filter_candidates(record, po.collect_candidates(record, AT), settings, AT)
+    kept, dropped = candidates.filter_candidates(record, candidates.collect_candidates(record, AT), settings, AT)
     reasons = {row["kind"]: row["dropped"] for row in dropped}
     assert reasons == {"todo_today": "cooldown", "todo_stale": "muted"}
     assert [c.kind for c in kept] == ["todo_overdue"]
     off = Settings(kinds={"todo_overdue": False})
-    kept, dropped = po.filter_candidates(record, po.collect_candidates(record, AT), off, AT)
+    kept, dropped = candidates.filter_candidates(record, candidates.collect_candidates(record, AT), off, AT)
     assert not kept and {row["dropped"] for row in dropped} == {"kind_off", "cooldown", "muted"}
     high_bar = Settings(min_score=90)
-    kept, dropped = po.filter_candidates(_record(todos=_todos()), po.collect_candidates(_record(todos=_todos()), AT), high_bar, AT)
+    kept, dropped = candidates.filter_candidates(_record(todos=_todos()), candidates.collect_candidates(_record(todos=_todos()), AT), high_bar, AT)
     assert not kept and all(row["dropped"] == "low_score" for row in dropped)
     # 冷却过了就能再问；排序按分数
     later = AT + timedelta(days=2)
-    kept, _ = po.filter_candidates(_record(todos=_todos()), po.collect_candidates(_record(todos=_todos()), later), Settings(), later)
+    kept, _ = candidates.filter_candidates(_record(todos=_todos()), candidates.collect_candidates(_record(todos=_todos()), later), Settings(), later)
     assert kept[0].kind == "todo_overdue" and kept[0].score >= kept[-1].score
 
 
@@ -187,7 +192,7 @@ def test_filter_drops_kind_off_muted_cooldown_low_score_and_sorts() -> None:
 
 
 def _gate(record=None, settings=None, facts=None, now=AT, **kw):
-    return po.evaluate_gate(record or _record(), settings or Settings(), facts or _facts(), now, USER, **kw)
+    return gates.evaluate_gate(record or _record(), settings or Settings(), facts or _facts(), now, USER, **kw)
 
 
 def test_gate_respects_switches_and_wishes() -> None:
@@ -237,12 +242,12 @@ def test_gate_interval_backoff_unanswered_and_daily_cap() -> None:
     gate = _gate(record, settings, recent)
     assert gate.reason == "not_due" and gate.next_at == AT + timedelta(hours=1)
     # 问了一次没回：间隔翻倍
-    po.record_attempt(record, "sent", AT - timedelta(hours=4), candidates=[po.Candidate("todo_today", "k1", "x", "y", 70)], picks=[1])
+    po.record_attempt(record, "sent", AT - timedelta(hours=4), candidates=[candidates.Candidate("todo_today", "k1", "x", "y", 70)], picks=[1])
     gate = _gate(record, settings)
     assert gate.unanswered == 1 and gate.reason == "not_due" and gate.next_at == AT + timedelta(hours=2)
     assert gate.interval_hours == 6
     # 再问一次也没回：停到他先开口
-    po.record_attempt(record, "sent", AT - timedelta(hours=1), candidates=[po.Candidate("todo_today", "k2", "x", "y", 70)], picks=[1])
+    po.record_attempt(record, "sent", AT - timedelta(hours=1), candidates=[candidates.Candidate("todo_today", "k2", "x", "y", 70)], picks=[1])
     assert _gate(record, settings).reason == "unanswered"
     # 他开口之后清零
     spoke = _facts(last_user_at=AT - timedelta(minutes=50), last_bot_at=AT - timedelta(minutes=50))
@@ -267,10 +272,10 @@ def test_backoff_is_capped_jitter_is_stable_and_user_interval_has_floor() -> Non
     for hours in (30, 20, 10):
         po.record_attempt(record, "sent", AT - timedelta(hours=hours), picks=[])
     quiet_since = AT - timedelta(hours=40)
-    due, missed, hours = po.next_due(record, settings, _facts(last_user_at=quiet_since, last_bot_at=quiet_since), USER)
+    due, missed, hours = gates.next_due(record, settings, _facts(last_user_at=quiet_since, last_bot_at=quiet_since), USER)
     assert missed == 3 and hours == 8 and due == AT - timedelta(hours=2)
-    one = po.jitter_minutes(USER, AT, 15)
-    assert one == po.jitter_minutes(USER, AT, 15) and 0 <= one <= 15 and po.jitter_minutes(USER, AT, 0) == 0
+    one = gates.jitter_minutes(USER, AT, 15)
+    assert one == gates.jitter_minutes(USER, AT, 15) and 0 <= one <= 15 and gates.jitter_minutes(USER, AT, 0) == 0
     own = _record()
     assert po.set_interval(own, 0.5, Settings(user_min_interval_hours=1)) == 1
     assert po.interval_hours(own, Settings()) == 1
@@ -281,19 +286,22 @@ def test_backoff_is_capped_jitter_is_stable_and_user_interval_has_floor() -> Non
 # ── 4. 问完之后 ──────────────────────────────────────────────────────────
 
 
-def test_parse_pick_variants() -> None:
-    assert po.parse_pick("【提议:2】要不要我帮你把报告拆一下？", 3) == ("要不要我帮你把报告拆一下？", [2], False)
-    assert po.parse_pick("【提议：1，3】两件事", 3)[1] == [1, 3]
-    assert po.parse_pick("【提议:9】越界", 3)[1] == [1]  # 越界按第一件
-    assert po.parse_pick("没写标记", 2)[1] == [1]
-    assert po.parse_pick("【提议:无】", 2) == ("", [], True)
-    assert po.parse_pick("", 2) == ("", [], False)
+def test_model_decision_requires_one_valid_selection() -> None:
+    payload = _payload()
+    picked = decision.decide("【提议:2】要不要我帮你把报告拆一下？", payload)
+    assert picked.status == "ready" and picked.picks == [2] and picked.text == "要不要我帮你把报告拆一下？"
+    assert decision.decide("【提议：1，2】两件事", payload).picks == [1, 2]
+    assert decision.decide("【提议:无】", payload).status == "skipped"
+    assert decision.decide("【不回】", payload).status == "skipped"
+    for raw in ("", "没写标记", "【提议:9】越界", "【提议:1,0】混合", "【提议:1】【提议:无】矛盾"):
+        assert decision.decide(raw, payload).status == "failed"
+    assert decision.decide("【提议:1,2】问两件", {**payload, "ask_at_most": 1}).status == "failed"
 
 
 def test_attempt_turn_view_and_resolve_flow() -> None:
     settings = Settings()
     record = _record()
-    cands = [po.Candidate("todo_today", "todo:2:today", "买猫粮", "帮他准备", 70), po.Candidate("mood_care", "mood:x", "心情", "陪聊", 50)]
+    cands = [candidates.Candidate("todo_today", "todo:2:today", "买猫粮", "帮他准备", 70), candidates.Candidate("mood_care", "mood:x", "心情", "陪聊", 50)]
     row = po.record_attempt(record, "sent", AT, candidates=cands, picks=[1], text="要我帮你下单猫粮吗？", settings=settings)
     data = po.state(record)
     assert data["pending"] == row["id"] and data["seen"] == {"todo:2:today": "2026-11-03 15:00"}
@@ -315,11 +323,11 @@ def test_attempt_turn_view_and_resolve_flow() -> None:
 def test_unanswered_offer_expires_and_chatting_about_else_clears() -> None:
     settings = Settings(answer_window_hours=12)
     record = _record()
-    po.record_attempt(record, "sent", AT, candidates=[po.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗")
+    po.record_attempt(record, "sent", AT, candidates=[candidates.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗")
     assert po.turn_view(record, AT + timedelta(hours=13), settings) == {}
     assert po.state(record)["log"][-1]["outcome"] == "ignored" and "pending" not in po.state(record)
     again = _record()
-    po.record_attempt(again, "sent", AT, candidates=[po.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗")
+    po.record_attempt(again, "sent", AT, candidates=[candidates.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗")
     for minutes in (10, 20, 30):
         assert po.turn_view(again, AT + timedelta(minutes=minutes), settings)
     assert po.turn_view(again, AT + timedelta(minutes=40), settings) == {}
@@ -328,7 +336,7 @@ def test_unanswered_offer_expires_and_chatting_about_else_clears() -> None:
 
 def test_skipped_and_failed_attempts() -> None:
     record = _record()
-    cands = [po.Candidate("notes_digest", "notes:w", "笔记", "整理", 35)]
+    cands = [candidates.Candidate("notes_digest", "notes:w", "笔记", "整理", 35)]
     po.record_attempt(record, "skipped", AT, candidates=cands)
     assert po.state(record)["seen"]["notes:w"] == "2026-11-03 15:00"
     assert po.last_attempt_at(po.state(record)) == AT
@@ -376,7 +384,7 @@ def test_offers_tool_actions_and_claims() -> None:
         assert po.muted_kinds(store.load(USER), AT) == {}
         nothing = await _tool(ctx, action="resolve", outcome="accepted")
         assert not nothing["ok"] and nothing["error_code"] == "not_found"
-        store.update(USER, lambda rec: po.record_attempt(rec, "sent", AT, candidates=[po.Candidate("todo_today", "k", "x", "y", 70)], picks=[1]))
+        store.update(USER, lambda rec: po.record_attempt(rec, "sent", AT, candidates=[candidates.Candidate("todo_today", "k", "x", "y", 70)], picks=[1]))
         done = await _tool(ctx, action="resolve", outcome="accepted")
         assert done["result"]["outcome"] == "accepted"
         history = await _tool(ctx, action="history")
@@ -390,11 +398,11 @@ def test_offers_tool_actions_and_claims() -> None:
 
 
 def _payload(n: int = 2) -> dict[str, Any]:
-    cands = [po.Candidate("todo_overdue", "todo:1:overdue", "交实验报告", "拆小", 84), po.Candidate("mood_care", "mood:x", "心情", "陪聊", 50)][:n]
-    return po.notice_payload(cands, Settings(), _facts(), AT, _record())
+    cands = [candidates.Candidate("todo_overdue", "todo:1:overdue", "交实验报告", "拆小", 84), candidates.Candidate("mood_care", "mood:x", "心情", "陪聊", 50)][:n]
+    return decision.notice_payload(cands, Settings(), _facts(), AT, _record())
 
 
-def _offer_request(session, payload, out):
+def _offer_request(session, payload):
     from test_private_agent import _request
 
     class PrivBot:
@@ -409,7 +417,7 @@ def _offer_request(session, payload, out):
     bot = PrivBot()
     request = _request(session, bot, "[系统通知]")
     request.event = None
-    request.extra = {"offer": payload, "offer_out": out}
+    request.extra = {"offer": payload}
     return request, bot
 
 
@@ -426,17 +434,17 @@ def test_offer_turn_asks_strips_marker_and_blocks_doing(maker, monkeypatch) -> N
         seen,
     )
     monkeypatch.setattr(pagent, "now_beijing", lambda: NOW)
-    out: dict[str, Any] = {}
 
     async def go():
         async with maker() as session:
-            request, bot = _offer_request(session, _payload(), out)
+            request, bot = _offer_request(session, _payload())
             text = await pagent.handle_private_turn(request)
             return text, bot
 
     text, bot = asyncio.run(go())
-    assert text and "【提议" not in text and "拆成几步" in text
-    assert out["picks"] == [1] and bot.sent
+    draft = decision.decide(text, _payload())
+    assert draft.status == "ready" and "【提议" not in draft.text and "拆成几步" in draft.text
+    assert draft.picks == [1] and not bot.sent  # 主回合不再直接发提议
     assert store.load(USER)["todos"] == []  # 只问不做
     tool_result = next(m for m in seen[1]["messages"] if m.get("role") == "tool")
     assert json.loads(tool_result["content"])["error_code"] == "not_allowed"
@@ -446,36 +454,70 @@ def test_offer_turn_asks_strips_marker_and_blocks_doing(maker, monkeypatch) -> N
     assert tool_names(seen[0]["tools"]) >= {"offers", "todos", "recall"}
 
 
-def test_offer_turn_can_skip_and_yields_when_he_speaks(maker, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_real_qq_offer_turn_records_only_the_delivered_message(maker, monkeypatch) -> None:
+    from sqlalchemy import select
     from test_private_agent import _message, _script
 
-    _script(monkeypatch, [_message("【提议:无】")])
-    monkeypatch.setattr(pagent, "now_beijing", lambda: NOW)
-    out: dict[str, Any] = {}
+    from src.plugins.yawn_core.data_models.chat_message import ChatMessage
+    from src.plugins.yawn_core.data_models.chat_session import ChatSession
 
-    async def go(payload):
-        async with maker() as session:
-            request, bot = _offer_request(session, payload, out)
-            return await pagent.handle_private_turn(request), bot
+    earlier = AT - timedelta(hours=6)
+    async with maker() as session:
+        chat = ChatSession(user_id=USER, group_id=None, created_at=earlier, updated_at=earlier)
+        session.add(chat)
+        await session.flush()
+        session.add(ChatMessage(session_id=chat.id, role="user", content="今晚再写报告", created_at=earlier))
+        await session.commit()
 
-    text, bot = asyncio.run(go(_payload()))
-    assert text == "" and not bot.sent
-    # 不许跳过时照样发（把标记去掉）
-    _script(monkeypatch, [_message("【提议:无】那我先不打扰啦，有事叫我")])
-    text, bot = asyncio.run(go({**_payload(), "may_skip": False}))
-    assert text and bot.sent
-    # 生成期间他先开口：不发
-    _script(monkeypatch, [_message("【提议:2】最近还好吗？")])
-    calls = {"n": 0}
+    monkeypatch.setattr(importlib.import_module("nonebot_plugin_orm"), "get_session", maker)
+    monkeypatch.setattr(pagent, "now_beijing", lambda: AT)
+    bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
+    monkeypatch.setattr(bridge, "is_friend", AsyncMock(return_value=True))
+    store.update(USER, lambda rec: rec["todos"].append(_todos()[0]))
+    seen: list[dict] = []
+    _script(monkeypatch, [_message("【提议:1】实验报告还要写吗？|||我可以帮你列提纲。[文件:sandbox:private.txt]")], seen)
+    bot = SimpleNamespace(self_id="9", send_private_msg=AsyncMock(return_value={"message_id": 775}))
+    (result,) = await turn.run_offer_tick(AT, bot)
+    assert result["status"] == "sent" and result["picks"] == [1]
+    bot.send_private_msg.assert_awaited_once()
+    (segment,) = bot.send_private_msg.await_args.kwargs["message"]
+    assert segment.type == "text"
+    body = segment.data["text"]
+    assert "实验报告" in body and "列提纲" in body
+    assert not any(mark in body for mark in ("【提议", "|||", "sandbox:"))
+    assert any("今晚再写报告" in str(msg["content"]) for msg in seen[0]["messages"])
+    data = po.peek(store.load(USER))
+    (row,) = data["log"]
+    assert row["text"] == body == result["text"]
+    assert data["pending"] == row["id"] and row["items"][0]["what"] == "交实验报告"
+    async with maker() as session:
+        messages = await session.scalars(
+            select(ChatMessage.content).where(ChatMessage.session_id == chat.id).order_by(ChatMessage.id)
+        )
+        assert list(messages) == ["今晚再写报告", body]
+    assert await turn.run_offer_tick(AT + timedelta(minutes=1), bot) == []
+    assert len(seen) == 1
 
-    def arrived(_uid, _since):
-        calls["n"] += 1
-        return True
 
-    monkeypatch.setattr(pagent.turn_taking, "newer_message_arrived", arrived)
-    out.clear()
-    text, bot = asyncio.run(go(_payload()))
-    assert text == "" and out["user_spoke"] and not bot.sent
+def test_opening_notice_uses_only_the_current_platform_and_owner(monkeypatch) -> None:
+    def override(section_id, gid, *, user_id=None):
+        assert section_id == "private.offer_notice"
+        return SimpleNamespace(override=SimpleNamespace(mode=prompt_sections.MODE_REPLACE, text=f"QQ 用户 {user_id} 专属"))
+
+    monkeypatch.setattr(prompt_sections, "resolve_override", override)
+    from src.plugins.yawn_core.yawn_agent.private.proactive.turns import opening_notice
+
+    qq = opening_notice("offer", _payload(), user_id=USER)
+    native = opening_notice("offer", _payload(), user_id=None)
+    assert "QQ 用户" not in native
+    assert f"QQ 用户 {USER} 专属" in qq
+
+
+def test_offer_skip_never_sends_placeholder_when_mandatory() -> None:
+    raw = "【提议:无】那我先不打扰啦，有事叫我"
+    assert decision.decide(raw, _payload()).status == "skipped"
+    assert decision.decide(raw, {**_payload(), "may_skip": False}).status == "failed"
 
 
 def test_user_turn_sees_offer_waiting_and_can_resolve(maker, monkeypatch) -> None:
@@ -487,7 +529,7 @@ def test_user_turn_sees_offer_waiting_and_can_resolve(maker, monkeypatch) -> Non
             rec,
             "sent",
             NOW - timedelta(hours=1),
-            candidates=[po.Candidate("todo_overdue", "todo:1:overdue", "交实验报告", "拆小", 84)],
+            candidates=[candidates.Candidate("todo_overdue", "todo:1:overdue", "交实验报告", "拆小", 84)],
             picks=[1],
             text="要不要我帮你把报告拆一下？",
         ),
@@ -526,14 +568,14 @@ def _setup_user(monkeypatch, *, last_user=AT - timedelta(hours=5)):
     async def friend(_bot, _uid):
         return True
 
-    agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
+    agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
     monkeypatch.setattr(agent_bridge, "is_friend", friend)
 
 
 def test_offer_requires_affinity_before_selecting_candidates(monkeypatch) -> None:
     _setup_user(monkeypatch)
     importlib.import_module(f"{_PKG}.affinity_perks").remember_points(USER, 0)
-    result = asyncio.run(turn.offer_once(None, USER, AT, runner=None))
+    result = asyncio.run(turn.offer_once(object(), USER, AT))
     assert result["reason"] == "affinity_level"
 
 
@@ -541,38 +583,45 @@ def test_tick_runs_offer_records_and_respects_cheap_skips(monkeypatch) -> None:
     _setup_user(monkeypatch)
     payloads: list[dict] = []
 
-    async def runner(_bot, uid, payload):
+    async def runner(_kind, _bot, uid, payload):
         payloads.append(payload)
-        return turn.OfferResult("sent", "要我帮你把报告拆一下吗？", [1])
+        return "【提议:1】要我帮你把报告拆一下吗？"
 
-    done = asyncio.run(turn.run_offer_tick(AT, object(), runner=runner))
+    monkeypatch.setattr(turn, "run_opening", runner)
+    monkeypatch.setattr(turn, "record_outgoing", AsyncMock())
+    bot = SimpleNamespace(send_private_msg=AsyncMock(return_value={"message_id": 52}))
+    done = asyncio.run(turn.run_offer_tick(AT, bot))
+    bot.send_private_msg.assert_awaited_once()
+    assert str(bot.send_private_msg.await_args.kwargs["message"]) == "要我帮你把报告拆一下吗？"
     assert [row["status"] for row in done] == ["sent"] and done[0]["user_id"] == USER
     assert payloads[0]["things"][0]["what"] == "交实验报告" and payloads[0]["ask_at_most"] == 2
     data = po.state(store.load(USER))
     assert data["log"][-1]["items"][0]["kind"] == "todo_overdue" and data["pending"]
     assert policy.usage_snapshot()["kinds"]["todo_overdue"] == 1
     # 刚问过：下一分钟直接跳过，不再跑回合
-    assert asyncio.run(turn.run_offer_tick(AT + timedelta(minutes=1), object(), runner=runner)) == []
+    assert asyncio.run(turn.run_offer_tick(AT + timedelta(minutes=1), object())) == []
     assert len(payloads) == 1
     # 总闸关掉
     monkeypatch.setattr(private_bridge.private_agent_config, "private_agent_offers", False)
-    assert asyncio.run(turn.run_offer_tick(AT + timedelta(hours=8), object(), runner=runner)) == []
+    assert asyncio.run(turn.run_offer_tick(AT + timedelta(hours=8), object())) == []
 
 
 def test_tick_notes_reason_without_running_and_handles_failures(monkeypatch) -> None:
     _setup_user(monkeypatch, last_user=AT - timedelta(minutes=5))
 
-    async def runner(_bot, _uid, _payload):
+    async def runner(_kind, _bot, _uid, _payload):
         raise AssertionError("不该跑")
 
-    assert asyncio.run(turn.run_offer_tick(AT, object(), runner=runner)) == []
+    monkeypatch.setattr(turn, "run_opening", runner)
+    assert asyncio.run(turn.run_offer_tick(AT, object())) == []
     assert po.state(store.load(USER))["last_check"]["reason"] == "chatting"
     _setup_user(monkeypatch)
 
-    async def failing(_bot, _uid, _payload):
-        return turn.OfferResult("failed")
+    async def failing(_kind, _bot, _uid, _payload):
+        return None
 
-    done = asyncio.run(turn.run_offer_tick(AT, object(), runner=failing))
+    monkeypatch.setattr(turn, "run_opening", failing)
+    done = asyncio.run(turn.run_offer_tick(AT, object()))
     assert done[0]["status"] == "failed"
     assert po.state(store.load(USER))["retry_at"] == "2026-11-03 15:30"
 
@@ -582,8 +631,9 @@ def test_offer_once_without_candidates_does_nothing(monkeypatch) -> None:
         return AT - timedelta(hours=5), AT - timedelta(hours=5)
 
     monkeypatch.setattr(turn, "chat_times", times)
+    policy.save_settings(Settings(only_friends=False))
     store.update(USER, lambda rec: rec["notes"].append({"id": 1, "content": "x", "at": "2026-11-01 10:00"}))
-    result = asyncio.run(turn.offer_once(None, USER, AT, runner=None))
+    result = asyncio.run(turn.offer_once(object(), USER, AT))
     assert result == {"status": "not_now", "reason": "no_candidates", "label": "没找到值得问的事"}
     assert po.state(store.load(USER))["log"] == []
 
@@ -594,8 +644,8 @@ def test_registry_and_sections() -> None:
         assert prompt_sections.get_section(section) is not None, section
         assert registry.pipelines_of(section), section
     assert prompt_sections.get_section("ptool.offers") is not None
-    assert set(ptools.TOOLS_BY_NAME) >= turn.OFFER_ALLOWED_TOOLS
-    assert not (turn.OFFER_ALLOWED_TOOLS & ptools.WRITE_TOOLS)
+    assert set(ptools.TOOLS_BY_NAME) >= decision.OFFER_ALLOWED_TOOLS
+    assert not (decision.OFFER_ALLOWED_TOOLS & ptools.WRITE_TOOLS)
 
 
 # ── 8. WebUI ───────────────────────────────────────────────────────────
@@ -616,6 +666,9 @@ def test_webui_overview_settings_user_detail_and_actions(monkeypatch) -> None:
     assert bad.value.status_code == 422
 
     detail = asyncio.run(routes.get_offer_user(USER, ADMIN))["data"]
+    assert detail["gate"]["reason"] == "friend_unknown"
+    monkeypatch.setattr(routes, "_bot", object)
+    detail = asyncio.run(routes.get_offer_user(USER, ADMIN))["data"]
     assert detail["gate"]["reason"] == "ok" and detail["candidates"][0]["kind"] == "todo_overdue"
     assert detail["payload"]["things"] and detail["log"] == []
 
@@ -630,7 +683,7 @@ def test_webui_overview_settings_user_detail_and_actions(monkeypatch) -> None:
     with pytest.raises(HTTPException):
         asyncio.run(routes.put_offer_user_prefs(USER, routes.OfferUserPrefsBody(mute=["nope"]), ADMIN))
 
-    store.update(USER, lambda rec: po.record_attempt(rec, "sent", AT, candidates=[po.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗"))
+    store.update(USER, lambda rec: po.record_attempt(rec, "sent", AT, candidates=[candidates.Candidate("todo_today", "k", "x", "y", 70)], picks=[1], text="要帮忙吗"))
     detail = asyncio.run(routes.get_offer_user(USER, ADMIN))["data"]
     assert detail["log"][0]["text"] == "要帮忙吗" and detail["cooling"][0]["key"] == "k"
     asyncio.run(routes.post_offer_user_reset(USER, routes.OfferResetBody(), ADMIN))
@@ -638,8 +691,202 @@ def test_webui_overview_settings_user_detail_and_actions(monkeypatch) -> None:
     assert data["log"] == [] and data["prefs"].get("snooze_until")  # 设置保留
     asyncio.run(routes.post_offer_user_reset(USER, routes.OfferResetBody(clear_prefs=True), ADMIN))
     assert po.state(store.load(USER))["prefs"] == {"muted_kinds": {}}
+    monkeypatch.setattr(routes, "_bot", lambda: None)
     with pytest.raises(HTTPException) as offline:
         asyncio.run(routes.post_offer_user_run(USER, ADMIN))
     assert offline.value.status_code == 409
     with pytest.raises(HTTPException):
         asyncio.run(routes.get_offer_user(0, ADMIN))
+
+def test_personal_proactive_switch_and_unverified_friend_are_hard_stops() -> None:
+    record = _record(prefs={"proactive": False})
+    po.set_enabled(record, True)
+    for force in (True, False):
+        assert _gate(record, force=force).reason == "proactive_off"
+        assert _gate(facts=_facts(friend=None), force=force).reason == "friend_unknown"
+
+
+def test_closed_offer_cannot_return_or_be_resolved_again() -> None:
+    settings = Settings()
+    record = _record()
+    row = po.record_attempt(record, "sent", AT, text="要不要我帮你列个提纲？")
+    for minute in range(1, 4):
+        assert po.turn_view(record, AT + timedelta(minutes=minute), settings)
+    for minute in (4, 5):
+        assert not po.turn_view(record, AT + timedelta(minutes=minute), settings)
+    with pytest.raises(LookupError):
+        po.resolve(record, "declined", AT + timedelta(minutes=6), settings, offer_id=row["id"])
+
+
+def test_no_reprompt_after_todo_rollover_or_skip_expired_cooldown() -> None:
+    record = _record(todos=_todos())
+    settings = Settings()
+    c = next(item for item in candidates.collect_candidates(record, AT) if item.kind == "todo_today")
+    po.record_attempt(record, "sent", AT, candidates=[c], picks=[1])
+    tomorrow = AT + timedelta(hours=18)
+    kept, _ = candidates.filter_candidates(record, candidates.collect_candidates(record, tomorrow), settings, tomorrow)
+    assert all(item.what != c.what for item in kept)
+    after = AT + timedelta(hours=25)
+    po.record_attempt(record, "skipped", after, candidates=[c])
+    assert not candidates.filter_candidates(record, [c], settings, after)[0]
+
+
+def test_decline_never_shortens_explicit_mute_and_expired_offer_is_final() -> None:
+    record = _record()
+    c = candidates.collect_candidates(_record(todos=_todos()), AT)[0]
+    po.record_attempt(record, "sent", AT, candidates=[c], picks=[1])
+    po.mute_kind(record, c.kind, AT, None)
+    po.resolve(record, "declined", AT, Settings())
+    assert po.muted_kinds(record, AT)[c.kind] == "forever"
+    po.record_attempt(record, "sent", AT)
+    with pytest.raises(LookupError):
+        po.resolve(record, "accepted", AT + timedelta(hours=13), Settings())
+
+
+def test_no_stale_mood_assumptions_or_first_task_report_as_offer() -> None:
+    record = _record(
+        moods=[{"at": "2026-11-03 09:00", "score": 1, "note": "私人日记"}],
+        tasks=[
+            {"id": "unreported", "status": "blocked", "question": "还差哪一步？"},
+            {"id": "held", "status": "failed", "held": True, "finished_at": "2026-11-03 13:00"},
+        ],
+    )
+    (care,) = candidates.collect_candidates(record, AT)
+    assert care.kind == "mood_care" and "私人日记" not in str(care.view())
+    po.record_attempt(record, "sent", AT, candidates=[care], picks=[1])
+    later = AT + timedelta(hours=26)
+    found = candidates.collect_candidates(record, later)
+    assert not candidates.filter_candidates(record, found, Settings(), later)[0]
+    record["moods"].append({"at": "2026-11-04 14:00", "score": 3})
+    assert not candidates.collect_candidates(record, later)
+
+
+def test_signup_nudge_and_muted_countdown_not_repeated_as_offers() -> None:
+    record = _record(
+        prefs={"checkin_nudge": "18:00"},
+        countdowns=[{"id": 1, "title": "聚会", "date": "2026-11-04", "notify": False}],
+    )
+    assert candidates.collect_candidates(record, AT.replace(hour=19), unchecked_groups=1) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["proactive", "snooze", "complete", "speaker", "disable", "delete", "during_query"])
+async def test_revalidate_after_generation_never_send_or_count_stale_offer(monkeypatch, change) -> None:
+    _setup_user(monkeypatch)
+    bot = SimpleNamespace(send_private_msg=AsyncMock())
+    arrivals = [0]
+    monkeypatch.setattr(turn.turns, "arrivals", lambda _uid: arrivals[0])
+    original = turn.gather_candidates
+    generated = False
+
+    async def gather(*args: Any):
+        result = await original(*args)
+        if generated and change == "during_query":
+            store.update(USER, lambda rec: rec["prefs"].update(proactive=False))
+        return result
+
+    async def generate(*_args: Any):
+        nonlocal generated
+        generated = True
+        if change == "proactive":
+            store.update(USER, lambda rec: rec["prefs"].update(proactive=False))
+        if change == "snooze":
+            store.update(USER, lambda rec: po.snooze(rec, AT, 1))
+        if change == "complete":
+            store.update(USER, lambda rec: rec["todos"][0].update(done=True))
+        if change == "disable":
+            policy.save_settings(Settings(enabled=False))
+        if change == "delete":
+            store.delete_all(USER)
+        if change == "speaker":
+            arrivals[0] += 1
+        return "【提议:1】要我帮你列报告提纲吗？"
+
+    monkeypatch.setattr(turn, "gather_candidates", gather)
+    monkeypatch.setattr(turn, "run_opening", generate)
+    result = await turn.offer_once(bot, USER, AT, force=True)
+    assert generated and result["status"] in {"not_now", "user_spoke"}
+    bot.send_private_msg.assert_not_awaited()
+    data = po.peek(store.load(USER))
+    assert not data.get("pending") and not data["seen"] and not po.sent_today(data, AT)
+    assert (USER in store.known_user_ids()) == (change != "delete")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["lookup", "draft"])
+async def test_scheduled_and_manual_race_one_receipt_even_when_user_replies_during_send(monkeypatch, during) -> None:
+    _setup_user(monkeypatch)
+    drafting = asyncio.Event()
+    resume = asyncio.Event()
+    arrivals = [0]
+    monkeypatch.setattr(turn.turns, "arrivals", lambda _uid: arrivals[0])
+    history = AsyncMock()
+    monkeypatch.setattr(turn, "record_outgoing", history)
+
+    original = turn.chat_times
+
+    async def lookup(uid):
+        if during == "lookup":
+            drafting.set()
+            await resume.wait()
+        return await original(uid)
+
+    monkeypatch.setattr(turn, "chat_times", lookup)
+
+    async def generate(*_args: Any):
+        if during == "draft":
+            drafting.set()
+            await resume.wait()
+        return "【提议:1】报告要不要我帮你列个提纲？|||只列重点就好。"
+
+    async def send(**kwargs):
+        arrivals[0] += 1
+        assert kwargs["user_id"] == USER
+        (part,) = kwargs["message"]
+        assert part.type == "text" and "|||" not in part.data["text"]
+        return {"message_id": 12}
+
+    bot = SimpleNamespace(send_private_msg=AsyncMock(side_effect=send))
+    monkeypatch.setattr(turn, "run_opening", generate)
+    tick = asyncio.create_task(turn.run_offer_tick(AT, bot))
+    await asyncio.wait_for(drafting.wait(), timeout=2)
+    other = await turn.offer_once(bot, USER, AT, by="webui", force=True)
+    assert other["reason"] == "busy"
+    resume.set()
+    (result,) = await tick
+    assert result["status"] == "sent"
+    bot.send_private_msg.assert_awaited_once()
+    history.assert_awaited_once()
+    assert len(po.peek(store.load(USER))["log"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_receipt_has_cooldown_without_fictional_history(monkeypatch) -> None:
+    _setup_user(monkeypatch)
+    bot = SimpleNamespace(send_private_msg=AsyncMock(return_value={}))
+    monkeypatch.setattr(turn, "run_opening", AsyncMock(return_value="【提议:1】帮你列个提纲？"))
+    history = AsyncMock()
+    monkeypatch.setattr(turn, "record_outgoing", history)
+    result = await turn.offer_once(bot, USER, AT)
+    assert result["status"] == "delivery_unknown"
+    history.assert_not_awaited()
+    data = po.peek(store.load(USER))
+    assert not data.get("pending") and data["seen"] and not po.sent_today(data, AT)
+    assert not await turn.run_offer_tick(AT + timedelta(minutes=1), bot)
+    bot.send_private_msg.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_no_lookup_on_disabled_and_no_candidate_scan_when_chatting(monkeypatch) -> None:
+    _setup_user(monkeypatch, last_user=AT - timedelta(minutes=5))
+    lookup = AsyncMock(return_value=(AT - timedelta(minutes=5), None))
+    gather = AsyncMock()
+    monkeypatch.setattr(turn, "chat_times", lookup)
+    monkeypatch.setattr(turn, "gather_candidates", gather)
+    store.update(USER, lambda rec: rec["prefs"].update(proactive=False))
+    assert not await turn.run_offer_tick(AT, object())
+    lookup.assert_not_awaited()
+    store.update(USER, lambda rec: rec["prefs"].update(proactive=True))
+    assert not await turn.run_offer_tick(AT, object())
+    lookup.assert_awaited_once()
+    gather.assert_not_awaited()

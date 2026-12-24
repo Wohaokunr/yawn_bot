@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 from dotenv import dotenv_values
 from nonebot.adapters.onebot.v11.config import Config as OneBotConfig
+from pydantic import TypeAdapter, ValidationError
 
 from src.plugins.yawn_core.platform.runtime import active_platforms
 from src.yawn_runtime import GAME_PACKS, deployment
@@ -76,6 +77,7 @@ _SECRET_FIELDS = {
     "TELEGRAM_BOTS",
     "TELEGRAM_GROUP_CAPTURE_TARGET",
     "TELEGRAM_PROXY",
+    "AI_PROXY_URL",
     "TELEGRAM_SELF_CHECK_GROUP_IDS",
     "TELEGRAM_WEBHOOK_URL",
     "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT",
@@ -155,6 +157,7 @@ _PROVIDER_STORAGE_KEYS = {
     "AI_BASE_URL",
     "AI_API_KEY",
     "AI_PROVIDERS",
+    "AI_PROXY_PROVIDERS",
     "AI_PROVIDER_API_KEYS",
 }
 _PROFILE_PROVIDER_KEYS = {
@@ -315,10 +318,27 @@ def _provider_state(
             }
         )
         secrets[provider_id] = provider_key
+    raw, source = _effective_value(
+        "AI_PROXY_PROVIDERS", root_values, environment_values, "[]"
+    )
+    try:
+        proxied = TypeAdapter(set[str]).validate_json(raw or "[]")
+    except ValidationError as exc:
+        raise EnvironmentValidationError(
+            "AI_PROXY_PROVIDERS 必须是提供商 ID 数组"
+        ) from exc
+    if proxied - secrets.keys():
+        raise EnvironmentValidationError("AI_PROXY_PROVIDERS 引用了未知提供商")
+    for provider in providers:
+        provider["proxyPool"] = provider["id"] in proxied
+        if provider["proxyPool"] and not provider["baseUrl"].startswith("https://"):
+            raise EnvironmentValidationError("使用代理池时提供商必须配置 HTTPS")
+        if source in {"process", "environment"}:
+            provider["overridden"] = True
     return providers, secrets
 
 
-def resolve_llm_provider(provider_id: str) -> tuple[str, str | None]:
+def resolve_llm_provider(provider_id: str) -> tuple[str, str | None, bool]:
     """读取当前有效提供商配置，供连接测试复用且不向响应暴露密钥。"""
 
     root_values = _parsed_values(ENV_PATH)
@@ -330,7 +350,11 @@ def resolve_llm_provider(provider_id: str) -> tuple[str, str | None]:
     provider = next((item for item in providers if item["id"] == provider_id), None)
     if provider is None:
         raise EnvironmentValidationError(f"未知 LLM 提供商：{provider_id}")
-    return str(provider["baseUrl"]), secrets.get(provider_id) or None
+    return (
+        str(provider["baseUrl"]),
+        secrets.get(provider_id) or None,
+        provider["proxyPool"],
+    )
 
 
 def _parse_sample(raw: str) -> str | None:
@@ -882,6 +906,7 @@ def _provider_changes(
     seen: set[str] = set()
     metadata: list[dict[str, str]] = []
     next_keys: dict[str, str] = {}
+    proxied: list[str] = []
     result: list[tuple[str, str | None]] = []
     for index, provider in enumerate(providers):
         provider_id = str(provider.get("id", "")).strip()
@@ -897,6 +922,8 @@ def _provider_changes(
                 f"提供商 {provider_id} 的 Base URL 必须是绝对 HTTP/HTTPS 地址"
             )
         seen.add(provider_id)
+        if provider.get("proxyPool"):
+            proxied.append(provider_id)
         api_key_supplied = "apiKey" in provider
         api_key = provider.get("apiKey")
         if api_key_supplied and api_key is not None:
@@ -917,6 +944,7 @@ def _provider_changes(
             next_keys[provider_id] = str(resolved_key)
     result.extend(
         [
+            ("AI_PROXY_PROVIDERS", json.dumps(proxied) if proxied else None),
             (
                 "AI_PROVIDERS",
                 json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
@@ -1044,7 +1072,8 @@ def update_environment(
     original = _read_text(ENV_PATH)
     candidate = _updated_text(original, changes)
     if providers is not None or any(
-        key in _PROFILE_PROVIDER_KEYS for key, _ in changes
+        key in _PROFILE_PROVIDER_KEYS or key in _PROVIDER_STORAGE_KEYS
+        for key, _ in changes
     ):
         _validate_llm_candidate(candidate)
     if any(key in LOCKOUT_KEYS for key, _ in changes):

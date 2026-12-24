@@ -19,9 +19,9 @@ from test_private_agent import (  # noqa: F401  (fixture)
 )
 
 _PKG = "src.plugins.yawn_core"
-gm = importlib.import_module(f"{_PKG}.yawn_agent.group_manage")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
+gm = importlib.import_module(f"{_PKG}.yawn_agent.group.group_manage")
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
 bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 
 GID = 777001

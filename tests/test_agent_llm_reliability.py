@@ -13,12 +13,9 @@ import test_agent_group_dialogue as base
 from openai import OpenAIError
 
 from src.plugins.yawn_core import llm
-from src.plugins.yawn_core.yawn_agent import (
-    dialogue,
-    llm_retry,
-    prompt_sections,
-    turn_budget,
-)
+from src.plugins.yawn_core.yawn_agent.group import dialogue, turn_budget
+from src.plugins.yawn_core.yawn_agent.prompts import sections as prompt_sections
+from src.plugins.yawn_core.yawn_agent.runtime import llm_retry
 
 # ── 失败原因分类 ───────────────────────────────────────────
 

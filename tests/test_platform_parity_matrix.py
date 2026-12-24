@@ -63,11 +63,11 @@ def test_matrix_parser_allows_escaped_pipes_in_evidence() -> None:
 
 @pytest.mark.usefixtures("core")
 def test_matrix_lists_every_registered_qq_tool_once() -> None:
-    from src.plugins.yawn_core.yawn_agent.private_tool_catalog import (
+    from src.plugins.yawn_core.yawn_agent.private.tool_catalog import (
         FAMILY_OF,
         META_TOOLS,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_registry import (
+    from src.plugins.yawn_core.yawn_agent.tools.registry import (
         NATIVE_PROPOSAL_TOOL_NAMES,
         TOOL_DEFINITIONS,
     )

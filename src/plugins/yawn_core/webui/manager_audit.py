@@ -18,7 +18,7 @@ def note_manager_change(
         return
     try:
         from ..superuser import is_superuser
-        from ..yawn_agent import group_manage
+        from ..yawn_agent.group import group_manage
 
         group_manage.audit(
             group_id,

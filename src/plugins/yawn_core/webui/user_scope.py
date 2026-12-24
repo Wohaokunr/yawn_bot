@@ -4,7 +4,7 @@
 所有判断都在服务端做，前端传什么群号都要过这里：
 
 - 候选群来自数据库 ``UserGroup.role``（每条消息都会同步），只有 owner/admin 进候选。
-- Bot 在线时再用 OneBot 实时确认（``yawn_agent.capabilities.user_can_manage_group``），
+- Bot 在线时再用 OneBot 实时确认（``capabilities.user_can_manage_group``），
   结果缓存一小会儿；被撤掉管理员后最多 ``_POSITIVE_TTL`` 秒就看不到了。
 - Bot 不在线时：只读接口按数据库角色放行，写接口一律 503（确认不了身份就不改）。
 - 超级管理员（``SUPERUSER_FULL_ACCESS`` 开着）：Bot 认识的所有 QQ 群都在范围内，不需要
@@ -135,7 +135,7 @@ async def live_manager_check(group_id: int, user_id: int) -> bool | None:
     if bot is None:
         return None
     try:
-        from ..yawn_agent.capabilities import user_can_manage_group
+        from ..yawn_agent.adapters.qq.capabilities import user_can_manage_group
     except Exception:  # noqa: BLE001
         logger.debug("WebUI 个人账号：Agent 子插件不可用，无法实时确认群管理身份")
         return None

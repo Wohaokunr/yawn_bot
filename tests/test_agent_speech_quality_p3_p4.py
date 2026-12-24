@@ -22,15 +22,20 @@ def _load_modules() -> dict[str, Any]:
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent import speech_quality, speech_runtime
     from src.plugins.yawn_core.yawn_agent.speech import (
+        quality as speech_quality,
+    )
+    from src.plugins.yawn_core.yawn_agent.speech import (
+        runtime as speech_runtime,
+    )
+    from src.plugins.yawn_core.yawn_agent.speech.act import (
+        SPEECH_ACT_REPAIR,
+    )
+    from src.plugins.yawn_core.yawn_agent.speech.plan import (
         SpeechStyle,
         speech_plan_from_text,
     )
-    from src.plugins.yawn_core.yawn_agent.speech_act import (
-        SPEECH_ACT_REPAIR,
-    )
-    from src.plugins.yawn_core.yawn_agent.speech_scorecard import score_speech_output
+    from src.plugins.yawn_core.yawn_agent.speech.scorecard import score_speech_output
 
     return {
         "speech_quality": speech_quality,

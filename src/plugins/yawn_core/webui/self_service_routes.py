@@ -27,9 +27,9 @@ from ..data_models.bot_user import BotUser
 from ..data_models.user_group import UserGroup
 from ..permission import FEATURE_REGISTRY
 from ..superuser import superuser_full_access
-from ..yawn_agent import private_persona
-from ..yawn_agent.conversation import close_group_conversations
-from ..yawn_agent.persona import PersonaCard, persona_preset_payloads
+from ..yawn_agent.group.conversation import close_group_conversations
+from ..yawn_agent.private import persona as private_persona
+from ..yawn_agent.prompts.persona import PersonaCard, persona_preset_payloads
 from .auth import (
     Session,
     client_ip,
@@ -103,7 +103,7 @@ async def get_me(session: UserReadSession) -> dict[str, Any]:
 
 
 def _group_manage_flags() -> dict[str, bool]:
-    from ..yawn_agent import group_manage
+    from ..yawn_agent.group import group_manage
 
     return {"enabled": group_manage.enabled(), "webui": group_manage.webui_enabled()}
 

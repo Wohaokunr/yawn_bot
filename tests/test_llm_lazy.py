@@ -284,6 +284,37 @@ def test_named_provider_is_selected_and_reused_without_fallback(
     ]
 
 
+def test_proxy_pool_is_opt_in_per_provider(
+    llm_module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = llm_module.AIChatConfig(
+        ai_api_key="default-secret",
+        ai_providers=[{"id": "oai", "base_url": "https://api.openai.com/v1"}],
+        ai_provider_api_keys={"oai": "test-secret"},
+        ai_proxy_providers=["oai"],
+        ai_proxy_url="http://pool:7890",
+        ai_decision_provider="oai",
+        agent_router_decisions=True,
+    )
+    monkeypatch.setattr(llm_module, "ai_config", config)
+    monkeypatch.setattr(llm_module, "_client_pool", {})
+    monkeypatch.setattr(llm_module, "DefaultAsyncHttpxClient", dict)
+    monkeypatch.setattr(llm_module, "AsyncOpenAI", dict)
+    assert "http_client" not in llm_module.get_client()
+    route = llm_module.decision_request("agent_router")
+    client = llm_module.get_client(route.provider)
+    assert client is llm_module.get_client("oai")
+    assert client["http_client"] == {
+        "proxy": "http://pool:7890", "trust_env": False, "follow_redirects": False,
+    }
+    with pytest.raises(ValueError, match="HTTPS"):
+        llm_module._new_client(
+            "http://plain.test", "test", proxy_pool=True, retry=False
+        )
+    with pytest.raises(ValueError, match="未知提供商"):
+        llm_module.AIChatConfig(ai_proxy_providers=["missing"])
+
+
 def test_empty_light_model_inherits_default_provider_and_model(
     llm_module: Any,
     monkeypatch: pytest.MonkeyPatch,

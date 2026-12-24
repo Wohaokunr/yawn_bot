@@ -3,20 +3,25 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import aliased
 
 from ..data_models.agent_memory import AgentRelation
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.memory import normalize_relation_type
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.group.insights.relations import (
+    RELATION_MENTION_TYPE,
+    SYMMETRIC_RELATION_TYPES,
+    normalize_relation_type,
+)
+from ..yawn_agent.group.insights.signals import relation_bot_ids
+from ..yawn_agent.group.insights.storage import matching_relations
+from ..yawn_agent.memory.hygiene import sanitize_fact
 from .agent_route_helpers import (
-    check_group_members,
+    GroupVisibility,
     group_visibility,
     is_guest_view,
     matching_member_ids,
@@ -29,27 +34,24 @@ from .deps import (
     ok,
     page_params,
 )
+from .group_insights.graph import load_relation_graph
+from .group_insights.records import (
+    relation_summary,
+    reverse_key,
+    reverse_keys,
+    serialize_relation,
+)
 from .hub import hub
-from .route_helpers import parse_entity_id, require_group
+from .route_helpers import optimistic_write_lock, parse_entity_id
 from .route_models import (
     EntityId,
     RelationBatchBody,
     RelationCreateBody,
     RelationPatchBody,
 )
-from .service import (
-    iso,
-    load_relation_graph,
-    page_meta,
-    serialize_guest_relation,
-    serialize_relation,
-)
+from .service import page_meta
 
 router = APIRouter(prefix=API_PATH)
-
-# 低置信阈值与前端“待复核”口径一致。
-LOW_CONFIDENCE_THRESHOLD = 0.4
-
 
 # 列表可排序字段白名单；id 作为稳定次序兜底，翻页时不跳行。
 _RELATION_SORTS: dict[str, Any] = {
@@ -60,38 +62,13 @@ _RELATION_SORTS: dict[str, Any] = {
 }
 
 
-def _relation_order(sort: str, order: str) -> list[Any]:
+def _relation_order(sort: str, order: str, *, guest: bool) -> list[Any]:
+    if guest and sort == "evidence":
+        sort = "confidence"
     column = _RELATION_SORTS.get(sort, AgentRelation.confidence)
     if order == "asc":
         return [column.asc(), AgentRelation.id.asc()]
     return [column.desc(), AgentRelation.id.desc()]
-
-
-async def _relation_page_mutual(
-    db: Any, group_id: int, endpoints: set[int]
-) -> set[tuple[int, int, int, str]]:
-    """当前页每条边是否存在同类型反向边（A→B 与 B→A 互相成立）。"""
-
-    if not endpoints:
-        return set()
-    reverse = (
-        await db.execute(
-            select(
-                AgentRelation.receiver_bot_id,
-                AgentRelation.subject_user_id,
-                AgentRelation.object_user_id,
-                AgentRelation.relation_type,
-            ).where(
-                AgentRelation.group_id == group_id,
-                AgentRelation.subject_user_id.in_(endpoints),
-                AgentRelation.object_user_id.in_(endpoints),
-            )
-        )
-    ).all()
-    return {
-        (receiver, subject, target, kind)
-        for receiver, subject, target, kind in reverse
-    }
 
 
 @router.get("/agent/groups/{group_id}/relations")
@@ -116,8 +93,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
     page, page_size = page_params(page, page_size)
     guest = is_guest_view(_session)
     async with get_session() as db:
-        await require_group(db, group_id)
-        scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
+        scope = await group_visibility(db, group_id, guest=guest)
         clauses = scope.relations()
         if relation_type:
             clauses.append(AgentRelation.relation_type == relation_type)
@@ -144,9 +120,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
                 )
             )
         elif keyword:
-            matched = await matching_member_ids(db, group_id, keyword)
-            if not matched:
-                return ok([], page_meta(page, page_size, 0))
+            matched = matching_member_ids(group_id, keyword)
             clauses.append(
                 or_(
                     AgentRelation.subject_user_id.in_(matched),
@@ -164,7 +138,7 @@ async def get_relations(  # noqa: PLR0913, PLR0917
                 await db.execute(
                     select(AgentRelation)
                     .where(*clauses)
-                    .order_by(*_relation_order(sort, order))
+                    .order_by(*_relation_order(sort, order, guest=guest))
                     .offset((page - 1) * page_size)
                     .limit(page_size)
                 )
@@ -178,21 +152,15 @@ async def get_relations(  # noqa: PLR0913, PLR0917
             for user_id in (row.subject_user_id, row.object_user_id)
         }
         names = await member_names(db, group_id, endpoints)
-        mutual = await _relation_page_mutual(db, group_id, endpoints)
-    serializer = serialize_guest_relation if guest else serialize_relation
+        mutual = await reverse_keys(db, group_id, rows)
     data: list[dict[str, Any]] = []
     for row in rows:
-        item = serializer(row)
+        item = serialize_relation(row, guest=guest)
         subject_id = int(row.subject_user_id)
         object_id = int(row.object_user_id)
         item["subjectName"] = names.get(subject_id, str(subject_id))
         item["objectName"] = names.get(object_id, str(object_id))
-        item["mutual"] = (
-            row.receiver_bot_id,
-            object_id,
-            subject_id,
-            row.relation_type,
-        ) in mutual
+        item["mutual"] = reverse_key(row) in mutual
         data.append(item)
     return ok(data, page_meta(page, page_size, total))
 
@@ -201,110 +169,9 @@ async def get_relations(  # noqa: PLR0913, PLR0917
 async def get_relation_summary(
     group_id: int, _session: RelationViewSession
 ) -> dict[str, Any]:
-    """Small aggregate used by the table view without loading the full graph."""
-
     async with get_session() as db:
-        await require_group(db, group_id)
         scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
-        clauses = scope.relations()
-        edge_count, last_seen_at = (
-            await db.execute(
-                select(
-                    func.count(AgentRelation.id),
-                    func.max(AgentRelation.last_seen_at),
-                ).where(*clauses)
-            )
-        ).one()
-        endpoint_ids = (
-            select(AgentRelation.subject_user_id.label("user_id"))
-            .where(*clauses)
-            .union_all(
-                select(AgentRelation.object_user_id.label("user_id")).where(*clauses)
-            )
-            .subquery()
-        )
-        linked_member_count = int(
-            await db.scalar(select(func.count(func.distinct(endpoint_ids.c.user_id))))
-            or 0
-        )
-        type_rows = (
-            await db.execute(
-                select(AgentRelation.relation_type, func.count(AgentRelation.id))
-                .where(*clauses)
-                .group_by(AgentRelation.relation_type)
-                .order_by(
-                    func.count(AgentRelation.id).desc(),
-                    AgentRelation.relation_type,
-                )
-            )
-        ).all()
-        now = now_beijing()
-        avg_confidence, fresh_count, stale_count, low_count = (
-            await db.execute(
-                select(
-                    func.avg(AgentRelation.confidence),
-                    func.count(AgentRelation.id).filter(
-                        AgentRelation.last_seen_at >= now - timedelta(days=7)
-                    ),
-                    func.count(AgentRelation.id).filter(
-                        AgentRelation.last_seen_at < now - timedelta(days=60)
-                    ),
-                    func.count(AgentRelation.id).filter(
-                        AgentRelation.confidence < LOW_CONFIDENCE_THRESHOLD
-                    ),
-                ).where(*clauses)
-            )
-        ).one()
-        reverse = aliased(AgentRelation)
-        mutual_count = int(
-            await db.scalar(
-                select(func.count(AgentRelation.id)).where(
-                    *clauses,
-                    exists().where(
-                        reverse.group_id == AgentRelation.group_id,
-                        reverse.receiver_bot_id == AgentRelation.receiver_bot_id,
-                        reverse.subject_user_id == AgentRelation.object_user_id,
-                        reverse.object_user_id == AgentRelation.subject_user_id,
-                        reverse.relation_type == AgentRelation.relation_type,
-                    ),
-                )
-            )
-            or 0
-        )
-        source_rows = (
-            []
-            if is_guest_view(_session)
-            else (
-                await db.execute(
-                    select(AgentRelation.source_kind, func.count(AgentRelation.id))
-                    .where(*clauses)
-                    .group_by(AgentRelation.source_kind)
-                    .order_by(func.count(AgentRelation.id).desc())
-                )
-            ).all()
-        )
-    result: dict[str, Any] = {
-        "edgeCount": int(edge_count or 0),
-        "linkedMemberCount": linked_member_count,
-        "typeCounts": [
-            {"type": str(relation_type), "count": int(count)}
-            for relation_type, count in type_rows
-        ],
-        "lastSeenAt": iso(last_seen_at),
-        "avgConfidence": (
-            round(float(avg_confidence), 4) if avg_confidence is not None else None
-        ),
-        "mutualEdgeCount": mutual_count,
-        "freshEdgeCount": int(fresh_count or 0),
-        "staleEdgeCount": int(stale_count or 0),
-        "lowConfidenceCount": int(low_count or 0),
-    }
-    if not is_guest_view(_session):
-        result["sourceCounts"] = [
-            {"source": str(source_kind), "count": int(count)}
-            for source_kind, count in source_rows
-        ]
-    return ok(result)
+        return ok(await relation_summary(db, scope))
 
 
 @router.get("/agent/groups/{group_id}/relations/graph")
@@ -312,7 +179,6 @@ async def get_relation_graph(
     group_id: int, _session: RelationViewSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
         return ok(
             await load_relation_graph(db, group_id, guest=is_guest_view(_session))
         )
@@ -323,7 +189,6 @@ async def get_relation_types(
     group_id: int, _session: RelationViewSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
         scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
         clauses = scope.relations()
         rows = (
@@ -343,9 +208,69 @@ async def get_relation_types(
 
 def _relation_type(value: str) -> str:
     name = normalize_relation_type(value)
-    if not name:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "关系类型不能为空")
+    if not name or name == RELATION_MENTION_TYPE:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "请输入可公开的成员关系，提及由消息记录自动统计",
+        )
     return name
+
+
+def _relation_note(value: str | None) -> str:
+    if not value or not value.strip():
+        return ""
+    note = sanitize_fact(value)
+    if not note:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "请填写可公开且不含指令的关系备注"
+        )
+    return note
+
+
+def _check_relation_members(scope: GroupVisibility, members: set[int]) -> int:
+    if not members:
+        return 0
+    if members & scope.opted_out:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "不可关联已隐私退出的成员"
+        )
+    if scope.telegram:
+        if scope.receiver is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "当前 Telegram 群没有可用的接收 Bot"
+            )
+        if not members <= scope.members:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "只可关联本群已允许记忆的成员"
+            )
+    elif min(members) <= 0:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "QQ 成员标识必须为正整数"
+        )
+    receiver_id = scope.receiver.bot_id if scope.receiver else 0
+    if members & relation_bot_ids(receiver_id):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Bot 来往请在 Bot 关系中维护"
+        )
+    return receiver_id
+
+
+async def _check_symmetric_pair(
+    db: Any,
+    row: AgentRelation,
+    kind: str,
+) -> None:
+    # 老版本可能以任一方向保存。保留原始记录，不再创建镜像。
+    if kind not in SYMMETRIC_RELATION_TYPES:
+        return
+    key = (row.subject_user_id, row.object_user_id, kind)
+    existing = await db.scalar(
+        matching_relations(row.group_id, row.receiver_bot_id, [key]).where(
+            AgentRelation.id != row.id
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "这两人已有相同的无方向关系")
 
 
 async def _commit_relations(db: Any) -> None:
@@ -359,10 +284,13 @@ async def _commit_relations(db: Any) -> None:
 
 
 async def _add_reverse_edges(db: Any, group_id: int, rows: list[AgentRelation]) -> int:
-    endpoints = {
-        uid for row in rows for uid in (row.subject_user_id, row.object_user_id)
-    }
-    existing = await _relation_page_mutual(db, group_id, endpoints)
+    rows = [
+        row
+        for row in rows
+        if row.relation_type not in SYMMETRIC_RELATION_TYPES
+        and row.relation_type != RELATION_MENTION_TYPE
+    ]
+    existing = await reverse_keys(db, group_id, rows)
     missing = [
         AgentRelation(
             group_id=group_id,
@@ -371,17 +299,11 @@ async def _add_reverse_edges(db: Any, group_id: int, rows: list[AgentRelation]) 
             object_user_id=row.subject_user_id,
             relation_type=row.relation_type,
             source_kind="manual",
-            note=row.note,
+            note=_relation_note(row.note),
             confidence=row.confidence,
         )
         for row in rows
-        if (
-            row.receiver_bot_id,
-            row.object_user_id,
-            row.subject_user_id,
-            row.relation_type,
-        )
-        not in existing
+        if reverse_key(row) not in existing
     ]
     db.add_all(missing)
     return len(missing)
@@ -396,23 +318,24 @@ async def create_relation(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "关系两端不能是同一个人"
         )
-    async with get_session() as db:
-        group = await require_group(db, group_id)
-        receiver = await check_group_members(
-            db, group, {body.subject_user_id, body.object_user_id}
+    async with optimistic_write_lock, get_session() as db:
+        scope = await group_visibility(db, group_id)
+        receiver_id = _check_relation_members(
+            scope, {body.subject_user_id, body.object_user_id}
         )
         row = AgentRelation(
             group_id=group_id,
-            receiver_bot_id=receiver.bot_id if receiver else 0,
+            receiver_bot_id=receiver_id,
             subject_user_id=body.subject_user_id,
             object_user_id=body.object_user_id,
             relation_type=relation_type,
             source_kind="manual",
-            note=body.note.strip(),
+            note=_relation_note(body.note),
             confidence=body.confidence,
             evidence_count=1,
             last_seen_at=now_beijing(),
         )
+        await _check_symmetric_pair(db, row, relation_type)
         added = (
             await _add_reverse_edges(db, group_id, [row]) if body.also_reverse else 0
         )
@@ -424,8 +347,9 @@ async def create_relation(
     return ok(result, {"reverseCreated": bool(added)})
 
 
-async def _require_relation(db: Any, group_id: int, relation_id: int) -> AgentRelation:
-    scope = await group_visibility(db, group_id)
+async def _require_relation(
+    db: Any, scope: GroupVisibility, relation_id: int
+) -> AgentRelation:
     row = await db.scalar(
         select(AgentRelation).where(
             *scope.relations(),
@@ -446,28 +370,38 @@ async def update_relation(
 ) -> dict[str, Any]:
     if not body.model_fields_set:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "没有可更新的字段")
-    async with get_session() as db:
-        group = await require_group(db, group_id)
-        row = await _require_relation(db, group_id, relation_id)
+    async with optimistic_write_lock, get_session() as db:
+        scope = await group_visibility(db, group_id)
+        row = await _require_relation(db, scope, relation_id)
         subject = body.subject_user_id or row.subject_user_id
-        kind = _relation_type(body.type) if body.type is not None else row.relation_type
+        kind = row.relation_type
+        if body.type is not None and body.type != kind:
+            kind = _relation_type(body.type)
         if subject != row.subject_user_id or kind != row.relation_type:
             members = {row.subject_user_id, row.object_user_id}
             if subject not in members:
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT, "主体须为原关系成员"
                 )
-            await check_group_members(db, group, members)
+            _check_relation_members(scope, members)
+            if kind == RELATION_MENTION_TYPE:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, "不能反转提及记录"
+                )
+            await _check_symmetric_pair(db, row, kind)
             if subject == row.object_user_id:
                 row.object_user_id, row.subject_user_id = row.subject_user_id, subject
             row.relation_type = kind
             row.source_kind = "manual"
             row.evidence_count = 1
             row.last_seen_at = now_beijing()
-        if "note" in body.model_fields_set:
-            row.note = (body.note or "").strip()
-        if body.confidence is not None:
-            row.confidence = body.confidence
+        note = (
+            _relation_note(body.note) if "note" in body.model_fields_set else row.note
+        )
+        confidence = row.confidence if body.confidence is None else body.confidence
+        if (note, confidence) != (row.note, row.confidence):
+            row.note, row.confidence = note, confidence
+            row.source_kind = "manual"
         await _commit_relations(db)
         await db.refresh(row)
         result = serialize_relation(row)
@@ -480,8 +414,8 @@ async def delete_relation(
     group_id: int, relation_id: int, _session: AdminWriteSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
-        row = await _require_relation(db, group_id, relation_id)
+        scope = await group_visibility(db, group_id)
+        row = await _require_relation(db, scope, relation_id)
         await db.delete(row)
         await db.commit()
     await hub.notify_change("agent_relation", str(relation_id), group_id=group_id)
@@ -489,37 +423,40 @@ async def delete_relation(
 
 
 async def _selected_relations(
-    db: Any, group_id: int, ids: list[int]
+    db: Any, scope: GroupVisibility, ids: list[int]
 ) -> list[AgentRelation]:
-    scope = await group_visibility(db, group_id)
-    return list(await db.scalars(
-        select(AgentRelation).where(
-            *scope.relations(),
-            AgentRelation.id.in_(ids),
+    return list(
+        await db.scalars(
+            select(AgentRelation).where(
+                *scope.relations(),
+                AgentRelation.id.in_(ids),
+            )
         )
-    ))
+    )
 
 
 @router.post("/agent/groups/{group_id}/relations/batch-reverse")
 async def batch_reverse_relations(
     group_id: int, body: RelationBatchBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
-    async with get_session() as db:
-        group = await require_group(db, group_id)
-        rows = await _selected_relations(db, group_id, body.ids)
-        await check_group_members(
-            db,
-            group,
+    async with optimistic_write_lock, get_session() as db:
+        scope = await group_visibility(db, group_id)
+        rows = await _selected_relations(db, scope, body.ids)
+        _check_relation_members(
+            scope,
             {uid for row in rows for uid in (row.subject_user_id, row.object_user_id)},
         )
         created = await _add_reverse_edges(db, group_id, rows)
         await _commit_relations(db)
     if created:
         await hub.notify_change("agent_relation", group_id=group_id)
-    return ok({
-        "created": created, "existing": len(rows) - created,
-        "missing": len(set(body.ids)) - len(rows),
-    })
+    return ok(
+        {
+            "created": created,
+            "existing": len(rows) - created,
+            "missing": len(set(body.ids)) - len(rows),
+        }
+    )
 
 
 @router.post("/agent/groups/{group_id}/relations/batch-delete")
@@ -529,8 +466,8 @@ async def batch_delete_relations(
     """只删除本群内可见的关系。"""
 
     async with get_session() as db:
-        await require_group(db, group_id)
-        rows = await _selected_relations(db, group_id, body.ids)
+        scope = await group_visibility(db, group_id)
+        rows = await _selected_relations(db, scope, body.ids)
         deleted_ids = [int(row.id) for row in rows]
         for row in rows:
             await db.delete(row)

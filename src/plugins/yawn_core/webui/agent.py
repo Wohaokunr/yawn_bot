@@ -26,21 +26,42 @@ from ..llm import (
 )
 from ..platform.identity import Platform
 from ..platform.qq_bots import get_qq_bots as get_bots
-from ..yawn_agent import prompt_capture
-from ..yawn_agent.capabilities import (
-    BotGroupCapabilities,
+from ..yawn_agent.adapters.qq.capabilities import (
     capability_runtime_snapshot,
     clear_group_capability_cache,
     get_segment_capabilities,
     probe_group_capabilities,
     user_can_manage_group,
 )
-from ..yawn_agent.context import build_current_turn, now_beijing, trim_context_messages
-from ..yawn_agent.context_history import history_message_meta as _history_message_meta
-from ..yawn_agent.context_loader import load_context as _load_context
-from ..yawn_agent.conversation import close_group_conversations
-from ..yawn_agent.emotion import emotion_context_state, emotion_public_state
-from ..yawn_agent.execution_trace import (
+from ..yawn_agent.adapters.telegram.group.capabilities import telegram_group_status
+from ..yawn_agent.context.history import history_message_meta as _history_message_meta
+from ..yawn_agent.context.loader import load_context as _load_context
+from ..yawn_agent.context.models import (
+    build_current_turn,
+    now_beijing,
+    trim_context_messages,
+)
+from ..yawn_agent.group.capabilities import BotGroupCapabilities
+from ..yawn_agent.group.conversation import close_group_conversations
+from ..yawn_agent.group.proactive_policy import (
+    build_user_prompt_parts,
+    decide_proactive_reply,
+)
+from ..yawn_agent.memory.retrieval import opted_out_user_ids
+from ..yawn_agent.prompts import capture as prompt_capture
+from ..yawn_agent.prompts.group import PROMPT_VERSION, build_prompt
+from ..yawn_agent.prompts.persona import (
+    effective_persona_card,
+    persona_behavior,
+    persona_behavior_draft,
+    persona_source_label,
+    persona_summary,
+    resolve_persona,
+    resolve_persona_draft,
+    resolve_persona_source,
+)
+from ..yawn_agent.prompts.sections import use_draft_overrides
+from ..yawn_agent.runtime.execution_trace import (
     begin_execution_trace,
     bind_execution_trace,
     clear_execution_traces,
@@ -51,27 +72,9 @@ from ..yawn_agent.execution_trace import (
     recent_execution_trace_summaries,
     trace_event,
 )
-from ..yawn_agent.memory_retrieval import opted_out_user_ids
-from ..yawn_agent.persona import (
-    effective_persona_card,
-    persona_behavior,
-    persona_behavior_draft,
-    persona_source_label,
-    persona_summary,
-    resolve_persona,
-    resolve_persona_draft,
-    resolve_persona_source,
-)
-from ..yawn_agent.proactive_policy import (
-    build_user_prompt,
-    build_user_prompt_parts,
-    decide_proactive_reply,
-)
-from ..yawn_agent.prompt import PROMPT_VERSION, build_prompt
-from ..yawn_agent.prompt_sections import use_draft_overrides
-from ..yawn_agent.speech_runtime import rhythm_preview
-from ..yawn_agent.telegram_group_capabilities import telegram_group_status
-from ..yawn_agent.tools import (
+from ..yawn_agent.speech.emotion import emotion_context_state, emotion_public_state
+from ..yawn_agent.speech.runtime import rhythm_preview
+from ..yawn_agent.tools.executor import (
     build_tool_schemas,
     dialogue_tool_round_limit,
     select_dialogue_message_segment_types,
@@ -797,16 +800,6 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             context["emotion_state"] = draft_emotion_context
         else:
             context.pop("emotion_state", None)
-        user_prompt = (
-            current_turn.content
-            if body.mode == "dialogue"
-            else build_user_prompt(
-                body.mode,
-                config,
-                turn=2 if body.mode == "followup" else 1,
-                behavior=applied_behavior,
-            )
-        )
         applied_persona = (
             resolve_persona_draft(config, body.persona_draft)
             if body.persona_draft is not None
@@ -817,8 +810,9 @@ async def _run_agent_debug(group_id: int, body: AgentDebugRunBody) -> dict[str, 
             persona=applied_persona,
             tools=tools,
             context=context,
-            user_prompt=user_prompt,
+            user_prompt=current_turn.content if body.mode == "dialogue" else "",
             current_turn=current_turn if body.mode == "dialogue" else None,
+            speech_source=None if body.mode == "dialogue" else body.mode,
             user_prompt_parts=(
                 None
                 if body.mode == "dialogue"

@@ -292,7 +292,7 @@ async def test_agent_tool_usage_groups_by_tool_and_day() -> None:
 async def test_agent_diagnostics_reports_paused_idle_warmup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    warmup = importlib.import_module("src.plugins.yawn_core.yawn_agent.idle_warmup")
+    warmup = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.idle_warmup")
     config = SimpleNamespace(
         enabled=True,
         reply_trigger_enabled=True,

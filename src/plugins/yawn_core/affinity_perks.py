@@ -27,7 +27,7 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import affinity_store as store
 from .affinity import level_for
@@ -38,6 +38,9 @@ from .affinity_policy import (
     LevelPerks,
     load_policy,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ── 余额缓存（给没有数据库会话的同步检查点） ─────────────────────────
 
@@ -689,17 +692,17 @@ async def run_decay(session: Any, *, now: datetime, platforms: list[str] | None 
 # ── 久别问候（私聊调度器调用） ───────────────────────────────────────
 
 _CARE = (
-    "{name}好几天没来找我聊天啦，最近还好吗？",
-    "{name}，最近忙什么呢？有空来聊聊呀～",
+    "{name}最近过得怎么样？有空再聊呀",
+    "{name}，最近有没有遇到什么有意思的事？",
     "突然想起{name}了，这几天过得怎么样？",
     "{name}～好久没聊了，有什么新鲜事要分享吗？",
 )
 # 好朋友/挚友的久别问候更亲昵，会带上认识的天数或连续来往断掉的事
 _CARE_CLOSE = (
     "{name}！好几天没见你了，我有点想你（小声）",
-    "{name}，最近是不是很忙呀？忙完记得来找我，{detail}",
-    "喂喂{name}，再不来我要把你的旧梗都忘光啦～",
-    "{name}～今天的我{mood}，就差你来聊聊了",
+    "{name}，{detail}。最近有什么开心的事吗？",
+    "{name}，好久没一起聊了。最近有没有发现好玩的新梗？",
+    "{name}，今天的我{mood}。你这几天过得还好吗？",
 )
 CARE_HOURS = range(10, 22)
 
@@ -721,7 +724,7 @@ def care_message(user_id: int, record: dict[str, Any], points: int | None, now: 
     if idle < pol.care.idle_days or idle > pol.care.give_up_days:
         return None
     record["care_for"] = last
-    call = nickname_for(record, points, pol) or name
+    call = nickname_for(record, points, pol) or name or "你"
     digest = hashlib.sha256(f"care:{user_id}:{last}".encode()).digest()
     if level_for(points).index >= 4:
         from .affinity_bond import days_together, mood_for
@@ -732,11 +735,13 @@ def care_message(user_id: int, record: dict[str, Any], points: int | None, now: 
     return _CARE[digest[0] % len(_CARE)].format(name=call)
 
 
-async def private_nudges(user_id: int, now: datetime, *, name: str = "") -> list[str]:
+async def private_nudges(
+    user_id: int, now: datetime, *, name: str = "", allowed: Callable[[], bool] | None = None,
+) -> list[str]:
     """私聊调度器每轮问一次：要不要发久别问候。任何失败返回空。"""
 
     try:
-        if not store.exists(user_id):
+        if now.hour not in CARE_HOURS or not store.exists(user_id):
             return []
         points = cached_points(user_id)
         if points is None:
@@ -744,19 +749,17 @@ async def private_nudges(user_id: int, now: datetime, *, name: str = "") -> list
 
             async with get_session() as session:
                 points = await load_points(session, user_id)
-        texts: list[str] = []
+        from .affinity_bond import take_letters
 
-        def plan(record: dict[str, Any]) -> None:
-            from .affinity_bond import take_letters
-
-            # Bot 来信：升级后排好的信，白天发出（和久别问候同一套时段/免打扰）
-            if now.hour in CARE_HOURS:
-                texts.extend(f"💌 {text}" for text in take_letters(record, name=nickname_for(record, points) or name, now=now))
-            text = care_message(user_id, record, points, now, name=name)
-            if text:
+        with store.locked_user_path(user_id):
+            record = store.load(user_id)
+            letters = take_letters(record, name=nickname_for(record, points) or name, now=now)
+            texts = [f"💌 {text}" for text in letters]
+            if text := care_message(user_id, record, points, now, name=name):
                 texts.append(text)
-
-        store.update(user_id, plan)
+            if not texts or (allowed is not None and not allowed()):
+                return []
+            store.save(user_id, record)
         return texts
     except Exception:  # noqa: BLE001
         return []

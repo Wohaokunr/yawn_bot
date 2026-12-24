@@ -253,7 +253,7 @@ def test_pr_is_rechecked_not_trusted_from_event(field: str, value: object) -> No
         "deploy/docker/telegram-media.Dockerfile",
         "webui/package-lock.json",
         "src/plugins/yawn_core/migrations/deleted.py",
-        "src/plugins/yawn_core/yawn_agent/telegram_private_pilot_gate.py",
+        "src/plugins/yawn_core/yawn_agent/adapters/telegram/private/pilot_gate.py",
         "tests/test_production_deployment_control_plane.py",
     ],
 )

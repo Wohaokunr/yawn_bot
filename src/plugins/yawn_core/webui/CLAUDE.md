@@ -34,7 +34,7 @@ FastAPI 应用，挂在 NoneBot 驱动上，前缀 `/webui/api/v1`（`config.API
 | `environment_schema.py` | 纯函数：从目录默认值/说明推断类型、范围（如“1-168”“最大 120”）、格式（秒/字节/列表），写入校验与 Token 强度提示；前端 `environment-fields.ts` 镜像同一套规则 |
 | `environment_catalog.dotenv` | 「环境配置」页的完整配置项目录（**不是** `.env.example`） |
 | `guest_access.py` / `guest_access_routes.py` | 持久化访客访问策略 |
-| `group_manage_routes.py` / `manager_audit.py` | 群管理员网页代办群管理 `/me/groups/{id}/manage*`（状态、成员、公告、操作记录、预览、执行、群主改策略）与运维只读 `/groups/{id}/manage/audit`；业务全在 `yawn_agent/group_manage.py`，和私聊工具共用 |
+| `group_manage_routes.py` / `manager_audit.py` | 群管理员网页代办群管理 `/me/groups/{id}/manage*`（状态、成员、公告、操作记录、预览、执行、群主改策略）与运维只读 `/groups/{id}/manage/audit`；业务全在 `yawn_agent/adapters/qq/group_manage.py`，和私聊工具共用 |
 | `self_service_routes.py` / `user_account_models.py` / `user_scope.py` | QQ 个人账号的 `/me`：资料、改密码、退出所有设备、登录设备 `/me/devices`（列表、`DELETE /me/devices/{id}` 下线一台、`POST /me/devices/logout-others`）与登录提醒 `PUT /me/security/login-alert`、我管理的群（详情/功能开关，Agent 开关同步 `agent_config`）、私聊人设（读写/预设/模板/重置/撤销，受私聊人设策略约束，`by=self`）；群管理员身份判定与缓存 |
 | `schedules.py` | 「定时任务」管理页：状态/任务列表与详情/手动新建（以某位群成员名义，不受数量上限）/编辑（`revision` 乐观锁，409）/暂停恢复取消/立即执行（后台）/批量/规则预览/运行记录（`channel` 合并私聊提醒）/策略（含 7 项私聊与跨端）/所有人的私聊提醒 `/schedules/private*`（查看、暂停恢复删除），全部仅管理员；表未迁移时只读接口返回 `ready:false`，写接口 503 |
 | `me_space_routes.py` | QQ 个人账号「我的空间」2.0：`/me/dashboard` 今日概览；`/me/assistant/*` 待办/笔记/倒数日/心情（读写 `private_organizer`，文本走 `clean_text`）；`/me/chat` 私聊偏好与暂停；`/me/offers` 主动提议开关/频率/免打扰/屏蔽类别；`/me/tasks` 后台小助手。个人数据都在 `private_store` JSON，无迁移；写完 `hub.notify_change("user_private_agent", uid)`；ToolError not_found→404、quota→429、其余→422 |
@@ -59,12 +59,12 @@ FastAPI 应用，挂在 NoneBot 驱动上，前缀 `/webui/api/v1`（`config.API
 | `rpg_modules.py` | `yawn_rpg/module_schema.py`、`yawn_rpg/modules/` | `modules.tsx` |
 | `fanqie.py` | [yawn_fanqie/](../yawn_fanqie/CLAUDE.md) | `fanqie.tsx` |
 | `environment*.py`、`environment_catalog.dotenv` | 各插件 `config.py`；文档 [docs/configuration/](../../../../docs/configuration/README.md) | `environment.tsx`、`environment-config.ts` |
-| `sandbox.py` | `yawn_agent/sandbox_client.py`、`sandbox_policy.py`；runner 在仓库根 `sandbox/` | `sandbox/` |
-| `web_search.py` | `yawn_agent/web_search_client.py`、`web_search_policy.py`、`web_search_output.py`、`tool_handlers/web.py` | — |
-| `stickers.py`、`sticker_admin_routes.py` | `yawn_agent/sticker_library.py`、`sticker_policy.py`、`sticker_send.py`、`sticker_labeler.py`、`sticker_intake.py`、`sticker_label_jobs.py`、`sticker_health.py`、`sticker_insights.py`、`sticker_archive.py` | `stickers/` |
-| `schedules.py` | `yawn_agent/schedule_store.py`、`schedule_policy.py`、`schedule_runner.py`、`schedule_spec.py`、`private_schedule.py` | `schedules/` |
-| `me_schedule_routes.py` | `yawn_agent/schedule_hub.py`、`private_organizer.py`、`private_schedule.py` | `me/MySchedulesPage.tsx` |
-| `me_hub_routes.py` | `yawn_agent/private_store.py`、`private_organizer.py`、`../checkin_service.py`、`../affinity*.py` | `me/me-hub-api.ts`、`me/MeShellExtras.tsx`、`me/MySearchPage.tsx`、`MyCalendarPage.tsx`、`MyAchievementsPage.tsx`、`MyInsightsPage.tsx` |
+| `sandbox.py` | `yawn_agent/sandbox/client.py`、`sandbox_policy.py`；runner 在仓库根 `sandbox/` | `sandbox/` |
+| `web_search.py` | `yawn_agent/web_search/client.py`、`web_search_policy.py`、`web_search_output.py`、`tool_handlers/web.py` | — |
+| `stickers.py`、`sticker_admin_routes.py` | `yawn_agent/stickers/library.py`、`sticker_policy.py`、`sticker_send.py`、`sticker_labeler.py`、`sticker_intake.py`、`sticker_label_jobs.py`、`sticker_health.py`、`sticker_insights.py`、`sticker_archive.py` | `stickers/` |
+| `schedules.py` | `yawn_agent/schedule/store.py`、`schedule_policy.py`、`schedule_runner.py`、`schedule_spec.py`、`private_schedule.py` | `schedules/` |
+| `me_schedule_routes.py` | `yawn_agent/schedule/hub.py`、`private_organizer.py`、`private_schedule.py` | `me/MySchedulesPage.tsx` |
+| `me_hub_routes.py` | `yawn_agent/private/store.py`、`private_organizer.py`、`../checkin_service.py`、`../affinity*.py` | `me/me-hub-api.ts`、`me/MeShellExtras.tsx`、`me/MySearchPage.tsx`、`MyCalendarPage.tsx`、`MyAchievementsPage.tsx`、`MyInsightsPage.tsx` |
 | `groups.py`、`users.py`、`directory.py`、`guest_access*` | `../permission.py`、`../checkin_service.py`、核心 data_models | `group-workspace.tsx`、`directory/`、`guest-*.tsx` |
 
 - 新增插件 `Config` 字段时，要登记进 `environment_catalog.dotenv`，`tests/test_webui_environment.py` 会检查。

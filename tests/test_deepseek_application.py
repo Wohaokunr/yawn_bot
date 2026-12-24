@@ -35,9 +35,9 @@ deepseek = importlib.import_module("src.plugins.yawn_core.deepseek")
 llm = importlib.import_module("src.plugins.yawn_core.llm")
 routes = importlib.import_module("src.plugins.yawn_core.webui.deepseek_routes")
 auth = importlib.import_module("src.plugins.yawn_core.webui.auth")
-turn = importlib.import_module("src.plugins.yawn_core.yawn_agent.deepseek_turn")
-delivery = importlib.import_module("src.plugins.yawn_core.yawn_agent.private_delivery")
-capture = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompt_capture")
+turn = importlib.import_module("src.plugins.yawn_core.yawn_agent.runtime.deepseek_turn")
+delivery = importlib.import_module("src.plugins.yawn_core.yawn_agent.private.delivery")
+capture = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.capture")
 
 
 def _sse(*frames: dict[str, Any], done: bool = True) -> httpx.Response:
@@ -354,7 +354,9 @@ async def test_qq_content_filter_becomes_a_terminal_refusal(
 
 @pytest.mark.asyncio
 async def test_group_voice_uses_checked_text_on_adapter_rejection() -> None:
-    outbound = importlib.import_module("src.plugins.yawn_core.yawn_agent.outbound")
+    outbound = importlib.import_module(
+        "src.plugins.yawn_core.yawn_agent.adapters.qq.outbound"
+    )
     sent: list[Any] = []
 
     async def send(_action: str, **params: Any) -> dict[str, int]:

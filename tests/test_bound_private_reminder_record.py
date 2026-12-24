@@ -25,8 +25,13 @@ _WHEN = _NOW + timedelta(minutes=20)
 def test_original_add_and_claim_use_only_the_caller_bound_record(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_schedule
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -70,9 +75,12 @@ def test_original_add_and_claim_use_only_the_caller_bound_record(
 def test_rule_refusal_or_commit_failure_yields_no_stored_reminder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.tool_args import ERROR_INVALID_ARGS, ToolError
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
+        ERROR_INVALID_ARGS,
+        ToolError,
+    )
 
     record = {"next_id": 1, "reminders": []}
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
@@ -98,14 +106,19 @@ def test_rule_refusal_or_commit_failure_yields_no_stored_reminder(
 def test_reminder_due_claim_survives_reopening_the_exact_telegram_record(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_schedule
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         read_telegram_private_record,
         update_telegram_agenda_record,
         update_telegram_reminder_record,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -132,7 +145,7 @@ def test_reminder_due_claim_survives_reopening_the_exact_telegram_record(
 def test_existing_corrupt_record_is_not_replaced(
     setup: Any, tmp_path: Path
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         provision_telegram_private_record,
         update_telegram_reminder_record,

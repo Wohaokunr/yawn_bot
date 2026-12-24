@@ -26,7 +26,7 @@ def session_modules() -> SimpleNamespace:
         nonebot.load_from_toml("pyproject.toml")
     return SimpleNamespace(
         helpers=importlib.import_module("src.plugins.yawn_core.session_interaction"),
-        commands=importlib.import_module("src.plugins.yawn_core.yawn_agent.commands"),
+        commands=importlib.import_module("src.plugins.yawn_core.yawn_agent.adapters.qq.commands"),
     )
 
 

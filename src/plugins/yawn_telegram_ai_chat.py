@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
-    from .yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from .yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         TelegramPrivateTextPilot,
     )
 
@@ -195,7 +195,7 @@ def register_private_text_pilot(
 
 
 if os.getenv("YAWN_TELEGRAM_PRIVATE_PILOT") == "1":
-    from .yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
+    from .yawn_core.yawn_agent.adapters.telegram.private.pilot_bootstrap import (
         install_configured_telegram_private_pilot,
     )
 

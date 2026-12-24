@@ -26,22 +26,31 @@ async def test_model_reads_only_own_scoped_counts_and_validated_persona(
     clock: datetime,
 ) -> None:
     from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
-    from src.plugins.yawn_core.yawn_agent import private_memory, private_persona
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.countdowns import (
         run_scoped_countdown,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_mood import run_scoped_mood
-    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
-    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.mood import (
+        run_scoped_mood,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.notes import (
+        run_scoped_notes,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.personal import (
         personal_fact_scope,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         provision_telegram_private_profile,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        memory as private_memory,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        persona as private_persona,
     )
 
     await _db_tables(chat, AgentMemory)
@@ -160,7 +169,7 @@ async def test_operator_status_requires_native_telegram_superuser_even_after_dis
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from src.plugins.yawn_core import superuser
-    from src.plugins.yawn_core.yawn_agent import private_services
+    from src.plugins.yawn_core.yawn_agent.private import services as private_services
 
     admins = {str(TELEGRAM_ID), f"qq:{TELEGRAM_ID}", f"telegram:{TELEGRAM_ID + 1}"}
     monkeypatch.setattr(superuser, "superuser_ids", lambda: frozenset(admins))
@@ -206,12 +215,14 @@ async def test_missing_bindings_and_forged_scopes_cannot_reach_qq_views(
     from unittest.mock import AsyncMock, Mock
 
     from src.plugins.yawn_core.platform.message import IncomingMessage
-    from src.plugins.yawn_core.yawn_agent.private_tools import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.personal import (
+        PersonalTools,
+    )
+    from src.plugins.yawn_core.yawn_agent.private.tools import (
         TOOLS_BY_NAME,
         PrivateToolContext,
         execute_private_tool,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import PersonalTools
 
     key = _scope("12")
     incoming = IncomingMessage(key.actor.user, key.actor.user, "1", "查看我的数据")
@@ -258,12 +269,14 @@ async def test_offer_settings_and_statistics_never_expose_reminders_or_history_c
     from src.plugins.yawn_core.telegram_private_access import (
         record_telegram_private_start,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_offers
-    from src.plugins.yawn_core.yawn_agent.private_offer_policy import OfferSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        offers as telegram_private_offers,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         provision_telegram_private_record,
     )
+    from src.plugins.yawn_core.yawn_agent.private.proactive.policy import OfferSettings
 
     await _db_tables(chat, TelegramPrivateAccess)
     async with chat.factory() as db:
@@ -323,7 +336,7 @@ async def test_model_lists_original_reminders_only_on_owners_explicit_request(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         provision_telegram_private_record,
     )
@@ -391,7 +404,9 @@ async def test_mood_uses_exact_owner_input_and_only_its_scoped_record(
     tmp_path: Path,
     clock: datetime,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_mood import run_scoped_mood
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.mood import (
+        run_scoped_mood,
+    )
 
     matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
     request = "记录我的心情 4 分：散步之后好多了"
@@ -427,7 +442,9 @@ async def test_notes_are_explicit_and_stay_in_the_bound_notebook(
     tmp_path: Path,
     clock: datetime,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.notes import (
+        run_scoped_notes,
+    )
 
     matcher, ask, captured = await _client(pilot, chat, monkeypatch, tmp_path)
     first = {"action": "add", "content": "周末去图书馆", "tag": "读书"}
@@ -485,7 +502,7 @@ async def test_qq_countdown_leaf_uses_same_record_as_telegram_commands(
     tmp_path: Path,
     clock: datetime,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.countdowns import (
         handle_telegram_countdown,
     )
 
@@ -521,8 +538,10 @@ async def test_explicit_web_login_guide_has_no_credential_capabilities(
 ) -> None:
     from unittest.mock import Mock
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_views as views
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import views
 
     configured = Mock(return_value="https://example.test/webui/telegram-space")
     monkeypatch.setattr(views, "telegram_space_address", configured)
@@ -578,21 +597,19 @@ async def test_scoped_my_data_reads_real_ledgers_without_spending_or_exposing_te
 
     from src.plugins.yawn_core import affinity_perks
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_store,
-        sandbox_policy,
-        web_search_policy,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
-    )
-    from src.plugins.yawn_core.yawn_agent.private_computer import telegram_inbox_scope
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
-        telegram_private_web_scope,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
+        telegram_private_web_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import store as private_store
+    from src.plugins.yawn_core.yawn_agent.private.computer import telegram_inbox_scope
+    from src.plugins.yawn_core.yawn_agent.sandbox import policy as sandbox_policy
+    from src.plugins.yawn_core.yawn_agent.web_search import policy as web_search_policy
 
     monkeypatch.setattr(boot, "_utc_now", lambda: clock)
     monkeypatch.setattr(private_agent_config, "private_agent_tasks_enabled", True)

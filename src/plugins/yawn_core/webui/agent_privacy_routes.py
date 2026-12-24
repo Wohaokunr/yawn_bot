@@ -10,7 +10,7 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy import func, select
 
 from ..data_models.agent_memory import AgentPrivacy
-from ..yawn_agent.memory import delete_member_memories
+from ..yawn_agent.memory.compaction import delete_member_memories
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok, page_params
 from .hub import hub

@@ -638,7 +638,7 @@ async def _record_capture_result(user_id: int, text: str) -> None:
     try:
         from datetime import datetime, timedelta, timezone
 
-        from .yawn_agent.private_scheduler import record_outgoing
+        from .yawn_agent.private.history import record_outgoing
 
         now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
         await record_outgoing(user_id, text, now)

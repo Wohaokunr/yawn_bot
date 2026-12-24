@@ -20,10 +20,10 @@ except ValueError:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
-tools = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools")
-dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.dialogue")
-handlers = importlib.import_module("src.plugins.yawn_core.yawn_agent.tool_handlers")
-registry = importlib.import_module("src.plugins.yawn_core.yawn_agent.tool_registry")
+tools = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.executor")
+dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.dialogue")
+handlers = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.handlers")
+registry = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools.registry")
 
 
 @pytest.mark.asyncio

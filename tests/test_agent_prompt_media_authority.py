@@ -21,7 +21,7 @@ def _load_prompt() -> Any:
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent import prompt
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
 
     return prompt
 

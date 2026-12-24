@@ -334,7 +334,9 @@ def _group_request(
     event: GroupMessageEvent,
     bot: Bot,
 ) -> tuple[IncomingMessage, str] | None:
-    from src.plugins.yawn_core.yawn_agent.telegram_group_manage import _original
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.manage import (
+        _original,
+    )
 
     if (
         not telegram_group_queue_enabled()

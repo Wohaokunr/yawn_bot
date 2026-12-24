@@ -17,7 +17,7 @@ ROOT = (
 
 def _load_log():
     spec = importlib.util.spec_from_file_location(
-        "yawn_agent_log_test", ROOT / "log.py"
+        "yawn_agent_log_test", ROOT / "runtime" / "log.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

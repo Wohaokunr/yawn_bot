@@ -31,7 +31,9 @@ async def library(  # noqa: PLR0915 - synthetic QQ queue and TG event boundary
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
     from src.plugins.yawn_core.data_models.bot_group import BotGroup
-    from src.plugins.yawn_core.yawn_agent import telegram_group_member
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        member as telegram_group_member,
+    )
     from src.plugins.yawn_core.yawn_fanqie import (
         state,
         telegram_catalog,

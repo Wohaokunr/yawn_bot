@@ -43,10 +43,10 @@ async def test_confirmed_scoped_regular_file_organizer(  # noqa: C901, PLR0912, 
     mode: str,
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import sandbox_client
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
+    from src.plugins.yawn_core.yawn_agent.sandbox import client as sandbox_client
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -157,8 +157,8 @@ async def test_confirmed_scoped_regular_file_organizer(  # noqa: C901, PLR0912, 
         confirmation = start.rsplit("发送：", 1)[1]
         if mode == "all":
             # Even an independently opted-in account/Bot cannot consume this token.
-            from src.plugins.yawn_core.yawn_agent import (
-                telegram_private_file_organizer as org,
+            from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+                file_organizer as org,
             )
 
             token = confirmation.rsplit(" ", 1)[1]

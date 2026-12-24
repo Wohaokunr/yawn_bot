@@ -11,5 +11,5 @@ USER yawnbot
 RUN --network=none test "$(id -u)" = 10001 \
     && test -s /usr/share/doc/ffmpeg/copyright \
     && test -s /usr/share/doc/librlottie0-1/copyright \
-    && python -I /app/src/plugins/yawn_core/yawn_agent/telegram_tgs_renderer.py --probe \
+    && python -I /app/src/plugins/yawn_core/yawn_agent/adapters/telegram/private/tgs_renderer.py --probe \
     && python /opt/yawnbot/telegram-media-codec-smoke.py

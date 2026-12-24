@@ -23,7 +23,7 @@ __all__ = ["platform", "wire"]
 async def test_document_excerpt_from_sdk_and_bounded_stream(
     wire: Any, payload: bytes, status: str, expected: str | None
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_document import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.document import (
         read_telegram_private_document,
     )
 
@@ -42,7 +42,9 @@ async def test_unsupported_or_oversized_document_does_not_request_file(
     wire: Any,
 ) -> None:
     from src.plugins.yawn_core.platform.outbound import MediaSizeLimitError
-    from src.plugins.yawn_core.yawn_agent import telegram_private_document as doc
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        document as doc,
+    )
 
     for file_name in ("slides.pptx", "archive.zip", "report.pdf", "no_suffix"):
         result = await doc.read_telegram_private_document(

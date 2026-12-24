@@ -49,7 +49,7 @@ def _event(
 async def test_unhandled_media_has_safe_notice_and_respects_transport_limit(
     wire: Any, kind: str, expected: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -71,7 +71,7 @@ async def test_unhandled_media_has_safe_notice_and_respects_transport_limit(
 async def test_group_and_album_video_are_not_handled_by_private_notice(
     wire: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 

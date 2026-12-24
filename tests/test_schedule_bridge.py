@@ -21,26 +21,26 @@ from test_private_agent import (  # noqa: F401 - pytest fixture
 )
 
 _PKG = "src.plugins.yawn_core"
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-org = importlib.import_module(f"{_PKG}.yawn_agent.private_organizer")
-ps = importlib.import_module(f"{_PKG}.yawn_agent.private_schedule")
-sched = importlib.import_module(f"{_PKG}.yawn_agent.private_scheduler")
-hub = importlib.import_module(f"{_PKG}.yawn_agent.schedule_hub")
-sturn = importlib.import_module(f"{_PKG}.yawn_agent.private_schedule_turn")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-pctx = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
-policy = importlib.import_module(f"{_PKG}.yawn_agent.schedule_policy")
-sstore = importlib.import_module(f"{_PKG}.yawn_agent.schedule_store")
-wake_mod = importlib.import_module(f"{_PKG}.yawn_agent.schedule_wake")
-handler = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.schedule")
-bridge_handler = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.bridge")
-agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
-gm = importlib.import_module(f"{_PKG}.yawn_agent.group_manage")
-tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tool_execution")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
-prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+org = importlib.import_module(f"{_PKG}.yawn_agent.private.organizer")
+ps = importlib.import_module(f"{_PKG}.yawn_agent.private.schedule")
+sched = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.scheduler")
+hub = importlib.import_module(f"{_PKG}.yawn_agent.schedule.hub")
+sturn = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.turns")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+pctx = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
+policy = importlib.import_module(f"{_PKG}.yawn_agent.schedule.policy")
+sstore = importlib.import_module(f"{_PKG}.yawn_agent.schedule.store")
+wake_mod = importlib.import_module(f"{_PKG}.yawn_agent.schedule.wake")
+handler = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers.schedule")
+bridge_handler = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers.bridge")
+agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
+gm = importlib.import_module(f"{_PKG}.yawn_agent.group.group_manage")
+tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tools.execution")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
+prompt_sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
 private_bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 AgentScheduledTask = importlib.import_module(
     f"{_PKG}.data_models.agent_scheduled_task"
@@ -66,8 +66,9 @@ class FakeBot:
             return {"user_id": params.get("user_id"), "role": self.role}
         return {}
 
-    async def send_private_msg(self, *, user_id: int, message: Any) -> None:
+    async def send_private_msg(self, *, user_id: int, message: Any) -> dict[str, int]:
         self.private.append((user_id, str(message)))
+        return {"message_id": len(self.private)}
 
 
 @pytest.fixture(autouse=True)
@@ -306,13 +307,32 @@ def test_retry_gives_up_after_limit(monkeypatch) -> None:
     assert store.load(USER)["reminders"] == []
 
 
+@pytest.mark.asyncio
+async def test_agent_mode_retries_delivery_without_executing_again() -> None:
+    from unittest.mock import AsyncMock
+
+    _add({"content": "把本周报告存入笔记", "in_minutes": 5, "mode": "agent"})
+    wake = AsyncMock(return_value="fallback_needed")
+    send = AsyncMock(side_effect=[False, True])
+    assert await sched.run_tick(
+        NOW + timedelta(minutes=6), send, record=_noop, wake=wake
+    ) == 0
+    assert await sched.run_tick(
+        NOW + timedelta(minutes=9), send, record=_noop, wake=wake
+    ) == 1
+    wake.assert_awaited_once()
+    assert send.await_count == 2 and "本周报告" in send.await_args_list[1].args[1]
+    assert store.load(USER)["flags"]["reminder_log"][0]["result"] == "fallback"
+
+
 def test_agent_mode_wakes_private_turn_or_falls_back(monkeypatch) -> None:
     _add({"content": "查明天天气告诉我", "in_minutes": 5, "mode": "agent"})
     _add({"content": "整理今天的新闻", "in_minutes": 6, "mode": "agent"})
     woke: list[str] = []
     sent: list[str] = []
 
-    async def wake(_uid, firing):
+    async def wake(_uid, firing, current):
+        assert current()
         woke.append(firing.content)
         return "done" if "天气" in firing.content else "fallback_needed"
 
@@ -334,6 +354,44 @@ def test_agent_mode_wakes_private_turn_or_falls_back(monkeypatch) -> None:
         sched.run_tick(NOW + timedelta(minutes=21), send, record=_noop, wake=wake)
     )
     assert "查股票" not in woke and sent[-1].endswith("查股票")
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_scheduled_generation_prevents_delivery(
+    maker, monkeypatch
+) -> None:
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    from test_private_agent import _message
+
+    _add({"content": "过会儿帮我整理报告", "in_minutes": 5, "mode": "agent"})
+    bot = SimpleNamespace(self_id="9", send_private_msg=AsyncMock())
+    fallback = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        importlib.import_module("nonebot_plugin_orm"), "get_session", maker
+    )
+    monkeypatch.setattr(pagent, "now_beijing", lambda: NOW + timedelta(minutes=6))
+
+    async def finish(*_args, **_kwargs):
+        store.update(USER, lambda rec: rec["reminders"].clear())
+        return SimpleNamespace(
+            message=_message("报告可以按这三步写"), outcome="success"
+        )
+
+    complete = AsyncMock(side_effect=finish)
+    monkeypatch.setattr(pagent.llm, "complete_with_tools_result", complete)
+    count = await sched.run_tick(
+        NOW + timedelta(minutes=6),
+        fallback,
+        record=_noop,
+        wake=partial(sturn.run_scheduled_turn, bot),
+    )
+    complete.assert_awaited_once()
+    assert count == 0
+    fallback.assert_not_awaited()
+    bot.send_private_msg.assert_not_awaited()
+    assert store.load(USER)["reminders"] == []
 
 
 def test_scheduled_turn_payload_and_blocked_tools() -> None:
@@ -391,6 +449,7 @@ def test_scheduled_private_turn_runs_with_narrowed_tools(maker, monkeypatch) -> 
             class PrivBot(_Bot):
                 async def send_private_msg(self, *, user_id, message):  # noqa: ARG002
                     self.sent.append(str(message))
+                    return {"message_id": len(self.sent)}
 
             request = _request(session, PrivBot(), "到点代办")
             request.extra = {"scheduled": {"task": "查天气"}}
@@ -758,7 +817,8 @@ def test_creator_is_told_privately_when_task_auto_pauses(monkeypatch) -> None:
     monkeypatch.setattr(
         hub, "get_bots", lambda: {"9": bot}
     )
-    monkeypatch.setattr(sched, "record_outgoing", _noop)
+    history = importlib.import_module(f"{_PKG}.yawn_agent.private.history")
+    monkeypatch.setattr(history, "record_outgoing", _noop)
     assert asyncio.run(
         hub.notify_creator_paused(G_ON, 5, "喝水", USER, "连续失败 3 次，被自动暂停了")
     )

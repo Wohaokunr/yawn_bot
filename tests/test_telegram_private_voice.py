@@ -18,7 +18,7 @@ async def test_private_sdk_voice_is_transcribed_without_file_fallback(
     from src.plugins.yawn_core.platform.telegram_private_file import (
         download_telegram_private_file,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_voice import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.voice import (
         transcribe_telegram_private_voice,
     )
 
@@ -44,7 +44,7 @@ async def test_nonvoice_empty_or_provider_oversize_never_calls_asr(
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.platform.message import AttachmentKind
     from src.plugins.yawn_core.platform.telegram_private_file import TelegramPrivateFile
-    from src.plugins.yawn_core.yawn_agent.telegram_private_voice import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.voice import (
         transcribe_telegram_private_voice,
     )
 
@@ -70,7 +70,7 @@ async def test_asr_failures_are_classified_without_echoing_details(
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.platform.message import AttachmentKind
     from src.plugins.yawn_core.platform.telegram_private_file import TelegramPrivateFile
-    from src.plugins.yawn_core.yawn_agent.telegram_private_voice import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.voice import (
         transcribe_telegram_private_voice,
     )
 

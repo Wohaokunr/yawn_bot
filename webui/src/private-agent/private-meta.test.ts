@@ -131,6 +131,8 @@ describe("formatHitRate", () => {
     expect(offerStatusColor("sent", "accepted")).toBe("green");
     expect(offerStatusColor("sent", "declined")).toBe("orange");
     expect(offerStatusColor("failed")).toBe("red");
+    expect(offerStatusColor("delivery_unknown")).toBe("orange");
+    expect(offerReasonColor("proactive_off")).toBe("orange");
     expect(offerStatusColor("skipped")).toBe("default");
     expect(offerAcceptRate({ sent: 0, accepted: 0 })).toBe("—");
     expect(offerAcceptRate({ sent: 3, accepted: 1 })).toBe("33%");

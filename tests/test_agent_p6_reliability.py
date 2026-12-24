@@ -29,13 +29,11 @@ if (
 
 import src.plugins.yawn_core.llm as llm_module
 from src.plugins.yawn_core.data_models.group_agent_message import GroupAgentMessage
-from src.plugins.yawn_core.yawn_agent import (
-    capabilities,
-    collector,
-    execution_trace,
-    media,
-    memory,
-)
+from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+from src.plugins.yawn_core.yawn_agent.group import collector
+from src.plugins.yawn_core.yawn_agent.media import inputs as media
+from src.plugins.yawn_core.yawn_agent.memory import compaction as memory
+from src.plugins.yawn_core.yawn_agent.runtime import execution_trace
 
 
 def test_group_message_identity_is_scoped_by_group() -> None:

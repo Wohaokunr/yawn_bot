@@ -28,10 +28,10 @@ from test_webui_user_accounts import (
 
 _PKG = "src.plugins.yawn_core"
 su = importlib.import_module(f"{_PKG}.superuser")
-gm = importlib.import_module(f"{_PKG}.yawn_agent.group_manage")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
-agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
-private_context = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
+gm = importlib.import_module(f"{_PKG}.yawn_agent.group.group_manage")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
+agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
+private_context = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
 bridge_config = importlib.import_module(f"{_PKG}.private_chat_bridge")
 permission = importlib.import_module(f"{_PKG}.permission")
 command_access = importlib.import_module(f"{_PKG}.command_access")
@@ -335,7 +335,7 @@ def test_superuser_sees_full_projection(monkeypatch):
 
 
 def test_single_group_lookup_falls_back_for_superuser():
-    ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
+    ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
     mine = private_context.SharedGroup(group_id=G_OWNED, name="猫猫群", agent_readable=True)
     other = private_context.SharedGroup(group_id=G_OTHER, name="别人的群", agent_readable=True)
     ctx = ptools.PrivateToolContext(

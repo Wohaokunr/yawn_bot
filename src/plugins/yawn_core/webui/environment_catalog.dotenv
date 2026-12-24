@@ -89,6 +89,10 @@ AI_BASE_URL=https://token-plan-cn.xiaomimimo.com/v1
 AI_PROVIDERS=[]
 # 命名提供商密钥（JSON），推荐在上方「LLM 提供商」卡片中管理
 AI_PROVIDER_API_KEYS={}
+# 使用代理池的提供商 ID 数组，在「LLM 提供商」中逐个启用
+AI_PROXY_PROVIDERS=[]
+# 内网代理池入口，可包含认证信息。为空时使用 http://llm-proxy:7890
+AI_PROXY_URL=
 # 默认模型 ID：复杂对话、KP 与狼人杀决策
 AI_MODEL=mimo-v2.5-pro
 # 轻量模型 ID；留空回退默认模型

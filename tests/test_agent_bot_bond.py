@@ -29,10 +29,10 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-bond_mod = importlib.import_module(f"{_PKG}.bot_bond")
-memory = importlib.import_module(f"{_PKG}.memory")
-prompt = importlib.import_module(f"{_PKG}.prompt")
-access = importlib.import_module(f"{_PKG}.memory_access")
+bond_mod = importlib.import_module(f"{_PKG}.memory.bot_bond")
+memory = importlib.import_module(f"{_PKG}.memory.compaction")
+prompt = importlib.import_module(f"{_PKG}.prompts.group")
+access = importlib.import_module(f"{_PKG}.memory.access")
 models = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory")
 bond_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.agent_bot_bond"
@@ -141,7 +141,7 @@ def test_collect_signals_counts_at_reply_followup_and_exchanges() -> None:
         _msg(2, BOT, "在的", role="bot", at=1, minutes=1),
         # 没 @，但 Bot 刚对他说完话：算接话
         _msg(3, 1, "帮我看个东西", minutes=2),
-        # Bot 没引用的被动回复：归给窗口内最近找过它的成员
+        # Bot 没引用的被动回复：归给窗口内唯一等待回应的成员
         _msg(4, BOT, "好", role="bot", minutes=2.5),
         # 成员 2 只是在和成员 1 说话，与 Bot 无关
         _msg(5, 2, "你俩聊啥", at=1, minutes=3),
@@ -179,6 +179,29 @@ def test_collect_signals_skips_opted_out_and_stale_followups() -> None:
     signals = bond_mod.collect_signals(rows, bot_ids={BOT}, excluded_user_ids={5})
     assert signals[(BOT, 1)].member_to_bot == 1
     assert (BOT, 5) not in signals
+
+
+def test_bot_reply_to_hidden_member_is_not_reassigned_to_last_caller() -> None:
+    rows = [
+        _msg(1, 1, "在吗", at=BOT),
+        _msg(2, BOT, "好", role="bot", reply_to=5, minutes=1),
+    ]
+    signals = bond_mod.collect_signals(rows, bot_ids={BOT}, excluded_user_ids={5})
+    assert signals[BOT, 1].bot_to_member == 0
+    assert signals[BOT, 1].exchanges == 0
+    assert (BOT, 5) not in signals
+
+
+def test_ambiguous_reply_does_not_pick_the_last_speaker() -> None:
+    rows = [
+        _msg(1, 1, "你在吗", at=BOT),
+        _msg(2, 2, "我也在等", at=BOT),
+        _msg(3, BOT, "好的", role="bot", minutes=1),
+        _msg(4, BOT, "收到", role="bot", reply_to=1, minutes=2),
+    ]
+    signals = bond_mod.collect_signals(rows, bot_ids={BOT})
+    assert signals[BOT, 1].bot_evidence == [4]
+    assert signals[BOT, 2].exchanges == 0
 
 
 def test_explicit_targets_reads_segments_and_reply_chain_only() -> None:
@@ -814,8 +837,8 @@ async def test_context_injects_speaker_bond_with_moments() -> None:
 
 @pytest.mark.asyncio
 async def test_multi_bot_recall_and_reset_are_per_receiver(webui) -> None:
-    from src.plugins.yawn_core.yawn_agent.memory_retrieval import search_group_memories
-    from src.plugins.yawn_core.yawn_agent.social_memory import group_positions
+    from src.plugins.yawn_core.yawn_agent.group.insights.position import group_positions
+    from src.plugins.yawn_core.yawn_agent.memory.retrieval import search_group_memories
 
     other = BOT + 1
     async with webui.factory() as db:
@@ -842,8 +865,8 @@ async def test_multi_bot_recall_and_reset_are_per_receiver(webui) -> None:
             await db.flush()
         await db.commit()
         positions = await group_positions(db, {GROUP}, now=NOW)
-        assert "持续来往" in positions[GROUP, other]
-        assert "持续来往" not in positions[GROUP, BOT]
+        assert "持续来往" in positions[GROUP, other].description
+        assert "持续来往" not in positions[GROUP, BOT].description
         assert not await search_group_memories(db, GROUP, "看海", now=NOW, limit=3)
         visible = await search_group_memories(
             db, GROUP, "看海", now=NOW, limit=3, bond_bot_id=BOT
@@ -944,7 +967,8 @@ class _Bot:
 
 @pytest.mark.asyncio
 async def test_bond_tools_read_write_and_forget_only_self() -> None:
-    from src.plugins.yawn_core.yawn_agent import capabilities, tools
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
     caps = capabilities.BotGroupCapabilities(
         role="member", can_manage=False, actions=frozenset({"send_group_msg"})
@@ -1021,7 +1045,8 @@ async def test_bond_tools_read_write_and_forget_only_self() -> None:
 
 @pytest.mark.asyncio
 async def test_forget_everything_also_forgets_bond_but_keeps_manual() -> None:
-    from src.plugins.yawn_core.yawn_agent import capabilities, tools
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
     caps = capabilities.BotGroupCapabilities(
         role="member", can_manage=False, actions=frozenset({"send_group_msg"})
@@ -1087,6 +1112,7 @@ async def webui(monkeypatch) -> Any:
         bond_mod.recompute(friend, now=NOW)
         session.add_all(
             [
+                bot_group_models.BotGroup(group_id=GROUP, platform="qq"),
                 bot_user_models.BotUser(user_id=1, nickname="阿眠"),
                 bot_user_models.BotUser(user_id=2, nickname="小秘"),
                 user_group_models.UserGroup(
@@ -1108,16 +1134,12 @@ async def webui(monkeypatch) -> Any:
         )
         await session.commit()
 
-    async def require_group(*_args: object) -> None:
-        return None
-
     notified: list[str] = []
 
     async def notify_change(resource: str, entity: str, **_kwargs: object) -> None:
         notified.append(f"{resource}:{entity}")
 
     monkeypatch.setattr(routes, "get_session", factory)
-    monkeypatch.setattr(routes, "require_group", require_group)
     monkeypatch.setattr(routes.hub, "notify_change", notify_change)
     yield SimpleNamespace(routes=routes, factory=factory, notified=notified)
     await engine.dispose()
@@ -1156,7 +1178,7 @@ async def test_webui_list_filters_privacy_and_trims_guest(webui) -> None:
 
 @pytest.mark.asyncio
 async def test_graph_joins_bot_view_without_publishing_memory_or_editable_edges(webui) -> None:
-    from src.plugins.yawn_core.webui.service import load_relation_graph
+    from src.plugins.yawn_core.webui.group_insights.graph import load_relation_graph
 
     async with webui.factory() as db:
         db.add(models.AgentMemory(
@@ -1177,6 +1199,9 @@ async def test_graph_joins_bot_view_without_publishing_memory_or_editable_edges(
     assert {item["userId"] for item in agent["contacts"]} == {"1", "2"}
     assert full["agents"][0]["botId"] == str(BOT)
     assert full["agents"][0]["place"] == agent["place"]
+    counts = full["agents"][0]["interactionMembers"]
+    assert counts["callers"] == 2 and counts["exchanged"] == counts["regular"] == 0
+    assert "interactionMembers" not in agent
 
 
 @pytest.mark.asyncio
@@ -1303,7 +1328,7 @@ def test_migration_creates_bond_table_on_agent_branch() -> None:
 
 @pytest.mark.asyncio
 async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch) -> None:
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
         TelegramMemoryReceiver,
     )
 
@@ -1313,11 +1338,14 @@ async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch)
     async def current(_db, _gid):
         return receiver
 
+    from src.plugins.yawn_core.platform import runtime
     from src.plugins.yawn_core.webui import agent_route_helpers
 
+    monkeypatch.setattr(runtime, "active_platforms", lambda: ["qq", "telegram"])
     monkeypatch.setattr(agent_route_helpers, "telegram_group_compaction_receiver", current)
     async with webui.factory() as db:
         db.add_all([
+            bot_group_models.BotGroup(group_id=group, platform="telegram", platform_id="-413"),
             bot_user_models.BotUser(user_id=user, platform="telegram", platform_id="1001", nickname="小雨"),
             user_group_models.UserGroup(group_id=group, user_id=user),
             _bond(group_id=group, bot_id=-8, user_id=user),
@@ -1340,7 +1368,7 @@ async def test_admin_bond_writes_use_exact_telegram_receiver(webui, monkeypatch)
 def test_relationship_budget_reserves_boundaries_and_accounts_for_real_memory() -> None:
     import json
 
-    from src.plugins.yawn_core.yawn_agent.context_budget import pack_context
+    from src.plugins.yawn_core.yawn_agent.context.budget import pack_context
 
     full = {
         "user_id": 1, "stage": "朋友", "calls_you": "小白", "you_call": "阿眠",

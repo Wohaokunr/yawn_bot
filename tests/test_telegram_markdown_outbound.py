@@ -199,7 +199,7 @@ async def test_second_html_send_uncertain_never_replays_first_chunk(
 async def test_shared_private_delivery_preserves_real_telegram_long_markdown(
     wire: tuple[TelegramTextOutbound, list[dict[str, Any]]], fence: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.private_delivery import (
+    from src.plugins.yawn_core.yawn_agent.private.delivery import (
         TextDeliveryReceipt,
         deliver,
     )
@@ -250,7 +250,7 @@ async def test_shared_private_delivery_stops_during_a_native_markdown_part(
     from src.plugins.yawn_core.platform.telegram_rate_limit import (
         TelegramOutboundAuthorizationError,
     )
-    from src.plugins.yawn_core.yawn_agent.private_delivery import (
+    from src.plugins.yawn_core.yawn_agent.private.delivery import (
         TextDeliveryReceipt,
         deliver,
     )

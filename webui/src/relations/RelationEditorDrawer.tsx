@@ -9,11 +9,12 @@ import {
 } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
-import { RELATION_TYPE_PRESETS } from "../agent-meta";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import type { AgentRelationItem, AgentRelationListItem } from "../types";
 import { MemberPicker } from "./MemberPicker";
-import { CONFIDENCE_TIER_LABEL, confidenceTier, relationSentence, SYMMETRIC_RELATION_TYPES } from "./relation-analysis";
+import {
+  canReverse, CONFIDENCE_TIER_LABEL, confidenceTier, directionMark, MENTION, RELATION_TYPE_PRESETS, relationSentence, SYMMETRIC_RELATION_TYPES,
+} from "./analysis/records";
 import type { RelationCreatePrefill } from "./relations-context";
 
 const { Text } = Typography;
@@ -84,7 +85,7 @@ function TypeQuickPick({ value, onPick }: { value?: string; onPick: (type: strin
           onClick={() => onPick(type)}
           aria-pressed={value === type}
         >
-          <span className="rel-type-dot" />{type}
+          <span className="rel-type-dot" />{relationTypeLabel(type)}
         </button>
       ))}
     </div>
@@ -126,9 +127,11 @@ export function RelationEditorDrawer({
   const object = Form.useWatch("objectUserId", createForm);
   const type = Form.useWatch("type", createForm);
   const editType = Form.useWatch("type", editForm);
-  const editReversed = Form.useWatch("reversed", editForm);
+  const reversed = Form.useWatch("reversed", editForm);
+  const editKind = (editType ?? editing?.type ?? "").trim();
+  const editReversed = canReverse(editKind) && reversed;
   const autoOptions = useMemo(
-    () => Array.from(new Set([...RELATION_TYPE_PRESETS, ...typeOptions])).map((value) => ({ value, label: value })),
+    () => Array.from(new Set([...RELATION_TYPE_PRESETS, ...typeOptions])).filter((value) => value !== MENTION).map((value) => ({ value, label: value })),
     [typeOptions],
   );
 
@@ -142,7 +145,7 @@ export function RelationEditorDrawer({
         type: prefill?.type,
         note: prefill?.note ?? "",
         confidence: prefill?.confidence ?? 0.8,
-        alsoReverse: prefill?.type ? SYMMETRIC_RELATION_TYPES.has(prefill.type) : false,
+        alsoReverse: false,
       });
       setDuplicate(null);
     } else if (editing) {
@@ -156,13 +159,17 @@ export function RelationEditorDrawer({
       setDuplicate(null);
       return undefined;
     }
+    setDuplicate(null);
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       api<AgentRelationListItem[]>(
         `/agent/groups/${groupId}/relations?page=1&pageSize=100&member=${encodeURIComponent(subject)}&type=${encodeURIComponent(type.trim())}`,
         { signal: controller.signal },
       )
-        .then((response) => setDuplicate(response.data.find((row) => row.subjectUserId === subject && row.objectUserId === object) ?? null))
+        .then((response) => setDuplicate(response.data.find((row) => (
+          (row.subjectUserId === subject && row.objectUserId === object)
+          || (SYMMETRIC_RELATION_TYPES.has(type.trim()) && row.subjectUserId === object && row.objectUserId === subject)
+        )) ?? null))
         .catch(() => undefined);
     }, 250);
     return () => {
@@ -173,13 +180,14 @@ export function RelationEditorDrawer({
 
   const submitCreate = async (values: CreateValues) => {
     if (!values.subjectUserId || !values.objectUserId || !values.type) return;
+    const alsoReverse = canReverse(values.type.trim()) && !!values.alsoReverse;
     setSaving(true);
     try {
       const { meta } = await api<AgentRelationItem>(`/agent/groups/${groupId}/relations`, {
         method: "POST",
-        body: JSON.stringify({ ...values, type: values.type.trim(), note: values.note?.trim() }),
+        body: JSON.stringify({ ...values, alsoReverse, type: values.type.trim(), note: values.note?.trim() }),
       });
-      const reverseNote = !values.alsoReverse ? "" : meta.reverseCreated ? "，反向关系也已建立" : "，反向关系已存在";
+      const reverseNote = !alsoReverse ? "" : meta.reverseCreated ? "，反向关系也已建立" : "，反向关系已存在";
       message.success("关系已新增" + reverseNote);
       onSaved();
       if (keepOpen) {
@@ -205,7 +213,7 @@ export function RelationEditorDrawer({
         method: "PUT",
         body: JSON.stringify({
           type: values.type.trim(),
-          subjectUserId: values.reversed ? editing.objectUserId : editing.subjectUserId,
+          subjectUserId: canReverse(values.type.trim()) && values.reversed ? editing.objectUserId : editing.subjectUserId,
           note: values.note,
           confidence: values.confidence,
         }),
@@ -232,7 +240,7 @@ export function RelationEditorDrawer({
   const previewObject = object ? nameOf(object) : "客体";
   const editSubject = editing ? (editReversed ? editing.objectUserId : editing.subjectUserId) : "";
   const editObject = editing ? (editReversed ? editing.subjectUserId : editing.objectUserId) : "";
-  const editIdentityChanged = !!editing && ((editType ?? editing.type).trim() !== editing.type || !!editReversed);
+  const editIdentityChanged = !!editing && (editKind !== editing.type || !!editReversed);
 
   return (
     <Drawer
@@ -285,11 +293,11 @@ export function RelationEditorDrawer({
               <MemberPicker groupId={groupId} rosterOnly={rosterOnly} placeholder="昵称或成员编号" exclude={subject} nameOf={nameOf} />
             </Form.Item>
           </div>
-          <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "请选择或输入类型" }]} extra={!phone && <TypeQuickPick value={type} onPick={(picked) => createForm.setFieldsValue({ type: picked, alsoReverse: SYMMETRIC_RELATION_TYPES.has(picked) })} />}>
+          <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "请选择或输入类型" }]} extra={!phone && <TypeQuickPick value={type} onPick={(picked) => createForm.setFieldsValue({ type: picked, alsoReverse: false })} />}>
             <AutoComplete
               options={autoOptions}
               placeholder={phone ? "选择或输入关系" : "点下方色块，或输入自定义类型"}
-              onSelect={(value) => createForm.setFieldValue("alsoReverse", SYMMETRIC_RELATION_TYPES.has(value))}
+              onSelect={() => createForm.setFieldValue("alsoReverse", false)}
               filterOption={(input, option) => String(option?.value ?? "").includes(input)}
               maxLength={32}
             />
@@ -300,9 +308,9 @@ export function RelationEditorDrawer({
           <Form.Item name="note" label="备注">
             <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} maxLength={200} showCount placeholder="一句话关系背景（可选），例如：大学室友 / 一起开黑" />
           </Form.Item>
-          <Form.Item name="alsoReverse" valuePropName="checked">
+          {canReverse(type?.trim() ?? "") && <Form.Item name="alsoReverse" valuePropName="checked" preserve={false}>
             <Checkbox>同时记录对方的相同关系</Checkbox>
-          </Form.Item>
+          </Form.Item>}
           {(!phone || (subject && object && type)) && <div className="rel-preview" aria-live="polite">
             <span className="rel-preview-label">预览</span>
             <span className="rel-preview-text">{relationSentence(previewSubject, type?.trim() || "（类型）", previewObject)}</span>
@@ -321,21 +329,21 @@ export function RelationEditorDrawer({
         <Form form={editForm} layout="vertical" onFinish={submitEdit} onKeyDown={submitOnCtrlEnter}>
           <div className="rel-edit-identity">
             <span className="rel-endpoint-chip">{nameOf(editSubject)}</span>
-            <Tag color={relationTypeColor((editType ?? editing.type).trim() || editing.type)}>{(editType ?? editing.type).trim() || editing.type}</Tag>
-            <span className="rel-arrow" aria-hidden="true">→</span>
+            <Tag color={relationTypeColor(editKind || editing.type)}>{relationTypeLabel(editKind || editing.type)}</Tag>
+            <span className="rel-arrow" aria-hidden="true">{directionMark(editKind)}</span>
             <span className="rel-endpoint-chip">{nameOf(editObject)}</span>
           </div>
           <Form.Item name="type" label="类型" rules={[{ required: true, whitespace: true, message: "类型不能为空" }]}>
             <AutoComplete options={autoOptions} maxLength={32} filterOption={(input, option) => String(option?.value ?? "").includes(input)} />
           </Form.Item>
-          <Form.Item name="reversed" label="方向">
+          {canReverse(editKind) && <Form.Item name="reversed" label="方向" preserve={false}>
             <Segmented
               options={[
                 { value: false, label: "保持原方向" },
                 { value: true, label: "反转方向" },
               ] as Array<{ value: boolean; label: string }>}
             />
-          </Form.Item>
+          </Form.Item>}
           {editIdentityChanged && (
             <Alert className="section-alert" type="info" showIcon title="更改类型或方向后会标为手工关系，证据从 1 条开始计数。与已有关系冲突时保留原记录。" />
           )}

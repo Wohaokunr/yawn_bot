@@ -13,7 +13,7 @@
 | 54 | 私聊 · 联网 | 原 `web_search` 和 `web_fetch` 共用授权、公开网址与额度检查；本人好感加成按平台内部身份计算，关闭时不加，TG 每日上限仍为 100。请求及交回前重查权限，撤权后不交回或补发已计费请求。 |
 | 81 | 群 · 联网 | 原搜索支持本人明示的站点、排除站点、语言、起止日期、条数和全文选项；全文需相应开关。抓取限明示公开网址或本轮结果，原管理员策略按本群实时身份复核。原工具定义中的 `web_search_info` 返回可用性、本人及本群配额和检索语法；不向群披露全局费用。 |
 
-群联网以 [QQ 工具说明](../src/plugins/yawn_core/yawn_agent/tool_registry.py) 的可用性、本人及本群额度和检索写法为准；QQ 实际回包还附带全局费用，Telegram 不向群公开这个额外字段。此处是权限差异，不是 Telegram 平台限制。联网通过不代表委派和定时获得无限制联网权限。
+群联网以 [QQ 工具说明](../src/plugins/yawn_core/yawn_agent/tools/registry.py) 的可用性、本人及本群额度和检索写法为准；QQ 实际回包还附带全局费用，Telegram 不向群公开这个额外字段。此处是权限差异，不是 Telegram 平台限制。联网通过不代表委派和定时获得无限制联网权限。
 
 ## 仍部分兼容（20）
 
@@ -57,7 +57,7 @@ python - tests/test_{affinity_projection,affinity_agent_bridge,agent_memory,memo
 
 ## 第三轮本地证据
 
-基线 `15e910d`。本轮第 49、50、70 行有增量，但对照 [QQ 私聊定义](../src/plugins/yawn_core/yawn_agent/private_tools.py) 与 [群内定义](../src/plugins/yawn_core/yawn_agent/tool_registry.py)，仍分别缺自主判断、旧私聊及多群检索、跨群统一遗忘。**整行仍为 5 通过、21 部分兼容**。未放开历史批量收集、其他成员或其他 Bot 的资料。
+基线 `15e910d`。本轮第 49、50、70 行有增量，但对照 [QQ 私聊定义](../src/plugins/yawn_core/yawn_agent/private/tools.py) 与 [群内定义](../src/plugins/yawn_core/yawn_agent/tools/registry.py)，仍分别缺自主判断、旧私聊及多群检索、跨群统一遗忘。**整行仍为 5 通过、21 部分兼容**。未放开历史批量收集、其他成员或其他 Bot 的资料。
 
 好感：SQLite 同一事务保存虚拟积分改动和待同步记录，文件按原值及目标值摘要核对后写入。实测提交前失败回滚、提交回执丢失、重开数据库后恢复、已落盘不重放、其他 Bot 拒绝和外部改写保留待处理。恢复需要原身份授权，不保证损坏文件自动修复。
 

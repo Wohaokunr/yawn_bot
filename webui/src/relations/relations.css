@@ -277,13 +277,15 @@ button.rel-member-chip:hover { border-color: var(--brand); background: color-mix
 .rel-fresh.is-stale { color: var(--ink-tertiary); }
 
 /* ---------- 抽屉 ---------- */
-.rel-story { display: grid; gap: 14px; padding: 4px 2px 16px; border-bottom: 1px solid var(--border-soft); }
+.rel-story { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 4px 2px 16px; border-bottom: 1px solid var(--border-soft); }
 .rel-story p { margin: 4px 0 8px; line-height: 1.7; overflow-wrap: anywhere; }
+.rel-story-counts { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--ink-secondary); margin: 6px 0; }
+.rel-story-counts strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .rel-story-head, .rel-story-contacts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .rel-story-head .ant-btn { margin-left: auto; }
-.rel-story-contacts button { min-height: 32px; max-width: 100%; overflow-wrap: anywhere; padding: 2px; border: none; background: none; font: inherit; color: var(--brand); cursor: pointer; }
+.rel-story-contacts button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; max-width: 100%; padding: 2px; border: none; background: none; font: inherit; color: var(--brand); cursor: pointer; }
 .rel-story-contacts button:hover { text-decoration: underline; }
-.rel-story-contacts button span { font-size: 12px; color: var(--ink-secondary); }
+.rel-story-contacts button span:last-child { flex: none; font-size: 12px; color: var(--ink-secondary); }
 .rel-portrait-fact { margin-top: 6px; line-height: 1.6; overflow-wrap: anywhere; }
 
 .rel-drawer-stack { display: flex; flex-direction: column; gap: 16px; }
@@ -438,15 +440,7 @@ button.rel-member-chip:hover { border-color: var(--brand); background: color-mix
 .rel-panel { min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--rel-radius); background: var(--surface); }
 .rel-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .rel-panel-title { font-weight: 700; font-size: 15px; color: var(--ink); }
-.rel-insights-top { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--rel-gap); }
-.rel-health-body { display: flex; align-items: center; gap: 20px; }
-.rel-health-factors { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; min-width: 0; }
-.rel-health-factor { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.rel-health-factor-head { display: flex; justify-content: space-between; }
-.rel-score-ring { flex: none; }
-.rel-score-ring-arc { transition: stroke-dasharray 0.6s ease; }
-.rel-score-ring-value { font-size: 28px; font-weight: 800; fill: var(--ink); font-variant-numeric: tabular-nums; }
-.rel-score-ring-label { font-size: 11px; fill: var(--ink-tertiary); }
+.rel-insights-top { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--rel-gap); }
 .rel-meter { height: 6px; border-radius: 999px; background: var(--border-soft); overflow: hidden; }
 .rel-meter-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
 .rel-fact-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -460,11 +454,11 @@ button.rel-member-chip:hover { border-color: var(--brand); background: color-mix
 .rel-rank-bar span { display: block; height: 100%; background: var(--brand); border-radius: 999px; }
 .rel-rank-value { font-size: 12px; color: var(--ink-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .rel-community-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
-.rel-community { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border-soft); border-left: 3px solid var(--rel-community); background: color-mix(in srgb, var(--rel-community) 4%, var(--surface)); display: flex; flex-direction: column; gap: 8px; }
+.rel-community { min-width: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border-soft); border-left: 3px solid var(--rel-community); background: color-mix(in srgb, var(--rel-community) 4%, var(--surface)); display: flex; flex-direction: column; gap: 8px; }
 .rel-community-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rel-community-swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--rel-community); }
 .rel-community-members { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.rel-community-member { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 2px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--surface); font-size: 12px; color: var(--ink); cursor: pointer; }
+.rel-community-member { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 2px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--surface); font-size: 12px; color: var(--ink); cursor: pointer; }
 .rel-community-member:hover { border-color: var(--rel-community); }
 .rel-queue-hint { display: block; margin-bottom: 10px; }
 .rel-queue-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0 8px; border-bottom: 1px solid var(--border-soft); margin-bottom: 6px; }
@@ -728,10 +722,7 @@ label.rg-settings-row { cursor: pointer; }
   .rel-insights .rel-queue-row .rel-conf-num { font-size: 14px; }
   .rel-insights .rel-queue-actions { flex-wrap: wrap; }
   .rel-insights .rel-community-grid > .agent-pager { grid-column: 1 / -1; }
-  .rel-health-factors,
   .rel-fact-grid { grid-template-columns: 1fr 1fr; }
-  .rel-health-body { flex-direction: column; align-items: stretch; }
-  .rel-health-body .rel-score-ring { align-self: center; }
   .rel-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .agent-sheet :is(.rel-member-chip, .rel-mini-row, .rel-member-edges-head .ant-segmented-item-label, .rel-edit-identity) { min-height: 44px; font-size: 16px; }
   .agent-sheet :is(.rel-small, .rel-conf-num, .rel-mono, .rel-mini-note, .rel-fresh, .rel-edge-hero-type, .rel-stat-grid span) { font-size: 14px; }

@@ -26,13 +26,13 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-memory = importlib.import_module(f"{_PKG}.memory")
-hygiene = importlib.import_module(f"{_PKG}.memory_hygiene")
-access = importlib.import_module(f"{_PKG}.memory_access")
-retrieval = importlib.import_module(f"{_PKG}.memory_retrieval")
-consolidation = importlib.import_module(f"{_PKG}.memory_consolidation")
-self_memory = importlib.import_module(f"{_PKG}.memory_self")
-speech_claims = importlib.import_module(f"{_PKG}.speech_claims")
+memory = importlib.import_module(f"{_PKG}.memory.compaction")
+hygiene = importlib.import_module(f"{_PKG}.memory.hygiene")
+access = importlib.import_module(f"{_PKG}.memory.access")
+retrieval = importlib.import_module(f"{_PKG}.memory.retrieval")
+consolidation = importlib.import_module(f"{_PKG}.memory.consolidation")
+self_memory = importlib.import_module(f"{_PKG}.memory.self_service")
+speech_claims = importlib.import_module(f"{_PKG}.speech.claims")
 models = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory")
 message_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_message"
@@ -43,6 +43,7 @@ config_models = importlib.import_module(
 user_group_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.user_group"
 )
+bot_group_models = importlib.import_module("src.plugins.yawn_core.data_models.bot_group")
 audit_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_audit")
 
 NOW = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
@@ -58,6 +59,7 @@ async def _session_factory() -> tuple[Any, Any]:
         models.AgentPrivacy.__table__,
         audit_models.AgentAudit.__table__,
         user_group_models.UserGroup.__table__,
+        bot_group_models.BotGroup.__table__,
     ]
     async with engine.begin() as connection:
         await connection.run_sync(
@@ -828,7 +830,8 @@ async def test_memory_status_reports_access_and_source_stats() -> None:
 
 @pytest.mark.asyncio
 async def test_self_memory_tools_only_touch_the_caller() -> None:
-    from src.plugins.yawn_core.yawn_agent import capabilities, tools
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
     class _Bot:
         self_id = "9"
@@ -944,7 +947,7 @@ def test_display_name_rejects_non_names(text: str) -> None:
 
 
 def test_select_shared_summaries_one_per_group_and_rechecks() -> None:
-    context_loader = importlib.import_module(f"{_PKG}.context_loader")
+    context_loader = importlib.import_module(f"{_PKG}.context.loader")
 
     def shared(group_id: int, content: str) -> Any:
         row = _summary("public_daily:x", content)
@@ -988,7 +991,8 @@ def test_relation_pair_key_and_dedupe() -> None:
     assert [row.id for row in memory.dedupe_symmetric_relations(rows)] == [1, 3, 4]
 
 
-def test_store_model_relations_reuses_reverse_symmetric_edge() -> None:
+@pytest.mark.asyncio
+async def test_store_model_relations_reuses_reverse_symmetric_edge() -> None:
     existing = models.AgentRelation(
         id=1,
         group_id=100,
@@ -1001,16 +1005,25 @@ def test_store_model_relations_reuses_reverse_symmetric_edge() -> None:
         evidence_count=1,
         last_seen_at=NOW - timedelta(days=3),
     )
-    edges = {(8, 7, "好友"): existing}
+    from src.plugins.yawn_core.yawn_agent.group.insights.evidence import (
+        store_group_relations,
+    )
+
     added: list[Any] = []
 
     class _Session:
         def add(self, row: Any) -> None:
             added.append(row)
 
-    memory._store_model_relations(
+        async def scalars(self, _stmt: Any) -> list[Any]:
+            return [existing]
+
+    await store_group_relations(
         _Session(),
         100,
+        [message_models.GroupAgentMessage(
+            id=1, user_id=7, received_at=NOW, reply_chain=[{"user_id": 8}]
+        )],
         [
             {
                 "subject_user_id": 7,
@@ -1020,12 +1033,7 @@ def test_store_model_relations_reuses_reverse_symmetric_edge() -> None:
                 "confidence": 0.6,
             }
         ],
-        {1},
-        {7},
-        {7, 8},
-        {1: 7},
-        NOW,
-        edges,
+        member_ids={7, 8},
     )
     assert added == []
     assert existing.evidence_count == 2
@@ -1078,9 +1086,9 @@ async def test_webui_memory_edit_marks_manual_and_rejects_instructions(
         return None
 
     monkeypatch.setattr(routes, "get_session", fake_session)
-    monkeypatch.setattr(routes, "require_group", noop)
     monkeypatch.setattr(routes.hub, "notify_change", noop)
     async with factory() as session:
+        session.add(bot_group_models.BotGroup(group_id=100, platform="qq"))
         row = _summary(
             "hobby",
             "爬山",

@@ -278,6 +278,7 @@ export function EnvironmentPage(): React.JSX.Element {
       draftKey: `new-${Date.now()}-${index}`,
       baseUrl: "https://example.com/v1",
       builtIn: false,
+      proxyPool: false,
       apiKeyConfigured: false,
       apiKeyRootConfigured: false,
       baseUrlSource: "env",
@@ -328,6 +329,7 @@ export function EnvironmentPage(): React.JSX.Element {
           ...(providerChanges === null ? {} : {
             providers: providerDrafts.map((provider) => ({
               id: provider.id,
+              proxyPool: provider.proxyPool,
               baseUrl: provider.baseUrl,
               ...(Object.hasOwn(provider, "apiKey") ? { apiKey: provider.apiKey } : {}),
             })),
@@ -519,6 +521,7 @@ export function EnvironmentPage(): React.JSX.Element {
         method: "POST",
         body: JSON.stringify({
           providerId: provider.id,
+          proxyPool: provider.proxyPool,
           baseUrl: provider.baseUrl,
           model: resolved.model,
           api: resolved.api,

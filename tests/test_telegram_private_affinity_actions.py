@@ -46,11 +46,11 @@ async def test_private_affinity_and_selected_wallet(  # noqa: C901, PLR0915
     from src.plugins.yawn_core.data_models.user_feature import UserFeature
     from src.plugins.yawn_core.data_models.user_group import UserGroup
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_affinity_actions as actions,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        affinity_actions as actions,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 

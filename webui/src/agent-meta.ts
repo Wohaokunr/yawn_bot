@@ -158,7 +158,6 @@ export function memberDisplayName(
   return (groupNickname || nickname || "").trim() || userId;
 }
 
-export const RELATION_TYPE_PRESETS = ["好友", "死党", "情侣", "伴侣", "亲属", "师徒", "同事", "同学", "搭子", "对立"];
 export const RELATION_SOURCE_META: Record<string, { label: string; color: string }> = {
   manual: { label: "手工", color: "gold" },
   auto: { label: "自动", color: "default" },

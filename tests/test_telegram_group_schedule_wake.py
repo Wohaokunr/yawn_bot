@@ -35,7 +35,7 @@ __all__ = ["capture_db", "core"]
 def _seed_notice_store(
     monkeypatch: pytest.MonkeyPatch, root: Path, bot_id: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import group_manage
+    from src.plugins.yawn_core.yawn_agent.group import group_manage
 
     monkeypatch.setattr(group_manage, "data_dir", lambda: root)
     monkeypatch.setenv("TELEGRAM_GROUP_MANAGE", "1")
@@ -78,24 +78,28 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
         AgentScheduledTask,
     )
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import (
-        dialogue,
-        telegram_group_context,
-        web_search_client,
-        web_search_policy,
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import schedule as qq_schedule
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        context as telegram_group_context,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        schedule_runner as runner,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule as tg_schedule,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        schedule_store as store,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule_wake as native,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_schedule_wake as native,
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
+    from src.plugins.yawn_core.yawn_agent.schedule import execution, runner, store
+    from src.plugins.yawn_core.yawn_agent.schedule import wake as wake_source
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import web
+    from src.plugins.yawn_core.yawn_agent.web_search import (
+        client as web_search_client,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import web
-    from src.plugins.yawn_core.yawn_agent.web_search_output import TtlCache
+    from src.plugins.yawn_core.yawn_agent.web_search import (
+        policy as web_search_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.web_search.output import TtlCache
 
     capture, db, models, _ = capture_db
     conn = await db.connection()
@@ -123,7 +127,10 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
         pytest.fail("Telegram wake must never select a QQ bot")
 
     monkeypatch.setattr(runner, "get_session", session)
-    monkeypatch.setattr(runner, "get_bots", reject_qq_bot_lookup)
+    monkeypatch.setattr(tg_schedule, "get_session", session)
+    monkeypatch.setattr(tg_schedule, "now_beijing", lambda: now + timedelta(minutes=2))
+    monkeypatch.setattr(tg_schedule, "load_settings", lambda: settings)
+    monkeypatch.setattr(qq_schedule, "get_bots", reject_qq_bot_lookup)
     monkeypatch.setattr(runner, "now_beijing", lambda: now + timedelta(minutes=2))
     monkeypatch.setattr(runner, "load_settings", lambda: settings)
     monkeypatch.setattr(runner, "group_runs_today", lambda _group: 0)
@@ -255,7 +262,7 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
         db,
         group_id=-8, bot_id=int(bot.self_id) if mode == "wrong_bot" else -4,
         creator_user_id=-5, creator_name="Alice", settings=settings, now=now,
-        source_kind=runner.TELEGRAM_AGENT_SOURCE,
+        source_kind=wake_source.TELEGRAM_AGENT_SOURCE,
         draft=store.TaskDraft(
             instruction=(
                 mixed_head + mixed_value if mixed
@@ -544,49 +551,49 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
     assert await runner.run_due_tasks(now=firing) == 1
     await db.refresh(row)
     expected = {
-        "delivered": runner.RESULT_SPOKE,
-        "foreground_only": runner.RESULT_SPOKE,
-        "history": runner.RESULT_SPOKE,
-        "context_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "unknown_receipt": runner.RESULT_UNKNOWN,
-        "privacy_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "wrong_bot": runner.RESULT_SKIPPED_OFFLINE,
-        "switch_off": runner.RESULT_SKIPPED_OFFLINE,
-        "creator_left": runner.RESULT_CREATOR_LEFT,
+        "delivered": execution.RESULT_SPOKE,
+        "foreground_only": execution.RESULT_SPOKE,
+        "history": execution.RESULT_SPOKE,
+        "context_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "unknown_receipt": execution.RESULT_UNKNOWN,
+        "privacy_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "wrong_bot": execution.RESULT_SKIPPED_OFFLINE,
+        "switch_off": execution.RESULT_SKIPPED_OFFLINE,
+        "creator_left": execution.RESULT_CREATOR_LEFT,
         "edited": "",
-        "read_ok": runner.RESULT_SPOKE,
-        "read_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "read_disabled": runner.RESULT_SKIPPED_DISABLED,
-        "read_not_confirmed": runner.RESULT_SKIPPED_DISABLED,
-        "read_ignored": runner.RESULT_FAILED,
-        "web_ok": runner.RESULT_SPOKE,
-        "web_admin_only": runner.RESULT_SPOKE,
-        "web_admin_lost": runner.RESULT_SKIPPED_DISABLED,
-        "status_ok": runner.RESULT_SPOKE,
-        "status_no_fingerprint": runner.RESULT_SKIPPED_DISABLED,
-        "web_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "web_no_grant": runner.RESULT_SKIPPED_DISABLED,
-        "admins_ok": runner.RESULT_SPOKE,
-        "admins_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "admins_no_grant": runner.RESULT_SKIPPED_DISABLED,
-        "members_ok": runner.RESULT_SPOKE,
-        "members_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "members_no_grant": runner.RESULT_SKIPPED_DISABLED,
-        "notices_ok": runner.RESULT_SPOKE,
-        "notices_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "notices_no_grant": runner.RESULT_SKIPPED_DISABLED,
-        "combo_ok": runner.RESULT_SPOKE,
-        "combo_partial": runner.RESULT_FAILED,
-        "combo_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "fetch_ok": runner.RESULT_SPOKE,
-        "fetch_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "fetch_no_grant": runner.RESULT_SKIPPED_DISABLED,
-        "fetch_invalid": runner.RESULT_SKIPPED_DISABLED,
-        "mixed_ok": runner.RESULT_SPOKE,
-        "mixed_pair": runner.RESULT_SPOKE,
-        "mixed_partial": runner.RESULT_FAILED,
-        "mixed_revoked": runner.RESULT_SKIPPED_DISABLED,
-        "mixed_tampered": runner.RESULT_SKIPPED_DISABLED,
+        "read_ok": execution.RESULT_SPOKE,
+        "read_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "read_disabled": execution.RESULT_SKIPPED_DISABLED,
+        "read_not_confirmed": execution.RESULT_SKIPPED_DISABLED,
+        "read_ignored": execution.RESULT_FAILED,
+        "web_ok": execution.RESULT_SPOKE,
+        "web_admin_only": execution.RESULT_SPOKE,
+        "web_admin_lost": execution.RESULT_SKIPPED_DISABLED,
+        "status_ok": execution.RESULT_SPOKE,
+        "status_no_fingerprint": execution.RESULT_SKIPPED_DISABLED,
+        "web_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "web_no_grant": execution.RESULT_SKIPPED_DISABLED,
+        "admins_ok": execution.RESULT_SPOKE,
+        "admins_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "admins_no_grant": execution.RESULT_SKIPPED_DISABLED,
+        "members_ok": execution.RESULT_SPOKE,
+        "members_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "members_no_grant": execution.RESULT_SKIPPED_DISABLED,
+        "notices_ok": execution.RESULT_SPOKE,
+        "notices_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "notices_no_grant": execution.RESULT_SKIPPED_DISABLED,
+        "combo_ok": execution.RESULT_SPOKE,
+        "combo_partial": execution.RESULT_FAILED,
+        "combo_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "fetch_ok": execution.RESULT_SPOKE,
+        "fetch_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "fetch_no_grant": execution.RESULT_SKIPPED_DISABLED,
+        "fetch_invalid": execution.RESULT_SKIPPED_DISABLED,
+        "mixed_ok": execution.RESULT_SPOKE,
+        "mixed_pair": execution.RESULT_SPOKE,
+        "mixed_partial": execution.RESULT_FAILED,
+        "mixed_revoked": execution.RESULT_SKIPPED_DISABLED,
+        "mixed_tampered": execution.RESULT_SKIPPED_DISABLED,
     }
     assert row.last_result == expected[mode], (row.last_error, calls, len(observed))
     no_model = {
@@ -639,15 +646,20 @@ async def test_original_due_runner_dispatches_only_to_bound_telegram_group(  # n
 async def test_group_file_wake_bypasses_model_but_requires_original_lease_and_grant(
     monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import schedule_runner as runner
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_group_member
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        member as telegram_group_member,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule as tg_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.schedule_wake import (
         TelegramWakeRoute,
     )
+    from src.plugins.yawn_core.yawn_agent.schedule import execution
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.yawn_telegram_adapter import Adapter
 
     _, bot = _bot()
@@ -662,7 +674,7 @@ async def test_group_file_wake_bypasses_model_but_requires_original_lease_and_gr
         ),
     )
     config = AsyncMock(return_value=object())
-    monkeypatch.setattr(runner, "_telegram_wake_config", config)
+    monkeypatch.setattr(tg_schedule, "_telegram_wake_config", config)
     monkeypatch.setattr(telegram_group_member, "current_group_member", AsyncMock(
         return_value=SimpleNamespace(
             status="creator", user=SimpleNamespace(is_bot=False),
@@ -679,10 +691,10 @@ async def test_group_file_wake_bypasses_model_but_requires_original_lease_and_gr
 
     process = AsyncMock(side_effect=execute)
     monkeypatch.setattr(media, "run_group_file_kit", process)
-    result = await runner._run_telegram_agent(route, snapshot, ScheduleSettings())
+    result = await tg_schedule._run_telegram_agent(route, snapshot, ScheduleSettings())
     assert result.result == {
-        "sent": runner.RESULT_SPOKE, "unconfirmed": runner.RESULT_UNKNOWN,
-        "no_grant": runner.RESULT_SKIPPED_DISABLED,
+        "sent": execution.RESULT_SPOKE, "unconfirmed": execution.RESULT_UNKNOWN,
+        "no_grant": execution.RESULT_SKIPPED_DISABLED,
     }[mode]
     assert process.await_count == int(mode != "no_grant")
     assert not result.preview
@@ -695,16 +707,23 @@ async def test_group_file_wake_bypasses_model_but_requires_original_lease_and_gr
 async def test_combined_file_wake_collects_group_summary_before_running_kit(
     monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import schedule_runner as runner
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_member,
-        telegram_group_reader,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        member as telegram_group_member,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_group_schedule_wake as wake
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        reader as telegram_group_reader,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule as tg_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        schedule_wake as wake,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import execution
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.yawn_telegram_adapter import Adapter
 
     _, bot = _bot()
@@ -726,7 +745,7 @@ async def test_combined_file_wake_collects_group_summary_before_running_kit(
     monkeypatch.setattr(wake.TelegramWakeRoute, "allows_read_tool",
                         lambda *_: grant)
     config = AsyncMock(return_value=object())
-    monkeypatch.setattr(runner, "_telegram_wake_config", config)
+    monkeypatch.setattr(tg_schedule, "_telegram_wake_config", config)
     monkeypatch.setattr(telegram_group_member, "current_group_member", AsyncMock(
         return_value=SimpleNamespace(
             status="creator", user=SimpleNamespace(is_bot=False),
@@ -755,11 +774,11 @@ async def test_combined_file_wake_collects_group_summary_before_running_kit(
 
     run_kit = AsyncMock(side_effect=execute)
     monkeypatch.setattr(media, "run_group_file_kit", run_kit)
-    result = await runner._run_telegram_agent(route, snapshot, ScheduleSettings())
+    result = await tg_schedule._run_telegram_agent(route, snapshot, ScheduleSettings())
     assert result.result == {
-        "ok": runner.RESULT_SPOKE, "read_fails": runner.RESULT_FAILED,
-        "revoked": runner.RESULT_SKIPPED_DISABLED,
-        "changed": runner.RESULT_SKIPPED_DISABLED,
+        "ok": execution.RESULT_SPOKE, "read_fails": execution.RESULT_FAILED,
+        "revoked": execution.RESULT_SKIPPED_DISABLED,
+        "changed": execution.RESULT_SKIPPED_DISABLED,
     }[mode]
     assert run_kit.await_count == int(mode == "ok")
     assert read.await_count == int(mode != "changed")

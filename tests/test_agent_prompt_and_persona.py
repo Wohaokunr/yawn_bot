@@ -1,4 +1,4 @@
-# ruff: noqa: TC001,TC002,TC003,PLR2004,RUF001
+# ruff: noqa: TC002,TC003,PLR2004,RUF001
 from __future__ import annotations
 
 import sys
@@ -27,33 +27,74 @@ def _load_agent_modules():
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         prompt_persona,
         resolve_persona,
     )
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
 
     return prompt_persona, resolve_persona, build_messages
 
 
+def _group_config(**overrides: object):
+    from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
+
+    values: dict[str, object] = {
+        "group_id": 1,
+        "enabled": True,
+        "proactive_enabled": True,
+        "daily_limit": 30,
+        "cooldown_minutes": 8,
+        "idle_threshold_minutes": 15,
+        "proactive_probability": 0.35,
+        "proactive_active_enabled": True,
+        "proactive_active_probability": 0.25,
+        "proactive_active_window_minutes": 12,
+        "recent_response_fingerprints": [],
+        # Baseline proactive tests emulate a pre-P4 row after the P6 cleanup
+        # migration materializes its historical cadence into explicit v2 traits.
+        "persona_enabled": True,
+        "persona_profile": {
+            "schema_version": 2,
+            "preset_id": "natural",
+            "voice": {
+                "warmth": 2,
+                "humor": 1,
+                "directness": 2,
+                "verbosity": 1,
+                "expressiveness": 1,
+            },
+            "social": {
+                "sociability": 4,
+                "followup_tendency": 4,
+                "reaction_tendency": 2,
+            },
+        },
+    }
+    values.update(overrides)
+    return GroupAgentConfig(**values)
+
+
 def test_persona_v3_prompt_compiler_only_emits_card_fields() -> None:
     prompt_persona, resolve_persona, _ = _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PersonaCard,
         resolve_persona_draft,
     )
 
-    card = PersonaCard(
-        name="小困",
-        self_name="本喵",
-        user_title="杂鱼",
-        identity="傲娇猫娘",
-        personality="嘴硬心软",
-        speaking_style="短句，句尾偶尔带喵",
-        catchphrases=["哼", "杂鱼～"],
-        likes="小鱼干、晒太阳",
-        avoid_topics=["人身攻击"],
-        examples=["哼，这种问题也要问本喵？"],
+    card = PersonaCard.model_validate(
+        {
+            "name": "小困",
+            "self_name": "本喵",
+            "user_title": "杂鱼",
+            "identity": "傲娇猫娘",
+            "personality": "嘴硬心软",
+            "speaking_style": "短句，句尾偶尔带喵",
+            "catchphrases": ["哼", "杂鱼～"],
+            "likes": "小鱼干、晒太阳",
+            "avoid_topics": ["人身攻击"],
+            "examples": ["哼，这种问题也要问本喵？"],
+        }
     )
     rendered = prompt_persona(resolve_persona_draft(None, card))
     assert '"self_name":"本喵"' in rendered
@@ -71,9 +112,9 @@ def test_persona_v3_prompt_compiler_only_emits_card_fields() -> None:
 
 def test_persona_v3_reads_v2_rows_and_ignores_legacy_attributes() -> None:
     _, resolve_persona, _ = _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import effective_persona_card
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import effective_persona_card
 
-    config = SimpleNamespace(
+    config = _group_config(
         group_id=10001,
         persona_enabled=True,
         persona_version=7,
@@ -95,7 +136,9 @@ def test_persona_v3_reads_v2_rows_and_ignores_legacy_attributes() -> None:
             },
             "custom_notes": "偶尔自嘲",
         },
-        # These attributes emulate stale callers; runtime must ignore them.
+    )
+    # 模拟尚带旧属性的对象，确保运行时不再读取已撤掉的列。
+    vars(config).update(
         persona="legacy single text",
         persona_override={
             "name": "Legacy",
@@ -130,16 +173,16 @@ def test_persona_v3_global_default_is_builtin_natural_card() -> None:
 
 def test_persona_v3_global_card_cache_applies_to_inheriting_groups() -> None:
     _, resolve_persona, _ = _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PersonaCard,
         persona_behavior,
         set_global_persona_card,
     )
 
-    inherit = SimpleNamespace(
+    inherit = _group_config(
         group_id=10010, persona_enabled=False, persona_version=1, persona_profile={}
     )
-    custom = SimpleNamespace(
+    custom = _group_config(
         group_id=10011,
         persona_enabled=True,
         persona_version=1,
@@ -159,7 +202,7 @@ def test_persona_v3_global_card_cache_applies_to_inheriting_groups() -> None:
 
 def test_persona_v3_presets_apply_content_and_keep_name() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PERSONA_PRESETS,
         PersonaCard,
         apply_persona_card,
@@ -176,7 +219,7 @@ def test_persona_v3_presets_apply_content_and_keep_name() -> None:
         "quiet_observer",
         "tsundere_catgirl",
     } <= set(PERSONA_PRESETS)
-    config = SimpleNamespace(
+    config = _group_config(
         group_id=10003, persona_enabled=False, persona_version=1, persona_profile={}
     )
     card = persona_apply_preset(PersonaCard(name="小困"), "tsundere_catgirl")
@@ -197,14 +240,14 @@ def test_persona_v3_presets_apply_content_and_keep_name() -> None:
 
 def test_persona_v3_reset_returns_group_to_global() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PersonaCard,
         apply_persona_card,
         reset_persona,
         resolve_persona,
     )
 
-    config = SimpleNamespace(
+    config = _group_config(
         group_id=10004, persona_enabled=False, persona_version=1, persona_profile={}
     )
     apply_persona_card(config, PersonaCard(name="安静", sociability=0), enabled=True)
@@ -219,7 +262,7 @@ def test_persona_v3_reset_returns_group_to_global() -> None:
 
 def test_persona_v3_card_cleans_and_clamps_input() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         MAX_CATCHPHRASES,
         MAX_LONG_TEXT_LENGTH,
         PersonaCard,
@@ -250,7 +293,7 @@ def test_persona_v3_card_cleans_and_clamps_input() -> None:
 
 def test_persona_v3_rejects_system_override_but_allows_role_instructions() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PersonaCard,
         persona_override_reason,
     )
@@ -267,7 +310,7 @@ def test_persona_v3_rejects_system_override_but_allows_role_instructions() -> No
 
 def test_persona_v3_prompt_budget_trims_oversized_cards() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         PERSONA_PROMPT_TOKEN_LIMIT,
         PersonaCard,
         persona_prompt_tokens,
@@ -294,12 +337,10 @@ def _make_structured_persona_config(
     *,
     preset_id: str,
     sociability: int,
-    followup_tendency: int,
     reaction_tendency: int,
     persona_enabled: bool = True,
 ):
-    del followup_tendency  # v3 由活跃度推导续聊轮数
-    return SimpleNamespace(
+    return _group_config(
         group_id=19001,
         persona_enabled=persona_enabled,
         persona_version=4,
@@ -318,13 +359,12 @@ def _make_structured_persona_config(
 
 def test_persona_p4_compiles_social_traits_into_runtime_behavior() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import persona_behavior
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import persona_behavior
 
     quiet = persona_behavior(
         _make_structured_persona_config(
             preset_id="quiet_observer",
             sociability=0,
-            followup_tendency=0,
             reaction_tendency=1,
         )
     )
@@ -332,7 +372,6 @@ def test_persona_p4_compiles_social_traits_into_runtime_behavior() -> None:
         _make_structured_persona_config(
             preset_id="lively_sidekick",
             sociability=4,
-            followup_tendency=3,
             reaction_tendency=4,
         )
     )
@@ -353,12 +392,11 @@ def test_persona_p4_compiles_social_traits_into_runtime_behavior() -> None:
 
 def test_persona_p4_inherit_mode_ignores_paused_group_behavior_draft() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.persona import persona_behavior
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import persona_behavior
 
     config = _make_structured_persona_config(
         preset_id="quiet_observer",
         sociability=0,
-        followup_tendency=0,
         reaction_tendency=0,
         persona_enabled=False,
     )
@@ -376,7 +414,6 @@ def test_persona_inherit_mode_uses_effective_expressiveness_for_emotion() -> Non
     config = _make_structured_persona_config(
         preset_id="quiet_observer",
         sociability=0,
-        followup_tendency=0,
         reaction_tendency=0,
         persona_enabled=False,
     )
@@ -391,7 +428,7 @@ def test_persona_inherit_mode_uses_effective_expressiveness_for_emotion() -> Non
 
 def test_persona_p4_filters_spontaneous_reactions_but_keeps_text() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import (
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
         apply_persona_behavior_to_decision,
         decide_proactive_reply,
     )
@@ -399,7 +436,6 @@ def test_persona_p4_filters_spontaneous_reactions_but_keeps_text() -> None:
     quiet_config = _make_structured_persona_config(
         preset_id="quiet_observer",
         sociability=0,
-        followup_tendency=0,
         reaction_tendency=1,
     )
     reaction_only = decide_proactive_reply(
@@ -423,7 +459,6 @@ def test_persona_p4_filters_spontaneous_reactions_but_keeps_text() -> None:
     lively_config = _make_structured_persona_config(
         preset_id="lively_sidekick",
         sociability=4,
-        followup_tendency=3,
         reaction_tendency=4,
     )
     lively = apply_persona_behavior_to_decision(lively_config, text_and_reaction)
@@ -434,7 +469,7 @@ def test_persona_p4_limits_short_conversation_turns() -> None:
     _load_agent_modules()
     import time
 
-    from src.plugins.yawn_core.yawn_agent import conversation
+    from src.plugins.yawn_core.yawn_agent.group import conversation
 
     conversation.reset_for_tests()
     now = time.monotonic()
@@ -513,7 +548,7 @@ def test_build_messages_keeps_image_block_alongside_text_placeholder() -> None:
 
 def test_prompt_does_not_repeat_tool_schema_or_catalog() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import prompt
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
 
     tools = [
         {
@@ -543,22 +578,22 @@ def test_prompt_does_not_repeat_tool_schema_or_catalog() -> None:
 
 def test_default_prompt_prefix_has_cost_guard() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context_budget import (
+    from src.plugins.yawn_core.yawn_agent.context.budget import (
         build_context_budget,
         estimate_tokens,
     )
-    from src.plugins.yawn_core.yawn_agent.persona import resolve_persona
-    from src.plugins.yawn_core.yawn_agent.prompt import build_static_prefix
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_static_prefix
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import resolve_persona
 
     static = build_static_prefix(resolve_persona(None), [])
     assert estimate_tokens(static) < 450
 
-    from src.plugins.yawn_core.yawn_agent.persona import (
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import (
         apply_persona_card,
         builtin_default_card,
     )
 
-    structured_config = SimpleNamespace(
+    structured_config = _group_config(
         group_id=10005,
         persona_enabled=False,
         persona_version=1,
@@ -584,8 +619,8 @@ def test_default_prompt_prefix_has_cost_guard() -> None:
 
 def test_current_turn_prompt_omits_empty_defaults() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context import build_current_turn
-    from src.plugins.yawn_core.yawn_agent.prompt import render_current_turn
+    from src.plugins.yawn_core.yawn_agent.context.models import build_current_turn
+    from src.plugins.yawn_core.yawn_agent.prompts.group import render_current_turn
 
     turn = build_current_turn(
         message_id=None,
@@ -608,8 +643,8 @@ def test_current_turn_prompt_omits_empty_defaults() -> None:
 
 def test_current_turn_has_priority_over_old_group_topic() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context import build_current_turn
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.context.models import build_current_turn
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     received_at = datetime(2026, 8, 25, 12, 0)  # noqa: DTZ001
     current_turn = build_current_turn(
@@ -667,7 +702,7 @@ def test_current_turn_has_priority_over_old_group_topic() -> None:
 
 def test_topic_boundary_and_message_age_mark_old_sessions() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context import topic_break_before
+    from src.plugins.yawn_core.yawn_agent.context.models import topic_break_before
 
     current = datetime(2026, 8, 25, 12, 0)  # noqa: DTZ001
     assert not topic_break_before(current - timedelta(minutes=29), current)
@@ -677,8 +712,8 @@ def test_topic_boundary_and_message_age_mark_old_sessions() -> None:
 
 def test_current_turn_focus_includes_actor_mentions_and_direct_reply() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.dialogue import _current_turn_focus_ids
-    from src.plugins.yawn_core.yawn_agent.message_parser import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.group.dialogue import _current_turn_focus_ids
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
 
     normalized = NormalizedMessage(
         plain_text="问一下",
@@ -691,7 +726,7 @@ def test_current_turn_focus_includes_actor_mentions_and_direct_reply() -> None:
 
 def test_context_message_budget_keeps_newest_content() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context import trim_context_messages
+    from src.plugins.yawn_core.yawn_agent.context.models import trim_context_messages
 
     messages = [{"user_id": index, "text": str(index) * 900} for index in range(50)]
     trimmed = trim_context_messages(messages)
@@ -705,7 +740,7 @@ def test_context_message_budget_keeps_newest_content() -> None:
 
 def test_history_prompt_payload_omits_default_empty_metadata() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context_history import history_message_payload
+    from src.plugins.yawn_core.yawn_agent.context.history import history_message_payload
 
     received_at = datetime(2026, 8, 25, 19, 57)  # noqa: DTZ001
     row = SimpleNamespace(
@@ -746,7 +781,7 @@ def test_history_prompt_payload_omits_default_empty_metadata() -> None:
 
 def test_history_selector_does_not_drag_unrelated_old_cluster_into_new_turn() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context_history import select_context_messages
+    from src.plugins.yawn_core.yawn_agent.context.history import select_context_messages
 
     messages = [
         {
@@ -784,7 +819,7 @@ def test_history_selector_does_not_drag_unrelated_old_cluster_into_new_turn() ->
 def test_history_selection_trace_explains_keep_and_drop_without_polluting_prompt(
 ) -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context_history import select_context_messages
+    from src.plugins.yawn_core.yawn_agent.context.history import select_context_messages
 
     messages = [
         {
@@ -838,7 +873,7 @@ def test_history_selection_trace_explains_keep_and_drop_without_polluting_prompt
 def _build_messages_layered(
     context: dict, tools: list
 ) -> tuple[list[dict], str]:
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     return build_messages(
         persona={"name": "Yawn"}, tools=tools, context=context, user_prompt="在吗"
@@ -847,7 +882,7 @@ def _build_messages_layered(
 
 def test_context_layering_separates_slow_memories_from_volatile_block() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import (
+    from src.plugins.yawn_core.yawn_agent.prompts.group import (
         split_context,
         stable_context_key,
     )
@@ -929,7 +964,7 @@ def test_context_layering_separates_slow_memories_from_volatile_block() -> None:
 
 def test_tool_bundle_does_not_change_global_or_group_cache_prefix() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     context = {
         "group_id": 100,
@@ -959,7 +994,7 @@ def test_tool_bundle_does_not_change_global_or_group_cache_prefix() -> None:
 
 def test_activity_changes_only_realtime_layer_for_same_speaker() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     base = {
         "group_id": 100,
@@ -1007,7 +1042,7 @@ def test_dialogue_turn_usage_accumulates_rounds(
 ) -> None:
     _load_agent_modules()
     from src.plugins.yawn_core import metrics
-    from src.plugins.yawn_core.yawn_agent.dialogue import _accumulate_turn_usage
+    from src.plugins.yawn_core.yawn_agent.group.dialogue import _accumulate_turn_usage
 
     recorded: list[tuple[str, str, int]] = []
     monkeypatch.setattr(
@@ -1049,7 +1084,7 @@ def test_dialogue_turn_usage_accumulates_rounds(
 
 def test_intent_text_excludes_input_placeholders() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.message_parser import (
+    from src.plugins.yawn_core.yawn_agent.group.messages import (
         NormalizedMessage,
         SegmentNode,
     )
@@ -1070,7 +1105,7 @@ def test_intent_text_excludes_input_placeholders() -> None:
 
 def test_trigger_metadata_is_process_only_and_not_persisted() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.message_parser import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
 
     normalized = NormalizedMessage(plain_text="hello", segments=[])
     normalized.trigger_source = "reply"
@@ -1127,7 +1162,7 @@ def test_explicit_call_trigger_matrix(case: SimpleNamespace) -> None:
     from nonebot.adapters.onebot.v11 import Bot as OneBotBot
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent.agent import resolve_trigger
+    from src.plugins.yawn_core.yawn_agent.adapters.qq.agent import resolve_trigger
 
     class Bot:
         self_id = "100"
@@ -1173,8 +1208,8 @@ def test_reply_to_bot_detection_falls_back_to_direct_reply_chain_only() -> None:
     from nonebot.adapters.onebot.v11 import Bot as OneBotBot
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent.agent import resolve_trigger
-    from src.plugins.yawn_core.yawn_agent.message_parser import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.adapters.qq.agent import resolve_trigger
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
 
     class Bot:
         self_id = "100"
@@ -1241,7 +1276,7 @@ def test_bot_self_message_never_becomes_an_explicit_call() -> None:
     from nonebot.adapters.onebot.v11 import Bot as OneBotBot
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent.agent import resolve_trigger
+    from src.plugins.yawn_core.yawn_agent.adapters.qq.agent import resolve_trigger
 
     event = SimpleNamespace(
         get_user_id=lambda: "100",
@@ -1260,7 +1295,7 @@ def test_bot_self_message_never_becomes_an_explicit_call() -> None:
 
 def test_prompt_cache_key_includes_model_and_persona_version() -> None:
     _, _, build_messages = _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import prompt_cache_key
+    from src.plugins.yawn_core.yawn_agent.prompts.group import prompt_cache_key
 
     tools = [{"type": "function", "function": {"name": "send_text"}}]
     first, _ = build_messages(
@@ -1298,76 +1333,34 @@ class _FixedRoll:
         return self.value
 
 
-def _make_proactive_config(**overrides: object):
-    from types import SimpleNamespace
-    from typing import cast
+def _discussion_pace(gap: float = 40.0):
+    from src.plugins.yawn_core.yawn_agent.group.participation.timing import Pace
 
-    from src.plugins.yawn_core.data_models.group_agent_config import GroupAgentConfig
-
-    values: dict[str, object] = {
-        "group_id": 1,
-        "enabled": True,
-        "proactive_enabled": True,
-        "daily_limit": 30,
-        "cooldown_minutes": 8,
-        "idle_threshold_minutes": 15,
-        "proactive_probability": 0.35,
-        "proactive_active_enabled": True,
-        "proactive_active_probability": 0.25,
-        "proactive_active_window_minutes": 12,
-        "recent_response_fingerprints": [],
-        # Baseline proactive tests emulate a pre-P4 row after the P6 cleanup
-        # migration materializes its historical cadence into explicit v2 traits.
-        "persona_enabled": True,
-        "persona_profile": {
-            "schema_version": 2,
-            "preset_id": "natural",
-            "voice": {
-                "warmth": 2,
-                "humor": 1,
-                "directness": 2,
-                "verbosity": 1,
-                "expressiveness": 1,
-            },
-            "social": {
-                "sociability": 4,
-                "followup_tendency": 4,
-                "reaction_tendency": 2,
-            },
-        },
-    }
-    values.update(overrides)
-    return cast("GroupAgentConfig", SimpleNamespace(**values))
+    return Pace(people=2, turns=5, bot_turns=0, median_gap=gap, continuing=False)
 
 
 def test_persona_p4_sociability_narrows_runtime_participation_probability() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    quiet_profile = _make_structured_persona_config(
+    quiet = _make_structured_persona_config(
         preset_id="quiet_observer",
         sociability=0,
-        followup_tendency=0,
         reaction_tendency=1,
-    ).persona_profile
-    lively_profile = _make_structured_persona_config(
+    )
+    lively = _make_structured_persona_config(
         preset_id="lively_sidekick",
         sociability=4,
-        followup_tendency=3,
         reaction_tendency=4,
-    ).persona_profile
-    common = {
-        "persona_schema_version": 2,
-        "persona_enabled": True,
-        "persona_override": {},
-        "persona": "友好、自然、简洁的群友",
-        "persona_version": 4,
-    }
-    quiet = _make_proactive_config(persona_profile=quiet_profile, **common)
-    lively = _make_proactive_config(persona_profile=lively_profile, **common)
+    )
     now = now_beijing()
 
     active = ActivitySnapshot(
@@ -1376,9 +1369,13 @@ def test_persona_p4_sociability_narrows_runtime_participation_probability() -> N
         member_messages_60m=5,
         last_member_message_at=now - timedelta(minutes=3),
     )
-    assert should_proactively_speak(quiet, active, now, rng=_FixedRoll(0.1)) is None
+    pace = _discussion_pace()
     assert (
-        should_proactively_speak(lively, active, now, rng=_FixedRoll(0.1))
+        should_proactively_speak(quiet, active, now, pace=pace, rng=_FixedRoll(0.1))
+        is None
+    )
+    assert (
+        should_proactively_speak(lively, active, now, pace=pace, rng=_FixedRoll(0.1))
         == "active"
     )
 
@@ -1390,28 +1387,20 @@ def test_persona_p4_sociability_narrows_runtime_participation_probability() -> N
     )
     assert should_proactively_speak(quiet, warmup, now, rng=_FixedRoll(0.1)) is None
     assert (
-        should_proactively_speak(lively, warmup, now, rng=_FixedRoll(0.1))
-        == "warmup"
+        should_proactively_speak(lively, warmup, now, rng=_FixedRoll(0.1)) == "warmup"
     )
 
 
 def test_persona_p4_followup_prompt_exposes_behavior_without_relaxing_limits() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
+        build_user_prompt,
+    )
 
-    profile = _make_structured_persona_config(
+    config = _make_structured_persona_config(
         preset_id="quiet_observer",
         sociability=0,
-        followup_tendency=0,
         reaction_tendency=1,
-    ).persona_profile
-    config = _make_proactive_config(
-        persona_schema_version=2,
-        persona_profile=profile,
-        persona_enabled=True,
-        persona_override={},
-        persona="友好、自然、简洁的群友",
-        persona_version=4,
     )
     prompt = build_user_prompt("followup", config, turn=1)
     assert "尽量少抢话" in prompt
@@ -1424,10 +1413,14 @@ def test_proactive_active_mode_triggers_on_topic_gap() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    make_config = _make_proactive_config
     now = now_beijing()
     snapshot = ActivitySnapshot(
         last_message_at=now - timedelta(minutes=3),
@@ -1436,7 +1429,9 @@ def test_proactive_active_mode_triggers_on_topic_gap() -> None:
         last_member_message_at=now - timedelta(minutes=3),
     )
     assert (
-        should_proactively_speak(make_config(), snapshot, now, rng=_FixedRoll(0.0))
+        should_proactively_speak(
+            _group_config(), snapshot, now, pace=_discussion_pace(), rng=_FixedRoll(0.0)
+        )
         == "active"
     )
 
@@ -1445,10 +1440,14 @@ def test_proactive_active_mode_rejects_rushing_and_stale_gap() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    make_config = _make_proactive_config
     now = now_beijing()
 
     def snapshot(member_idle_minutes: float):
@@ -1459,29 +1458,33 @@ def test_proactive_active_mode_rejects_rushing_and_stale_gap() -> None:
             last_member_message_at=now - timedelta(minutes=member_idle_minutes),
         )
 
-    # 普通群真人消息刚发 15 秒：先等满 30 秒把零散消息合起来。
+    # 典型间隔 40 秒，等到 30 秒空隙再加入。
+    pace = _discussion_pace()
     assert (
         should_proactively_speak(
-            make_config(), snapshot(0.25), now, rng=_FixedRoll(0.0)
+            _group_config(), snapshot(0.25), now, pace=pace, rng=_FixedRoll(0.0)
         )
         is None
     )
     # 1 分钟插话窗口不再与 90 秒最小间隔形成永远不可达的死区。
     assert (
         should_proactively_speak(
-            make_config(proactive_active_window_minutes=1),
+            _group_config(proactive_active_window_minutes=1),
             snapshot(0.75),
             now,
+            pace=pace,
             rng=_FixedRoll(0.0),
         )
         == "active"
     )
     # 真人消息 13 分钟前：插话窗口(12 分钟)已过，也未到暖场阈值(15 分钟)。
     assert (
-        should_proactively_speak(make_config(), snapshot(13), now, rng=_FixedRoll(0.0))
+        should_proactively_speak(
+            _group_config(), snapshot(13), now, pace=pace, rng=_FixedRoll(0.0)
+        )
         is None
     )
-    # 窗口内有真人消息但 60 分钟总量不足：群里并没有在聊。
+    # 仅有聚合数据时不猜话轮。
     quiet = ActivitySnapshot(
         last_message_at=now - timedelta(minutes=3),
         last_agent_at=now - timedelta(minutes=40),
@@ -1489,9 +1492,10 @@ def test_proactive_active_mode_rejects_rushing_and_stale_gap() -> None:
         last_member_message_at=now - timedelta(minutes=3),
     )
     assert (
-        should_proactively_speak(make_config(), quiet, now, rng=_FixedRoll(0.0)) is None
+        should_proactively_speak(_group_config(), quiet, now, rng=_FixedRoll(0.0))
+        is None
     )
-    # 持续刷屏群无需等待 30 秒静默，否则高活跃群反而永远无法候选。
+    # 快速对话也保留最短空隙，不能靠刷屏绕开。
     busy = ActivitySnapshot(
         last_message_at=now - timedelta(seconds=2),
         last_agent_at=now - timedelta(minutes=40),
@@ -1500,16 +1504,30 @@ def test_proactive_active_mode_rejects_rushing_and_stale_gap() -> None:
         member_participants_5m=2,
         last_member_message_at=now - timedelta(seconds=2),
     )
+    fast = _discussion_pace(gap=4.0)
     assert (
-        should_proactively_speak(make_config(), busy, now, rng=_FixedRoll(0.0))
+        should_proactively_speak(
+            _group_config(), busy, now, pace=fast, rng=_FixedRoll(0.0)
+        )
+        is None
+    )
+    assert (
+        should_proactively_speak(
+            _group_config(),
+            busy,
+            now + timedelta(seconds=4),
+            pace=fast,
+            rng=_FixedRoll(0.0),
+        )
         == "active"
     )
     # 插话开关关闭后只剩暖场路径。
     assert (
         should_proactively_speak(
-            make_config(proactive_active_enabled=False),
+            _group_config(proactive_active_enabled=False),
             snapshot(3),
             now,
+            pace=pace,
             rng=_FixedRoll(0.0),
         )
         is None
@@ -1520,8 +1538,13 @@ def test_proactive_policy_stops_when_participation_is_disabled() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
     now = now_beijing()
     snapshot = ActivitySnapshot(
@@ -1532,7 +1555,7 @@ def test_proactive_policy_stops_when_participation_is_disabled() -> None:
     )
     assert (
         should_proactively_speak(
-            _make_proactive_config(proactive_enabled=False),
+            _group_config(proactive_enabled=False),
             snapshot,
             now,
             rng=_FixedRoll(0.0),
@@ -1545,10 +1568,14 @@ def test_proactive_warmup_mode_triggers_after_idle_threshold() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    make_config = _make_proactive_config
     now = now_beijing()
     snapshot = ActivitySnapshot(
         last_message_at=now - timedelta(minutes=40),
@@ -1557,12 +1584,12 @@ def test_proactive_warmup_mode_triggers_after_idle_threshold() -> None:
         last_member_message_at=now - timedelta(minutes=40),
     )
     assert (
-        should_proactively_speak(make_config(), snapshot, now, rng=_FixedRoll(0.0))
+        should_proactively_speak(_group_config(), snapshot, now, rng=_FixedRoll(0.0))
         == "warmup"
     )
     # 概率骰子未中时同样场景不触发。
     assert (
-        should_proactively_speak(make_config(), snapshot, now, rng=_FixedRoll(0.99))
+        should_proactively_speak(_group_config(), snapshot, now, rng=_FixedRoll(0.99))
         is None
     )
 
@@ -1571,10 +1598,14 @@ def test_proactive_rejects_cooldown_and_daily_limit() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    make_config = _make_proactive_config
     now = now_beijing()
     # 主动→主动冷却看 last_proactive_at：5 分钟前主动过、冷却 8 分钟，拒绝。
     cooling = ActivitySnapshot(
@@ -1583,7 +1614,7 @@ def test_proactive_rejects_cooldown_and_daily_limit() -> None:
         last_proactive_at=now - timedelta(minutes=5),
     )
     assert (
-        should_proactively_speak(make_config(), cooling, now, rng=_FixedRoll(0.0))
+        should_proactively_speak(_group_config(), cooling, now, rng=_FixedRoll(0.0))
         is None
     )
     exhausted = ActivitySnapshot(
@@ -1592,7 +1623,7 @@ def test_proactive_rejects_cooldown_and_daily_limit() -> None:
         proactive_today=30,
     )
     assert (
-        should_proactively_speak(make_config(), exhausted, now, rng=_FixedRoll(0.0))
+        should_proactively_speak(_group_config(), exhausted, now, rng=_FixedRoll(0.0))
         is None
     )
 
@@ -1601,10 +1632,14 @@ def test_proactive_post_reply_guard_short_and_decoupled() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import should_proactively_speak
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive import (
+        should_proactively_speak,
+    )
 
-    make_config = _make_proactive_config
     now = now_beijing()
 
     def chatting(last_agent_minutes: float):
@@ -1616,17 +1651,25 @@ def test_proactive_post_reply_guard_short_and_decoupled() -> None:
         )
 
     # 被@答话在 8 分钟前：已超出 5 分钟短守卫，不再封锁主动插话
-    #（旧逻辑会被整个 20 分钟冷却挡掉）。
+    # （旧逻辑会被整个 20 分钟冷却挡掉）。
     assert (
         should_proactively_speak(
-            make_config(), chatting(8), now, rng=_FixedRoll(0.0)
+            _group_config(),
+            chatting(8),
+            now,
+            pace=_discussion_pace(),
+            rng=_FixedRoll(0.0),
         )
         == "active"
     )
     # 被动回复 3 分钟前：短守卫期内，拒绝。
     assert (
         should_proactively_speak(
-            make_config(), chatting(3), now, rng=_FixedRoll(0.0)
+            _group_config(),
+            chatting(3),
+            now,
+            pace=_discussion_pace(),
+            rng=_FixedRoll(0.0),
         )
         is None
     )
@@ -1636,14 +1679,16 @@ def test_warmup_probability_ramps_with_idle_and_caps() -> None:
     _load_agent_modules()
     from datetime import timedelta
 
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import (
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        now_beijing,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
         should_proactively_speak,
         warmup_probability,
     )
 
-    make_config = _make_proactive_config
-    config = make_config()
+    config = _group_config()
     now = now_beijing()
     threshold = int(config.idle_threshold_minutes) * 60
     # 阈值时为基准值，两倍阈值翻倍到 0.7 后封顶 0.6。
@@ -1660,13 +1705,13 @@ def test_warmup_probability_ramps_with_idle_and_caps() -> None:
 
     assert (
         should_proactively_speak(
-            make_config(), frozen(15), now, rng=_FixedRoll(0.5)
+            _group_config(), frozen(15), now, rng=_FixedRoll(0.5)
         )
         is None
     )
     assert (
         should_proactively_speak(
-            make_config(), frozen(30), now, rng=_FixedRoll(0.5)
+            _group_config(), frozen(30), now, rng=_FixedRoll(0.5)
         )
         == "warmup"
     )
@@ -1674,21 +1719,19 @@ def test_warmup_probability_ramps_with_idle_and_caps() -> None:
 
 def test_skip_backoff_leaves_half_cooldown() -> None:
     _load_agent_modules()
-    from datetime import timedelta
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
+        active_retry_minutes,
+    )
 
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.proactive import _skip_backoff_timestamp
-
-    now = now_beijing()
     # 默认 8 分钟冷却：跳过后剩余 4 分钟，而不是整个冷却期。
-    assert _skip_backoff_timestamp(now, 8) == now - timedelta(minutes=4)
+    assert active_retry_minutes(8) == 4
     # 冷却配得极短时退避也不低于 2 分钟。
-    assert _skip_backoff_timestamp(now, 0) == now + timedelta(minutes=2)
+    assert active_retry_minutes(0) == 2
 
 
 def test_proactive_decision_parses_speak_true() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply(
         '{"speak": true, "topic": "周末爬山", "reason": "话题正热", '
@@ -1703,7 +1746,7 @@ def test_proactive_decision_parses_speak_true() -> None:
 
 def test_proactive_decision_accepts_structured_reply_at_face_message() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply(
         '{"action":"speak","speak":true,"topic":"接话","reason":"回应刚才的人",'
@@ -1722,14 +1765,14 @@ def test_proactive_decision_accepts_structured_reply_at_face_message() -> None:
         "text",
         "face",
     ]
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import _JSON_PROTOCOL
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import _JSON_PROTOCOL
 
     assert "message" in _JSON_PROTOCOL
 
 
 def test_proactive_decision_parses_speak_false_with_reason() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply(
         '{"speak": false, "topic": "两人争论配置", "reason": "正在争论", "text": ""}'
@@ -1743,7 +1786,7 @@ def test_proactive_decision_parses_speak_false_with_reason() -> None:
 
 def test_proactive_decision_tolerates_code_fence_json() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply(
         '```json\n{"speak": true, "topic": "晚饭", '
@@ -1756,7 +1799,7 @@ def test_proactive_decision_tolerates_code_fence_json() -> None:
 
 def test_proactive_decision_supports_wait_and_close_actions() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     waiting = _decide_proactive_reply(
         '{"action":"wait","speak":false,"reason":"群友正在互聊","text":""}'
@@ -1772,7 +1815,7 @@ def test_proactive_decision_supports_wait_and_close_actions() -> None:
 
 def test_proactive_decision_speak_true_without_text_is_skipped() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply('{"speak": true, "text": "  "}')
     assert decision.should_speak is False
@@ -1781,7 +1824,7 @@ def test_proactive_decision_speak_true_without_text_is_skipped() -> None:
 
 def test_proactive_decision_rejects_broken_json_fragment() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     # 疑似 JSON 的碎片不可发到群里，只能静默跳过。
     assert _decide_proactive_reply('{"speak": tru').should_speak is False
@@ -1791,7 +1834,7 @@ def test_proactive_decision_rejects_broken_json_fragment() -> None:
 
 def test_proactive_decision_falls_back_to_plain_text() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive import _decide_proactive_reply
+    from src.plugins.yawn_core.yawn_agent.group.proactive import _decide_proactive_reply
 
     decision = _decide_proactive_reply(" 这模型没走 JSON 协议，直接说了一句 ")
     assert decision.should_speak is True
@@ -1801,7 +1844,7 @@ def test_proactive_decision_falls_back_to_plain_text() -> None:
 
 def test_proactive_prompts_declare_json_protocol_and_silence() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import (
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
         _ACTIVE_INTERJECT_PROMPT,
         _JSON_PROTOCOL,
         _WARMUP_PROMPT,
@@ -1819,9 +1862,11 @@ def test_proactive_prompts_declare_json_protocol_and_silence() -> None:
 
 def test_followup_prompt_uses_memory_naturally_and_can_wait() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
+        build_user_prompt,
+    )
 
-    prompt = build_user_prompt("followup", _make_proactive_config(), turn=2)
+    prompt = build_user_prompt("followup", _group_config(), turn=2)
     for phrase in ("群总结", "人物画像", "人物关系", "自然隐式", "当前消息"):
         assert phrase in prompt
     assert "wait" in prompt
@@ -1833,9 +1878,11 @@ def test_followup_prompt_uses_memory_naturally_and_can_wait() -> None:
 
 def test_proactive_user_prompt_injects_recent_lines() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.proactive_policy import build_user_prompt
+    from src.plugins.yawn_core.yawn_agent.group.proactive_policy import (
+        build_user_prompt,
+    )
 
-    config = _make_proactive_config(
+    config = _group_config(
         recent_response_fingerprints=[
             {"text": "早期的一条", "at": "t0", "input": "proactive"},
             {"text": "昨天聊游戏时说的", "at": "t1", "input": "proactive"},
@@ -1848,7 +1895,7 @@ def test_proactive_user_prompt_injects_recent_lines() -> None:
     assert "对话路径的回复" not in prompt
     assert "不要重复相近的说法" in prompt
     # 没有近期主动发言时不注入该段。
-    bare = build_user_prompt("warmup", _make_proactive_config())
+    bare = build_user_prompt("warmup", _group_config())
     assert "最近主动发言过" not in bare
 
 
@@ -1858,7 +1905,7 @@ async def test_proactive_generation_uses_light_task_and_safe_budget(
 ) -> None:
     _load_agent_modules()
     from src.plugins.yawn_core.llm import NO_OUTPUT_LIMIT
-    from src.plugins.yawn_core.yawn_agent import proactive
+    from src.plugins.yawn_core.yawn_agent.group import proactive
 
     calls: list[dict[str, object]] = []
 
@@ -1880,6 +1927,20 @@ async def test_proactive_generation_uses_light_task_and_safe_budget(
     assert {call["timeout"] for call in calls} == {proactive._PROACTIVE_TIMEOUT_SECONDS}
 
 
+def _image_turn(text: str):
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.media.inputs import MediaInput
+
+    image = MediaInput(
+        kind="image",
+        content_hash="a" * 64,
+        mime_type="image/png",
+        local_path=None,
+        data=b"image",
+    )
+    return NormalizedMessage(plain_text=text, segments=[]), image
+
+
 @pytest.mark.asyncio
 async def test_unsupported_dialogue_profile_preflights_images_through_caption_task(
     monkeypatch: pytest.MonkeyPatch,
@@ -1887,9 +1948,9 @@ async def test_unsupported_dialogue_profile_preflights_images_through_caption_ta
     from types import SimpleNamespace
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
-    normalized = SimpleNamespace(prompt_text=lambda: "看看这张图")
+    normalized, image = _image_turn("看看这张图")
 
     async def describe(*_args: object, **_kwargs: object) -> str:
         return "[图片转述] 一只猫"
@@ -1904,10 +1965,10 @@ async def test_unsupported_dialogue_profile_preflights_images_through_caption_ta
         1,
         normalized,
         object(),
-        object(),
-        [{"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}}],
+        _group_config(media_cache_enabled=False),
+        [image],
         [],
-        ["digest"],
+        [image.content_hash],
     )
 
     assert "[图片转述] 一只猫" in prompt
@@ -1918,10 +1979,8 @@ async def test_unsupported_dialogue_profile_preflights_images_through_caption_ta
 async def test_image_caption_uses_configured_image_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import media_caption
+    from src.plugins.yawn_core.yawn_agent.media import caption as media_caption
 
     captured: dict[str, object] = {}
 
@@ -1930,20 +1989,9 @@ async def test_image_caption_uses_configured_image_task(
         return "一只猫"
 
     monkeypatch.setattr(media_caption, "complete", complete)
-    from src.plugins.yawn_core.yawn_agent.media import MediaInput
-
+    normalized, image = _image_turn("这是什么")
     result = await media_caption._caption_single_image(
-        1,
-        SimpleNamespace(prompt_text=lambda: "这是什么"),
-        MediaInput(
-            kind="image",
-            content_hash="d" * 64,
-            mime_type="image/png",
-            local_path=None,
-            data=b"x",
-        ),
-        object(),
-        SimpleNamespace(media_cache_enabled=False),
+        1, normalized, image, object(), _group_config(media_cache_enabled=False)
     )
 
     assert result == "一只猫"
@@ -1957,16 +2005,9 @@ async def test_auto_dialogue_routes_images_through_distinct_vision_task(
     from types import SimpleNamespace
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
-    from src.plugins.yawn_core.yawn_agent.media import MediaInput
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
-    media_input = MediaInput(
-        kind="image",
-        content_hash="a" * 64,
-        mime_type="image/png",
-        local_path=None,
-        data=b"image",
-    )
+    normalized, media_input = _image_turn("这张图片怎么样？")
 
     def resolve(task: str) -> SimpleNamespace:
         if task == "agent_dialogue":
@@ -1990,9 +2031,9 @@ async def test_auto_dialogue_routes_images_through_distinct_vision_task(
 
     prompt, blocks = await dialogue._prepare_media_prompt(
         1,
-        SimpleNamespace(prompt_text=lambda: "这张图片怎么样？"),
+        normalized,
         object(),
-        SimpleNamespace(media_cache_enabled=False),
+        _group_config(media_cache_enabled=False),
         [media_input],
         [],
         [media_input.content_hash],
@@ -2004,7 +2045,7 @@ async def test_auto_dialogue_routes_images_through_distinct_vision_task(
 
 def test_conversation_batch_deadline_uses_quiet_or_hard_limit() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import conversation
+    from src.plugins.yawn_core.yawn_agent.group import conversation
 
     session = conversation.ConversationSession(
         session_id=1,
@@ -2025,7 +2066,7 @@ def test_conversation_turn_limit_closes_session() -> None:
     _load_agent_modules()
     import time
 
-    from src.plugins.yawn_core.yawn_agent import conversation
+    from src.plugins.yawn_core.yawn_agent.group import conversation
 
     conversation.reset_for_tests()
     now = time.monotonic()
@@ -2038,7 +2079,7 @@ def test_conversation_turn_limit_closes_session() -> None:
 
 def test_close_group_conversations_only_closes_target_group() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import conversation
+    from src.plugins.yawn_core.yawn_agent.group import conversation
 
     conversation.reset_for_tests()
     conversation.mark_bot_reply(9, 100, topic="测试", source="test")
@@ -2054,8 +2095,8 @@ def test_close_group_conversations_only_closes_target_group() -> None:
 
 def test_conversation_evaluation_and_wait_limits() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import conversation
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import conversation
 
     def batch() -> Any:
         current = conversation.current_conversation(9, 100)
@@ -2115,8 +2156,8 @@ async def test_conversation_batches_messages_and_preserves_next_batch(
     _load_agent_modules()
     import asyncio
 
-    from src.plugins.yawn_core.yawn_agent import conversation, proactive
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import conversation, proactive
 
     await conversation.shutdown_conversations()
     monkeypatch.setattr(conversation, "CONVERSATION_QUIET_SECONDS", 0.01)
@@ -2174,8 +2215,8 @@ async def test_explicit_trigger_cancels_only_unselected_auto_batch(
     _load_agent_modules()
     import asyncio
 
-    from src.plugins.yawn_core.yawn_agent import conversation, proactive
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import conversation, proactive
 
     await conversation.shutdown_conversations()
     monkeypatch.setattr(conversation, "CONVERSATION_QUIET_SECONDS", 0.01)
@@ -2262,7 +2303,7 @@ def test_deterministic_reply_covers_no_ai_intents() -> None:
     """没配 AI_API_KEY 时，常见提问也要给出有用回答而不是同一句"有点忙"。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     assert dialogue._deterministic_reply("你好呀") == "我在呀，有事直接说～"
     assert dialogue._deterministic_reply("谢谢你") == "不客气～"
@@ -2277,7 +2318,7 @@ def test_deterministic_reply_answers_time_and_date_locally() -> None:
     """时间/日期不需要 AI，本地直接答。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue, turn_fallbacks
+    from src.plugins.yawn_core.yawn_agent.group import dialogue, turn_fallbacks
 
     now = dialogue.now_beijing()
     time_reply = dialogue._deterministic_reply("现在几点了")
@@ -2294,7 +2335,7 @@ def test_fallback_notice_rotates_per_group() -> None:
     """同一群连续降级不会收到同一句；不同群各自独立轮换。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import turn_fallbacks
+    from src.plugins.yawn_core.yawn_agent.group import turn_fallbacks
 
     turn_fallbacks._FALLBACK_CURSOR.clear()
     try:
@@ -2312,7 +2353,7 @@ def test_fallback_cursor_is_bounded() -> None:
     """群数很多时游标表不能无界增长。"""
 
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import turn_fallbacks
+    from src.plugins.yawn_core.yawn_agent.group import turn_fallbacks
 
     turn_fallbacks._FALLBACK_CURSOR.clear()
     try:

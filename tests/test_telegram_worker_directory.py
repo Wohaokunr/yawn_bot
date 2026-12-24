@@ -36,11 +36,16 @@ async def test_directory_grant_through_worker(  # noqa: PLR0915
     project: bool,
     revoke: bool,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_computer, private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import (
+        computer as private_computer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tasks as private_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     scope = _scope("39")
     current, allowed = AsyncMock(return_value=True), AsyncMock(return_value=True)
@@ -123,7 +128,7 @@ async def test_directory_grant_through_worker(  # noqa: PLR0915
         if project
         else _TEXT
     )
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path,
         scope,
         10,
@@ -167,10 +172,11 @@ async def test_directory_grant_through_worker(  # noqa: PLR0915
 async def test_directory_is_explicit_and_never_a_scheduled_grant(
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_background_tasks as bg
-    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
-        directory_grant,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import file_grants
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as bg,
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import worker_tools
 
     current = AsyncMock(return_value=True)
     complete = AsyncMock(
@@ -196,7 +202,7 @@ async def test_directory_is_explicit_and_never_a_scheduled_grant(
         "out\\a",
         True,
     ):
-        assert directory_grant(folder) is None
+        assert worker_tools.directory_grant(folder) is None
     mixed = _project_message(
         [
             {
@@ -211,7 +217,7 @@ async def test_directory_is_explicit_and_never_a_scheduled_grant(
     )
     assert replace(inbox, text=mixed).goal is None
     assert (
-        bg.parse_scoped_computer_grant(
+        file_grants.parse_scoped_computer_grant(
             json.dumps({"action": "list", "prefix": _FOLDER})
         )
         is None

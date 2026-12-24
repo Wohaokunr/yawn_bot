@@ -31,15 +31,17 @@ async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_text_pilot as module
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_pilot as module,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -57,7 +59,7 @@ async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
     def put(bot_id: str, mapping: int, title: str) -> None:
         scope = TelegramTextHistoryKey(
             int(bot_id),
-            TelegramPrivateAgentIdentity(
+            agent_identity.TelegramPrivateAgentIdentity(
                 ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID)),
                 mapping,
             ),
@@ -117,7 +119,7 @@ async def test_agenda_route_returns_same_identity_only_and_rechecks_guest(
 async def test_enrolled_private_todos_use_the_shared_organizer(
     pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as agenda
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import agenda
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -190,7 +192,7 @@ async def test_registered_todo_deadlines_use_beijing_days_without_scheduling(
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         load_telegram_private_agenda,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -248,17 +250,17 @@ async def test_settings_commands_only_update_the_active_dm_profile(  # noqa: PLR
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_persona
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotEnrollment,
         TelegramPrivatePilotSettings,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         load_telegram_private_profile,
         load_telegram_turn_profile,
         provision_telegram_private_profile,
     )
+    from src.plugins.yawn_core.yawn_agent.private import persona as private_persona
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     policy = private_persona.PersonaPolicy(self_edit_daily=1)
@@ -329,7 +331,7 @@ async def test_task_priority_and_completed_cleanup_follow_original_qq_rules(  # 
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as agenda
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import agenda
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -398,11 +400,11 @@ async def test_native_chat_style_is_used_by_the_shared_private_context(
     from openai.types.chat import ChatCompletionMessage
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotEnrollment,
         TelegramPrivatePilotSettings,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         provision_telegram_private_profile,
     )
@@ -457,7 +459,8 @@ async def test_native_chat_style_is_used_by_the_shared_private_context(
         await send("/聊天偏好 免打扰 23:00-07:00", 29)
         await send("/聊天偏好 主动提议 关闭", 30)
         await send("/聊天偏好 查看", 31)
-        assert "主动消息：关闭；免打扰（北京时间）：23:00-07:00" in sent[-1]["text"]
+        assert "主动消息：允许；主动提议：关闭" in sent[-1]["text"]
+        assert "免打扰（北京时间）：23:00-07:00" in sent[-1]["text"]
         assert not seen
 
         await send("你好", 32)

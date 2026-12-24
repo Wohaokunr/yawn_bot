@@ -16,16 +16,17 @@ import pytest
 from test_private_agent import USER, _message, _private_event, bridge, pagent
 
 _PKG = "src.plugins.yawn_core"
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
-worker = importlib.import_module(f"{_PKG}.yawn_agent.private_worker")
-delivery = importlib.import_module(f"{_PKG}.yawn_agent.private_delivery")
-computer = importlib.import_module(f"{_PKG}.yawn_agent.private_computer")
-policy = importlib.import_module(f"{_PKG}.yawn_agent.sandbox_policy")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
+reports = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.reports")
+worker = importlib.import_module(f"{_PKG}.yawn_agent.private.worker")
+delivery = importlib.import_module(f"{_PKG}.yawn_agent.private.delivery")
+computer = importlib.import_module(f"{_PKG}.yawn_agent.private.computer")
+policy = importlib.import_module(f"{_PKG}.yawn_agent.sandbox.policy")
 ai_chat = importlib.import_module(f"{_PKG}.ai_chat")
 chat_state = importlib.import_module(f"{_PKG}.chat_state")
-tool_args = importlib.import_module(f"{_PKG}.yawn_agent.tool_args")
+tool_args = importlib.import_module(f"{_PKG}.yawn_agent.tools.args")
 
 HEALTHY = {
     "ok": True,
@@ -45,8 +46,8 @@ def _isolated(tmp_path, monkeypatch):
     bridge.reset_state_for_tests()
     bridge.register_private_handler(pagent.handle_private_turn)
     ptasks.reset_state_for_tests()
-    ptasks.register_reporter(None, None)
-    monkeypatch.setattr(ptasks, "_quiet", lambda _uid, _now: False)
+    reports.register_reporter(None, None)
+    monkeypatch.setattr(reports, "quiet", lambda _uid, _now: False)
     cfg = ptasks.private_agent_config
     monkeypatch.setattr(cfg, "private_agent_progress_min_gap_seconds", 0)
     monkeypatch.setattr(cfg, "private_agent_report_batch_seconds", 0)
@@ -60,7 +61,7 @@ def _isolated(tmp_path, monkeypatch):
     for runner in list(ptasks._running.values()):
         runner.cancel()
     ptasks.reset_state_for_tests()
-    ptasks.register_reporter(pagent.report_task, pagent.notify_progress)
+    reports.register_reporter(pagent.report_task, pagent.notify_progress)
     bridge.reset_state_for_tests()
     bridge.register_private_handler(pagent.handle_private_turn)
 
@@ -345,7 +346,7 @@ class _Recorder:
 @pytest.fixture
 def recorder():
     rec = _Recorder()
-    ptasks.register_reporter(rec.report, rec.notify)
+    reports.register_reporter(rec.report, rec.notify)
     return rec
 
 
@@ -416,8 +417,8 @@ async def test_delegate_progress_done_report(monkeypatch, recorder) -> None:
 
 @pytest.mark.asyncio
 async def test_progress_suppressed_in_quiet_hours_and_report_held(monkeypatch, recorder) -> None:
-    monkeypatch.setattr(ptasks, "_quiet", lambda _uid, _now: True)
-    monkeypatch.setattr(ptasks, "QUIET_GRACE", timedelta(seconds=-1))
+    monkeypatch.setattr(reports, "quiet", lambda _uid, _now: True)
+    monkeypatch.setattr(reports, "QUIET_GRACE", timedelta(seconds=-1))
     _worker_script(
         monkeypatch,
         [
@@ -429,10 +430,10 @@ async def test_progress_suppressed_in_quiet_hours_and_report_held(monkeypatch, r
     await _settle()
     assert recorder.progress == [] and recorder.reports == []
     assert ptasks.get_task(USER, "t1")["held"] is True
-    monkeypatch.setattr(ptasks, "_quiet", lambda _uid, _now: False)
-    assert await ptasks.flush_held(pagent.now_beijing()) == 1
+    monkeypatch.setattr(reports, "quiet", lambda _uid, _now: False)
+    assert await reports.flush_held(pagent.now_beijing()) == 1
     assert len(recorder.reports) == 1
-    assert await ptasks.flush_held(pagent.now_beijing()) == 0
+    assert await reports.flush_held(pagent.now_beijing()) == 0
 
 
 @pytest.mark.asyncio
@@ -596,7 +597,7 @@ async def test_worker_rejects_tools_outside_toolset(monkeypatch) -> None:
 async def test_scoped_worker_uses_original_finish_without_qq_state_or_side_effects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.prompt_sections import (
+    from src.plugins.yawn_core.yawn_agent.prompts.sections import (
         current_private_user,
         use_private_user,
     )
@@ -638,14 +639,14 @@ async def test_scoped_worker_uses_original_finish_without_qq_state_or_side_effec
 
 def test_fallback_report_and_claim_guard() -> None:
     done = {"title": "画图", "status": "done", "summary": "好了", "files": ["sandbox:out/a.png"]}
-    assert "[图片:sandbox:out/a.png]" in pagent.fallback_report(done)
+    assert "[图片:sandbox:out/a.png]" in ptasks.reports.fallback_report(done)
     blocked = {"title": "查天气", "status": "blocked", "question": "哪三个城市？", "id": "t1"}
-    assert "哪三个城市" in pagent.fallback_report(blocked)
-    assert "小助手" not in pagent.fallback_report(blocked)
-    assert "「" not in pagent.fallback_report(done)
-    assert pagent.report_payload(blocked)["status"] == "waiting_for_you"
+    assert "哪三个城市" in ptasks.reports.fallback_report(blocked)
+    assert "小助手" not in ptasks.reports.fallback_report(blocked)
+    assert "「" not in ptasks.reports.fallback_report(done)
+    assert ptasks.reports.report_payload(blocked)["status"] == "waiting_for_you"
     failed = {"title": "x", "status": "failed", "error": "超时"}
-    assert pagent.report_payload(failed)["reason"] == "超时"
+    assert ptasks.reports.report_payload(failed)["reason"] == "超时"
 
 
 def test_private_data_wipe_cancels_tasks() -> None:
@@ -665,3 +666,55 @@ def test_reply_cap_preserves_all_requested_artifacts() -> None:
     _, capped = delivery.plan_private_reply("".join(f"[图片:sandbox:{n}.png]" for n in range(8)))
     assert len(capped) == delivery.MAX_MESSAGES
     assert "3 个附件或表情未发送" in capped[0].value
+
+
+def _project_at(status: str) -> None:
+    def create(record):
+        record["tasks"].append({
+            "id": "t1", "project": "P1", "member": "调研", "status": status,
+            "created_at": "2025-01-01 10:00:00", "question": "看哪两个城市？", "summary": "周末晴",
+        })
+        record["projects"].append({
+            "id": "P1", "title": "天气比较", "members": ["t1"],
+            "created_at": "2025-01-01 10:00:00", "status": "running",
+        })
+
+    store.update(USER, create)
+
+
+@pytest.mark.asyncio
+async def test_project_member_question_reaches_user_but_member_result_does_not(recorder) -> None:
+    _project_at("blocked")
+    assert await reports.deliver_report(USER, "t1")
+    assert recorder.reports[0]["question"] == "看哪两个城市？"
+    ptasks._update_task(USER, "t1", status="done")
+    assert not await reports.deliver_report(USER, "t1")
+    assert len(recorder.reports) == 1
+
+
+@pytest.mark.asyncio
+async def test_project_report_waits_for_quiet_end_and_flushes_once(monkeypatch, recorder) -> None:
+    _project_at("done")
+    monkeypatch.setattr(reports, "quiet", lambda _uid, _now: True)
+    await ptasks._advance_project(USER, "P1")
+    assert not recorder.reports
+    assert await reports.flush_held(pagent.now_beijing()) == 0
+    monkeypatch.setattr(reports, "quiet", lambda _uid, _now: False)
+    assert await reports.flush_held(pagent.now_beijing()) == 1
+    assert await reports.flush_held(pagent.now_beijing()) == 0
+    assert [row["id"] for row in recorder.reports] == ["P1"]
+
+
+@pytest.mark.asyncio
+async def test_report_receipt_does_not_ack_a_later_task_state() -> None:
+    store.update(USER, lambda rec: rec["tasks"].append(
+        {"id": "t1", "status": "blocked", "question": "看哪两个城市？"}
+    ))
+
+    async def finish_while_waiting(bot, user_id, task):
+        ptasks._update_task(USER, "t1", status="done", summary="已比较")
+        return True
+
+    reports.register_reporter(finish_while_waiting)
+    assert await reports.deliver_report(USER, "t1")
+    assert [r["status"] for r in reports.unreported_results(USER)] == ["done"]

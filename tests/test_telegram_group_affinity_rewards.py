@@ -29,10 +29,13 @@ async def test_group_quote_and_scoped_reward(  # noqa: C901, PLR0915
     from src.plugins.yawn_core import telegram_group
     from src.plugins.yawn_core.data_models.group_gift_receipt import GroupGiftReceipt
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_affinity_rewards as rewards,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        affinity_rewards as rewards,
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     h = harness
     today = datetime(2026, 12, 3, 12, tzinfo=timezone(timedelta(hours=8)))

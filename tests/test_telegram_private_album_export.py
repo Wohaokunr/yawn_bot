@@ -61,16 +61,16 @@ def source(wire: Any) -> tuple[Any, Any, Any]:
     )
     from src.plugins.yawn_core.platform.message import Attachment, AttachmentKind
     from src.plugins.yawn_core.platform.telegram_album import AlbumKey, AlbumPart
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
     bot = wire[0]._bot
     identity = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID))
-    actor = TelegramPrivateAgentIdentity(identity, _STORAGE_ID)
+    actor = agent_identity.TelegramPrivateAgentIdentity(identity, _STORAGE_ID)
     return (
         TelegramTextHistoryKey(int(bot.self_id), actor),
         AlbumKey(int(bot.self_id), TELEGRAM_ID, _ALBUM),
@@ -111,20 +111,20 @@ def source(wire: Any) -> tuple[Any, Any, Any]:
 async def test_quote_must_match_exact_native_album_and_attachment(
     wire: Any, source: tuple[Any, Any, Any], key: str, value: object
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_album_export import (
-        TelegramPrivateAlbumExport,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        album_export,
+        attachment_export,
     )
 
-    album = TelegramPrivateAlbumExport()
+    album = album_export.TelegramPrivateAlbumExport()
     owner, _, _ = source
     album.remember(*source)
     outbound, calls, _ = wire
     raw = _photo(0)
     raw[key] = value
-    with pytest.raises(TelegramAttachmentExportNotice, match="请在 30 秒内"):
+    with pytest.raises(
+        attachment_export.TelegramAttachmentExportNotice, match="请在 30 秒内"
+    ):
         await album.send(
             outbound._bot,
             _parsed(raw),
@@ -141,10 +141,10 @@ async def test_cancelled_collection_cannot_rebind_an_earlier_photo(
 ) -> None:
     from dataclasses import replace
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media_turn import (
         TelegramPrivateMediaTurn,
         private_media_input,
     )
@@ -171,7 +171,7 @@ async def test_cancelled_collection_cannot_rebind_an_earlier_photo(
     with pytest.raises(asyncio.CancelledError):
         await first
     await collect(1, remapped)
-    with pytest.raises(TelegramAttachmentExportNotice, match="请在"):
+    with pytest.raises(attachment_export.TelegramAttachmentExportNotice, match="请在"):
         await turn.album_export.send(
             bot, _parsed(_photo(1)), remapped, before_attempt=allowed
         )
@@ -184,9 +184,11 @@ async def test_expired_or_changed_account_never_reuses_candidates(
 ) -> None:
     from dataclasses import replace
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_album_export as module
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        album_export as module,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     album = module.TelegramPrivateAlbumExport()
@@ -197,7 +199,7 @@ async def test_expired_or_changed_account_never_reuses_candidates(
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert not album._candidates
-    with pytest.raises(TelegramAttachmentExportNotice, match="请在"):
+    with pytest.raises(attachment_export.TelegramAttachmentExportNotice, match="请在"):
         await album.send(
             outbound._bot,
             _parsed(_photo(1)),
@@ -209,7 +211,7 @@ async def test_expired_or_changed_account_never_reuses_candidates(
     remapped = replace(
         owner, actor=replace(owner.actor, storage_user_id=_STORAGE_ID + 1)
     )
-    with pytest.raises(TelegramAttachmentExportNotice, match="请在"):
+    with pytest.raises(attachment_export.TelegramAttachmentExportNotice, match="请在"):
         await album.send(
             outbound._bot,
             _parsed(_photo(0)),
@@ -238,9 +240,11 @@ async def test_preflights_per_photo_and_total_size_before_any_download(
 ) -> None:
     from dataclasses import replace
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_album_export as module
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        album_export as module,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     album = module.TelegramPrivateAlbumExport()
@@ -260,7 +264,7 @@ async def test_preflights_per_photo_and_total_size_before_any_download(
     download = AsyncMock()
     monkeypatch.setattr(module.TelegramFileDownload, "download", download)
     outbound, calls, _ = wire
-    with pytest.raises(TelegramAttachmentExportNotice, match=message):
+    with pytest.raises(attachment_export.TelegramAttachmentExportNotice, match=message):
         await album.send(
             outbound._bot,
             _parsed(_photo(0)),
@@ -278,9 +282,11 @@ async def test_authorization_revoked_after_downloads_blocks_album_at_wire(
     from src.plugins.yawn_core.platform.telegram_rate_limit import (
         TelegramOutboundAuthorizationError,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_album_export as module
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        album_export as module,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     album = module.TelegramPrivateAlbumExport()
@@ -294,7 +300,7 @@ async def test_authorization_revoked_after_downloads_blocks_album_at_wire(
     with pytest.raises(TelegramOutboundAuthorizationError):
         await album.send(outbound._bot, _parsed(_photo(0)), owner, before_attempt=guard)
     assert download.await_count == len(_IDS) and not calls
-    with pytest.raises(TelegramAttachmentExportNotice, match="请在"):
+    with pytest.raises(attachment_export.TelegramAttachmentExportNotice, match="请在"):
         await album.send(
             outbound._bot,
             _parsed(_photo(0)),
@@ -317,16 +323,16 @@ async def test_registered_album_reply_checks_budget_then_sends_native_order(  # 
 ) -> None:
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_album_export as delivery,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        album_export as delivery,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_media_turn as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        media_turn as media,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         TelegramPreparedPhotoAlbum,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot

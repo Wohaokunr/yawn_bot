@@ -28,16 +28,18 @@ if (
 ):
     nonebot.load_from_toml("pyproject.toml")
 
-from src.plugins.yawn_core.yawn_agent import (
+from src.plugins.yawn_core.yawn_agent.adapters.qq import (
     capabilities,
     commands,
-    dialogue_runtime_support,
-    message_parser,
     outbound,
-    tools,
 )
+from src.plugins.yawn_core.yawn_agent.group import messages
+from src.plugins.yawn_core.yawn_agent.group import (
+    runtime_support as dialogue_runtime_support,
+)
+from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
-memory = importlib.import_module("src.plugins.yawn_core.yawn_agent.memory")
+memory = importlib.import_module("src.plugins.yawn_core.yawn_agent.memory.compaction")
 models = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory")
 message_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_message"
@@ -375,14 +377,15 @@ async def test_recent_group_messages_skip_opted_out_senders(
 # ── 5. 引用链隐私 ───────────────────────────────────────────
 
 
-def test_reply_chain_from_opted_out_member_is_replaced() -> None:
-    normalized = message_parser.NormalizedMessage(
+@pytest.mark.parametrize("opted_out_id", [OPTED_OUT_ID, -OPTED_OUT_ID])
+def test_reply_chain_from_opted_out_member_is_replaced(opted_out_id: int) -> None:
+    normalized = messages.NormalizedMessage(
         plain_text="这个呢",
         segments=[],
         reply_chain=[
             {
                 "message_id": 9,
-                "user_id": OPTED_OUT_ID,
+                "user_id": opted_out_id,
                 "nickname": "退出者",
                 "text": "隐私原文",
                 "media_types": ["image"],
@@ -390,12 +393,12 @@ def test_reply_chain_from_opted_out_member_is_replaced() -> None:
             {"message_id": 8, "user_id": MEMBER_ID, "nickname": "成员", "text": "ok"},
         ],
         media_refs=[
-            {"type": "image", "source": "reply", "source_user_id": OPTED_OUT_ID},
+            {"type": "image", "source": "reply", "source_user_id": opted_out_id},
             {"type": "image", "source": "current"},
         ],
     )
 
-    assert message_parser.redact_opted_out_replies(normalized, {OPTED_OUT_ID})
+    assert messages.redact_opted_out_replies(normalized, {opted_out_id})
     first = normalized.reply_chain[0]
     assert first["message_id"] == 9
     assert first["user_id"] is None

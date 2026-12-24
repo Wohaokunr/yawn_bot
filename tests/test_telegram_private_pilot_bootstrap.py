@@ -24,8 +24,8 @@ _ENROLLMENT = "YAWN_TELEGRAM_PRIVATE_PILOT_ENROLLMENT"
 
 
 def test_invalid_or_missing_activation_never_registers(platform: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
-        install_configured_telegram_private_pilot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap,
     )
 
     assert platform is not None  # Initializes the plugin environment.
@@ -40,7 +40,10 @@ def test_invalid_or_missing_activation_never_registers(platform: Any) -> None:
         {_FLAG: "1", _ENROLLMENT: "12:23:-9999999999999999999"},
     ):
         assert (
-            install_configured_telegram_private_pilot(register, environ=config) is None
+            pilot_bootstrap.install_configured_telegram_private_pilot(
+                register, environ=config
+            )
+            is None
         )
     register.assert_not_called()
 
@@ -50,8 +53,8 @@ async def test_opt_in_registers_scoped_handler_and_respects_revocation(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
@@ -98,17 +101,17 @@ async def test_configured_agenda_is_local_and_no_model_degrades(
         Platform,
     )
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -126,7 +129,7 @@ async def test_configured_agenda_is_local_and_no_model_degrades(
     user_id = event.get_user_id()
     user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, user_id)
     scope = TelegramTextHistoryKey(
-        int(bot.self_id), TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+        int(bot.self_id), agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID)
     )
     other = TelegramTextHistoryKey(99, scope.actor)
     assert provision_telegram_private_agenda(
@@ -178,16 +181,16 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
         Platform,
     )
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         provision_telegram_private_profile,
     )
@@ -201,7 +204,7 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
     event = Event.parse_event(_update("测试回复偏好"))
     user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, event.get_user_id())
-    actor = TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    actor = agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID)
     root = tmp_path / "profiles"
     root.mkdir()
     alias = tmp_path / "alias"
@@ -213,7 +216,8 @@ async def test_configured_profile_is_opt_in_and_reads_only_the_exact_mapping(
         (TelegramTextHistoryKey(99, actor), "detailed"),
         (
             TelegramTextHistoryKey(
-                int(bot.self_id), TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1)
+                int(bot.self_id),
+                agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID - 1),
             ),
             "detailed",
         ),
@@ -280,20 +284,20 @@ async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 -
         Platform,
     )
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_note,
         write_telegram_private_note,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         telegram_note_scope,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -308,7 +312,7 @@ async def test_private_note_lifecycle_across_pilot_instances(  # noqa: PLR0915 -
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)
     event = Event.parse_event(_update("/我的记忆"))
     user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, event.get_user_id())
-    actor = TelegramPrivateAgentIdentity(user, _STORAGE_ID)
+    actor = agent_identity.TelegramPrivateAgentIdentity(user, _STORAGE_ID)
     scope = TelegramTextHistoryKey(int(bot.self_id), actor)
     other_bot = TelegramTextHistoryKey(99, actor)
     assert write_telegram_private_note(tmp_path, other_bot, "其他 Bot 的数据")
@@ -452,13 +456,13 @@ async def test_registered_private_pilot_routes_opt_in_media_without_retaining_it
 ) -> None:
     from src.plugins.yawn_core.platform.message import AttachmentKind
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_media_turn as route,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        media_turn as route,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         TelegramPreparedMedia,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -537,17 +541,17 @@ async def test_registered_private_pilot_coalesces_photo_album(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_media_turn as route,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        media_turn as route,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.media_provider import MediaInput
-    from src.plugins.yawn_core.yawn_agent.telegram_private_photo_album import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.photo_album import (
         TelegramPreparedAlbumPhoto,
         TelegramPreparedPhotoAlbum,
     )
+    from src.plugins.yawn_core.yawn_agent.media.provider import MediaInput
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot

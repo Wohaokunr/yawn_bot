@@ -878,7 +878,7 @@ async def _create_reminder(  # noqa: PLR0913
     schedule: ScheduleSpec,
     target_type: str,
     target_user_id: int | None,
-    message: Message,
+    message: Message | str,
     telegram_bot_id: str | None = None,
     telegram_pin: bool = False,
     telegram_mentions: list[tuple[int, int, int]] | None = None,
@@ -908,6 +908,8 @@ async def _create_reminder(  # noqa: PLR0913
             f"每位创建者在同一群最多只能创建 {_MAX_CREATOR_REMINDERS} 条定时提醒"
         )
 
+    if isinstance(message, str):
+        message = Message(MessageSegment.text(message))
     payload = _message_to_payload(message)
     if telegram_bot_id is not None:
         if len(payload) != 1 or payload[0]["type"] != "text" or target_type != "group":

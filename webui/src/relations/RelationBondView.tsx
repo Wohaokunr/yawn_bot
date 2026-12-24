@@ -10,7 +10,7 @@ import { BondDetailDrawer } from "./BondDetailDrawer";
 import { Meter } from "./RelationCharts";
 import { affinityWord, BOND_STAGE_ORDER, initiativeRatio, stageMeta } from "./bond-meta";
 import { useAgentPage } from "../agent-workspace/PagedRows";
-import { relativeTime } from "./relation-analysis";
+import { relativeTime } from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
@@ -60,7 +60,7 @@ export function RelationBondView({ ctx }: { ctx: RelationsContext }): React.JSX.
       <Alert
         type="warning"
         showIcon
-        message="Bot 关系表还没有建好"
+        title="Bot 关系表还没有建好"
         description="这是新加的数据表，需要先在服务器上执行 nb orm upgrade；迁移前 Bot 照常聊天，只是不会沉淀和成员的关系。"
       />
     );

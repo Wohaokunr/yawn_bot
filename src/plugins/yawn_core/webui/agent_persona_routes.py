@@ -10,15 +10,15 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..data_models.group_agent_config import GroupAgentConfig
-from ..yawn_agent import private_persona
-from ..yawn_agent.persona import (
+from ..yawn_agent.private import persona as private_persona
+from ..yawn_agent.prompts.persona import (
     PersonaCard,
     apply_persona_card,
     persona_override_reason,
     persona_preview,
     reset_persona,
 )
-from ..yawn_agent.persona_library import (
+from ..yawn_agent.prompts.persona_library import (
     PersonaLibraryError,
     check_template_version,
     create_template,

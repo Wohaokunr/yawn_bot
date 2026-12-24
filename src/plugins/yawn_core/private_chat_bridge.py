@@ -139,7 +139,7 @@ class PrivateAgentConfig(BaseModel):
     private_agent_reply_max_parts: int = Field(default=4, ge=1, le=4)
     # 最近几次回复条数一模一样（如连着三次三条）或每次都分条时，在本轮资料里提醒一句
     private_agent_rhythm_mix_hint: bool = True
-    # ── 群管代办（yawn_agent/group_manage.py）──
+    # ── 群管代办（yawn_agent/adapters/qq/group_manage.py）──
     # 群主/管理员（Bot 也是群主/管理员时）可以私聊 Bot 或在网页上
     # 让 Bot 代为禁言、发公告、设群待办等
     group_manage_enabled: bool = True
@@ -164,7 +164,7 @@ class PrivateAgentConfig(BaseModel):
     # 超级管理员不受群主设的代办/转告策略限制
     # （群里关掉了代办、禁用某操作、仅群主可用、关掉转告）
     superuser_bypass_group_policy: bool = True
-    # ── 群聊 ↔ 私聊协作（yawn_agent/agent_bridge.py）──
+    # ── 群聊 ↔ 私聊协作（yawn_agent/adapters/qq/agent_bridge.py）──
     # 群里答应“私聊说”的事私聊接着办；私聊里替他在群里转告/提问并把回复转回来；
     # 群里给他的私聊小助手记提醒/待办
     agent_bridge_enabled: bool = True
@@ -184,7 +184,7 @@ class PrivateAgentConfig(BaseModel):
     agent_bridge_reply_batch_seconds: float = Field(default=20.0, ge=0, le=600)
     # 转告/提问发到群里之前要他确认（他发来下一条消息后才能确认）
     agent_bridge_confirm: bool = True
-    # ── 群聊记忆 ↔ 私聊记忆打通（yawn_agent/memory_link.py）──
+    # ── 群聊记忆 ↔ 私聊记忆打通（yawn_agent/memory/link.py）──
     # 总开关：忘掉的事两边都不再提/记回来、可静音某个群、私聊里查得到流动记录
     memory_link_enabled: bool = True
     # 他明确允许时，某些类别的私聊事实（称呼、爱好……）群里的我也知道；

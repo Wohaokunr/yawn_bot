@@ -112,7 +112,7 @@ function PrefsForm({ data, onSaved }: { data: ChatSettings; onSaved: (next: Chat
     </div>
     <div className="me-subhead"><BellOutlined /> 主动消息</div>
     <div className="me-form-grid">
-      <Form.Item name="proactive" label="允许 Bot 主动找你" valuePropName="checked" extra={data.agent.proactiveAllowed ? "关掉后早安、签到提醒、生日祝福都不发；你自己设的提醒照常送达" : "管理员暂时关掉了全站的主动消息"}>
+      <Form.Item name="proactive" label="允许 Bot 主动找你" valuePropName="checked" extra={data.agent.proactiveAllowed ? "关掉后将暂停主动提议、问候、签到提醒、倒数日通知和来信。你自己设的提醒照常送达。" : "管理员暂时关掉了全站的主动消息"}>
         <Switch disabled={!data.agent.proactiveAllowed} />
       </Form.Item>
       <Form.Item name="morningGreeting" label="早安问候时间" extra="留空不发" rules={[clockRule("早安时间")]}>
@@ -137,7 +137,7 @@ function PrefsForm({ data, onSaved }: { data: ChatSettings; onSaved: (next: Chat
   </Form>;
 }
 
-function OffersCard(): React.JSX.Element {
+function OffersCard({ chat }: { chat: ChatSettings }): React.JSX.Element {
   const { query, data, setData } = useResource<OfferState>(["me", "offers"], () => spaceApi.offers());
   const { busy, run } = useAction();
   const [hours, setHours] = useState<number | null>(null);
@@ -154,6 +154,7 @@ function OffersCard(): React.JSX.Element {
     if (hours !== data.everyHours) void patch("every", { everyHours: hours }, "已保存间隔");
   };
   const blocked = !data.siteEnabled ? "管理员关掉了主动提议" : !data.siteOpen ? "主动提议暂时没对你开放" : null;
+  const paused = !chat.prefs.proactive ? "已关闭「允许 Bot 主动找你」" : chat.agent.paused ? "自动回复已暂停" : data.pausedUntil ? `已暂停到 ${data.pausedUntil}` : null;
   const accepted = data.stats.accepted ?? 0;
   const sent = data.stats.sent ?? 0;
 
@@ -161,7 +162,7 @@ function OffersCard(): React.JSX.Element {
     icon={<MessageOutlined />}
     title="主动提议"
     hint={`隔一段时间，Bot 会看看有没有能帮你的事（快到期的待办、临近的倒数日……）问你一句，只问不做。每天最多 ${data.dailyMax} 次${data.siteQuiet ? `，${data.siteQuiet} 不问` : ""}。`}
-    extra={blocked ? <Tag>{blocked}</Tag> : <Tag color={data.on ? "success" : "default"}>{data.on ? "开着" : "关着"}{data.ownChoice ? "（你选的）" : "（默认）"}</Tag>}
+    extra={blocked || paused ? <Tag>{blocked ?? paused}</Tag> : <Tag color={data.on ? "success" : "default"}>{data.on ? "开着" : "关着"}{data.ownChoice ? "（你选的）" : "（默认）"}</Tag>}
   >
     {blocked ? <Alert type="info" showIcon message={blocked} /> : <div className="me-stack">
       <div className="me-offer-row">
@@ -293,7 +294,7 @@ export function MyChatSettingsPage(): React.JSX.Element {
         <Presets data={data} onSaved={setData} />
         <PrefsForm data={data} onSaved={setData} />
       </MeSection>
-      <OffersCard />
+      <OffersCard chat={data} />
     </>}
   </div>;
 }

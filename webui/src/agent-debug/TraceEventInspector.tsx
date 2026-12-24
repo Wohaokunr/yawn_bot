@@ -64,6 +64,17 @@ export function TraceHumanSummary({ event }: { event: AgentExecutionTrace["event
   const input = debugRecord(event.input);
   const output = debugRecord(event.output);
 
+  if (event.phase === "policy" && typeof output.pause_s === "number") {
+    const sampled = output.gate === "eligible" || output.gate === "sample";
+    const rate = (traceMetric(output.probability) * 100).toFixed(1);
+    return <Space orientation="vertical" size={4} style={{ width: "100%" }}>
+      <Text>最近 {traceMetric(output.people)} 位群友说了 {traceMetric(output.turns)} 轮，Bot 说了 {traceMetric(output.bot_turns)} 轮。计划等 {output.pause_s} 秒。</Text>
+      <Text type="secondary">{sampled
+        ? `本轮进入判断的概率为 ${rate}%，${output.gate === "sample" ? "未抽中，继续听。" : "已抽中，接下来判断是否有话可说。"}`
+        : event.label}</Text>
+    </Space>;
+  }
+
   if (event.phase === "intake" && (output.trigger_source || output.scene)) {
     const trigger = triggerSourceLabel(output.trigger_source);
     const scene = String(output.scene ?? "");

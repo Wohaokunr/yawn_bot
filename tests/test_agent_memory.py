@@ -27,9 +27,12 @@ if str(PROJECT_ROOT) not in sys.path:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
-memory = importlib.import_module("src.plugins.yawn_core.yawn_agent.memory")
-dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.dialogue")
-proactive = importlib.import_module("src.plugins.yawn_core.yawn_agent.proactive")
+memory = importlib.import_module("src.plugins.yawn_core.yawn_agent.memory.compaction")
+evidence = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.group.insights.evidence"
+)
+dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.dialogue")
+proactive = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.proactive")
 models = importlib.import_module("src.plugins.yawn_core.data_models.agent_memory")
 message_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_message"
@@ -235,6 +238,11 @@ class _FakeSession:
     def add(self, row: Any) -> None:
         self.added.append(row)
 
+    async def scalars(self, _stmt: Any) -> tuple[Any, ...]:
+        return self.existing
+
+    existing: tuple[Any, ...] = ()
+
 
 def _agent_message(message_id: int, user_id: int, text: str) -> Any:
     return message_models.GroupAgentMessage(
@@ -242,6 +250,7 @@ def _agent_message(message_id: int, user_id: int, text: str) -> Any:
         group_id=100,
         user_id=user_id,
         normalized_text=text,
+        received_at=NOW,
     )
 
 
@@ -271,7 +280,7 @@ def test_extract_structured_memories_weak_match_cannot_overwrite_strong() -> Non
         _agent_message(102, 1, "我是小白"),
     ]
 
-    memory._extract_structured_memories(session, 100, rows, NOW, profiles, {})
+    memory._extract_structured_memories(session, 100, rows, NOW, profiles)
 
     # 垃圾谓语被过滤、弱自称置信度不足，都无法覆盖强记录。
     assert strong.content == "阿眠"
@@ -285,7 +294,7 @@ def test_extract_structured_memories_strong_overwrites_weak() -> None:
     profiles = {(1, "display_name"): weak}
     rows = [_agent_message(101, 1, "大家好我叫阿眠")]
 
-    memory._extract_structured_memories(session, 100, rows, NOW, profiles, {})
+    memory._extract_structured_memories(session, 100, rows, NOW, profiles)
 
     assert weak.content == "阿眠"
     assert weak.confidence == 0.9
@@ -296,23 +305,30 @@ def test_extract_structured_memories_rejects_ambiguous_new_user_claim() -> None:
     session = _FakeSession()
     rows = [_agent_message(101, 2, "我是阿眠")]
 
-    memory._extract_structured_memories(session, 100, rows, NOW, {}, {})
+    memory._extract_structured_memories(session, 100, rows, NOW, {})
 
     assert session.added == []
 
 
-def test_extract_structured_memories_marks_mention_source_kind() -> None:
+@pytest.mark.asyncio
+async def test_extract_structured_memories_marks_mention_source_kind() -> None:
     session = _FakeSession()
-    rows = [_agent_message(101, 111, "@123456 中午一起吃饭")]
+    row = _agent_message(101, 111, "@654321 中午一起吃饭")
+    row.segments = [{"type": "at", "data": {"qq": "123456"}}] * 2
+    row.received_at = NOW - timedelta(days=3)
+    rows = [row, _agent_message(102, 111, "示例文本 @123456")]
 
-    memory._extract_structured_memories(
-        session, 100, rows, NOW, {}, {}, valid_member_ids={111, 123456}
+    await evidence.store_group_relations(
+        session, 100, rows, [], member_ids={111, 123456, 654321}
     )
 
     assert len(session.added) == 1
     edge = session.added[0]
     assert edge.relation_type == memory.RELATION_MENTION_TYPE
     assert edge.source_kind == "mention"
+    assert edge.object_user_id == 123456
+    assert edge.evidence_count == 1
+    assert edge.last_seen_at == row.received_at
 
 
 def test_store_model_facts_rejects_users_outside_batch() -> None:
@@ -373,34 +389,27 @@ def test_store_model_facts_requires_evidence_from_same_member() -> None:
     assert session.added == []
 
 
-def test_store_model_relations_rejects_users_outside_batch() -> None:
+@pytest.mark.asyncio
+async def test_store_model_relations_rejects_users_outside_batch() -> None:
     session = _FakeSession()
-    relations = [
-        {
-            "subject_user_id": 111,
-            "object_user_id": 222,
-            "type": "mentions",
-            "evidence_message_ids": [10],
-        },
-        # 关系一端是幻觉用户：整条边拒绝。
-        {
-            "subject_user_id": 111,
-            "object_user_id": 999,
-            "type": "mentions",
-            "evidence_message_ids": [10],
-        },
-    ]
-
-    memory._store_model_relations(
-        session,
-        100,
-        relations,
-        {10},
-        {111},
-        {111, 222},
-        {10: 111},
-        NOW,
-        {},
+    row = _agent_message(10, 111, "一起上过课")
+    row.reply_chain = [{"user_id": 222}]
+    item = {
+        "subject_user_id": 111,
+        "object_user_id": 222,
+        "type": "同学",
+        "evidence_message_ids": [10],
+    }
+    await evidence.store_group_relations(
+        session, 100, [row],
+        [
+            item,
+            {**item, "object_user_id": 999},  # 不在群里的成员
+            {**item, "object_user_id": 333},  # 在群但未发言，也不是证据指向的人
+            {**item, "type": "常提及"},  # 模型不能伪造提及
+            {**item, "subject_user_id": 222, "object_user_id": 111},
+        ],
+        member_ids={111, 222, 333},
     )
 
     assert len(session.added) == 1
@@ -408,7 +417,8 @@ def test_store_model_relations_rejects_users_outside_batch() -> None:
     assert session.added[0].object_user_id == 222
 
 
-def test_store_model_relations_normalizes_type_and_stores_note() -> None:
+@pytest.mark.asyncio
+async def test_store_model_relations_normalizes_type_and_stores_note() -> None:
     session = _FakeSession()
     relations = [
         {
@@ -420,8 +430,9 @@ def test_store_model_relations_normalizes_type_and_stores_note() -> None:
         }
     ]
 
-    memory._store_model_relations(
-        session, 100, relations, {10}, {111}, {111, 222}, {10: 111}, NOW, {}
+    await evidence.store_group_relations(
+        session, 100, [_agent_message(10, 111, "开黑"), _agent_message(11, 222, "好")],
+        relations, member_ids={111, 222},
     )
 
     assert len(session.added) == 1
@@ -431,7 +442,8 @@ def test_store_model_relations_normalizes_type_and_stores_note() -> None:
     assert edge.note == "常一起开黑打游戏"
 
 
-def test_store_model_relations_refreshes_note_only_with_high_confidence() -> None:
+@pytest.mark.asyncio
+async def test_store_model_relations_refreshes_note_only_with_high_confidence() -> None:
     session = _FakeSession()
     existing = _relation(
         1, 111, 222, 0.6, relation_type="好友", note="已有备注"
@@ -454,26 +466,22 @@ def test_store_model_relations_refreshes_note_only_with_high_confidence() -> Non
         },
     ]
 
-    memory._store_model_relations(
-        session,
-        100,
-        relations,
-        {10},
-        {111},
-        {111, 222},
-        {10: 111},
-        NOW,
-        {(111, 222, "好友"): existing},
+    session.existing = (existing,)
+    await evidence.store_group_relations(
+        session, 100, [_agent_message(10, 111, "开黑"), _agent_message(11, 222, "好")],
+        relations, member_ids={111, 222},
     )
 
     assert session.added == []
     # 低置信观察不得覆盖已有备注；置信度明显更高的新证据允许刷新。
     assert existing.note == "高置信新背景"
     assert existing.confidence == pytest.approx(0.81)
-    assert existing.evidence_count == 3
+    # 两个候选都引用同一条消息，只给已有记录增加一份证据。
+    assert existing.evidence_count == 2
 
 
-def test_store_model_relations_preserves_manual_and_agent_edges() -> None:
+@pytest.mark.asyncio
+async def test_store_model_relations_preserves_manual_and_agent_edges() -> None:
     session = _FakeSession()
     manual = _relation(
         1, 111, 222, 0.9, relation_type="情侣", source_kind="manual", note="管理员录入"
@@ -496,16 +504,15 @@ def test_store_model_relations_preserves_manual_and_agent_edges() -> None:
         },
     ]
 
-    memory._store_model_relations(
-        session,
-        100,
-        relations,
-        {10, 11},
-        {111, 222},
-        {111, 222, 333},
-        {10: 111, 11: 222},
-        NOW,
-        {(111, 222, "情侣"): manual, (222, 333, "好友"): agent},
+    session.existing = (manual, agent)
+    manual.last_seen_at = agent.last_seen_at = NOW - timedelta(days=1)
+    await evidence.store_group_relations(
+        session, 100, [
+            _agent_message(10, 111, "一起吃饭"),
+            _agent_message(11, 222, "放学见"),
+            _agent_message(12, 333, "好"),
+        ],
+        relations, member_ids={111, 222, 333},
     )
 
     # 管理员与 Agent 的显式结论优先：只续期，不改类型/备注/置信度/证据。
@@ -1407,7 +1414,7 @@ async def test_stable_context_layer_is_byte_stable_across_requests() -> None:
         )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-    from src.plugins.yawn_core.yawn_agent.prompt import (
+    from src.plugins.yawn_core.yawn_agent.prompts.group import (
         build_messages,
         split_context,
         stable_context_key,
@@ -1530,7 +1537,8 @@ async def test_search_group_memory_reranks_substring_candidates() -> None:
         async def call_api(self, *_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("测试环境无 OneBot API")
 
-    from src.plugins.yawn_core.yawn_agent import capabilities, tools
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
     async with session_factory() as session:
         session.add_all(

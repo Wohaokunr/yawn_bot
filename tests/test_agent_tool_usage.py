@@ -25,15 +25,15 @@ if nonebot.get_plugin("yawn_core") is None:
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
 llm = importlib.import_module("src.plugins.yawn_core.llm")
-progress = importlib.import_module(f"{_PKG}.progress_notice")
-budget = importlib.import_module(f"{_PKG}.turn_budget")
-output = importlib.import_module(f"{_PKG}.sandbox_output")
-planner = importlib.import_module(f"{_PKG}.tool_planner")
-preload = importlib.import_module(f"{_PKG}.tool_preload")
-implicit = importlib.import_module(f"{_PKG}.implicit_trigger")
-prompt = importlib.import_module(f"{_PKG}.prompt")
-tools = importlib.import_module(f"{_PKG}.tools")
-parser = importlib.import_module(f"{_PKG}.message_parser")
+progress = importlib.import_module(f"{_PKG}.runtime.progress_notice")
+budget = importlib.import_module(f"{_PKG}.group.turn_budget")
+output = importlib.import_module(f"{_PKG}.sandbox.output")
+planner = importlib.import_module(f"{_PKG}.tools.planner")
+preload = importlib.import_module(f"{_PKG}.tools.preload")
+implicit = importlib.import_module(f"{_PKG}.group.implicit_trigger")
+prompt = importlib.import_module(f"{_PKG}.prompts.group")
+tools = importlib.import_module(f"{_PKG}.tools.executor")
+parser = importlib.import_module(f"{_PKG}.adapters.qq.message_parser")
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +115,7 @@ class _ReactBot:
 
 @pytest.mark.asyncio
 async def test_wait_notice_reacts_instead_of_talking(monkeypatch: pytest.MonkeyPatch) -> None:
-    caps = importlib.import_module(f"{_PKG}.capabilities")
+    caps = importlib.import_module(f"{_PKG}.adapters.qq.capabilities")
     monkeypatch.setattr(caps, "local_group_capabilities", lambda _bot: SimpleNamespace(has=lambda name: True))
     bot = _ReactBot()
     sent = await _wait_notice(bot, slow=False, monkeypatch=monkeypatch)
@@ -125,7 +125,7 @@ async def test_wait_notice_reacts_instead_of_talking(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.asyncio
 async def test_wait_notice_adds_text_only_for_slow_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    caps = importlib.import_module(f"{_PKG}.capabilities")
+    caps = importlib.import_module(f"{_PKG}.adapters.qq.capabilities")
     monkeypatch.setattr(caps, "local_group_capabilities", lambda _bot: SimpleNamespace(has=lambda name: True))
     sent = await _wait_notice(_ReactBot(), slow=True, monkeypatch=monkeypatch)
     assert len(sent) == 1

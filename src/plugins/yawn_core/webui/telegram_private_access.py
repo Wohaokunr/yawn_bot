@@ -21,8 +21,27 @@ from src.plugins.yawn_core.telegram_private_access import (
     telegram_private_access_enabled,
     telegram_private_allowed,
 )
-from src.plugins.yawn_core.yawn_agent import telegram_web_login
-from src.plugins.yawn_core.yawn_agent.sticker_library import (
+from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+    web_login as telegram_web_login,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agent_identity import (
+    resolve_telegram_private_command_actor,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
+    TelegramTextHistoryKey,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media_delivery import (
+    TelegramPrivateMediaFile,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_bootstrap import (
+    _settings,
+    telegram_private_agenda_root,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.sticker_send import (
+    load_telegram_sticker_media,
+    telegram_private_sticker_root,
+)
+from src.plugins.yawn_core.yawn_agent.stickers.library import (
     Sticker,
     StickerError,
     approve_scoped_pending_sticker,
@@ -30,24 +49,7 @@ from src.plugins.yawn_core.yawn_agent.sticker_library import (
     read_scoped_pending_stickers,
     sniff_image,
 )
-from src.plugins.yawn_core.yawn_agent.sticker_policy import load_settings
-from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-    resolve_telegram_private_command_actor,
-)
-from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
-    TelegramTextHistoryKey,
-)
-from src.plugins.yawn_core.yawn_agent.telegram_private_media_delivery import (
-    TelegramPrivateMediaFile,
-)
-from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
-    _settings,
-    telegram_private_agenda_root,
-)
-from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-    load_telegram_sticker_media,
-    telegram_private_sticker_root,
-)
+from src.plugins.yawn_core.yawn_agent.stickers.policy import load_settings
 
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok

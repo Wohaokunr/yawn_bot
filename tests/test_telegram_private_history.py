@@ -15,10 +15,10 @@ _MAX_CHARS = 8_000
 
 @pytest.fixture
 def setup(platform: Any) -> Any:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramPrivateTextHistory,
         TelegramTextHistoryKey,
     )
@@ -29,7 +29,7 @@ def setup(platform: Any) -> Any:
         storage_id: int = -1,
         name: str = "telegram",
     ) -> TelegramTextHistoryKey:
-        actor = TelegramPrivateAgentIdentity(
+        actor = agent_identity.TelegramPrivateAgentIdentity(
             platform.ChatIdentity(
                 platform.Platform(name), platform.IdentityKind.USER, native_id
             ),
@@ -45,7 +45,7 @@ def setup(platform: Any) -> Any:
 async def test_second_turn_sees_only_confirmed_history_for_exact_scope(
     setup: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_turn import (
         run_telegram_private_text_with_history,
     )
 

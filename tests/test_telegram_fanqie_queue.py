@@ -40,7 +40,9 @@ async def test_original_worker_sends_public_txt_to_only_bound_telegram_user(  # 
     from src.plugins.yawn_core.data_models.bot_group import BotGroup
     from src.plugins.yawn_core.platform import runtime as platform_runtime
     from src.plugins.yawn_core.webui import fanqie as web
-    from src.plugins.yawn_core.yawn_agent import telegram_group_member
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        member as telegram_group_member,
+    )
     from src.plugins.yawn_core.yawn_fanqie import state
     from src.plugins.yawn_core.yawn_fanqie import telegram_catalog as catalog
     from src.plugins.yawn_core.yawn_fanqie import (

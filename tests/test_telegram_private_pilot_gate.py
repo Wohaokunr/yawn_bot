@@ -19,7 +19,9 @@ _STORAGE_ID = -171
 async def test_policy_is_disabled_by_default_and_limits_native_bot_and_user(
     runtime: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_pilot_gate as gate
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_gate as gate,
+    )
 
     adapter, _ = runtime
     bot = _bot(adapter, "12")
@@ -72,7 +74,7 @@ async def test_policy_is_disabled_by_default_and_limits_native_bot_and_user(
 async def test_guest_decision_is_required_and_not_cached(
     chat: Any, runtime: Any
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
         authorize_telegram_private_pilot,
     )
@@ -119,7 +121,9 @@ async def test_guest_decision_is_required_and_not_cached(
 async def test_unavailable_gate_does_not_intercept_the_legacy_chat(
     chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_pilot_gate as gate
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_gate as gate,
+    )
 
     adapter, _ = runtime
     bot = _bot(adapter, "12")
@@ -163,7 +167,9 @@ async def test_explicit_enrollment_rejects_changed_database_identity(
     chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import telegram_private_pilot_gate as gate
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_gate as gate,
+    )
 
     monkeypatch.setattr(private_agent_config, "private_agent_enabled", True)
     monkeypatch.setattr(private_agent_config, "private_agent_auto_reply", True)

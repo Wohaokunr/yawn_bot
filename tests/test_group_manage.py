@@ -27,9 +27,9 @@ from test_webui_user_accounts import (
 )
 
 _PKG = "src.plugins.yawn_core"
-gm = importlib.import_module(f"{_PKG}.yawn_agent.group_manage")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
+gm = importlib.import_module(f"{_PKG}.yawn_agent.group.group_manage")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
 bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 manage_routes = importlib.import_module(f"{_PKG}.webui.group_manage_routes")
 config_routes = importlib.import_module(f"{_PKG}.webui.agent_config_routes")

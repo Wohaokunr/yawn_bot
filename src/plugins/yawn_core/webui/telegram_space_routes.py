@@ -21,28 +21,33 @@ from starlette.requests import ClientDisconnect
 from src.plugins.yawn_core.data_models.timeutil import beijing_now
 from src.plugins.yawn_core.platform.command import CommandActor
 from src.plugins.yawn_core.telegram_private_access import telegram_private_allowed
-from src.plugins.yawn_core.yawn_agent import telegram_web_account, telegram_web_login
-from src.plugins.yawn_core.yawn_agent.private_organizer import PRIORITY_LABELS
-from src.plugins.yawn_core.yawn_agent.sticker_library import (
-    disable_scoped_private_sticker,
-    read_scoped_private_stickers,
+from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+    web_account as telegram_web_account,
 )
-from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+    web_login as telegram_web_login,
+)
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
     change_telegram_todo_status,
     format_telegram_deadline,
     load_telegram_private_agenda,
 )
-from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agent_identity import (
     resolve_telegram_private_command_actor,
 )
-from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_bootstrap import (
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_bootstrap import (
     _settings,
     telegram_private_agenda_root,
 )
-from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
+from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.sticker_send import (
     telegram_private_sticker_root,
 )
-from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+from src.plugins.yawn_core.yawn_agent.private.organizer import PRIORITY_LABELS
+from src.plugins.yawn_core.yawn_agent.stickers.library import (
+    disable_scoped_private_sticker,
+    read_scoped_private_stickers,
+)
+from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
 from .auth import (
     clear_login_failures,
@@ -53,13 +58,13 @@ from .auth import (
 from .config import BASE_PATH
 
 if TYPE_CHECKING:
-    from src.plugins.yawn_core.yawn_agent.sticker_library import Sticker
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
+    from src.plugins.yawn_core.yawn_agent.stickers.library import Sticker
 
 _SPACE_PATH = f"{BASE_PATH}/telegram-space"
 _COOKIE = "yawn_telegram_space"

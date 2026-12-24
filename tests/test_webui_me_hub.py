@@ -22,7 +22,7 @@ from test_webui_user_accounts import (  # noqa: F401 - pytest fixture
 
 _PKG = "src.plugins.yawn_core"
 hub_routes = importlib.import_module(f"{_PKG}.webui.me_hub_routes")
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
 ChatSession = importlib.import_module(f"{_PKG}.data_models.chat_session").ChatSession
 ChatMessage = importlib.import_module(f"{_PKG}.data_models.chat_message").ChatMessage
 GroupFeature = importlib.import_module(f"{_PKG}.data_models.group_feature").GroupFeature

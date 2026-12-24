@@ -1,4 +1,4 @@
-// 人物关系用的小型 SVG 图表：分布条、柱状图、健康分环、迷你走势。
+// 人物关系用的小型 SVG 图表：分布条、柱状图、迷你走势。
 // 不引入图表库，配色走 CSS 变量与关系类型色，深浅两套主题下都清晰。
 import { Tooltip } from "antd";
 import { relationTypeColor } from "../relation-meta";
@@ -51,7 +51,7 @@ export function DistributionBar({
   );
 }
 
-// 竖向柱状图（置信度直方图、每周活跃等）。
+// 竖向柱状图（置信度直方图、最后记录时间等）。
 export function MiniBars({
   values,
   labels,
@@ -89,39 +89,21 @@ export function MiniBars({
   );
 }
 
-// 环形分数：0–100，按分段着色。
-export function ScoreRing({ score, size = 112, label }: { score: number; size?: number; label: string }): React.JSX.Element {
-  const radius = size / 2 - 9;
-  const circumference = 2 * Math.PI * radius;
-  const clamped = Math.min(Math.max(score, 0), 100);
-  const color = clamped >= 75 ? "var(--rel-good)" : clamped >= 50 ? "var(--rel-warn)" : "var(--rel-bad)";
-  return (
-    <svg className="rel-score-ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${label} ${clamped} 分`}>
-      <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke="var(--border-soft)" strokeWidth={9} />
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke={color}
-        strokeWidth={9}
-        strokeLinecap="round"
-        strokeDasharray={`${(clamped / 100) * circumference} ${circumference}`}
-        transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        className="rel-score-ring-arc"
-      />
-      <text x="50%" y="47%" textAnchor="middle" dominantBaseline="central" className="rel-score-ring-value">{clamped}</text>
-      <text x="50%" y="66%" textAnchor="middle" dominantBaseline="central" className="rel-score-ring-label">{label}</text>
-    </svg>
-  );
-}
-
-// 单值进度条（因子评分、类型平均置信度等）。
+// 单值进度条（类型平均置信度等）。
 export function Meter({ value, color, label }: { value: number; color?: string; label: string }): React.JSX.Element {
   const percent = Math.round(Math.min(Math.max(value, 0), 1) * 100);
   return (
     <div className="rel-meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={label}>
       <div className="rel-meter-fill" style={{ width: `${percent}%`, background: color ?? "var(--brand)" }} />
     </div>
+  );
+}
+
+export function InsightPanel({ title, extra, children, className }: { title: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode; className?: string }): React.JSX.Element {
+  return (
+    <section className={`rel-panel${className ? ` ${className}` : ""}`}>
+      <div className="rel-panel-head"><span className="rel-panel-title">{title}</span>{extra}</div>
+      {children}
+    </section>
   );
 }

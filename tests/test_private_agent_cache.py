@@ -40,9 +40,9 @@ from test_private_agent import (
 )
 
 _PKG = "src.plugins.yawn_core"
-pcache = importlib.import_module(f"{_PKG}.yawn_agent.private_cache")
-pstore = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt")
+pcache = importlib.import_module(f"{_PKG}.yawn_agent.private.cache")
+pstore = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt")
 GroupAgentMessage = importlib.import_module(
     f"{_PKG}.data_models.group_agent_message"
 ).GroupAgentMessage
@@ -728,7 +728,7 @@ async def test_report_turn_shares_turn_prefix(maker, monkeypatch) -> None:
     """汇报轮和主回合用同一份开头和工具表：命中主回合留下的前缀缓存。"""
 
     orm = importlib.import_module("nonebot_plugin_orm")
-    ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
+    ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
     monkeypatch.setattr(orm, "get_session", maker)
     seen: list[dict] = []
     _script(monkeypatch, [_message("在呢"), _message("周末是晴天")], seen)
@@ -756,6 +756,7 @@ async def test_report_turn_shares_turn_prefix(maker, monkeypatch) -> None:
 
         async def send_private_msg(self, *, user_id, message):
             self.sent.append(str(message))
+            return {"message_id": len(self.sent)}
 
     monkeypatch.setattr(pagent.asyncio, "sleep", _no_sleep)
     assert (
@@ -812,7 +813,7 @@ async def test_coordinate_turn_runs_with_shared_prefix_and_tasks_only(maker, mon
     """协调轮：和主回合同一份工具表，越界的工具被拦下，只写【不回】时不打扰他。"""
 
     orm = importlib.import_module("nonebot_plugin_orm")
-    team = importlib.import_module(f"{_PKG}.yawn_agent.private_team")
+    team = importlib.import_module(f"{_PKG}.yawn_agent.private.team")
     monkeypatch.setattr(orm, "get_session", maker)
     monkeypatch.setattr(team, "_schedule_coordination", lambda _uid: None)
 
@@ -840,6 +841,7 @@ async def test_coordinate_turn_runs_with_shared_prefix_and_tasks_only(maker, mon
 
         async def send_private_msg(self, *, user_id, message):
             self.sent.append(str(message))
+            return {"message_id": len(self.sent)}
 
     bot = _PrivateBot()
     await pagent.coordinate(bot, USER)
@@ -878,3 +880,32 @@ async def test_private_context_drops_departed_peers_and_summaries_with_optouts(m
         session.add(AgentPrivacy(group_id=G_ON, user_id=OTHER, opted_out=True))
         await session.commit()
         assert not await pctx.group_happenings(session, groups, now=NOW, user_id=USER)
+
+
+@pytest.mark.asyncio
+async def test_coordination_quiet_mail_survives_until_the_task_is_ready(maker, monkeypatch) -> None:
+    team = importlib.import_module(f"{_PKG}.yawn_agent.private.team")
+    reports = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.reports")
+    monkeypatch.setattr(importlib.import_module("nonebot_plugin_orm"), "get_session", maker)
+    calls = []
+    monkeypatch.setattr(team, "_schedule_coordination", calls.append)
+    pstore.update(USER, lambda rec: rec["tasks"].append({"id": "t1", "status": "running"}))
+    team.post(USER, "t1", "main", "哪座城市？", need_reply=True)
+    calls.clear()
+    monkeypatch.setattr(reports, "quiet", lambda *_: True)
+    await pagent.coordinate(_Bot(), USER)
+    assert team.has_unread(USER, "main")
+    await reports.flush_held(pagent.now_beijing())
+    assert not calls
+    monkeypatch.setattr(reports, "quiet", lambda *_: False)
+    await reports.flush_held(pagent.now_beijing())
+    assert calls == [USER]
+    calls.clear()
+    _script(monkeypatch, [_message("【不回】")])
+    await pagent.coordinate(_Bot(), USER)
+    assert not team.has_unread(USER, "main")
+    team.post(USER, "t1", "main", "要英文版吗？", need_reply=True)
+    calls.clear()
+    pstore.update(USER, lambda rec: rec["tasks"][0].update(status="cancelled"))
+    await reports.flush_held(pagent.now_beijing())
+    assert not calls

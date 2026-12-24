@@ -25,17 +25,13 @@ if (
 ):
     nonebot.load_from_toml("pyproject.toml")
 
-from src.plugins.yawn_core.yawn_agent import (
-    capabilities,
-    context_history,
-    dialogue,
-    media,
-    outbound,
-    proactive,
-    progress_notice,
-    reactions,
-    tools,
-)
+from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities, outbound
+from src.plugins.yawn_core.yawn_agent.context import history as context_history
+from src.plugins.yawn_core.yawn_agent.group import dialogue, proactive
+from src.plugins.yawn_core.yawn_agent.media import inputs as media
+from src.plugins.yawn_core.yawn_agent.runtime import progress_notice
+from src.plugins.yawn_core.yawn_agent.stickers import reactions
+from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
 
 class _StoredMessage:

@@ -21,10 +21,10 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 async def test_countdowns_use_the_original_organizer_in_the_exact_private_scope(
     pilot: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.countdowns import (
         handle_telegram_countdown,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         read_telegram_private_record,
     )

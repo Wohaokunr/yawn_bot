@@ -71,7 +71,7 @@ beforeEach(() => {
     if (path.endsWith("/relations/summary")) {
       return envelope({
         edgeCount: 3, linkedMemberCount: 3, typeCounts: [{ type: "好友", count: 2 }, { type: "对立", count: 1 }], lastSeenAt: "2026-10-22T10:00:00+08:00",
-        avgConfidence: 0.63, mutualEdgeCount: 2, freshEdgeCount: 1, staleEdgeCount: 1, lowConfidenceCount: 1,
+        avgConfidence: 0.63, mutualEdgeCount: 2, mentionEdgeCount: 0, mutualMentionCount: 0, reviewCount: 1, freshEdgeCount: 2, staleEdgeCount: 1, lowConfidenceCount: 1,
         sourceCounts: [{ source: "manual", count: 1 }, { source: "auto", count: 1 }, { source: "mention", count: 1 }],
       });
     }
@@ -80,6 +80,7 @@ beforeEach(() => {
       nodes, edges, meta: { relationTruncated: false, memberTruncated: false },
       agents: [{
         botId: "9", name: "小眠", place: "我和群友已有一来一回的交流",
+        interactionMembers: { callers: 1, recipients: 1, exchanged: 1, regular: 0, recent: 1 },
         contacts: [{ userId: "1", name: "阿一", stage: "friend", stageLabel: "朋友", label: "常聊读书", lastInteractionAt: null }],
       }],
       background: { text: "周五有读书会", updatedAt: null },
@@ -112,7 +113,8 @@ describe("RelationsPanel 2.0", () => {
   it("指标条展示摘要并可点类型筛选列表", async () => {
     renderPanel();
     expect(await screen.findByText("常聊天")).toBeInTheDocument();
-    expect(screen.getByText("67%")).toBeInTheDocument();
+    expect(screen.queryByText("67%")).toBeNull();
+    expect(screen.getByText("暂无提及数据")).toBeInTheDocument();
     expect(screen.getByText("待复核")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^对立\s*1$/ }));
@@ -185,12 +187,16 @@ describe("RelationsPanel 2.0", () => {
     await waitFor(() => expect(listCalls().at(-1)).toContain("member=1"));
   });
 
-  it("洞察视图给出健康分与待复核队列", async () => {
+  it("洞察不把历史镜像当作提及或重复计入待复核", async () => {
     renderPanel("/agent/100?tab=relations&relations.view=insights");
-    expect(await screen.findByText("关系数据健康度")).toBeInTheDocument();
+    expect(await screen.findByText("成员提及")).toBeInTheDocument();
     expect(screen.getByText("长期未见 1")).toBeInTheDocument();
     expect(screen.getByText("低置信 1")).toBeInTheDocument();
-    expect(screen.getByText("社交核心")).toBeInTheDocument();
+    expect(screen.getByText("待查 1")).toBeInTheDocument();
+    expect(screen.getByText("2 对")).toBeInTheDocument();
+    expect(screen.getByText("最后记录时间")).toBeInTheDocument();
+    expect(screen.queryByText("健康分")).toBeNull();
+    expect(screen.getByLabelText("Bot 互动人数")).toHaveTextContent("近 14 天互动 1 人");
   });
 
   it("群近况与 Bot 往来可以直接定位到图中", async () => {
@@ -202,6 +208,27 @@ describe("RelationsPanel 2.0", () => {
     expect(apiMock.mock.calls.some(([path]) => String(path).endsWith("/relations/summary"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "在全图查看" }));
     expect(await screen.findByText("graph focus:agent:0")).toBeInTheDocument();
+  });
+
+  it("全群待复核会清除列表筛选，低置信且长期未见只出现一次", async () => {
+    renderPanel("/agent/100?tab=relations&relations.type=好友");
+    fireEvent.click(await screen.findByRole("button", { name: /待复核/ }));
+    expect(await screen.findByText("待查 1")).toBeInTheDocument();
+    const queue = document.querySelector(".rel-queue-panel") as HTMLElement;
+    expect(within(queue).getAllByLabelText("选择这条关系")).toHaveLength(1);
+    fireEvent.click(within(queue).getByRole("button", { name: /张三.*对立.*阿一/ }));
+    expect(await screen.findByText("关系详情")).toBeInTheDocument();
+  });
+
+  it("截断时仍可复核已载入的记录，不展示整体网络指标", async () => {
+    const fetch = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path: string, options?: RequestInit) => path.endsWith("/relations/graph")
+      ? envelope({ edges, nodes, meta: { relationTruncated: true, memberTruncated: false } })
+      : fetch(path, options));
+    renderPanel("/agent/100?tab=relations&relations.view=insights");
+    expect(await screen.findByText(/关系记录不完整/)).toBeInTheDocument();
+    expect(screen.queryByText("连接密度")).toBeNull();
+    expect(screen.getByText("待查 1")).toBeInTheDocument();
   });
 
   it("洞察搜索同时过滤成员关系和 Bot 来往，保留群背景", async () => {
@@ -218,6 +245,7 @@ describe("RelationsPanel 2.0", () => {
     renderPanel("/me/groups/100?tab=relations", true, "insights");
     fireEvent.click(await screen.findByRole("button", { name: /阿一 朋友/ }));
     expect(await screen.findByText("常聊读书")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Bot 互动人数")).toBeNull();
     expect(screen.queryByText("周五有读书会")).toBeNull();
     expect(screen.queryByText("查看相处细节与共同经历")).toBeNull();
     expect(apiMock.mock.calls.every(([path]) => !/memories|bonds/.test(String(path)))).toBe(true);

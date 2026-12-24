@@ -1,6 +1,6 @@
+# ruff: noqa: PLR2004
 """群聊 Agent 的纯函数回归测试（不依赖数据库与 LLM）。"""
 
-# ruff: noqa: PLR2004
 
 import sys
 import types
@@ -20,22 +20,24 @@ sys.modules.setdefault("yawn_core.yawn_agent", AGENT_PACKAGE)
 
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot.adapters.onebot.v11.event import Reply, Sender
-from yawn_core.yawn_agent import message_parser as parser_module
-from yawn_core.yawn_agent.context import (
+from yawn_core.yawn_agent.adapters.qq import message_parser as parser_module
+from yawn_core.yawn_agent.adapters.qq.message_parser import (
+    MAX_DEPTH,
+    MAX_TOTAL_BYTES,
+    _message_from_api,
+    normalize_message,
+    parse_message,
+)
+from yawn_core.yawn_agent.context.models import (
     ActivitySnapshot,
     coldness_score,
     is_cooldown_active,
     now_beijing,
 )
-from yawn_core.yawn_agent.message_parser import (
-    MAX_DEPTH,
+from yawn_core.yawn_agent.group.messages import (
     MAX_REPLY_ENTRY_CHARS,
-    MAX_TOTAL_BYTES,
     ForwardNode,
     NormalizedMessage,
-    _message_from_api,
-    normalize_message,
-    parse_message,
 )
 
 

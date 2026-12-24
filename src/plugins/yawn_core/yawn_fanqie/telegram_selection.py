@@ -103,7 +103,7 @@ def _matches(event: _EVENT, bot: Bot, previous: _Delivered) -> bool:
     ):
         return False
     if isinstance(event, GroupMessageEvent):
-        from src.plugins.yawn_core.yawn_agent.telegram_group_manage import (
+        from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.manage import (
             matches_group_preview,
         )
 

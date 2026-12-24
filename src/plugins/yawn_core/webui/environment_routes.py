@@ -220,9 +220,10 @@ async def test_llm(
     body: LLMConnectionTestBody, _session: AdminWriteSession
 ) -> dict[str, Any]:
     stored_base_url = ""
+    stored_proxy = False
     stored_api_key: str | None = None
     try:
-        stored_base_url, stored_api_key = await asyncio.to_thread(
+        stored_base_url, stored_api_key, stored_proxy = await asyncio.to_thread(
             resolve_llm_provider, body.provider_id
         )
     except EnvironmentValidationError:
@@ -247,6 +248,7 @@ async def test_llm(
         async with _LLM_TEST_CONCURRENCY:
             elapsed_ms = await test_llm_connection(
                 base_url=validated.base_url,
+                proxy_pool=stored_proxy if body.proxy_pool is None else body.proxy_pool,
                 api_key=api_key,
                 model=body.model.strip(),
                 api=body.api,

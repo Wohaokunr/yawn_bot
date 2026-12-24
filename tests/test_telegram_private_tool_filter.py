@@ -18,8 +18,8 @@ __all__ = ["platform"]
 @pytest.fixture(scope="module")
 def catalog(platform: Any) -> tuple[ModuleType, ModuleType, Any]:
     pkg = "src.plugins.yawn_core.yawn_agent"
-    gate = importlib.import_module(f"{pkg}.telegram_private_tool_filter")
-    tools = importlib.import_module(f"{pkg}.private_tools")
+    gate = importlib.import_module(f"{pkg}.adapters.telegram.private.tool_filter")
+    tools = importlib.import_module(f"{pkg}.private.tools")
     chat = platform.ChatIdentity(
         platform.Platform.TELEGRAM, platform.IdentityKind.USER, "17"
     )

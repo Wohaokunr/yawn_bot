@@ -32,7 +32,9 @@ def _load_agent_modules() -> tuple[Any, Any, Any]:
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent import capabilities, media, tools
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media
+    from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
     return capabilities, media, tools
 
@@ -81,7 +83,7 @@ async def test_ordinary_dialogue_tool_routing_does_not_probe_onebot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     capabilities, _media, _tools = _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     class Bot:
         self_id = "100"

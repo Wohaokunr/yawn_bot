@@ -44,6 +44,7 @@ AI_BASE_URL=https://default.test/v1
 AI_API_KEY=
 # 自定义提供商
 # AI_PROVIDERS=[]
+# AI_PROXY_PROVIDERS=[]
 # 自定义提供商密钥
 # AI_PROVIDER_API_KEYS={}
 # 默认档位提供商
@@ -113,6 +114,7 @@ def test_environment_catalog_is_complete_and_secrets_are_masked(
             "id": "default",
             "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
             "builtIn": True,
+            "proxyPool": False,
             "apiKeyConfigured": True,
             "apiKeyRootConfigured": True,
             "baseUrlSource": "default",
@@ -228,6 +230,7 @@ def test_environment_round_trips_named_providers_without_exposing_keys(
                 "id": "fast",
                 "baseUrl": "https://fast.test/v1/",
                 "apiKey": "fast-secret",
+                "proxyPool": True,
             },
         ],
     )
@@ -239,6 +242,8 @@ def test_environment_round_trips_named_providers_without_exposing_keys(
     assert [item["id"] for item in snapshot["llmProviders"]] == ["default", "fast"]
     assert snapshot["llmProviders"][1]["baseUrl"] == "https://fast.test/v1"
     assert snapshot["llmProviders"][1]["apiKeyConfigured"] is True
+    assert snapshot["llmProviders"][1]["proxyPool"] is True
+    assert snapshot["llmProviders"][0]["proxyPool"] is False
     assert "fast-secret" not in str(snapshot)
 
     preserved = environment.update_environment(
@@ -292,6 +297,7 @@ def test_environment_routes_require_csrf_and_report_conflicts(
             "providerId": "default",
             "baseUrl": "https://draft.test/v1",
             "model": "draft-model",
+            "proxyPool": True,
         },
     )
     assert connection.status_code == 200, connection.text  # noqa: PLR2004
@@ -300,6 +306,7 @@ def test_environment_routes_require_csrf_and_report_conflicts(
         "base_url": "https://draft.test/v1",
         "api_key": "secret-value",
         "model": "draft-model",
+        "proxy_pool": True,
         "api": "chat",
         "timeout": 10.0,
     }
@@ -380,7 +387,7 @@ def test_bundled_catalog_lists_every_plugin_setting(
         "src.plugins.yawn_core.llm": ("AIChatConfig",),
         "src.plugins.yawn_core.private_chat_bridge": ("PrivateAgentConfig",),
         "src.plugins.yawn_core.webui.config": ("WebUIConfig",),
-        "src.plugins.yawn_core.yawn_agent.persona": ("AgentPersonaDefaults",),
+        "src.plugins.yawn_core.yawn_agent.prompts.persona": ("AgentPersonaDefaults",),
         "src.plugins.yawn_core.yawn_fanqie.config": ("Config",),
         "src.plugins.yawn_core.yawn_rpg.config": ("Config",),
         "src.plugins.yawn_core.yawn_werewolf.config": ("Config",),
@@ -400,6 +407,7 @@ def test_bundled_catalog_lists_every_plugin_setting(
     for key in (
         "AI_API_KEY",
         "AI_PROVIDER_API_KEYS",
+        "AI_PROXY_URL",
         "WEBUI_ADMIN_TOKEN",
         "ONEBOT_V11_ACCESS_TOKEN",
         "SENTRY_DSN",

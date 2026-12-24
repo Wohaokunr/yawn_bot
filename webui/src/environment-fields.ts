@@ -36,7 +36,7 @@ export function categoryByKey(key: string | null | undefined): EnvironmentCatego
 }
 
 // 只能经提供商表单整体提交的键，不能当普通字段编辑
-export const PROVIDER_STORAGE_KEYS = new Set(["AI_BASE_URL", "AI_API_KEY", "AI_PROVIDERS", "AI_PROVIDER_API_KEYS"]);
+export const PROVIDER_STORAGE_KEYS = new Set(["AI_BASE_URL", "AI_API_KEY", "AI_PROVIDERS", "AI_PROVIDER_API_KEYS", "AI_PROXY_PROVIDERS"]);
 
 export type EnvironmentFilter = "all" | "customized" | "dirty" | "issues" | "overridden" | "secret";
 

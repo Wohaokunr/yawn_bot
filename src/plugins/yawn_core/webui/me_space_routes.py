@@ -2,7 +2,7 @@
 """个人账号「我的空间」2.0：今日概览、小本本（待办/笔记/倒数日/心情）、私聊设置、
 主动提议、后台小助手（前缀 ``/me``）。
 
-和私聊里让 Agent 做是同一份个人数据（``yawn_agent.private_store``）、同一套校验
+和私聊里让 Agent 做是同一份个人数据（``yawn_agent.private.store``）、同一套校验
 （``private_organizer.clean_text``：限长、去控制字符、拒绝像指令的内容），所以网页上记的
 笔记 Bot 在私聊里立刻看得到，反过来也一样。
 
@@ -31,13 +31,13 @@ from ..private_chat_bridge import (
     set_auto_paused,
     turns_today,
 )
-from ..yawn_agent import private_offers as offers
-from ..yawn_agent import private_organizer as organizer
-from ..yawn_agent import private_store as store
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.private_offer_policy import kind_catalog
-from ..yawn_agent.private_offer_policy import load_settings as load_offer_settings
-from ..yawn_agent.tool_args import ToolError
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.private import organizer, store
+from ..yawn_agent.private.proactive import feedback as offers
+from ..yawn_agent.private.proactive.gates import agent_on, env_on
+from ..yawn_agent.private.proactive.policy import kind_catalog
+from ..yawn_agent.private.proactive.policy import load_settings as load_offer_settings
+from ..yawn_agent.tools.args import ToolError
 from .config import API_PATH
 from .deps import UserReadSession, UserWriteSession, ok
 from .hub import hub
@@ -761,11 +761,12 @@ def _offers_payload(user_id: int) -> dict[str, Any]:
     settings = load_offer_settings()
     now = now_beijing()
     record = store.load(user_id)
+    offers.expire_pending(record, now, settings)
     view = offers.prefs_view(record, settings, now)
     muted = offers.muted_kinds(record, now)
     log = offers.peek(record)["log"][-20:]
     return {
-        "siteEnabled": bool(settings.enabled),
+        "siteEnabled": settings.enabled and env_on() and agent_on(),
         "siteOpen": settings.user_open(user_id) is None,
         "defaultOn": bool(settings.default_on),
         "on": bool(view["on"]),
@@ -867,7 +868,7 @@ def _tasks_payload(user_id: int) -> dict[str, Any]:
     payload = _helper_payload(user_id)
     projects: list[dict[str, Any]] = []
     try:
-        from ..yawn_agent.private_tasks import list_projects
+        from ..yawn_agent.private.tasks import list_projects
 
         projects = list_projects(user_id)
     except Exception:  # noqa: BLE001 - 项目只是附加信息
@@ -887,7 +888,7 @@ async def cancel_my_task(task_id: str, session: UserWriteSession) -> dict[str, A
     if not task_id.startswith("t") or not task_id[1:].isdigit() or len(task_id) > 12:  # noqa: PLR2004
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "任务编号不合法")
     try:
-        from ..yawn_agent.private_tasks import cancel_task
+        from ..yawn_agent.private.tasks import cancel_task
     except Exception as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "私聊 Agent 没有加载"

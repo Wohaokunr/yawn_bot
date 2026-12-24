@@ -191,7 +191,7 @@ async def test_affinity_endpoint_and_manual_adjust(maker):
 @pytest.mark.asyncio
 async def test_private_agent_lists_and_cancels_helper_tasks(maker, monkeypatch, tmp_path):
     monkeypatch.setenv("PRIVATE_AGENT_DATA_DIR", str(tmp_path / "users"))
-    store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+    store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
 
     def seed(record):
         record["tasks"] = [

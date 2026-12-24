@@ -77,20 +77,22 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import (
-        dialogue,
-        group_message_store,
-        memory,
-        telegram_group_dialogue,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
     )
-    from src.plugins.yawn_core.yawn_agent.bot_bond import store_moment
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
-        TelegramMemoryReceiver,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_group_capture import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import retention
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.capture import (
         capture_telegram_group_message,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_group_memory import _profile
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.memory import _profile
+    from src.plugins.yawn_core.yawn_agent.group import (
+        dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.memory import compaction as memory
+    from src.plugins.yawn_core.yawn_agent.memory.bot_bond import store_moment
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
+        TelegramMemoryReceiver,
+    )
 
     _, db, models, grant = capture_db
     adapter_type, bot = _bot()
@@ -103,7 +105,7 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
     monkeypatch.setattr(
         adapter, "startup_self_check", lambda _sid: ("disabled", "admin")
     )
-    monkeypatch.setattr(group_message_store, "get_bots", lambda: {bot.self_id: bot})
+    monkeypatch.setattr(retention, "get_bots", lambda: {bot.self_id: bot})
     for flag in ("TELEGRAM_GROUP_AGENT_DIALOGUE", "TELEGRAM_GROUP_AGENT_PROFILE_TOOLS"):
         monkeypatch.setenv(flag, "1")
     monkeypatch.delenv("TELEGRAM_GROUP_AGENT_READ_TOOLS", raising=False)
@@ -235,6 +237,15 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
                 "get_my_relationship",
                 "list_user_relations",
             } <= {tool["function"]["name"] for tool in tools}
+            if proposals[-1][0] == "record_user_relation":
+                schema = next(
+                    tool["function"]["parameters"]["properties"]
+                    for tool in tools
+                    if tool["function"]["name"] == "record_user_relation"
+                )
+                assert schema["subject_user_id"]["enum"] == [TELEGRAM_ID]
+                assert "师徒" in schema["type"]["enum"]
+                assert "当前发言人" in schema["type"]["description"]
             response = _proposal(_call("case", *proposals[-1]))
         return LLMToolCompletionResult(
             response, "stop", None, None, None, None, "ok", 0
@@ -305,6 +316,17 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
     assert (await ask("record_user_relation", edge, "记住我和对方是同学"))[
         "error_code"
     ] == "permission"
+    mentorship = {**edge, "type": "师徒"}
+    assert (await ask("record_user_relation", mentorship, "记住我和对方是师徒"))[
+        "error_code"
+    ] == "permission"
+    assert (await ask("record_user_relation", mentorship, "记住对方是我的师父"))[
+        "result"
+    ]["created"]
+    rows = (await ask("list_user_relations", {"user_id": TELEGRAM_ID}))["result"]
+    assert [
+        (r["subject_user_id"], r["object_user_id"]) for r in rows if r["type"] == "师徒"
+    ] == [(PEER, TELEGRAM_ID)]
     fact = {"key": "hobby", "content": "钓鱼"}
     assert (await ask("remember_about_me", fact, "本群记住我的爱好：读书")).get(
         "error_code"
@@ -364,8 +386,8 @@ async def test_registered_profile_relation_and_bond_share_core_scoped_to_receive
     assert await memory.compact_group_memory(db, -8) == 1
     facts = (await ask("get_person_profile", {"user_id": TELEGRAM_ID}))["result"]
     assert [fact["key"] for fact in facts] == ["skill"]
-    from src.plugins.yawn_core.yawn_agent.group_memory_filters import load_filters
-    from src.plugins.yawn_core.yawn_agent.memory_link import suppressed
+    from src.plugins.yawn_core.yawn_agent.memory.filters import load_filters
+    from src.plugins.yawn_core.yawn_agent.memory.link import suppressed
 
     now = memory.now_beijing()
     state = (await load_filters(db, own, {-5}, now))[-5]
@@ -440,7 +462,7 @@ async def _assert_scoped_profile_clear(
 async def _assert_bond_write_and_delete(
     ask: Any, db: Any, profile: Any, own: Any, other: Any
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.bot_bond import new_bond
+    from src.plugins.yawn_core.yawn_agent.memory.bot_bond import new_bond
 
     db.add(new_bond(own.group_id, other.bot_id, -5))
     db.add(

@@ -278,8 +278,8 @@ def _persona_brief(user_id: int) -> dict[str, Any] | None:
     """用户抽屉里的私聊人设摘要与本人提示词覆盖数；详情在「私聊 Agent」页。"""
 
     try:
-        from ..yawn_agent.private_persona import state_payload
-        from ..yawn_agent.prompt_sections import scope_overrides
+        from ..yawn_agent.private.persona import state_payload
+        from ..yawn_agent.prompts.sections import scope_overrides
     except Exception:  # noqa: BLE001
         return None
     try:
@@ -317,9 +317,9 @@ def _helper_payload(user_id: int) -> dict[str, Any]:
         "computer": None,
     }
     try:
-        from ..yawn_agent import private_store
-        from ..yawn_agent.private_tasks import STATUS_LABELS
-        from ..yawn_agent.sandbox_policy import private_usage
+        from ..yawn_agent.private import store as private_store
+        from ..yawn_agent.private.tasks import STATUS_LABELS
+        from ..yawn_agent.sandbox.policy import private_usage
     except Exception:  # noqa: BLE001
         return payload
     record = private_store.load(user_id)
@@ -409,8 +409,8 @@ async def cancel_user_private_task(
     if not task_id.startswith("t") or not task_id[1:].isdigit() or len(task_id) > 12:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "任务编号不合法")
     try:
-        from ..yawn_agent.private_tasks import cancel_task
-        from ..yawn_agent.tool_args import ToolError
+        from ..yawn_agent.private.tasks import cancel_task
+        from ..yawn_agent.tools.args import ToolError
     except Exception as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "私聊 Agent 没有加载") from exc
     async with get_session() as db:
@@ -437,7 +437,7 @@ async def delete_user_private_memories(
     async with get_session() as db:
         await _require_qq_private_user(db, user_id)
         if get_private_handler() is not None:
-            from ..yawn_agent.private_memory import reset_consolidation
+            from ..yawn_agent.private.memory import reset_consolidation
 
             await reset_consolidation(db, user_id, forget_moments=not key)
         removed = await delete_private_memories(db, user_id, key=key or None)

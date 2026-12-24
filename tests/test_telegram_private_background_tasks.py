@@ -96,13 +96,13 @@ def _schedule_worker_response(messages: list[Any], tools: list[Any]) -> Any:
 
 @pytest.mark.usefixtures("platform")
 def test_legacy_utc_quota_carries_used_units_when_the_calendars_differ() -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        _migrate_task_quota,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
 
     now = datetime(2026, 12, 8, 16, 1, tzinfo=timezone.utc)
     record = {"day": "2026-12-08", "used": 3}
-    flags = _migrate_task_quota(record, now=now)
+    flags = background_tasks._migrate_task_quota(record, now=now)
     assert flags == {"task_day": "2026-12-09", "task_used": 3}
     assert record == {"flags": flags, "quota_calendar": "beijing"}
 
@@ -112,13 +112,17 @@ async def test_registered_private_task_preview_confirm_list_cancel_and_isolation
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_store,
-        private_tasks,
-        private_tools,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        store as private_store,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tasks as private_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tools as private_tools,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
@@ -536,30 +540,30 @@ async def test_original_runner_is_cancellable_without_crossing_users_or_remaps(
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.private_tools import PrivateToolContext
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.private.tools import PrivateToolContext
 
     assert platform is not None
     now = datetime(2026, 12, 8, tzinfo=timezone.utc)
 
     def owner(native: int, canonical: int) -> TelegramTextHistoryKey:
         user = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(native))
-        return TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(user, canonical))
+        return TelegramTextHistoryKey(
+            12, agent_identity.TelegramPrivateAgentIdentity(user, canonical)
+        )
 
     async def allowed() -> bool:
         return True
 
     key = owner(1000, -4)
-    box = DateTaskInbox(tmp_path, key, 11, _DATES, now, allowed)
+    box = background_tasks.DateTaskInbox(tmp_path, key, 11, _DATES, now, allowed)
     ctx = PrivateToolContext(session=None, bot_id=12, user_id=-4, groups=[], now=now)
     assert (await box.propose({"goal": "计算日期间隔"}, ctx))["needs_confirmation"]
     assert box.preview
@@ -614,13 +618,13 @@ async def test_task_commands_use_qq_storage_and_authorize_confirmation_without_m
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -747,16 +751,14 @@ async def test_project_member_failure_uses_qq_summary_without_overriding_revocat
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     assert platform is not None
     member_calls: list[str] = []
@@ -796,7 +798,7 @@ async def test_project_member_failure_uses_qq_summary_without_overriding_revocat
     )
     key = TelegramTextHistoryKey(
         12,
-        TelegramPrivateAgentIdentity(
+        agent_identity.TelegramPrivateAgentIdentity(
             ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, "1000"), -4
         ),
     )
@@ -805,7 +807,7 @@ async def test_project_member_failure_uses_qq_summary_without_overriding_revocat
         {"name": "动作", "goal": "寻找动作"},
         {"name": "汇总", "goal": "合并已知结果", "depends_on": ["位置", "动作"]},
     ]
-    box = DateTaskInbox(
+    box = background_tasks.DateTaskInbox(
         tmp_path, key, 11, _project_message(members),
         datetime(2026, 12, 9, tzinfo=timezone.utc), current, complete,
     )
@@ -838,13 +840,13 @@ async def test_background_workspace_inventory_is_native_scoped_and_read_only(  #
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as task,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as task,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -928,13 +930,13 @@ async def test_native_follow_up_reuses_qq_context_without_files(  # noqa: PLR091
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -1033,10 +1035,10 @@ async def test_worker_workspace_view_requires_approval_at_preview_and_confirm(
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     current = AsyncMock(return_value=True)
     allowed = AsyncMock(return_value=False)
@@ -1052,7 +1054,7 @@ async def test_worker_workspace_view_requires_approval_at_preview_and_confirm(
         if mode == "project"
         else f'后台用工具[computer] 查询电脑：{{"action":"{action}"}}'
     )
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("31"), 1, text, datetime.now(timezone.utc),
         current=current, complete=completion, workspace_allowed=allowed,
     )
@@ -1077,8 +1079,8 @@ async def test_worker_workspace_status_reuses_computer_scope_and_returns_boolean
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_worker_tools as binding,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        worker_tools as binding,
     )
 
     scope = _scope("32")
@@ -1128,10 +1130,10 @@ async def test_project_members_share_qq_capacity_and_do_not_wait_for_unrelated_b
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     monkeypatch.setattr(private_agent_config, "private_agent_task_slots", 2)
     monkeypatch.setattr(private_agent_config, "private_agent_task_per_user", 2)
@@ -1141,7 +1143,7 @@ async def test_project_members_share_qq_capacity_and_do_not_wait_for_unrelated_b
     fast_started, dependent_done = asyncio.Event(), asyncio.Event()
 
     async def summarize(
-        _self: DateTaskInbox, brief: str, *, title: str, **_kwargs: Any
+        _self: background_tasks.DateTaskInbox, brief: str, *, title: str, **_kwargs: Any
     ) -> str:
         if title == "慢成员":
             slow_started.set()
@@ -1157,8 +1159,8 @@ async def test_project_members_share_qq_capacity_and_do_not_wait_for_unrelated_b
         dependent_done.set()
         return "已复核"
 
-    monkeypatch.setattr(DateTaskInbox, "summarize", summarize)
-    inbox = DateTaskInbox(
+    monkeypatch.setattr(background_tasks.DateTaskInbox, "summarize", summarize)
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("37"), 1, _project_message([
             {"name": "慢成员", "goal": "左支"},
             {"name": "快成员", "goal": "右支"},
@@ -1198,10 +1200,10 @@ async def test_cancel_project_releases_children_and_existing_qq_slots(
     from test_telegram_private_sticker_command import _scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     monkeypatch.setattr(private_agent_config, "private_agent_task_slots", 1)
     monkeypatch.setattr(private_agent_config, "private_agent_task_per_user", 1)
@@ -1210,7 +1212,11 @@ async def test_cancel_project_releases_children_and_existing_qq_slots(
     members_started: list[str] = []
 
     async def summarize(
-        _self: DateTaskInbox, _brief: str, *, title: str, **_kwargs: Any
+        _self: background_tasks.DateTaskInbox,
+        _brief: str,
+        *,
+        title: str,
+        **_kwargs: Any,
     ) -> str:
         members_started.append(title)
         started.set()
@@ -1220,8 +1226,8 @@ async def test_cancel_project_releases_children_and_existing_qq_slots(
             exited.set()
         return "不应交付"
 
-    monkeypatch.setattr(DateTaskInbox, "summarize", summarize)
-    inbox = DateTaskInbox(
+    monkeypatch.setattr(background_tasks.DateTaskInbox, "summarize", summarize)
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("38"), 1, "", datetime.now(timezone.utc),
         current=AsyncMock(return_value=True), complete=AsyncMock(),
     )
@@ -1251,13 +1257,13 @@ async def test_explicit_completion_notification_follows_native_confirmation(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -1276,14 +1282,16 @@ async def test_explicit_completion_notification_follows_native_confirmation(
         ),
     }
     release = asyncio.Event()
-    original = DateTaskInbox._run_preset
+    original = background_tasks.DateTaskInbox._run_preset
 
-    async def pause_result(self: DateTaskInbox, *args: Any, **kwargs: Any) -> Any:
+    async def pause_result(
+        self: background_tasks.DateTaskInbox, *args: Any, **kwargs: Any
+    ) -> Any:
         if mode == "revoked":
             await release.wait()
         return await original(self, *args, **kwargs)
 
-    monkeypatch.setattr(DateTaskInbox, "_run_preset", pause_result)
+    monkeypatch.setattr(background_tasks.DateTaskInbox, "_run_preset", pause_result)
     model = AsyncMock(side_effect=AssertionError("native calculation uses no model"))
     matcher = boot.install_configured_telegram_private_pilot(
         register_private_text_pilot, environ=cfg, complete=model
@@ -1329,14 +1337,14 @@ async def test_provider_transport_failure_persists_terminal_state_and_notifies(
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     report = AsyncMock()
     complete = AsyncMock(side_effect=OSError("provider response with internal context"))
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("39"), 1, "后台总结：周四交报告",
         datetime.now(timezone.utc), current=AsyncMock(return_value=True),
         complete=complete, report_state=report,
@@ -1366,13 +1374,13 @@ async def test_native_worker_clarification_reuses_qq_context_without_widening_sc
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     question = "给哪位读者看？"
     answer = "写给学生"
@@ -1400,7 +1408,7 @@ async def test_native_worker_clarification_reuses_qq_context_without_widening_sc
 
     report = AsyncMock()
     owner = AsyncMock(return_value=True)
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("39"), 1, "后台总结：周四交报告",
         datetime.now(timezone.utc), current=owner, complete=complete,
         report_state=report,
@@ -1479,13 +1487,13 @@ async def test_native_task_progress_reuses_qq_without_pushing_or_storing_model_t
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     release = asyncio.Event()
     running = asyncio.Event()
@@ -1514,7 +1522,7 @@ async def test_native_task_progress_reuses_qq_without_pushing_or_storing_model_t
             ],
         })
 
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("39"), 1, "后台总结：周四交报告",
         datetime.now(timezone.utc), current=AsyncMock(return_value=True),
         complete=complete, report_state=notices,
@@ -1552,13 +1560,13 @@ async def test_worker_answer_keeps_the_original_scoped_tools(
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     calls = 0
     answer = "用原来批准的工具"
@@ -1597,7 +1605,7 @@ async def test_worker_answer_keeps_the_original_scoped_tools(
             ],
         })
 
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("39"), 1, f"后台用工具[{approved}] 复核：3 公里",
         datetime.now(timezone.utc), current=AsyncMock(return_value=True),
         complete=complete,
@@ -1632,14 +1640,14 @@ async def test_workspace_status_resume_and_result_recheck_permission(  # noqa: P
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_worker_tools as binding,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        worker_tools as binding,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     allowed = AsyncMock(return_value=True)
     raw_path = "private/workspace-secret"
@@ -1668,7 +1676,7 @@ async def test_workspace_status_resume_and_result_recheck_permission(  # noqa: P
             }}],
         })
 
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, _scope("33"), 1, "后台用工具[computer_files] 核对：只查状态",
         datetime.now(timezone.utc), current=AsyncMock(return_value=True),
         complete=complete, workspace_allowed=allowed,
@@ -1714,26 +1722,19 @@ async def test_scoped_background_web_search_uses_qq_service(  # noqa: C901, PLR0
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import (
-        private_tasks,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        task_policy,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        web_search_client as client,
-    )
-    from src.plugins.yawn_core.yawn_agent import (
-        web_search_policy as policy,
-    )
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
-        telegram_private_web_scope,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-        _project_definition,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
+        telegram_private_web_scope,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
+    from src.plugins.yawn_core.yawn_agent.web_search import client, policy
 
     query = "Python 3.10 发布说明"
     summary = "离线：Python 3.10 发布说明"
@@ -1816,10 +1817,10 @@ async def test_scoped_background_web_search_uses_qq_service(  # noqa: C901, PLR0
                     {**root, "tools": ["web_search", "computer_files"]},
                     {**root, "tools": ["web_search", "web_fetch", "toolbox"]}):
             with pytest.raises(ToolError):
-                _project_definition(json.dumps([bad, dependent]))
+                task_policy.project_definition(json.dumps([bad, dependent]))
         request = _project_message([root, dependent])
         approved = {"goal": "整理原文"}
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, request,
         datetime.now(timezone.utc), current=current, complete=complete,
         web_scope=scope, workspace_allowed=workspace_allowed,
@@ -1896,18 +1897,20 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import (
-        private_computer,
-        private_tasks,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        task_policy,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as task_port,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as task_port,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-        _project_definition,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        computer as private_computer,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tasks as private_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     owner = _scope("39")
     bound = private_computer.telegram_inbox_scope(owner)
@@ -2001,8 +2004,8 @@ async def test_background_reads_only_the_confirmed_inbox_text(  # noqa: C901, PL
             {**child, "tools": ["web_search"], "query": "不把文件送去搜索"},
         ]:
             with pytest.raises(ToolError):
-                _project_definition(json.dumps([root, bad_child]))
-    inbox = DateTaskInbox(
+                task_policy.project_definition(json.dumps([root, bad_child]))
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, request,
         datetime.now(timezone.utc), AsyncMock(return_value=True),
         complete=model, workspace_allowed=workspace, computer_allowed=computer,
@@ -2076,15 +2079,15 @@ async def test_immediate_worker_reuses_private_agenda_read(
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-    )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     owner, other = _scope("39"), _scope("40")
     assert provision_telegram_private_agenda(tmp_path, owner, (
@@ -2134,7 +2137,7 @@ async def test_immediate_worker_reuses_private_agenda_read(
     model = AsyncMock(side_effect=complete)
     text = "后台用工具[toolbox,todos,schedules] 排序：按紧急程度列出"
     approval = {"goal": "排序", "tools": ["schedules", "toolbox", "todos"]}
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, text, datetime.now(timezone.utc), allowed,
         complete=model, agenda_root=tmp_path,
     )
@@ -2172,16 +2175,16 @@ async def test_project_worker_reuses_private_agenda_read(  # noqa: PLR0915 - ful
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        task_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-        _project_definition,
-    )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     revoked = mode == "revoked"
     success = mode == "complete"
@@ -2196,11 +2199,11 @@ async def test_project_worker_reuses_private_agenda_read(  # noqa: PLR0915 - ful
         {"name": "整理", "goal": "整理成员结果", "depends_on": ["提取"]},
     ]
     with pytest.raises(ToolError, match="不能同时联网"):
-        _project_definition(json.dumps([
+        task_policy.project_definition(json.dumps([
             members[0], {**members[1], "tools": ["web_search"], "query": "公开资料"},
         ]))
     with pytest.raises(ToolError, match="只可额外使用小工具箱或时间预览"):
-        _project_definition(json.dumps([
+        task_policy.project_definition(json.dumps([
             {**members[0], "tools": ["todos", "computer_files"]}, members[1],
         ]))
 
@@ -2237,7 +2240,7 @@ async def test_project_worker_reuses_private_agenda_read(  # noqa: PLR0915 - ful
         })
 
     model = AsyncMock(side_effect=complete)
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, _project_message(members),
         datetime.now(timezone.utc), allowed, complete=model, agenda_root=tmp_path,
     )
@@ -2277,17 +2280,16 @@ async def test_background_reads_only_the_exact_approved_public_url(  # noqa: C90
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import web_search_client as client
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        task_policy,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
         telegram_private_web_scope,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-        _project_definition,
-    )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
+    from src.plugins.yawn_core.yawn_agent.web_search import client, policy
 
     owner = _scope("39")
     allowed = AsyncMock(return_value=True)
@@ -2362,15 +2364,15 @@ async def test_background_reads_only_the_exact_approved_public_url(  # noqa: C90
         for bad in (reader, {**reader, "target": "w1"},
                     {**reader, "target": url, "query": "不能改成搜索"}):
             with pytest.raises(ToolError):
-                _project_definition(json.dumps([bad, child]))
+                task_policy.project_definition(json.dumps([bad, child]))
         with pytest.raises(ToolError, match="不能同时联网"):
-            _project_definition(json.dumps([
+            task_policy.project_definition(json.dumps([
                 {**reader, "target": url},
                 {**child, "depends_on": [], "file_ref": "sandbox:inbox/notes.txt"},
             ]))
         request = _project_message([{**reader, "target": url, "tools": ["web"]}, child])
         args = {"goal": "整理原文"}
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, request,
         datetime.now(timezone.utc), AsyncMock(return_value=True),
         complete=complete, web_scope=scope,
@@ -2408,10 +2410,10 @@ async def test_background_reads_only_the_exact_approved_public_url(  # noqa: C90
 
 @pytest.mark.usefixtures("platform")
 def test_project_qq_toolset_names_bind_exact_existing_grants() -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        _project_definition,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        task_policy,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     root = {"name": "读取", "goal": "摘取资料"}
     follow = {"name": "整理", "goal": "整理成果", "depends_on": ["读取"]}
@@ -2428,9 +2430,11 @@ def test_project_qq_toolset_names_bind_exact_existing_grants() -> None:
         ({"tools": ["computer"], "file_ref": file_ref}, []),
     )
     for request, normalized in cases:
-        result = _project_definition(json.dumps([{**root, **request}, follow]))
+        result = task_policy.project_definition(
+            json.dumps([{**root, **request}, follow])
+        )
         assert result[0]["tools"] == normalized and result[1]["tools"] == []
-        assert _project_definition(json.dumps(result)) == result
+        assert task_policy.project_definition(json.dumps(result)) == result
 
     invalid = (
         {"tools": ["web"]},
@@ -2443,9 +2447,11 @@ def test_project_qq_toolset_names_bind_exact_existing_grants() -> None:
     )
     for request in invalid:
         with pytest.raises(ToolError):
-            _project_definition(json.dumps([{**root, **request}, follow]))
+            task_policy.project_definition(
+                json.dumps([{**root, **request}, follow])
+            )
     with pytest.raises(ToolError):
-        _project_definition(json.dumps([
+        task_policy.project_definition(json.dumps([
             {**root, "tools": ["web"], "target": url},
             {**follow, "tools": ["computer"], "file_ref": file_ref, "depends_on": []},
         ]))
@@ -2467,13 +2473,14 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: C901, 
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import telegram_private_artifacts as artifacts
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as tasks,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import file_grants
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import artifacts
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.private_computer import telegram_inbox_scope
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.private.computer import telegram_inbox_scope
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     owner = _scope("57")
     permit = AsyncMock(return_value=True)
@@ -2496,8 +2503,8 @@ async def test_confirmed_background_file_kit_reuses_qq_computer(  # noqa: C901, 
         source = source.replace("[computer_do]", "[computer]")
     if mode == "to_csv":
         kit = source.split("：", 1)[1]
-        assert tasks.approved_telegram_file_kit(kit) is None
-        assert tasks.approved_telegram_file_kit(kit, allow_excel=True) is not None
+        assert file_grants.approved_telegram_file_kit(kit) is None
+        assert file_grants.approved_telegram_file_kit(kit, allow_excel=True) is not None
     inbox = tasks.DateTaskInbox(
         tmp_path, owner, 1, source, datetime.now(timezone.utc), permit,
         workspace_allowed=AsyncMock(return_value=True), computer_allowed=permit,
@@ -2589,11 +2596,11 @@ async def test_project_qq_file_kit_uses_only_direct_dependency_artifact(  # noqa
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import telegram_private_artifacts as artifacts
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as tasks,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import artifacts
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
 
     size = len(b"xls")
     capability = "doc.xlsx_to_csv" if mode == "csv_output" else "doc.csv_to_xlsx"
@@ -2723,17 +2730,25 @@ async def test_fixed_private_notes_query_through_three_worker_entries(  # noqa: 
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_tasks
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.notes import (
+        run_scoped_notes,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        tasks as private_tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     owner, neighbor = _scope("39"), _scope("40")
     now = datetime(2026, 12, 7, 8, tzinfo=timezone.utc)
@@ -2798,7 +2813,7 @@ async def test_fixed_private_notes_query_through_three_worker_entries(  # noqa: 
     if entry == "scheduled":
         wire = AsyncMock(return_value="900")
         monkeypatch.setattr(
-            reminders.TelegramTextOutbound, "send_guarded_private_text", wire,
+            delivery.TelegramTextOutbound, "send_guarded_private_text", wire,
         )
         monkeypatch.setattr(reminders, "_scheduled_agent_enabled", lambda: True)
         monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
@@ -2833,7 +2848,7 @@ async def test_fixed_private_notes_query_through_three_worker_entries(  # noqa: 
     else:
         text = f"后台用工具[{request_tools}] 整理棋谱：棋谱"
         request = {"goal": "整理棋谱", "tools": selected}
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 10, text, now, allow, complete=complete, notes_root=notes_root,
         agenda_root=tmp_path if combined else None,
     )
@@ -2857,32 +2872,29 @@ async def test_fixed_private_notes_query_through_three_worker_entries(  # noqa: 
 
 @pytest.mark.usefixtures("platform")
 def test_personal_read_grants_exclude_network_files_and_duplicates() -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        _confirm_toolsets,
-        _project_definition,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        reminders,
+        task_policy,
+        worker_tools,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
-        PERSONAL_WORKER_GRANTS,
-    )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
-    for combo in PERSONAL_WORKER_GRANTS:
+    for combo in worker_tools.PERSONAL_WORKER_GRANTS:
         action = "到点委派[" + ",".join(reversed(combo)) + "]"
         assert reminders._WORKER_ACTION_TOOLS[action] == combo
         task = {"preset": "summarize", "source_text": "棋谱", "toolsets": list(combo)}
-        assert _confirm_toolsets(
+        assert task_policy.confirm_toolsets(
             task, workspace_allowed=False, notes_allowed=True, todos_allowed=True,
         ) == combo
     for forbidden in ("web_search", "web_fetch", "computer_files", "run_code", "notes"):
         names = sorted(["notes", forbidden])
         assert reminders._recorded_worker_tools(names) is None
-        assert _confirm_toolsets(
+        assert task_policy.confirm_toolsets(
             {"preset": "summarize", "source_text": "棋谱", "toolsets": names},
             workspace_allowed=True, web_allowed=True, notes_allowed=True,
         ) is None
         with pytest.raises(ToolError):
-            _project_definition(json.dumps([
+            task_policy.project_definition(json.dumps([
                 {"name": "查", "goal": "整理", "tools": names, "notes_keyword": "棋谱"},
                 {"name": "总", "goal": "复盘", "depends_on": ["查"]},
             ]))
@@ -2898,22 +2910,18 @@ async def test_exact_web_pair_runs_through_qq_worker(  # noqa: PLR0915
 
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_tasks
-    from src.plugins.yawn_core.yawn_agent import web_search_client as client
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
-        telegram_private_web_scope,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks,
+        worker_tools,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_background_tasks import (
-        DateTaskInbox,
-        run_scheduled_text_worker,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
-        worker_web_targets,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
+        telegram_private_web_scope,
     )
+    from src.plugins.yawn_core.yawn_agent.private import tasks as private_tasks
+    from src.plugins.yawn_core.yawn_agent.web_search import client, policy
 
     owner = _scope("39")
     allowed = AsyncMock(return_value=True)
@@ -2939,9 +2947,9 @@ async def test_exact_web_pair_runs_through_qq_worker(  # noqa: PLR0915
         json.dumps({**values, "extra": "x"}),
         json.dumps({**values, "target": "http://127.0.0.1"}),
     ):
-        assert worker_web_targets(names, bad) is None
+        assert worker_tools.worker_web_targets(names, bad) is None
     for other in ("notes", "todos", "computer_files"):
-        assert worker_web_targets((other, *names[1:]), source) is None
+        assert worker_tools.worker_web_targets((other, *names[1:]), source) is None
 
     async def complete(messages: Any, tools: Any, **_kw: Any) -> Any:
         projected = {item["function"]["name"]: item["function"] for item in tools}
@@ -2974,12 +2982,12 @@ async def test_exact_web_pair_runs_through_qq_worker(  # noqa: PLR0915
             {"name": "整理", "goal": "整理结果", "depends_on": ["查资料"]},
         ])
         approved = {"goal": "整理原文"}
-    inbox = DateTaskInbox(
+    inbox = background_tasks.DateTaskInbox(
         tmp_path, owner, 1, request, datetime.now(timezone.utc),
         current=allowed, complete=complete, web_scope=scope,
     )
     if kind in {"scheduled", "missing"}:
-        result = await run_scheduled_text_worker(
+        result = await background_tasks.run_scheduled_text_worker(
             inbox, title="定时对照", goal=source, toolsets=names,
         )
         assert result == (None if kind == "missing" else summary)
@@ -2995,3 +3003,21 @@ async def test_exact_web_pair_runs_through_qq_worker(  # noqa: PLR0915
 
     search.assert_awaited_once()
     assert fetch.await_count == (0 if kind == "missing" else 1)
+
+
+def test_project_access_parses_declaration_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import task_policy
+
+    parse = Mock(wraps=task_policy.project_definition)
+    monkeypatch.setattr(task_policy, "project_definition", parse)
+    row = {"preset": task_policy.PROJECT_PRESET, "project_spec": ""}
+    assert task_policy.confirm_toolsets(row, workspace_allowed=False) == ()
+    parse.assert_called_once_with("")
+    # 损坏的记录不得在列表暴露摘要，也不复用上一次的授权。
+    row["project_spec"] = "["
+    assert task_policy.task_access(row).restricted
+    assert task_policy.confirm_toolsets(row, workspace_allowed=True) is None

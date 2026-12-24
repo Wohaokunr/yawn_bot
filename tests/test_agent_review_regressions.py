@@ -20,9 +20,9 @@ from test_private_agent import (
     ptools,
 )
 
-services = importlib.import_module("src.plugins.yawn_core.yawn_agent.private_services")
-organizer = importlib.import_module("src.plugins.yawn_core.yawn_agent.private_organizer")
-computer = importlib.import_module("src.plugins.yawn_core.yawn_agent.private_computer")
+services = importlib.import_module("src.plugins.yawn_core.yawn_agent.private.services")
+organizer = importlib.import_module("src.plugins.yawn_core.yawn_agent.private.organizer")
+computer = importlib.import_module("src.plugins.yawn_core.yawn_agent.private.computer")
 
 
 @pytest.fixture(autouse=True)
@@ -100,9 +100,9 @@ async def test_queue_drop_notice_obeys_switch_and_rate_limit(maker, monkeypatch,
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    agent = importlib.import_module("src.plugins.yawn_core.yawn_agent.agent")
+    agent = importlib.import_module("src.plugins.yawn_core.yawn_agent.adapters.qq.agent")
     orm = importlib.import_module("nonebot_plugin_orm")
-    outbound = importlib.import_module("src.plugins.yawn_core.yawn_agent.outbound")
+    outbound = importlib.import_module("src.plugins.yawn_core.yawn_agent.adapters.qq.outbound")
     send = AsyncMock()
     monkeypatch.setattr(orm, "get_session", maker)
     monkeypatch.setattr(agent, "agent_runtime_enabled", AsyncMock(return_value=enabled))

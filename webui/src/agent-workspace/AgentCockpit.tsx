@@ -37,7 +37,7 @@ function traceTone(trace: AgentExecutionTraceSummary): { color: string; label: s
   if (trace.hasFailure) return { color: "red", label: "失败" };
   if (trace.hasDegradation || trace.hasOutboundProblem) return { color: "orange", label: "降级" };
   if (trace.status === "running") return { color: "processing", label: "进行中" };
-  if (trace.outcome === "wait" || trace.outcome === "close") return { color: "default", label: "未发言" };
+  if (["wait", "close", "interrupted", "skipped"].includes(trace.outcome ?? "")) return { color: "default", label: "未发言" };
   return { color: "green", label: "完成" };
 }
 
@@ -127,9 +127,10 @@ function PulseCard({ groupId, onNavigate }: { groupId: string; onNavigate: Navig
   const rows = (query.data ?? []).filter((trace) => trace.source !== "debug");
   const matcher = PULSE_FILTERS.find((item) => item.value === filter)?.match ?? (() => true);
   const visibleRows = rows.filter(matcher);
-  const finished = rows.filter((trace) => trace.durationMs !== null);
-  const failures = rows.filter((trace) => trace.hasFailure).length;
-  const degraded = rows.filter((trace) => !trace.hasFailure && (trace.hasDegradation || trace.hasOutboundProblem)).length;
+  // 未入选或被新消息打断的候选仍可查看，但不能把成功率抬高、把耗时拉低。
+  const finished = rows.filter((trace) => trace.durationMs !== null && trace.outcome !== "skipped" && trace.outcome !== "interrupted");
+  const failures = finished.filter((trace) => trace.hasFailure).length;
+  const degraded = finished.filter((trace) => !trace.hasFailure && (trace.hasDegradation || trace.hasOutboundProblem)).length;
   const avgDuration = finished.length
     ? finished.reduce((sum, trace) => sum + (trace.durationMs ?? 0), 0) / finished.length
     : null;
@@ -144,7 +145,7 @@ function PulseCard({ groupId, onNavigate }: { groupId: string; onNavigate: Navig
         : <>
           <div className="agent-cockpit-kpis">
             <div><span>最近回合</span><strong>{rows.length}</strong></div>
-            <div><span>成功率</span><strong>{rows.length ? percent((rows.length - failures) / rows.length) : "—"}</strong></div>
+            <div><span>成功率</span><strong>{finished.length ? percent((finished.length - failures) / finished.length) : "—"}</strong></div>
             <div><span>平均耗时</span><strong>{formatDuration(avgDuration)}</strong></div>
             <div><span>异常</span><strong className={failures ? "is-danger" : undefined}>{failures} / {degraded}</strong></div>
           </div>
@@ -297,11 +298,11 @@ function RhythmCard({ data }: { data: AgentDiagnostics }): React.JSX.Element {
           ]
           : ["Bot 回复后在同一话题里继续接话"])}
         {stage("主动", effective.proactiveEnabled, [
-          ...telegram ? [] : [`冷场 ${effective.idleThresholdMinutes ?? "—"} 分钟后以 ${percent(effective.proactiveProbability ?? 0)} 概率暖场`,
+          ...telegram ? [] : [`安静 ${effective.idleThresholdMinutes ?? "—"} 分钟后考虑暖场，基础概率 ${percent(effective.proactiveProbability ?? 0)}`,
           ...warmupLines(effective.warmup, pipeline)],
           effective.proactiveActiveEnabled
-            ? `热闹时 ${effective.proactiveActiveWindowMinutes ?? "—"} 分钟窗口内 ${percent(effective.proactiveActiveProbability ?? 0)} 概率插话`
-            : "热闹插话关闭",
+            ? `最多回看 ${effective.proactiveActiveWindowMinutes ?? "—"} 分钟，每次停顿最多有 ${percent(effective.proactiveActiveProbability ?? 0)} 的机会评估插话`
+            : "活跃插话已关闭",
           `冷却 ${effective.cooldownMinutes} 分钟 · 每日 ${effective.dailyLimit} 次`,
         ])}
       </div>

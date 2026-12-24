@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import sys
 import types
 from datetime import datetime, timedelta
@@ -30,21 +30,12 @@ def _install_package_shim() -> None:
 
 def _load(name: str):
     _install_package_shim()
-    module_name = f"yawn_core.yawn_agent.{name}"
-    existing = sys.modules.get(module_name)
-    if existing is not None:
-        return existing
-    spec = importlib.util.spec_from_file_location(module_name, ROOT / f"{name}.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
+    return importlib.import_module(f"yawn_core.yawn_agent.{name}")
 
 
-_context = _load("context")
-_parser = _load("message_parser")
-_collector = _load("collector")
+_context = _load("context.models")
+_parser = _load("adapters.qq.message_parser")
+_collector = _load("group.collector")
 ActivitySnapshot = _context.ActivitySnapshot
 coldness_score = _context.coldness_score
 normalize_message = _parser.normalize_message

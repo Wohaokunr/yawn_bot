@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select
 from ..data_models.bot_group import BotGroup
 from ..data_models.group_agent_message import GroupAgentMessage
 from ..platform.runtime import selected_platforms
-from ..yawn_agent.context import now_beijing
+from ..yawn_agent.context.models import now_beijing
 from .agent_route_helpers import visible_message_clauses
 from .config import API_PATH
 from .deps import AdminReadSession, ok, page_params

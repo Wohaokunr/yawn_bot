@@ -36,16 +36,22 @@ async def test_configured_matcher_only_previews_through_original_schedules(  # n
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_schedule,
-        private_schedule_tool,
-        schedule_policy,
-        telegram_private_text_pilot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_pilot as telegram_private_text_pilot,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule_tool as private_schedule_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule import policy as schedule_policy
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enroll, sent, bot = pilot
@@ -161,9 +167,9 @@ async def test_schedule_from_owner_draft_through_wake_and_receipt(  # noqa: PLR0
     from test_telegram_private_reminder_create import _event
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import reminders
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot

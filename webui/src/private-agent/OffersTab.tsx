@@ -36,10 +36,10 @@ const NUMBER_FIELDS: Array<{ page: string; key: NumberKey; label: string; min: n
 ];
 
 const BOOL_FIELDS: Array<{ key: BoolKey; label: string; hint: string }> = [
-  { key: "enabled", label: "开启主动提议", hint: "关掉后谁都不问；每个人自己的设置保留" },
+  { key: "enabled", label: "开启主动提议", hint: "关掉后会暂停提议，保留每个人的设置" },
   { key: "default_on", label: "新用户默认开启", hint: "关掉后要他自己说“可以主动问我”才问" },
-  { key: "quiet_hours_enabled", label: "夜间不打扰", hint: "他自己的免打扰时段另算，两个都躲开" },
-  { key: "allow_model_skip", label: "允许看完觉得不值得就不问", hint: "关掉后找到事就一定会问" },
+  { key: "quiet_hours_enabled", label: "夜间不打扰", hint: "同时遵守个人免打扰时段" },
+  { key: "allow_model_skip", label: "允许看完觉得不值得就不问", hint: "关掉后要求模型选一件事。内容无效或时机改变时仍不会发送。" },
   { key: "only_friends", label: "只问好友", hint: "不是好友的私聊不主动找" },
 ];
 
@@ -182,7 +182,7 @@ function UserOffers({ userId, kinds }: { userId: string; kinds: OfferKind[] }): 
       const result = await privateApi.offerRun(userId);
       if (result.status === "sent") message.success(`已问他：${result.text ?? ""}`);
       else if (result.status === "not_now") message.info(`现在不问：${result.label ?? result.reason ?? ""}`);
-      else message.info({ skipped: "模型看完觉得这次不值得问", user_spoke: "正要问时他先说话了", failed: "没发出去" }[result.status] ?? result.status);
+      else message.info({ skipped: "模型看完觉得这次不值得问", user_spoke: "正要问时他先说话了", failed: "生成或发送失败", delivery_unknown: "平台未确认送达，已暂停重复提议" }[result.status] ?? result.status);
       query.reload();
     } catch (reason) {
       message.error(errorText(reason));
@@ -216,7 +216,7 @@ function UserOffers({ userId, kinds }: { userId: string; kinds: OfferKind[] }): 
       {data.facts.paused && <Tag color="orange">/退出 暂停中</Tag>}
       <Tag>今天问了 {data.gate.today} 次</Tag>
       {data.gate.unanswered > 0 && <Tag color="orange">连着 {data.gate.unanswered} 次没回</Tag>}
-      <Tag>当前间隔 {formatHours(data.gate.interval_hours)}</Tag>
+      {data.gate.interval_hours > 0 && <Tag>当前间隔 {formatHours(data.gate.interval_hours)}</Tag>}
       <Tag color="green">答应 {data.stats.accepted}/{data.stats.sent}（{offerAcceptRate(data.stats)}）</Tag>
     </Space>}
     {show("prefs") && <div className="pa-offer-own">
@@ -270,16 +270,16 @@ function UserTable({ rows, onPickUser }: { rows: OfferUserRow[]; onPickUser: (us
     {page.map((row) => <li key={row.user_id}>
       <button type="button" onClick={() => onPickUser(String(row.user_id))}>
         <strong>{row.user_id}<small>{row.pending ? "等他回应" : row.last_check?.label}</small></strong>
-        <span>{row.prefs.on ? `每 ${formatHours(row.prefs.every_hours)}` : "已关闭"} · {row.last?.outcome_label || row.last?.status_label || "还没问过"} · 答应 {row.stats.accepted}/{row.stats.sent}</span>
+        <span>{row.prefs.proactive === false ? "主动消息已关" : row.prefs.on ? `每 ${formatHours(row.prefs.every_hours)}` : "已关闭"} · {row.last?.outcome_label || row.last?.status_label || "还没问过"} · 答应 {row.stats.accepted}/{row.stats.sent}</span>
       </button>
     </li>)}
-  </ul>}</PagedRows>;;
+  </ul>}</PagedRows>;
   return <PagedRows rows={rows}>{(page) => <ul className="pa-user-list pa-bridge-list" aria-label="用户主动提议状态">
     {page.map((row) => <li key={row.user_id}>
       <div className="pa-bridge-main">
         <Text strong>{row.user_id}</Text>
         <Text type="secondary" className="dbg-small">
-          {row.prefs.on ? `每 ${formatHours(row.prefs.every_hours)}` : "已关闭"}
+          {row.prefs.proactive === false ? "主动消息已关" : row.prefs.on ? `每 ${formatHours(row.prefs.every_hours)}` : "已关闭"}
           {row.last ? ` · 上次 ${row.last.at} ${row.last.outcome_label || row.last.status_label}` : " · 还没问过"}
           {` · 答应 ${row.stats.accepted}/${row.stats.sent}`}
         </Text>
@@ -312,13 +312,14 @@ export function OffersTab({ userId, onPickUser }: { userId: string; onPickUser: 
     <section className="dbg-panel" aria-label="主动提议概况">
       <div className="pst-section-head">
         {!phone && <Text strong><BulbOutlined /> 主动提议</Text>}
-        <Tag color={settings.enabled && data.env_on ? "green" : "default"}>{settings.enabled && data.env_on ? `每 ${formatHours(settings.interval_hours)}` : "关闭"}</Tag>
+        <Tag color={settings.enabled && data.env_on && data.agent_on ? "green" : "default"}>{settings.enabled && data.env_on && data.agent_on ? `每 ${formatHours(settings.interval_hours)}` : "关闭"}</Tag>
         {(!phone || pane === "today") && <>
         <Tag>今天问了 {results.sent ?? 0}</Tag>
         <Tag>没问 {results.skipped ?? 0}</Tag>
         <Tag color="green">答应 {results.accepted ?? 0}</Tag>
         <Tag color="orange">不用 {results.declined ?? 0}</Tag>
         <Tag>晚点 {results.later ?? 0}</Tag>
+        {(results.delivery_unknown ?? 0) > 0 && <Tag color="orange">未确认送达 {results.delivery_unknown}</Tag>}
         {(results.failed ?? 0) > 0 && <Tag color="red">没发出去 {results.failed}</Tag>}
         </>}
         <span className="dbg-grow" />
@@ -327,8 +328,8 @@ export function OffersTab({ userId, onPickUser }: { userId: string; onPickUser: 
         <Button type="text" aria-label="刷新提议" icon={<ReloadOutlined />} onClick={query.reload} loading={query.refreshing} />
       </div>
       {(!phone || pane === "today") && <Paragraph type="secondary" className="dbg-small">
-        每隔 {formatHours(settings.interval_hours)}（从上次提议和上次聊天里更晚的那个算起），我会翻翻他的待办、提醒、最近聊过的事，挑一两件现在就能帮他做的，私聊问他要不要我去做；他答应了下一句再动手。
-        {settings.quiet_hours_enabled ? `${settings.quiet_start}–${settings.quiet_end} 不问，` : ""}他的免打扰时段、刚聊过 {settings.min_idle_minutes} 分钟内、/退出 之后都不问；连着 {settings.max_unanswered} 次没回就停到他先开口，每天最多 {settings.daily_max} 次。找不到值得问的事就什么都不说。
+        默认提议间隔为 {formatHours(settings.interval_hours)}，从上次提议或聊天中较晚的时间算起。每次最多提 {settings.max_items_per_offer} 件事，等他答应后再做。
+        {settings.quiet_hours_enabled ? `${settings.quiet_start}–${settings.quiet_end} 不问，` : ""}关闭主动消息、/退出、免打扰或聊天及收到提醒后的 {settings.min_idle_minutes} 分钟内都不问。连着 {settings.max_unanswered} 次没回就停到他先开口，每天最多 {settings.daily_max} 次。找不到值得问的事就什么都不说。
       </Paragraph>}
       <AgentSheet title="主动提议策略" open={settingsOpen} keep onClose={() => setSettingsOpen(false)}>
         <SettingsPanel settings={settings} kinds={data.kinds} onSaved={() => { setSettingsOpen(false); query.reload(); }} />

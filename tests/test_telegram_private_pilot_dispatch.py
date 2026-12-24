@@ -26,7 +26,7 @@ __all__ = ["chat", "pilot", "platform", "runtime"]
 async def test_explicit_pilot_handles_real_dispatch_and_keeps_legacy_routes(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -95,7 +95,7 @@ async def test_shared_private_switches_gate_pilot_with_explicit_guest_policy(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotEnrollment,
         TelegramPrivatePilotSettings,
     )
@@ -177,10 +177,10 @@ async def test_scheduled_agent_waits_for_live_reply_in_the_same_dm(  # noqa: PLR
         private_agent_config,
         private_turn_lock,
     )
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.context import as_beijing
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import reminders
+    from src.plugins.yawn_core.yawn_agent.context.models import as_beijing
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     build, enable, sent, bot = pilot
     await enable()

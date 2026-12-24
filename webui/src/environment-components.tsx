@@ -24,6 +24,7 @@ import {
   Modal,
   Popconfirm,
   Space,
+  Switch,
   Table,
   Tag,
   Tooltip,
@@ -134,6 +135,19 @@ export function ProviderEditor({
           onChange={(event) => onUpdate({ apiKey: event.target.value || undefined })}
         />
       </label>
+      <div className="envx-form-row">
+        <span>代理池</span>
+        <Space>
+          <Switch
+            aria-label={`${provider.id} 使用代理池`}
+            checked={provider.proxyPool}
+            onChange={(proxyPool) => onUpdate({ proxyPool })}
+          />
+          <Text type="secondary" className="envx-small">
+            {provider.proxyPool ? "自动选节点，失败不直连" : "沿用默认网络"}
+          </Text>
+        </Space>
+      </div>
       <Space size={8} wrap className="envx-card-foot">
         <Tooltip title={usage.length ? usage.join("、") : "没有模型档位或任务使用它"}>
           <Text type="secondary" className="envx-small">

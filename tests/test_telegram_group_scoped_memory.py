@@ -42,13 +42,15 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
     from src.plugins.yawn_core.webui.service import delete_one_memory
-    from src.plugins.yawn_core.yawn_agent import (
-        dialogue,
-        group_message_store,
-        memory,
-        telegram_group_dialogue,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
     )
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import retention
+    from src.plugins.yawn_core.yawn_agent.group import (
+        dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.memory import compaction as memory
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
         TelegramMemoryReceiver,
         receiver_cursor,
     )
@@ -65,7 +67,7 @@ async def test_registered_group_memory_never_crosses_verified_bot_or_consent(  #
         adapter, "startup_self_check", lambda _sid: ("disabled", "admin")
     )
     monkeypatch.setattr(
-        group_message_store,
+        retention,
         "get_bots",
         lambda: {bot.self_id: bot, other.self_id: other},
     )

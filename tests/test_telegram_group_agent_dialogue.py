@@ -29,7 +29,10 @@ async def test_registered_group_mentions_replies_wake_and_current_admission(  # 
 ) -> None:
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.llm import LLMToolCompletionResult, resolve_llm_request
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     _, db, models, _ = capture_db
     adapter, bot = _bot()
@@ -171,8 +174,11 @@ async def test_registered_text_history_only_uses_current_telegram_group_and_bot(
     from sqlalchemy import select
 
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     capture, db, models, _ = capture_db
     adapter, bot = _bot()
@@ -304,14 +310,16 @@ async def test_original_group_caption_reaches_shared_inbox_tool(  # noqa: PLR091
     from src.plugins.yawn_core.telegram_group import (
         require_explicit_telegram_group_route,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        dialogue,
-        telegram_group_dialogue,
-        telegram_group_inbox,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        inbox as telegram_group_inbox,
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
     from src.yawn_telegram_media_update import parse_media_update
 
     _, db, _, _ = capture_db
@@ -418,19 +426,19 @@ async def test_scheduled_native_group_text_uses_existing_wake_prompt(
     from datetime import datetime, timezone
 
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue
-    from src.plugins.yawn_core.yawn_agent.context import CurrentTurn
-    from src.plugins.yawn_core.yawn_agent.dialogue_native_text import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.capabilities import (
+        TELEGRAM_TEXT,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import CurrentTurn
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
+    from src.plugins.yawn_core.yawn_agent.group.native_text import (
         process_native_group_text,
         run_native_scheduled_group_text,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.schedule.wake import (
         WAKE_TRIGGER_SOURCE,
         ScheduledWake,
         current_wake,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_group_capabilities import (
-        TELEGRAM_TEXT,
     )
 
     _, db, models, _ = capture_db

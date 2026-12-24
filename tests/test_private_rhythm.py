@@ -27,13 +27,13 @@ from test_private_agent_multi import (
 )
 
 _PKG = "src.plugins.yawn_core"
-rhythm = importlib.import_module(f"{_PKG}.yawn_agent.private_rhythm")
-speech_rhythm = importlib.import_module(f"{_PKG}.yawn_agent.speech_rhythm")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt")
-sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt_registry")
-ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+rhythm = importlib.import_module(f"{_PKG}.yawn_agent.private.rhythm")
+speech_rhythm = importlib.import_module(f"{_PKG}.yawn_agent.speech.rhythm")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt")
+sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt_registry")
+ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
 chat_state = importlib.import_module(f"{_PKG}.chat_state")
 routes = importlib.import_module(f"{_PKG}.webui.private_agent_routes")
 orm = importlib.import_module("nonebot_plugin_orm")
@@ -523,10 +523,11 @@ class _PrivateBot(_Bot):
         super().__init__()
         self.talk_after = talk_after
 
-    async def send_private_msg(self, *, user_id, message) -> None:
+    async def send_private_msg(self, *, user_id, message) -> dict[str, int]:
         self.sent.append(str(message))
         if self.talk_after is not None and len(self.sent) == self.talk_after:
             chat_state._arrivals[USER] = chat_state._arrivals.get(USER, 0) + 1
+        return {"message_id": len(self.sent)}
 
 
 @pytest.mark.asyncio
@@ -575,3 +576,41 @@ async def test_rhythm_route_returns_snapshot() -> None:
     assert data["stats"]["deliveries"] == 1 and data["recent"][0]["parts"] == 2
     overall = (await routes.get_private_rhythm_stats(object(), user_id=None))["data"]
     assert "recent" not in overall
+
+
+@pytest.mark.asyncio
+async def test_report_cancelled_between_parts_stops_before_second_send(maker, monkeypatch) -> None:
+    monkeypatch.setattr(orm, "get_session", maker)
+    store.update(USER, lambda record: record["tasks"].append(
+        {"id": "t1", "status": "blocked", "question": "哪个城市？"}
+    ))
+    _script(monkeypatch, [_message("还差一点信息|||想查哪个城市？")])
+
+    class CancellingBot(_PrivateBot):
+        async def send_private_msg(self, *, user_id, message):
+            receipt = await super().send_private_msg(user_id=user_id, message=message)
+            ptasks.cancel_task(user_id, "t1")
+            return receipt
+
+    bot = CancellingBot()
+    assert not await pagent.report_task(bot, USER, ptasks.get_task(USER, "t1"))
+    assert bot.sent == ["还差一点信息"]
+
+
+@pytest.mark.asyncio
+async def test_report_unconfirmed_first_message_stops_without_a_history(maker, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(orm, "get_session", maker)
+    store.update(USER, lambda record: record["tasks"].append(
+        {"id": "t1", "status": "done", "summary": "周末有雨"}
+    ))
+    _script(monkeypatch, [_message("查到了|||周末有雨")])
+    bot = _PrivateBot()
+    send = AsyncMock(return_value={})
+    monkeypatch.setattr(bot, "send_private_msg", send)
+    history = AsyncMock()
+    monkeypatch.setattr(importlib.import_module(f"{_PKG}.yawn_agent.private.history"), "record_outgoing", history)
+    assert not await pagent.report_task(bot, USER, ptasks.get_task(USER, "t1"))
+    send.assert_awaited_once()
+    history.assert_not_awaited()

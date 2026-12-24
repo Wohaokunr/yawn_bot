@@ -12,10 +12,14 @@ export const RELATION_TYPE_GRAPH_COLORS: Record<string, string> = {
   同学: "#55a3d9",
   搭子: "#b98cd6",
   对立: "#e0524f",
-  mentions: "#b3a4ad",
+  mentions: "#60778e",
 };
 
 const RELATION_FALLBACK_COLOR = "#9c8f96";
+
+export function relationTypeLabel(type: string): string {
+  return type === "mentions" ? "提及" : type;
+}
 
 export function relationTypeColor(type: string): string {
   return RELATION_TYPE_GRAPH_COLORS[type] ?? RELATION_FALLBACK_COLOR;

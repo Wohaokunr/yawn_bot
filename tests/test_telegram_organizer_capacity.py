@@ -32,13 +32,13 @@ def test_original_todo_quota_coexists_with_all_legacy_reminders(
     setup: Any,
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.private_store import LIMITS
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         load_telegram_private_agenda,
         provision_telegram_private_agenda,
         update_telegram_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private.store import LIMITS
 
     _, key, _ = setup
     own = key()
@@ -99,17 +99,17 @@ async def test_private_notebook_and_mood_keep_qq_limits_with_full_unicode(
     tmp_path: Path,
     clock: datetime,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.private_organizer import (
-        mood_for_record,
-        notes_for_record,
-    )
-    from src.plugins.yawn_core.yawn_agent.private_store import LIMITS
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         provision_telegram_private_record,
         read_telegram_private_record,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ERROR_QUOTA
+    from src.plugins.yawn_core.yawn_agent.private.organizer import (
+        mood_for_record,
+        notes_for_record,
+    )
+    from src.plugins.yawn_core.yawn_agent.private.store import LIMITS
+    from src.plugins.yawn_core.yawn_agent.tools.args import ERROR_QUOTA
 
     own = _scope("12")
     notes: dict[str, Any] = {"notes": [], "next_id": 1}
@@ -169,18 +169,23 @@ def test_scheduled_reminder_quota_counts_claims_but_not_the_qq_run_ledger(
     monkeypatch: pytest.MonkeyPatch,
     clock: datetime,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_schedule
-    from src.plugins.yawn_core.yawn_agent.private_store import LIMITS
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         provision_telegram_private_record,
         read_telegram_private_record,
         update_telegram_reminder_record,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_reminders import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.reminders import (
         handle_telegram_private_reminder,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.private.store import LIMITS
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -244,10 +249,10 @@ def test_byte_allowance_is_finite_and_leaves_unrelated_records_at_32k(
     setup: Any,
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord as Kind,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         provision_telegram_private_record,
         read_telegram_private_record,
         update_telegram_countdown_record,

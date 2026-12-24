@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
@@ -27,21 +28,23 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-spec_mod = importlib.import_module(f"{_PKG}.schedule_spec")
-policy = importlib.import_module(f"{_PKG}.schedule_policy")
-store = importlib.import_module(f"{_PKG}.schedule_store")
-runner = importlib.import_module(f"{_PKG}.schedule_runner")
-wake_mod = importlib.import_module(f"{_PKG}.schedule_wake")
-handler = importlib.import_module(f"{_PKG}.tool_handlers.schedule")
-tools = importlib.import_module(f"{_PKG}.tools")
-registry = importlib.import_module(f"{_PKG}.tool_registry")
-planner = importlib.import_module(f"{_PKG}.tool_planner")
-router = importlib.import_module(f"{_PKG}.tool_router")
-prompt = importlib.import_module(f"{_PKG}.prompt")
-prompt_sections = importlib.import_module(f"{_PKG}.prompt_sections")
-claims = importlib.import_module(f"{_PKG}.speech_claims")
-tool_execution = importlib.import_module(f"{_PKG}.tool_execution")
-capabilities = importlib.import_module(f"{_PKG}.capabilities")
+spec_mod = importlib.import_module(f"{_PKG}.schedule.spec")
+policy = importlib.import_module(f"{_PKG}.schedule.policy")
+store = importlib.import_module(f"{_PKG}.schedule.store")
+qq_schedule = importlib.import_module(f"{_PKG}.adapters.qq.schedule")
+execution = importlib.import_module(f"{_PKG}.schedule.execution")
+runner = importlib.import_module(f"{_PKG}.schedule.runner")
+wake_mod = importlib.import_module(f"{_PKG}.schedule.wake")
+handler = importlib.import_module(f"{_PKG}.tools.handlers.schedule")
+tools = importlib.import_module(f"{_PKG}.tools.executor")
+registry = importlib.import_module(f"{_PKG}.tools.registry")
+planner = importlib.import_module(f"{_PKG}.tools.planner")
+router = importlib.import_module(f"{_PKG}.tools.router")
+prompt = importlib.import_module(f"{_PKG}.prompts.group")
+prompt_sections = importlib.import_module(f"{_PKG}.prompts.sections")
+claims = importlib.import_module(f"{_PKG}.speech.claims")
+tool_execution = importlib.import_module(f"{_PKG}.tools.execution")
+capabilities = importlib.import_module(f"{_PKG}.adapters.qq.capabilities")
 task_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_scheduled_task")
 config_models = importlib.import_module("src.plugins.yawn_core.data_models.group_agent_config")
 message_models = importlib.import_module("src.plugins.yawn_core.data_models.group_agent_message")
@@ -361,7 +364,7 @@ def test_plan_due_misfire_policies() -> None:
     assert (plan.action, plan.late_minutes) == ("run", 120)
     assert plan.next_run_at == datetime(2026, 10, 28, 8, 0)
     skipped = runner.plan_due(task, Settings(missed_policy="skip"), late)
-    assert (skipped.action, skipped.result) == ("skip", runner.RESULT_SKIPPED_MISSED)
+    assert (skipped.action, skipped.result) == ("skip", execution.RESULT_SKIPPED_MISSED)
     too_late = runner.plan_due(task, Settings(missed_policy="run_once", catch_up_max_hours=1), late)
     assert too_late.action == "skip"
     # 高频任务停机很久：只补跑一次，下一次从现在算，不会连环补发。
@@ -377,7 +380,7 @@ def test_plan_due_quiet_hours_and_last_run() -> None:
     plan = runner.plan_due(task, quiet, datetime(2026, 10, 27, 2, 0))
     assert (plan.action, plan.next_run_at) == ("defer", datetime(2026, 10, 27, 7, 0))
     skip = runner.plan_due(task, quiet.model_copy(update={"quiet_policy": "skip"}), datetime(2026, 10, 27, 2, 0))
-    assert (skip.action, skip.result, skip.next_run_at) == ("skip", runner.RESULT_SKIPPED_QUIET, datetime(2026, 10, 28, 2, 0))
+    assert (skip.action, skip.result, skip.next_run_at) == ("skip", execution.RESULT_SKIPPED_QUIET, datetime(2026, 10, 28, 2, 0))
     last = _fake_task(max_runs=3, run_count=2)
     assert runner.plan_due(last, Settings(), datetime(2026, 10, 27, 8, 0)).next_run_at is None
 
@@ -417,13 +420,74 @@ def _patch_runtime(monkeypatch: pytest.MonkeyPatch, factory: Any, bot: Any) -> N
             yield session
 
     monkeypatch.setattr(runner, "get_session", _session)
-    monkeypatch.setattr(runner, "get_bots", lambda: {str(BOT): bot})
+    monkeypatch.setattr(qq_schedule, "get_session", _session)
+    monkeypatch.setattr(qq_schedule, "now_beijing", lambda: NOW + timedelta(minutes=31))
+    monkeypatch.setattr(qq_schedule, "get_bots", lambda: {str(BOT): bot})
     monkeypatch.setattr(runner, "now_beijing", lambda: NOW + timedelta(minutes=31))
 
     async def _enabled(*_args: Any, **_kwargs: Any) -> bool:
         return True
 
     monkeypatch.setattr(runner, "agent_runtime_enabled", _enabled)
+
+
+@pytest.mark.asyncio
+async def test_new_schedule_source_checks_platform_and_routes_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine, factory = await _session_factory()
+    bot = _Bot()
+    _patch_runtime(monkeypatch, factory, bot)
+    deliver = AsyncMock(return_value=execution.RunOutcome(execution.RESULT_SENT))
+    resolve = AsyncMock(return_value=execution.ScheduleRoute(deliver=deliver))
+    adapter = runner.AgentAdapter(
+        platform=SimpleNamespace(value="example"),
+        install=lambda: None,
+        schedule_sources=frozenset({"example_agent"}),
+        resolve_schedule=resolve,
+    )
+    monkeypatch.setattr(runner, "ADAPTERS", (*runner.ADAPTERS, adapter))
+    try:
+        async with factory() as session:
+            task, _ = await _create(session, {"kind": "once", "delay_minutes": 30})
+            task.source_kind = "example_agent"
+            await session.commit()
+            # 即使来源已注册，也不能拿其他平台的群或无租约的手动请求投递。
+            assert await runner._bind(session, task, adapter, NOW, 0) is None
+            group = await session.get(bot_group_models.BotGroup, GROUP)
+            group.platform = "example"
+            await session.commit()
+            assert await runner.execute_task(task.id, force=True) is None
+            resolve.assert_not_awaited()
+        assert runner._schedule_adapter("unregistered") is None
+        monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["qq", "telegram"])
+        assert await runner.run_due_tasks(now=NOW + timedelta(minutes=31)) == 0
+        monkeypatch.setattr(store.runtime, "active_platforms", lambda: ["example"])
+        assert await runner.run_due_tasks(now=NOW + timedelta(minutes=31)) == 1
+        resolve.assert_awaited_once()
+        deliver.assert_awaited_once()
+        snapshot, settings = deliver.await_args.args
+        assert snapshot.source_kind == "example_agent"
+        assert snapshot.group_id == GROUP and snapshot.requires_lease
+        assert settings.enabled and not bot.calls
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_private_jobs_isolate_platform_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    jobs = importlib.import_module(f"{_PKG}.private.jobs")
+    first, second = jobs.ADAPTERS[:2]
+    failing = AsyncMock(side_effect=RuntimeError)
+    healthy = AsyncMock()
+    monkeypatch.setattr(jobs, "ADAPTERS", (
+        replace(first, reminders=failing),
+        replace(second, reminders=None),
+        replace(second, reminders=healthy),
+    ))
+    await jobs._run("reminders")
+    failing.assert_awaited_once()
+    healthy.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -437,7 +501,7 @@ async def test_notify_mode_sends_reminder_and_completes(monkeypatch: pytest.Monk
         sent.append((group_id, segments, kwargs.get("source")))
         return SimpleNamespace(sent=True, message_id=8001, normalized_text="⏰ 该喝水啦", segments=(), may_have_delivered=True, outcome="success")
 
-    monkeypatch.setattr(runner, "send_outbound_message", _send)
+    monkeypatch.setattr(qq_schedule, "send_outbound_message", _send)
     try:
         async with factory() as session:
             task, _ = await _create(session, {"kind": "once", "delay_minutes": 30}, instruction="该喝水啦", mode="notify")
@@ -453,8 +517,8 @@ async def test_notify_mode_sends_reminder_and_completes(monkeypatch: pytest.Monk
             row = await store.get_task(session, task_id)
             assert row.status == store.STATUS_COMPLETED
             assert row.run_count == 1
-            assert row.last_result == runner.RESULT_SENT
-            assert row.history[0]["result"] == runner.RESULT_SENT
+            assert row.last_result == execution.RESULT_SENT
+            assert row.history[0]["result"] == execution.RESULT_SENT
             assert row.lease_until is None
         assert policy.group_runs_today(GROUP) == 1
     finally:
@@ -467,7 +531,7 @@ async def test_agent_mode_wakes_dialogue_with_scheduled_marker(monkeypatch: pyte
     bot = _Bot()
     _patch_runtime(monkeypatch, factory, bot)
     seen: dict[str, Any] = {}
-    dialogue = importlib.import_module(f"{_PKG}.dialogue")
+    dialogue = importlib.import_module(f"{_PKG}.group.dialogue")
 
     async def _process(bot_obj, event, normalized, **_kwargs):
         wake = wake_mod.current_wake()
@@ -514,7 +578,7 @@ async def test_agent_mode_wakes_dialogue_with_scheduled_marker(monkeypatch: pyte
         async with factory() as session:
             row = await store.get_task(session, task_id)
             assert row.status == store.STATUS_ACTIVE
-            assert row.last_result == runner.RESULT_SPOKE
+            assert row.last_result == execution.RESULT_SPOKE
             assert "热点" in row.last_output
             assert row.next_run_at == datetime(2026, 10, 27, 8, 50)
             assert row.run_count == 1
@@ -527,7 +591,7 @@ async def test_failures_retry_then_pause(monkeypatch: pytest.MonkeyPatch) -> Non
     engine, factory = await _session_factory()
     bot = _Bot()
     _patch_runtime(monkeypatch, factory, bot)
-    dialogue = importlib.import_module(f"{_PKG}.dialogue")
+    dialogue = importlib.import_module(f"{_PKG}.group.dialogue")
 
     async def _boom(*_args, **_kwargs):
         raise RuntimeError("模型挂了")
@@ -569,7 +633,7 @@ async def test_creator_left_pauses_and_disabled_group_skips(monkeypatch: pytest.
         async with factory() as session:
             row = await store.get_task(session, left_id)
             assert row.status == store.STATUS_PAUSED
-            assert row.last_result == runner.RESULT_CREATOR_LEFT
+            assert row.last_result == execution.RESULT_CREATOR_LEFT
 
         async def _disabled(*_args: Any, **_kwargs: Any) -> bool:
             return False
@@ -583,7 +647,7 @@ async def test_creator_left_pauses_and_disabled_group_skips(monkeypatch: pytest.
         async with factory() as session:
             row = await store.get_task(session, task_id)
             assert row.status == store.STATUS_ACTIVE
-            assert row.last_result == runner.RESULT_SKIPPED_DISABLED
+            assert row.last_result == execution.RESULT_SKIPPED_DISABLED
             assert row.skip_count == 1
             assert row.next_run_at == datetime(2026, 10, 27, 8, 50)
     finally:
@@ -605,7 +669,7 @@ async def test_closed_group_skips_instead_of_deferring_in_quiet_hours(monkeypatc
         await runner.run_due_tasks(now=NOW + timedelta(minutes=31))
         async with factory() as session:
             row = await store.get_task(session, task_id)
-            assert row.last_result == runner.RESULT_SKIPPED_CLOSED
+            assert row.last_result == execution.RESULT_SKIPPED_CLOSED
             assert row.next_run_at == datetime(2026, 10, 27, 8, 50)
     finally:
         policy.save_settings(Settings())
@@ -750,8 +814,8 @@ def test_migration_matches_model_on_agent_branch() -> None:
 @pytest.mark.asyncio
 async def test_wake_turn_runs_through_real_dialogue_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
     orm_base = importlib.import_module("nonebot_plugin_orm")
-    dialogue = importlib.import_module(f"{_PKG}.dialogue")
-    outbound = importlib.import_module(f"{_PKG}.outbound")
+    dialogue = importlib.import_module(f"{_PKG}.group.dialogue")
+    outbound = importlib.import_module(f"{_PKG}.adapters.qq.outbound")
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
         await connection.run_sync(orm_base.Model.metadata.create_all)
@@ -788,7 +852,7 @@ async def test_wake_turn_runs_through_real_dialogue_pipeline(monkeypatch: pytest
     monkeypatch.setattr(dialogue, "complete_with_tools_result", fake_complete)
     monkeypatch.setattr(dialogue, "send_prepared_outbound", fake_send)
     monkeypatch.setenv("AGENT_AI_WAIT_NOTICE_DELAY", "0")
-    snapshot = runner._RunSnapshot(
+    snapshot = execution.RunSnapshot(
         task_id=5,
         group_id=GROUP,
         bot_id=BOT,
@@ -807,7 +871,7 @@ async def test_wake_turn_runs_through_real_dialogue_pipeline(monkeypatch: pytest
         late_minutes=0,
         once=False,
     )
-    event, normalized = runner.build_wake_turn(snapshot, {"card": "爱丽丝", "role": "member"})
+    event, normalized = qq_schedule.build_wake_turn(snapshot, {"card": "爱丽丝", "role": "member"})
     wake = wake_mod.ScheduledWake(GROUP, 5, "早安", ALICE, "爱丽丝", NOW, 3, None, "每天 08:00", NOW - timedelta(days=2))
     try:
         with wake_mod.scheduled_wake(wake):

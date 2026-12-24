@@ -2,11 +2,11 @@
 """「表情包」管理页的后端：表情包库（上传、改名打标签、审核、启停、删除）、
 发送策略与频率、今日用量、本群提示词菜单预览。
 
-库本体在 ``yawn_agent.sticker_library``（图片 + index.json），策略与用量在
-``yawn_agent.sticker_policy``（JSON）。这里只做 snake_case → camelCase、群名标注
+库本体在 ``yawn_agent.stickers.library``（图片 + index.json），策略与用量在
+``yawn_agent.stickers.policy``（JSON）。这里只做 snake_case → camelCase、群名标注
 和输入校验；全部接口仅管理员可用。图片按 id 取，永远不回显本机路径。
 
-AI 标注（``yawn_agent.sticker_labeler``）：上传前逐张预览、上传时自动补全、单张重新
+AI 标注（``yawn_agent.stickers.labeler``）：上传前逐张预览、上传时自动补全、单张重新
 识别（先预览再应用）、批量任务（``sticker_label_jobs``，进度可轮询、可取消）、撤销。
 偷图来源（群、发图的人）只在这里给管理员看，成员要求忘掉时会被抹掉。
 
@@ -23,11 +23,11 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
-from ..yawn_agent import sticker_label_jobs as label_jobs
-from ..yawn_agent.sticker_intake import intake_image
-from ..yawn_agent.sticker_labeler import MOODS, label_image, merge_label, vision_status
-from ..yawn_agent.sticker_labeler import REASON_TEXT as LABEL_REASON_TEXT
-from ..yawn_agent.sticker_library import (
+from ..yawn_agent.stickers import label_jobs
+from ..yawn_agent.stickers.intake import intake_image
+from ..yawn_agent.stickers.labeler import MOODS, label_image, merge_label, vision_status
+from ..yawn_agent.stickers.labeler import REASON_TEXT as LABEL_REASON_TEXT
+from ..yawn_agent.stickers.library import (
     BULK_OPS,
     SOURCE_LABELS,
     STATUS_ACTIVE,
@@ -54,8 +54,8 @@ from ..yawn_agent.sticker_library import (
     undo_label,
     update_sticker,
 )
-from ..yawn_agent.sticker_meta import describe_dimensions, shape_label
-from ..yawn_agent.sticker_policy import (
+from ..yawn_agent.stickers.meta import describe_dimensions, shape_label
+from ..yawn_agent.stickers.policy import (
     FREQUENCY_LABELS,
     MENU_STRATEGY_LABELS,
     REASON_TEXT,
@@ -72,7 +72,7 @@ from ..yawn_agent.sticker_policy import (
     stats_snapshot,
     usage_snapshot,
 )
-from ..yawn_agent.sticker_send import sticker_turn_instruction
+from ..yawn_agent.stickers.send import sticker_turn_instruction
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub

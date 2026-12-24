@@ -39,7 +39,7 @@ def _write(root: "Path", scope: Any, persona: str) -> "Path":
 def test_profile_never_falls_back_to_qq_another_bot_user_or_mapping(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_profile,
     )
 
@@ -65,7 +65,7 @@ def test_profile_never_falls_back_to_qq_another_bot_user_or_mapping(
 def test_profile_ignores_missing_invalid_and_overlarge_records(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_profile,
     )
 
@@ -89,7 +89,7 @@ def test_profile_ignores_missing_invalid_and_overlarge_records(
 def test_profile_rejects_a_link_in_place_of_the_expected_file(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_profile,
     )
 
@@ -109,7 +109,7 @@ def test_profile_rejects_a_link_in_place_of_the_expected_file(
 def test_provision_profile_round_trips_without_overwriting(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         load_telegram_private_profile,
         provision_telegram_private_profile,
@@ -132,7 +132,7 @@ def test_provision_profile_round_trips_without_overwriting(
 def test_provision_rejects_invalid_input_before_it_creates_directories(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         provision_telegram_private_profile,
     )
@@ -153,7 +153,7 @@ def test_provision_rejects_invalid_input_before_it_creates_directories(
 def test_provision_never_follows_a_link_to_another_bot(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         provision_telegram_private_profile,
     )
@@ -180,7 +180,7 @@ def test_concurrent_provision_exposes_only_the_complete_winner(
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         load_telegram_private_profile,
         provision_telegram_private_profile,
@@ -211,7 +211,7 @@ def test_concurrent_provision_exposes_only_the_complete_winner(
 def test_note_checks_the_whole_line_and_leaves_existing_data_on_rejection(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_note,
         write_telegram_private_note,
     )
@@ -243,7 +243,7 @@ def test_note_checks_the_whole_line_and_leaves_existing_data_on_rejection(
 def test_note_rechecks_old_data_at_read_without_rewriting_the_record(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         load_telegram_private_note,
         provision_telegram_private_record,

@@ -673,7 +673,9 @@ async def _handle_group_affinity(
         return
     incoming, name, word, argument = req
     if name in {"好感任务", "周任务"} and argument in {"准备领取", "确认领取"}:
-        from .yawn_core.yawn_agent.telegram_group_affinity_rewards import reward_command
+        from .yawn_core.yawn_agent.adapters.telegram.group.affinity_rewards import (
+            reward_command,
+        )
 
         await reward_command(bot, event, name=name, confirm=argument == "确认领取")
         return

@@ -26,11 +26,11 @@ def _load_agent_modules() -> None:
 
 def test_p6_native_expression_uses_only_current_turn_targets() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech import SpeechStyle
-    from src.plugins.yawn_core.yawn_agent.speech_native import (
+    from src.plugins.yawn_core.yawn_agent.speech.native import (
         native_expression_instruction,
         plan_native_expression,
     )
+    from src.plugins.yawn_core.yawn_agent.speech.plan import SpeechStyle
 
     plan = plan_native_expression(
         {
@@ -58,8 +58,8 @@ def test_p6_native_expression_uses_only_current_turn_targets() -> None:
 
 def test_p6_direct_explicit_reply_never_replaces_answer_with_reaction() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech import SpeechStyle
-    from src.plugins.yawn_core.yawn_agent.speech_native import plan_native_expression
+    from src.plugins.yawn_core.yawn_agent.speech.native import plan_native_expression
+    from src.plugins.yawn_core.yawn_agent.speech.plan import SpeechStyle
 
     plan = plan_native_expression(
         {"user_id": 1, "trigger": "mention"},
@@ -72,7 +72,7 @@ def test_p6_direct_explicit_reply_never_replaces_answer_with_reaction() -> None:
 
 def test_p6_reply_router_opens_real_reaction_lookup_and_segment() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.tool_router import (
+    from src.plugins.yawn_core.yawn_agent.tools.router import (
         select_dialogue_message_segment_types,
         select_dialogue_tool_names,
     )
@@ -85,7 +85,7 @@ def test_p6_reply_router_opens_real_reaction_lookup_and_segment() -> None:
 
 def test_p7_topic_state_keeps_only_latest_cluster_and_freshness() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.topic_state import build_topic_state
+    from src.plugins.yawn_core.yawn_agent.context.topic_state import build_topic_state
 
     state = build_topic_state(
         "Docker 部署",
@@ -122,8 +122,11 @@ def test_p7_topic_state_keeps_only_latest_cluster_and_freshness() -> None:
 
 def test_p7_build_context_exposes_topic_state_as_authoritative_realtime_fact() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.context import ActivitySnapshot, build_context
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.context.models import (
+        ActivitySnapshot,
+        build_context,
+    )
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     context = build_context(
         group_id=1,
@@ -170,7 +173,7 @@ def test_p7_build_context_exposes_topic_state_as_authoritative_realtime_fact() -
 
 def test_p8_tool_guidance_requires_natural_language_projection() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import build_tool_guidance
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_tool_guidance
 
     guidance = build_tool_guidance(
         [{"type": "function", "function": {"name": "send_message"}}]
@@ -183,7 +186,7 @@ def test_p8_tool_guidance_requires_natural_language_projection() -> None:
 
 def test_p8_tool_result_hint_handles_success_failure_and_unknown() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.tool_result_speech import (
+    from src.plugins.yawn_core.yawn_agent.tools.result_speech import (
         tool_result_speech_hint,
     )
 

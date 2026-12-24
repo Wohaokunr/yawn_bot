@@ -22,7 +22,9 @@ _GIF = _HEADER + _BLACK + _WHITE + b";"
 
 @pytest.fixture
 def animation(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
-    from src.plugins.yawn_core.yawn_agent import telegram_animation_transcode
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        animation_transcode as telegram_animation_transcode,
+    )
 
     return telegram_animation_transcode
 
@@ -39,6 +41,16 @@ def animation(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
         _HEADER[:6] + b"\xff\xff" + _GIF[8:],
         _GIF.replace(_IMAGE, _IMAGE[:5] + b"\x02" + _IMAGE[6:]),
         _GIF + b"\x00" * (8 * 1024 * 1024),
+    ],
+    ids=[
+        "empty",
+        "truncated",
+        "trailing",
+        "one-frame",
+        "frames",
+        "size",
+        "bounds",
+        "bytes",
     ],
 )
 async def test_invalid_or_over_budget_gif_never_spawns_encoder(

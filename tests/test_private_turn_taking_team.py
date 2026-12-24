@@ -21,11 +21,11 @@ from test_private_agent import (  # noqa: F401
 )
 
 _PKG = "src.plugins.yawn_core"
-turn = importlib.import_module(f"{_PKG}.yawn_agent.private_turn_taking")
-team = importlib.import_module(f"{_PKG}.yawn_agent.private_team")
-ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
-worker = importlib.import_module(f"{_PKG}.yawn_agent.private_worker")
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+turn = importlib.import_module(f"{_PKG}.yawn_agent.private.turn_taking")
+team = importlib.import_module(f"{_PKG}.yawn_agent.private.team")
+ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
+worker = importlib.import_module(f"{_PKG}.yawn_agent.private.worker")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
 chat_state = importlib.import_module(f"{_PKG}.chat_state")
 
 
@@ -225,7 +225,7 @@ async def test_project_runs_members_in_dependency_order(monkeypatch) -> None:
         reports.append(project_id)
         return True
 
-    monkeypatch.setattr(ptasks, "deliver_project_report", fake_report)
+    monkeypatch.setattr(ptasks.reports, "deliver_report", fake_report)
     started = ptasks.start_project(
         SimpleNamespace(), USER, title="选方案", goal="出对比报告", brief="预算 1 万", members=_members(), save_to_notes=False, now=NOW
     )
@@ -285,7 +285,7 @@ async def test_context_mentions_last_chat_after_a_gap(maker) -> None:
 
     from test_private_agent import ChatMessage, ChatSession
 
-    pctx = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
+    pctx = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
     async with maker() as session:
         chat = ChatSession(user_id=USER, group_id=None)
         session.add(chat)
@@ -296,3 +296,33 @@ async def test_context_mentions_last_chat_after_a_gap(maker) -> None:
         assert ctx.payload["last_chat"] == {"ago": "2 天前", "you_said": "那周末去看猫展吧"}
         recent = await pctx.last_chat(session, USER, NOW - timedelta(days=2) + timedelta(minutes=5))
         assert recent is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["pause", "new_message"])
+async def test_resume_after_wait_yields_to_pause_or_a_new_message(maker, monkeypatch, change) -> None:
+    from unittest.mock import AsyncMock
+
+    bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
+    monkeypatch.setattr(bridge.private_agent_config, "private_agent_enabled", True)
+    monkeypatch.setattr(importlib.import_module("nonebot_plugin_orm"), "get_session", maker)
+    monkeypatch.setattr(pagent, "_recent_history", AsyncMock(return_value=[{"role": "user", "content": "等一下"}]))
+    paused = [False]
+    arrivals = [0]
+    monkeypatch.setattr(bridge, "auto_paused", lambda _: paused[0])
+    monkeypatch.setattr(turn, "arrivals", lambda _: arrivals[0])
+    monkeypatch.setattr(turn, "pending", lambda _: 0)
+
+    async def draft(*_args: Any, **_kwargs: Any):
+        if change == "pause":
+            paused[0] = True
+        else:
+            arrivals[0] += 1
+        return SimpleNamespace(message=_message("接着说吧"), outcome="success")
+
+    model = AsyncMock(side_effect=draft)
+    monkeypatch.setattr(pagent.llm, "complete_with_tools_result", model)
+    bot = SimpleNamespace(self_id="9", send_private_msg=AsyncMock())
+    await pagent.resume_after_wait(bot, USER)
+    model.assert_awaited_once()
+    bot.send_private_msg.assert_not_awaited()

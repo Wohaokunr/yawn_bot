@@ -18,10 +18,10 @@ from test_private_agent import (  # noqa: F401  (fixture)
 
 _PKG = "src.plugins.yawn_core"
 llm = importlib.import_module(f"{_PKG}.llm")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-pvision = importlib.import_module(f"{_PKG}.yawn_agent.private_vision")
-turn_media = importlib.import_module(f"{_PKG}.yawn_agent.turn_media")
-MediaInput = importlib.import_module(f"{_PKG}.yawn_agent.media_provider").MediaInput
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+pvision = importlib.import_module(f"{_PKG}.yawn_agent.private.vision")
+turn_media = importlib.import_module(f"{_PKG}.yawn_agent.group.turn_media")
+MediaInput = importlib.import_module(f"{_PKG}.yawn_agent.media.provider").MediaInput
 
 IMAGE_BLOCK = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
 

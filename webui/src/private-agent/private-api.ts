@@ -46,6 +46,7 @@ export interface OfferKind {
 
 export interface OfferPrefsView {
   on: boolean;
+  proactive: boolean;
   own_choice: boolean;
   every_hours: number;
   paused_until?: string;

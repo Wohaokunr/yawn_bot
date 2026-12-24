@@ -23,7 +23,7 @@ __all__ = ["platform", "wire"]
 async def test_private_media_preparation_routes_exactly_one_attachment(
     wire: Any, kind: str, payload: bytes, expected: str | None
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -50,7 +50,7 @@ async def test_private_media_preparation_routes_exactly_one_attachment(
 async def test_private_media_preflight_skips_disabled_voice_groups_and_oversize(
     wire: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -73,7 +73,7 @@ async def test_private_media_preflight_skips_disabled_voice_groups_and_oversize(
 async def test_private_media_download_failure_exposes_only_safe_notice(
     wire: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -88,7 +88,7 @@ async def test_private_media_download_failure_exposes_only_safe_notice(
 async def test_private_voice_does_not_transcribe_when_access_changes_during_download(
     wire: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -120,7 +120,7 @@ async def test_private_voice_does_not_transcribe_when_access_changes_during_down
 async def test_private_native_audio_uses_only_existing_asr_formats(
     wire: Any, *, mime: str, payload: bytes, downloaded: bool, transcribed: bool
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 

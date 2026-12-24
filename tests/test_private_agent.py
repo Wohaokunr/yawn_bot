@@ -33,11 +33,11 @@ bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
 ai_chat = importlib.import_module(f"{_PKG}.ai_chat")
 affinity = importlib.import_module(f"{_PKG}.affinity")
 llm = importlib.import_module(f"{_PKG}.llm")
-pmem = importlib.import_module(f"{_PKG}.yawn_agent.private_memory")
-pctx = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-pagent = importlib.import_module(f"{_PKG}.yawn_agent.private_agent")
-sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+pmem = importlib.import_module(f"{_PKG}.yawn_agent.private.memory")
+pctx = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+pagent = importlib.import_module(f"{_PKG}.yawn_agent.private.agent")
+sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
 Model = importlib.import_module("nonebot_plugin_orm").Model
 _M = f"{_PKG}.data_models"
 BotUser = importlib.import_module(f"{_M}.bot_user").BotUser
@@ -66,7 +66,7 @@ G_ON, G_OFF, G_OPT = 101, 102, 103
 def _isolated_private_store(tmp_path, monkeypatch):
     """个人数据（含记忆打通的“忘掉”记录）放临时目录，别写进仓库 data/ 跨用例残留。"""
 
-    memory_link = importlib.import_module(f"{_PKG}.yawn_agent.memory_link")
+    memory_link = importlib.import_module(f"{_PKG}.yawn_agent.memory.link")
 
     monkeypatch.setenv("PRIVATE_AGENT_DATA_DIR", str(tmp_path / "private_users"))
     memory_link.reset()
@@ -321,7 +321,7 @@ def test_private_handler_registered_by_agent_plugin() -> None:
 @pytest.mark.asyncio
 async def test_forget_removes_only_matching_private_moments(maker) -> None:
     store = importlib.import_module(f"{_PKG}.affinity_store")
-    private = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+    private = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
     private.update(USER, lambda data: data.update(emotion={"actor": USER}))
     group = {"channel": "group", "group_id": G_ON, "reason": "群里一起看星星"}
     store.save(USER, {"moments": [
@@ -411,7 +411,7 @@ async def test_consolidate_writes_auto_facts(maker, monkeypatch) -> None:
 
         async def fake_complete(messages, **kwargs):
             assert kwargs["max_tokens"] == llm.NO_OUTPUT_LIMIT
-            sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+            sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
             assert sections.current_private_user() == USER
             assert sections.current_private_pipeline() == "memory"
             assert '"role": "user", "text": "我最近在学吉他"' in messages[-1]["content"]
@@ -473,7 +473,7 @@ async def test_background_memory_retries_and_coalesces_without_replaying_history
 
 @pytest.mark.asyncio
 async def test_forget_while_memory_model_running_invalidates_batch_and_recap(maker, monkeypatch) -> None:
-    store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
+    store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
     store.update(USER, lambda record: record.update(recap={"summary": "旧事", "updated_at": NOW.isoformat()}))
     async with maker() as session:
         chat = ChatSession(user_id=USER, group_id=None, created_at=NOW, updated_at=NOW)
@@ -538,7 +538,7 @@ def test_scoped_context_rejects_legacy_memory_namespace() -> None:
 
 @pytest.mark.asyncio
 async def test_scoped_context_includes_only_allowed_bot_and_canonical_facts(maker) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         telegram_note_scope,
     )
 
@@ -811,7 +811,7 @@ async def test_turn_runs_tools_then_replies_in_parts(maker, monkeypatch) -> None
 
 @pytest.mark.asyncio
 async def test_expression_follows_delivery_in_volatile_context_only(maker, monkeypatch) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_store
+    from src.plugins.yawn_core.yawn_agent.private import store as private_store
 
     seen: list[dict] = []
     _script(monkeypatch, [
@@ -943,7 +943,7 @@ def test_split_reply_and_history_trim() -> None:
         {"role": "user", "content": "y" * 5000},
         {"role": "user", "content": "now"},
     ]
-    from src.plugins.yawn_core.yawn_agent.private_cache import private_agent_history
+    from src.plugins.yawn_core.yawn_agent.private.cache import private_agent_history
 
     trimmed = private_agent_history(long).messages
     assert trimmed[0]["role"] == "user" and trimmed[-1]["content"] == "now"

@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..yawn_agent.persona import PersonaCard  # noqa: TC001
+from ..yawn_agent.prompts.persona import PersonaCard  # noqa: TC001
 
 
 class LoginBody(BaseModel):
@@ -73,6 +73,7 @@ class EnvironmentProviderPatch(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    proxy_pool: bool = Field(default=False, alias="proxyPool")
     base_url: str = Field(min_length=1, max_length=2048, alias="baseUrl")
     api_key: str | None = Field(
         default=None, min_length=1, max_length=4096, alias="apiKey"
@@ -120,6 +121,7 @@ class EnvironmentPatch(BaseModel):
 
 
 class LLMConnectionTestBody(BaseModel):
+    proxy_pool: bool | None = Field(default=None, alias="proxyPool")
     api: Literal["chat", "responses", "decisions"] = "chat"
     model_config = ConfigDict(populate_by_name=True)
 

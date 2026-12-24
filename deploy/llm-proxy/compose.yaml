@@ -1,0 +1,17 @@
+name: yawnbot-proxy
+services:
+  llm-proxy:
+    build: .
+    restart: unless-stopped
+    user: "${POOL_UID:?}:${POOL_GID:?}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    mem_limit: 128m
+    volumes:
+      - ./config.yaml:/etc/mihomo/config.yaml:ro
+      - ./state:/etc/mihomo/state
+    networks: [yawnbot-internal]
+networks:
+  yawnbot-internal:
+    external: true

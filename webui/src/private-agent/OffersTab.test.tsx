@@ -34,7 +34,7 @@ const log = { id: "o3", at: "2026-11-03 15:00", status: "sent", status_label: "�
 function respond(path: string, init?: RequestInit) {
   if (path === "/private-agent/offers") return { data: {
     env_on: true, agent_on: true, settings, kinds, reasons: { ok: "可以问" }, outcomes: {},
-    usage: { day: "2026-11-03", results: { sent: 5, accepted: 2, declined: 1, failed: 1 }, kinds: {} },
+    usage: { day: "2026-11-03", results: { sent: 5, accepted: 2, declined: 1, failed: 1, delivery_unknown: 2 }, kinds: {} },
     users: [{ user_id: 12345, prefs: { on: true, own_choice: false, every_hours: 3 }, last: log, last_check: { reason: "not_due", label: "还没到下一次的时间", unanswered: 0, interval_hours: 3, today: 1 }, stats, today: 1, pending: true }],
     total_users: 1,
   } };
@@ -78,6 +78,7 @@ describe("OffersTab", () => {
     expect(await screen.findByText("今天问了 5")).toBeTruthy();
     expect(screen.getByText("答应 2")).toBeTruthy();
     expect(screen.getByText("没发出去 1")).toBeTruthy();
+    expect(screen.getByText("未确认送达 2")).toBeTruthy();
     expect(screen.getByText("还没到下一次的时间")).toBeTruthy();
     expect(screen.getByText("等他回应")).toBeTruthy();
     expect(screen.getByText(/连着 2 次没回就停到他先开口/)).toBeTruthy();

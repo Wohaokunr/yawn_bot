@@ -7,16 +7,17 @@ import { useMemo, useState } from "react";
 import { AgentSheet, AgentViews, useAgentPhone } from "../agent-workspace/AgentSheet";
 import { PagedRows } from "../agent-workspace/PagedRows";
 import { RELATION_SOURCE_META } from "../agent-meta";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import { formatTime, QueryErrorAlert } from "../shared";
 import type { AgentRelationItem, AgentRelationListItem } from "../types";
-import { MemberPerspective } from "./GroupPerspective";
+import { MemberPerspective } from "./MemberPerspective";
 import { Meter } from "./RelationCharts";
 import { roleTag } from "./MemberPicker";
+import { memberProfiles } from "./analysis/profiles";
 import {
-  CONFIDENCE_TIER_LABEL, confidenceTier, freshnessTier, FRESHNESS_LABEL, memberProfiles,
-  mutualEdgeIds, relationSentence, relativeTime,
-} from "./relation-analysis";
+  canReverse, CONFIDENCE_TIER_LABEL, confidenceTier, directionMark, freshnessTier, FRESHNESS_LABEL,
+  MENTION, mutualMentionIds, relationSentence, relativeTime,
+} from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text, Paragraph } = Typography;
@@ -69,8 +70,7 @@ export function EdgeDetailDrawer({
       && ((item.subjectUserId === edge.subjectUserId && item.objectUserId === edge.objectUserId)
         || (item.subjectUserId === edge.objectUserId && item.objectUserId === edge.subjectUserId)));
   }, [edge, graphEdges]);
-  const reverse = siblings?.find((item) => item.subjectUserId === edge?.objectUserId && item.type === edge?.type) ?? null;
-  const mutual = siblings ? !!reverse : !!edge?.mutual;
+  const reverse = edge?.mutual ?? !!edge?.reverseId;
   const subjectName = edge ? ctx.nameOf(edge.subjectUserId) : "";
   const objectName = edge ? ctx.nameOf(edge.objectUserId) : "";
   const writable = !ctx.readOnly && !ctx.locked;
@@ -82,19 +82,19 @@ export function EdgeDetailDrawer({
           <div className="rel-edge-hero">
             <MemberChip userId={edge.subjectUserId} name={subjectName} onClick={() => ctx.openMember(edge.subjectUserId)} />
             <div className="rel-edge-hero-link" style={{ "--rel-type-color": relationTypeColor(edge.type) } as React.CSSProperties}>
-              <span className="rel-edge-hero-type">{edge.type}</span>
-              <span className="rel-edge-hero-line" aria-hidden="true">{mutual ? "⇄" : "→"}</span>
+              <span className="rel-edge-hero-type">{relationTypeLabel(edge.type)}</span>
+              <span className="rel-edge-hero-line" aria-hidden="true">{directionMark(edge.type, reverse)}</span>
             </div>
             <MemberChip userId={edge.objectUserId} name={objectName} onClick={() => ctx.openMember(edge.objectUserId)} />
           </div>
-          <Paragraph className="rel-sentence">{relationSentence(subjectName, edge.type, objectName)}{mutual ? "，而且是互相的。" : "。"}</Paragraph>
+          <Paragraph className="rel-sentence">{relationSentence(subjectName, edge.type, objectName)}。</Paragraph>
           <Descriptions column={1} size="small" bordered className="rel-desc">
             <Descriptions.Item label="置信度"><ConfidencePill value={edge.confidence} /></Descriptions.Item>
             <Descriptions.Item label="最后见到"><FreshnessText iso={edge.lastSeenAt} /></Descriptions.Item>
-            {!ctx.readOnly && <Descriptions.Item label="来源"><Tag color={RELATION_SOURCE_META[edge.sourceKind]?.color}>{RELATION_SOURCE_META[edge.sourceKind]?.label ?? edge.sourceKind}</Tag></Descriptions.Item>}
+            {!ctx.readOnly && edge.sourceKind && <Descriptions.Item label="来源"><Tag color={RELATION_SOURCE_META[edge.sourceKind]?.color}>{RELATION_SOURCE_META[edge.sourceKind]?.label ?? edge.sourceKind}</Tag></Descriptions.Item>}
             {!ctx.readOnly && <Descriptions.Item label="证据数">{edge.evidenceCount} 次</Descriptions.Item>}
             <Descriptions.Item label="备注">{edge.note || <Text type="secondary">无备注</Text>}</Descriptions.Item>
-            <Descriptions.Item label="成员编号"><Text copyable className="rel-mono">{edge.subjectUserId}</Text> → <Text copyable className="rel-mono">{edge.objectUserId}</Text></Descriptions.Item>
+            <Descriptions.Item label="成员编号"><Text copyable className="rel-mono">{edge.subjectUserId}</Text> {directionMark(edge.type, reverse)} <Text copyable className="rel-mono">{edge.objectUserId}</Text></Descriptions.Item>
           </Descriptions>
           {siblings && siblings.length > 0 && (
             <section>
@@ -102,8 +102,8 @@ export function EdgeDetailDrawer({
               <PagedRows key={edge.id} rows={siblings} phoneSize={3}>{(page) => <div className="rel-mini-list">
                 {page.map((item) => (
                   <button key={item.id} type="button" className="rel-mini-row" onClick={() => ctx.openEdge(item)}>
-                    <Tag color={relationTypeColor(item.type)}>{item.type}</Tag>
-                    <Text>{ctx.nameOf(item.subjectUserId)} → {ctx.nameOf(item.objectUserId)}</Text>
+                    <Tag color={relationTypeColor(item.type)}>{relationTypeLabel(item.type)}</Tag>
+                    <Text>{ctx.nameOf(item.subjectUserId)} {directionMark(item.type)} {ctx.nameOf(item.objectUserId)}</Text>
                     <span className="rel-grow" />
                     <ConfidencePill value={item.confidence} />
                   </button>
@@ -114,9 +114,9 @@ export function EdgeDetailDrawer({
           <Space wrap>
             <Button icon={<AimOutlined />} onClick={() => ctx.focusInGraph(edge.subjectUserId)}>定位</Button>
             {writable && <Button icon={<EditOutlined />} type="primary" onClick={() => ctx.openEdit(edge)}>编辑</Button>}
-            {writable && !mutual && (
+            {writable && canReverse(edge.type) && !reverse && (
               <Tooltip title={`新建 ${objectName} → ${subjectName} 的同类型关系`}>
-                <Button icon={<RetweetOutlined />} onClick={() => { void ctx.createReverse([edge]); }}>补全反向</Button>
+                <Button icon={<RetweetOutlined />} onClick={() => { void ctx.createReverse([edge]); }}>新增反向</Button>
               </Tooltip>
             )}
             {writable && (
@@ -150,11 +150,14 @@ export function MemberDrawer({
     if (!userId || !graph) return null;
     return memberProfiles(graph).find((item) => item.userId === userId) ?? null;
   }, [graph, userId]);
-  const mutual = useMemo(() => (graph ? mutualEdgeIds(graph.edges) : new Set<string>()), [graph]);
+  const mutual = useMemo(() => (graph ? mutualMentionIds(graph.edges) : new Set<string>()), [graph]);
   const edges = useMemo(() => {
     if (!userId || !graph) return [];
     return graph.edges
-      .filter((edge) => (direction !== "in" && edge.subjectUserId === userId) || (direction !== "out" && edge.objectUserId === userId))
+      .filter((edge) => {
+        if (direction === "all") return edge.subjectUserId === userId || edge.objectUserId === userId;
+        return edge.type === MENTION && (direction === "out" ? edge.subjectUserId : edge.objectUserId) === userId;
+      })
       .sort((a, b) => b.confidence - a.confidence);
   }, [graph, userId, direction]);
   // 按类型分组展示，组内按置信度降序。
@@ -200,18 +203,18 @@ export function MemberDrawer({
             <>
               {show("overview") && <>
                 <div className="rel-stat-grid">
-                  <div><span>关系</span><strong>{profile.total}</strong></div>
-                  <div><span>认识的人</span><strong>{profile.neighbors}</strong></div>
-                  <div><span>主动 / 被动</span><strong>{profile.outgoing} / {profile.incoming}</strong></div>
-                  <div><span>互相成立</span><strong>{profile.mutual}</strong></div>
+                  <div><span>记录条数</span><strong>{profile.total}</strong></div>
+                  <div><span>关联人数</span><strong>{profile.neighbors}</strong></div>
+                  <div><span>提及 / 被提及人数</span><strong>{profile.outgoing} / {profile.incoming}</strong></div>
+                  <div><span>双向提及人数</span><strong>{profile.mutual}</strong></div>
                 </div>
                 <div>
                   <div className="rel-section-title">平均置信度 {Math.round(profile.avgConfidence * 100)}%</div>
                   <Meter value={profile.avgConfidence} label="平均置信度" />
                 </div>
-                {profile.strongest && (
+                {profile.highestConfidence && (
                   <Text type="secondary" className="rel-small">
-                    最铁的关系：{ctx.nameOf(profile.strongest.otherId)}（{profile.strongest.edge.type} · {Math.round(profile.strongest.edge.confidence * 100)}%）· 最近一次 {relativeTime(profile.lastSeenAt)}
+                    最高置信记录 · {ctx.nameOf(profile.highestConfidence.otherId)}（{relationTypeLabel(profile.highestConfidence.edge.type)} · {Math.round(profile.highestConfidence.edge.confidence * 100)}%）· 最近一次 {relativeTime(profile.lastSeenAt)}
                   </Text>
                 )}
               </>}
@@ -224,8 +227,8 @@ export function MemberDrawer({
                     onChange={(value) => setDirection(value as MemberEdgeFilter)}
                     options={[
                       { value: "all", label: `全部 ${profile.total}` },
-                      { value: "out", label: phone ? `发出 ${profile.outgoing}` : `TA → 别人 ${profile.outgoing}` },
-                      { value: "in", label: phone ? `收到 ${profile.incoming}` : `别人 → TA ${profile.incoming}` },
+                      { value: "out", label: `提及 ${profile.outgoing} 人` },
+                      { value: "in", label: `被提及 ${profile.incoming} 人` },
                     ]}
                   />
                 </div>
@@ -235,7 +238,7 @@ export function MemberDrawer({
                       <section key={type} className="rel-member-type-group">
                         <div className="rel-member-type-head">
                           <span className="rel-type-dot" style={{ background: relationTypeColor(type) }} />
-                          <Text strong>{type}</Text>
+                          <Text strong>{relationTypeLabel(type)}</Text>
                           <Text type="secondary">{grouped.map.get(type)?.length}</Text>
                         </div>
                         <div className="rel-mini-list">
@@ -244,7 +247,7 @@ export function MemberDrawer({
                             const otherId = outgoing ? edge.objectUserId : edge.subjectUserId;
                             return (
                               <button key={edge.id} type="button" className="rel-mini-row" onClick={() => ctx.openEdge(edge)}>
-                                <span className="rel-dir" title={mutual.has(edge.id) ? "互相" : outgoing ? "TA → 对方" : "对方 → TA"}>{mutual.has(edge.id) ? "⇄" : outgoing ? "→" : "←"}</span>
+                                <span className="rel-dir">{directionMark(edge.type, mutual.has(edge.id), outgoing)}</span>
                                 <span className="rel-avatar is-xs" aria-hidden="true" data-initial={ctx.nameOf(otherId).slice(0, 1)} />
                                 <Text ellipsis className="rel-mini-name">{ctx.nameOf(otherId)}</Text>
                                 {edge.note && <Text type="secondary" ellipsis className="rel-mini-note">{edge.note}</Text>}

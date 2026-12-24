@@ -54,7 +54,7 @@ async def web(
     )
     from src.plugins.yawn_core.data_models.user_feature import UserFeature
     from src.plugins.yawn_core.data_models.user_group import UserGroup
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     tables = [
@@ -483,6 +483,11 @@ async def test_platform_labels_use_stored_group_without_changing_guest_projectio
     admin, guest, _ = web
     messages = (await admin.get(_TG_MESSAGES, params={"pageSize": 1})).json()
     assert messages["meta"]["platform"] == "telegram"
+    # 旧的正数群号也必须遵守 Telegram 接收方隔离。
+    graph = f"{_API}/{_TG_GROUP}/relations/graph"
+    data = (await admin.get(graph)).json()["data"]
+    assert not data["nodes"] and data["meta"]["receiverUnavailable"]
+    assert "receiverUnavailable" not in (await guest.get(graph)).json()["data"]["meta"]
     assert messages["meta"]["total"] == 1
     assert [message["text"] for message in messages["data"]] == ["visible"]
     assert (await guest.get(_TG_MESSAGES)).status_code == HTTPStatus.FORBIDDEN
@@ -536,16 +541,18 @@ async def test_scoped_group_story_portrait_and_edits_follow_receiver(
     from src.plugins.yawn_core.data_models.guest_access import GuestGroupAccess
     from src.plugins.yawn_core.data_models.user_group import UserGroup
     from src.plugins.yawn_core.webui import agent_memory_routes, agent_route_helpers
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
         SCOPED_GROUP_VISIBILITY,
         TelegramMemoryReceiver,
     )
 
     admin, guest, csrf = web
     group, base = _OTHER_GROUP, f"{_API}/{_OTHER_GROUP}"
-    first = TelegramMemoryReceiver(group, -41, 601, -10002)
-    second = TelegramMemoryReceiver(group, -42, 602, -10002)
+    first, second = (
+        TelegramMemoryReceiver(group, -41, 601, -10002),
+        TelegramMemoryReceiver(group, -42, 602, -10002),
+    )
     selected: TelegramMemoryReceiver | None = first
 
     async def receiver(_db: object, gid: int) -> TelegramMemoryReceiver | None:
@@ -586,10 +593,9 @@ async def test_scoped_group_story_portrait_and_edits_follow_receiver(
                 ),
             ])
         await db.commit()
-    graph = f"{base}/relations/graph"
     for active, topic, hidden in ((first, "读书", "绘画"), (second, "绘画", "读书")):
         selected = active
-        data = (await admin.get(graph)).json()["data"]
+        data = (await admin.get(f"{base}/relations/graph")).json()["data"]
         assert data["background"]["text"] == f"在聊{topic}计划"
         assert data["agents"][0]["botId"] == str(active.bot_id)
         assert [entry["note"] for entry in data["edges"]] == [f"{topic}伙伴"]
@@ -602,8 +608,8 @@ async def test_scoped_group_story_portrait_and_edits_follow_receiver(
         assert subjects[0]["counts"]["profile"] == 1
         exported = (await admin.get(f"{base}/memories/export")).json()["data"]
         assert topic in str(exported) and hidden not in str(exported)
-    visitor = (await guest.get(graph)).json()["data"]
-    assert not visitor["edges"] and "background" not in visitor
+    visitor = (await guest.get(f"{base}/relations/graph")).json()["data"]
+    assert not visitor["edges"] and visitor.keys().isdisjoint({"background", "agents"})
     assert not (await guest.get(f"{base}/memories/subjects")).json()["data"]
     headers = {"X-CSRF-Token": csrf}
     for path in ("memories/100", "relations/200"):
@@ -616,18 +622,23 @@ async def test_scoped_group_story_portrait_and_edits_follow_receiver(
         }
     )
     assert created.status_code == HTTPStatus.OK
-    edge = await admin.post(
-        f"{base}/relations", headers=headers, json={
-            "subjectUserId": str(_TG_MEMBER), "objectUserId": str(_OTHER_MEMBER),
-            "type": "同学", "note": "画室认识",
-        }
-    )
-    assert edge.status_code == HTTPStatus.OK, edge.text
+
+    async def add_relation() -> int:
+        response = await admin.post(
+            f"{base}/relations", headers=headers, json={
+                "subjectUserId": str(_TG_MEMBER), "objectUserId": str(_OTHER_MEMBER),
+                "type": "同学", "note": "画室认识",
+            }
+        )
+        return response.status_code
+
+    assert await add_relation() == HTTPStatus.OK
     mine = (await admin.get(f"{base}/memories/export")).json()["data"]
     assert "插画" in str(mine) and "画室认识" in str(mine)
     selected = first
     others = (await admin.get(f"{base}/memories/export")).json()["data"]
     assert "插画" not in str(others) and "画室认识" not in str(others)
     selected = None
-    offline = (await admin.get(graph)).json()["data"]
+    offline = (await admin.get(f"{base}/relations/graph")).json()["data"]
     assert not offline["edges"] and "background" not in offline
+    assert await add_relation() == HTTPStatus.CONFLICT

@@ -37,11 +37,11 @@ def _seed(root: Path, rows: list[dict[str, Any]], **index: object) -> Path:
 async def test_query_reuses_shared_ranking_with_only_own_approved_labels(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_sticker_tool
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-        telegram_private_sticker_root,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import sticker_send
+    from src.plugins.yawn_core.yawn_agent.private import (
+        sticker_tool as private_sticker_tool,
     )
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
 
     _, key, _ = setup
     own = key()
@@ -49,11 +49,11 @@ async def test_query_reuses_shared_ranking_with_only_own_approved_labels(
     monkeypatch.setattr(private_sticker_tool, "load_settings", StickerSettings)
     qq = Mock(side_effect=AssertionError("must not use QQ index as a fallback"))
     monkeypatch.setattr(private_sticker_tool, "available_stickers", qq)
-    root = telegram_private_sticker_root(own)
+    root = sticker_send.telegram_private_sticker_root(own)
     assert root is not None
     _seed(tmp_path / "reactions", [_row("qq", "QQ挥手")])
     for other in (key(bot_id=99), key(native_id="24"), key(storage_id=-4)):
-        foreign_root = telegram_private_sticker_root(other)
+        foreign_root = sticker_send.telegram_private_sticker_root(other)
         assert foreign_root is not None
         _seed(foreign_root, [_row("alien", "其他账号挥手")])
     index = _seed(
@@ -113,9 +113,11 @@ def _read_bytes(path: Path) -> bytes:
 async def test_search_rechecks_authorization_and_never_dispatches_other_actions(
     setup: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_sticker_tool
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
-    from src.plugins.yawn_core.yawn_agent.tool_args import (
+    from src.plugins.yawn_core.yawn_agent.private import (
+        sticker_tool as private_sticker_tool,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
         ERROR_INVALID_ARGS,
         ERROR_PERMISSION,
         ToolError,

@@ -1,7 +1,7 @@
 # ruff: noqa: TID252,FAST002,E501
 """「网页搜索」管理页的后端：DeepSeek 搜索状态、策略与限额、用量与费用、最近调用、试搜。
 
-搜索本身走 ``yawn_agent.web_search_client``；这里只做 snake_case → camelCase、
+搜索本身走 ``yawn_agent.web_search.client``；这里只做 snake_case → camelCase、
 群名标注和输入校验。全部接口仅管理员可用：最近调用里有群成员的搜索词。
 
 试搜/试抓是真实请求，会计入全站当日计费次数（和账单一致），但不占任何群或
@@ -17,22 +17,22 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
-from ..yawn_agent.tool_handlers.web import cache_stats, clear_caches
-from ..yawn_agent.web_search_client import (
+from ..yawn_agent.tools.handlers.web import cache_stats, clear_caches
+from ..yawn_agent.web_search.client import (
     PRICE_PER_CALL_YUAN,
     DeepSeekWebClient,
     WebSearchError,
     base_url,
     find_api_key,
 )
-from ..yawn_agent.web_search_output import (
+from ..yawn_agent.web_search.output import (
     build_query,
     clean_text,
     host_of,
     short_date,
     strip_markdown_noise,
 )
-from ..yawn_agent.web_search_policy import (
+from ..yawn_agent.web_search.policy import (
     WebSearchSettings,
     estimated_cost_yuan,
     load_settings,

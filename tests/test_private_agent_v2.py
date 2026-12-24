@@ -28,12 +28,12 @@ from test_private_agent import (
 )
 
 _PKG = "src.plugins.yawn_core"
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-org = importlib.import_module(f"{_PKG}.yawn_agent.private_organizer")
-box = importlib.import_module(f"{_PKG}.yawn_agent.private_toolbox")
-services = importlib.import_module(f"{_PKG}.yawn_agent.private_services")
-sched = importlib.import_module(f"{_PKG}.yawn_agent.private_scheduler")
-pctx = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+org = importlib.import_module(f"{_PKG}.yawn_agent.private.organizer")
+box = importlib.import_module(f"{_PKG}.yawn_agent.private.toolbox")
+services = importlib.import_module(f"{_PKG}.yawn_agent.private.services")
+sched = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.scheduler")
+pctx = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
 chat_state = importlib.import_module(f"{_PKG}.chat_state")
 
 
@@ -336,8 +336,8 @@ async def test_bot_status_is_superuser_only(maker) -> None:
 
 @pytest.mark.asyncio
 async def test_web_search_respects_private_quota(maker, monkeypatch) -> None:
-    web_client = importlib.import_module(f"{_PKG}.yawn_agent.web_search_client")
-    policy = importlib.import_module(f"{_PKG}.yawn_agent.web_search_policy")
+    web_client = importlib.import_module(f"{_PKG}.yawn_agent.web_search.client")
+    policy = importlib.import_module(f"{_PKG}.yawn_agent.web_search.policy")
     calls: list[str] = []
 
     class _Client:
@@ -460,19 +460,19 @@ async def test_scheduler_greetings_respect_prefs_quiet_and_pause(monkeypatch) ->
         return 2
 
     await sched.run_tick(morning, send, unchecked=unchecked, record=record)
-    assert len(sent) == 2 and "阿明" in sent[0] and "2 个群" in sent[1]
+    assert len(sent) == 1 and "阿明" in sent[0] and "2 个群" in sent[0]
     await sched.run_tick(morning + timedelta(minutes=1), send, unchecked=unchecked, record=record)
-    assert len(sent) == 2  # 每天只一次
+    assert len(sent) == 1  # 每天只一次
     # 免打扰期间不发
     org.chat_prefs(USER, {"action": "set", "quiet_start": "06:00", "quiet_end": "08:00"}, NOW)
     store.update(USER, lambda r: r["flags"].clear())
     await sched.run_tick(morning, send, unchecked=unchecked, record=record)
-    assert len(sent) == 2
+    assert len(sent) == 1
     # 暂停自动回复的人也不发主动消息
     org.chat_prefs(USER, {"action": "set", "quiet_start": "off", "quiet_end": "off"}, NOW)
     bridge.set_auto_paused(USER, paused=True)
     await sched.run_tick(morning, send, unchecked=unchecked, record=record)
-    assert len(sent) == 2
+    assert len(sent) == 1
     # 全局开关关掉时连提醒都不发
     bridge.set_auto_paused(USER, paused=False)
     _cfg(monkeypatch, private_agent_proactive=False)
@@ -496,7 +496,7 @@ async def test_scheduler_birthday_and_countdown_once(monkeypatch) -> None:
     assert sent == []  # 9 点前不发
     await sched.run_tick(NOW, send, record=record)
     await sched.run_tick(NOW + timedelta(minutes=1), send, record=record)
-    assert len(sent) == 2 and "生日快乐" in sent[0] and "纪念日" in sent[1]
+    assert len(sent) == 1 and "生日快乐" in sent[0] and "纪念日" in sent[0]
 
 
 @pytest.mark.asyncio
@@ -506,8 +506,10 @@ async def test_record_outgoing_appends_to_latest_session(maker, monkeypatch) -> 
         session.add(chat)
         await session.commit()
     monkeypatch.setattr(importlib.import_module("nonebot_plugin_orm"), "get_session", maker)
-    await sched.record_outgoing(USER, "⏰ 提醒：喝水", NOW)
-    await sched.record_outgoing(OTHER_USER, "没有会话不记", NOW)
+    from src.plugins.yawn_core.yawn_agent.private.history import record_outgoing
+
+    await record_outgoing(USER, "⏰ 提醒：喝水", NOW)
+    await record_outgoing(OTHER_USER, "没有会话不记", NOW)
     async with maker() as session:
         from sqlalchemy import select
 
@@ -565,3 +567,115 @@ async def test_burst_merge_keeps_commands_separate(monkeypatch) -> None:
     await asyncio.wait_for(finished.wait(), 2)
     chat_state.exit_mode(uid)
     assert seen == [None, "x"]
+
+
+@pytest.mark.asyncio
+async def test_nudge_probe_failure_and_preference_change_dont_burn_daily_claim() -> None:
+    org.chat_prefs(USER, {"action": "set", "checkin_nudge": "07:00"}, NOW)
+    at = NOW.replace(hour=7, minute=2)
+    sent = []
+
+    async def send(uid, text):
+        sent.append(text)
+        return True
+
+    async def unavailable(*args):
+        raise OSError
+
+    async def opt_out(*args):
+        org.chat_prefs(USER, {"action": "set", "proactive": False}, at)
+        return 1
+
+    async def missing(*args):
+        return 1
+
+    async def record(*args):
+        return None
+
+    for probe in (unavailable, opt_out):
+        assert not await sched.run_tick(at, send, unchecked=probe, record=record)
+        assert "nudge_day" not in store.load(USER)["flags"]
+    org.chat_prefs(USER, {"action": "set", "proactive": True}, at)
+    assert await sched.run_tick(at, send, unchecked=missing, record=record) == 1
+    assert not await sched.run_tick(at, send, unchecked=missing, record=record)
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_scheduler_idle_scans_do_not_rewrite_user_data(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    org.chat_prefs(USER, {"action": "set", "proactive": False}, NOW)
+    org.reminders(USER, {"action": "add", "content": "取快递", "in_minutes": 30}, NOW)
+    save = Mock()
+    send = AsyncMock()
+    monkeypatch.setattr(store, "save", save)
+    for at in (NOW, NOW + timedelta(seconds=20)):
+        assert not await sched.run_tick(at, send, record=AsyncMock())
+    send.assert_not_awaited()
+    save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_checkin_can_yield_to_a_user_turn_without_claiming(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    at = NOW.replace(hour=7, minute=1)
+    org.chat_prefs(USER, {"action": "set", "checkin_nudge": "07:00"}, at)
+    arrivals = [0]
+    turns = importlib.import_module(f"{_PKG}.yawn_agent.private.turn_taking")
+    monkeypatch.setattr(turns, "arrivals", lambda _uid: arrivals[0])
+
+    async def probe(*_args):
+        assert not bridge.private_turn_lock(USER).busy()
+        async with bridge.user_turn_lock(USER):
+            arrivals[0] += 1
+        return 1
+
+    probe_mock = AsyncMock(side_effect=probe)
+    send = AsyncMock(return_value=True)
+    assert not await sched.run_tick(at, send, unchecked=probe_mock, record=AsyncMock())
+    probe_mock.assert_awaited_once()
+    assert arrivals[0] == 1 and "nudge_day" not in store.load(USER)["flags"]
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_spaces_optional_greeting_after_requested_notice() -> None:
+    from unittest.mock import AsyncMock
+
+    at = NOW.replace(hour=8, minute=0)
+    org.chat_prefs(USER, {"action": "set", "morning_greeting": "08:00"}, at)
+    org.reminders(USER, {"action": "add", "content": "取快递", "in_minutes": 5}, at - timedelta(minutes=5))
+    send = AsyncMock(return_value=True)
+    history = AsyncMock()
+    assert await sched.run_tick(at, send, record=history) == 1
+    assert not await sched.run_tick(at + timedelta(minutes=4), send, record=history)
+    assert "greet_day" not in store.load(USER)["flags"]
+    assert await sched.run_tick(at + timedelta(minutes=5), send, record=history) == 1
+    assert "取快递" in send.await_args_list[0].args[1] and "早" in send.await_args_list[1].args[1]
+    assert history.await_count == send.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_changed_reminder_is_not_sent_or_settled_from_stale_snapshot() -> None:
+    for text in ("第一条", "第二条"):
+        org.reminders(USER, {"action": "add", "content": text, "in_minutes": 5}, NOW)
+    sent = []
+
+    async def send(uid, text):
+        sent.append(text)
+
+        def change(rec):
+            for item in rec["reminders"]:
+                item.update(done=False, due="2026-11-01 15:00")
+
+        store.update(USER, change)
+        return True
+
+    async def record(*args):
+        return None
+
+    assert await sched.run_tick(NOW + timedelta(minutes=6), send, record=record) == 1
+    assert len(sent) == 1 and "第一条" in sent[0]
+    assert all("last_result" not in row for row in store.load(USER)["reminders"])

@@ -20,11 +20,11 @@ async def test_sandbox_disclosure_and_dispatch_require_fresh_explicit_admission(
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_computer
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.private import computer as private_computer
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _, bot = pilot

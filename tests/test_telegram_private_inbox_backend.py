@@ -11,7 +11,7 @@ from test_platform_identity import platform
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
@@ -28,16 +28,16 @@ def _scope(
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
     return TelegramTextHistoryKey(
         bot,
-        TelegramPrivateAgentIdentity(
+        agent_identity.TelegramPrivateAgentIdentity(
             ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, native_id), canonical
         ),
     )
@@ -49,7 +49,8 @@ def inbox(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> tuple[Any, Any, AsyncMock, AsyncMock]:
-    from src.plugins.yawn_core.yawn_agent import private_computer, sandbox_policy
+    from src.plugins.yawn_core.yawn_agent.private import computer as private_computer
+    from src.plugins.yawn_core.yawn_agent.sandbox import policy as sandbox_policy
 
     monkeypatch.setattr(sandbox_policy, "STATE_DIR", tmp_path)
     sandbox_policy.reset_state_for_tests()
@@ -155,7 +156,7 @@ async def test_revocation_before_write_leaves_no_file_or_usage(inbox: Any) -> No
 async def test_policy_and_local_limits_stop_before_download(
     inbox: Any, scenario: str, notice: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.sandbox_inbox import InboxError
+    from src.plugins.yawn_core.yawn_agent.sandbox.inbox import InboxError
 
     private, policy, health, upload = inbox
     scope = _scope()
@@ -210,7 +211,7 @@ async def test_telegram_download_limit_is_not_reported_as_runner_limit(
 
 @pytest.mark.asyncio
 async def test_unconfirmed_runner_write_is_not_receipted_or_charged(inbox: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.sandbox_client import SandboxError
+    from src.plugins.yawn_core.yawn_agent.sandbox.client import SandboxError
 
     private, policy, _, upload = inbox
     upload.side_effect = None

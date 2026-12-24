@@ -19,7 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from src.plugins.yawn_core import deepseek
-from src.plugins.yawn_core.yawn_agent.web_search_client import (
+from src.plugins.yawn_core.yawn_agent.web_search.client import (
     WebSearchError,
     validate_fetch_url,
 )

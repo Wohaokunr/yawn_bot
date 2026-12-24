@@ -35,10 +35,13 @@ def execution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[SimpleNamespace]:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_computer as private,
+    from src.plugins.yawn_core.yawn_agent.private import computer as private
+    from src.plugins.yawn_core.yawn_agent.sandbox import (
+        client as sandbox_client,
     )
-    from src.plugins.yawn_core.yawn_agent import sandbox_client, sandbox_policy
+    from src.plugins.yawn_core.yawn_agent.sandbox import (
+        policy as sandbox_policy,
+    )
 
     monkeypatch.setenv("AGENT_SANDBOX_URL", "unix:///synthetic-runner.sock")
     monkeypatch.setattr(sandbox_policy, "STATE_DIR", tmp_path)
@@ -153,7 +156,7 @@ async def _telegram(
 async def test_same_runner_and_tool_catalog_with_distinct_scopes_and_quota(
     execution: SimpleNamespace,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.computer_kits import MARK
+    from src.plugins.yawn_core.yawn_agent.sandbox.computer_kits import MARK
 
     state = execution
     state.policy.save_settings(
@@ -324,10 +327,10 @@ async def test_shared_agent_dispatches_only_the_currently_admitted_execution(
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramPrivateTextHistory,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_turn import (
         run_telegram_private_text_with_history,
     )
 
@@ -410,10 +413,10 @@ async def test_configured_matcher_sends_file_from_original_verified_runner(  # n
     from openai.types.chat import ChatCompletionMessage
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_computer
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
+    from src.plugins.yawn_core.yawn_agent.private import computer as private_computer
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _text, bot = pilot
@@ -553,8 +556,8 @@ async def test_private_workspace_status_listing_preview_and_binary_retrieval(  #
     from test_telegram_private_sticker_command import _scope as owner_scope
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 

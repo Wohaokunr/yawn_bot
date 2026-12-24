@@ -13,7 +13,7 @@ AGENT_PACKAGE = types.ModuleType("yawn_core.yawn_agent")
 AGENT_PACKAGE.__path__ = [str(PLUGIN_ROOT / "yawn_agent")]  # pyright: ignore[reportAttributeAccessIssue]
 sys.modules.setdefault("yawn_core.yawn_agent", AGENT_PACKAGE)
 
-from yawn_core.yawn_agent.execution_trace import (
+from yawn_core.yawn_agent.runtime.execution_trace import (
     begin_execution_trace,
     bind_execution_trace,
     clear_execution_traces,

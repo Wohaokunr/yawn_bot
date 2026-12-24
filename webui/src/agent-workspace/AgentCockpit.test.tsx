@@ -117,6 +117,12 @@ const traces: AgentExecutionTraceSummary[] = [
     outcome: "error", durationMs: 4200, eventCount: 3, hasFailure: true, hasDegradation: false,
     hasTool: false, hasMedia: false, hasOutboundProblem: false,
   },
+  {
+    traceId: "t-3", groupId: "1", mode: "proactive", source: "runtime", triggerSource: "proactive_interject",
+    actorUserId: null, messageId: "3", startedAt: new Date().toISOString(), status: "completed",
+    outcome: "interrupted", durationMs: 600, eventCount: 4, hasFailure: false, hasDegradation: false,
+    hasTool: false, hasMedia: false, hasOutboundProblem: false,
+  },
 ];
 
 let currentDiagnostics = diagnostics();
@@ -215,7 +221,8 @@ describe("Agent cockpit", () => {
     expect(await screen.findByRole("img", { name: /成员消息 24 条，Bot 回复 5 条/ })).toBeTruthy();
     expect(await screen.findByText("50%")).toBeTruthy();
     expect(screen.getByText("只 @ 不说话时等 6s 补正文")).toBeTruthy();
-    expect(screen.getByText("冷场 15 分钟后以 35% 概率暖场")).toBeTruthy();
+    expect(screen.getByText("安静 15 分钟后考虑暖场，基础概率 35%")).toBeTruthy();
+    expect(screen.getByText("最多回看 12 分钟，每次停顿最多有 25% 的机会评估插话")).toBeTruthy();
   });
 
   it("uses native Telegram grants and keeps OneBot-only actions out of the cockpit", async () => {
@@ -279,6 +286,7 @@ describe("Agent cockpit power tools", () => {
     await screen.findByText("执行脉搏");
     const pulse = screen.getByText("执行脉搏").closest(".ant-card") as HTMLElement;
     await within(pulse).findByText("@ 明确呼叫");
+    expect(within(pulse).getByRole("button", { name: /未发言.*加入话题/ })).toBeTruthy();
     const filter = pulse.querySelector(".agent-pulse-filter") as HTMLElement;
     fireEvent.click(within(filter).getByText("失败"));
     await waitFor(() => expect(within(pulse).queryByText("@ 明确呼叫")).toBeNull());

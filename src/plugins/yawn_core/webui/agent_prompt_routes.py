@@ -11,9 +11,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from nonebot_plugin_orm import get_session
 
-from ..yawn_agent import prompt_capture, prompt_sections
-from ..yawn_agent.execution_trace import execution_trace_object
-from ..yawn_agent.prompt import PROMPT_VERSION
+from ..yawn_agent.prompts import capture as prompt_capture
+from ..yawn_agent.prompts import sections as prompt_sections
+from ..yawn_agent.prompts.group import PROMPT_VERSION
+from ..yawn_agent.runtime.execution_trace import execution_trace_object
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub

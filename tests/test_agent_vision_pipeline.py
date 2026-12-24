@@ -27,17 +27,25 @@ def _load() -> SimpleNamespace:
     if nonebot.get_plugin("yawn_core") is None and nonebot.get_plugin("src.plugins.yawn_core") is None:
         nonebot.load_from_toml("pyproject.toml")
     from src.plugins.yawn_core import llm
-    from src.plugins.yawn_core.yawn_agent import (
-        context_history,
-        media,
-        media_caption,
-        media_context,
-        media_fetch,
-        media_memory,
-        message_parser,
-        tool_planner,
-        turn_media,
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import message_parser
+    from src.plugins.yawn_core.yawn_agent.context import history as context_history
+    from src.plugins.yawn_core.yawn_agent.group import turn_media
+    from src.plugins.yawn_core.yawn_agent.media import (
+        caption as media_caption,
     )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        context as media_context,
+    )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        fetch as media_fetch,
+    )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        inputs as media,
+    )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        memory as media_memory,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools import planner as tool_planner
 
     media_fetch.reset_for_tests()
     media_memory.reset_for_tests()
@@ -230,9 +238,9 @@ async def test_download_refuses_hosts_outside_allowlist(monkeypatch: pytest.Monk
 
 
 def test_media_fetch_uses_safe_download_not_follow_redirects() -> None:
-    source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/media.py").read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/media/inputs.py").read_text(encoding="utf-8")
     assert "follow_redirects=True" not in source
-    fetch_source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/media_fetch.py").read_text(encoding="utf-8")
+    fetch_source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/media/fetch.py").read_text(encoding="utf-8")
     assert "stream_download" in fetch_source
 
 
@@ -304,7 +312,7 @@ def test_router_reply_carries_image_flag() -> None:
 
 def test_no_keyword_regex_gates_image_binding() -> None:
     m = _load()
-    source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/context_history.py").read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/context/history.py").read_text(encoding="utf-8")
     assert "_MEDIA_QUERY_RE" not in source
     query = m.context_history.effective_turn_query
     assert query([], query_text="刚才那张截图").media_binding is False

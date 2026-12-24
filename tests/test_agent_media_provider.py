@@ -28,7 +28,12 @@ def _load_modules() -> tuple[Any, Any, Any, Any]:
         nonebot.load_from_toml("pyproject.toml")
     from src.plugins.yawn_core.data_models.agent_media_asset import AgentMediaAsset
     from src.plugins.yawn_core.data_models.bot_group import BotGroup
-    from src.plugins.yawn_core.yawn_agent import media_provider, media_store
+    from src.plugins.yawn_core.yawn_agent.media import (
+        provider as media_provider,
+    )
+    from src.plugins.yawn_core.yawn_agent.media import (
+        store as media_store,
+    )
 
     return media_provider, media_store, AgentMediaAsset, BotGroup
 
@@ -154,7 +159,7 @@ async def test_files_api_failure_falls_back_to_file_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     media_provider, _media_store, _asset_model, _group_model = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     class Files:
         async def create(self, **_kwargs: object) -> object:
@@ -194,7 +199,7 @@ async def test_large_files_api_failure_falls_back_to_trusted_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     media_provider, _media_store, _asset_model, _group_model = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     class Files:
         async def create(self, **_kwargs: object) -> object:
@@ -236,7 +241,7 @@ async def test_transport_failure_uses_caption_then_explicit_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     media_provider, _media_store, _asset_model, _group_model = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     provider = media_provider.DeepSeekFileProvider(
         "deepseek",
@@ -283,7 +288,7 @@ async def test_cleanup_finalizes_only_after_remote_delete(
 ) -> None:
     _media_provider, _media_store, asset_model, group_model = _load_modules()
     from src.plugins.yawn_core.data_models.agent_media_cache import AgentMediaCache
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
@@ -354,7 +359,7 @@ async def test_cleanup_remote_failure_keeps_retry_state(
 ) -> None:
     _media_provider, _media_store, asset_model, group_model = _load_modules()
     from src.plugins.yawn_core.data_models.agent_media_cache import AgentMediaCache
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
@@ -422,7 +427,7 @@ async def test_remote_delete_404_is_treated_as_cleaned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _media_provider, _media_store, _asset_model, _group_model = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     class MissingFileError(Exception):
         status_code = 404
@@ -461,7 +466,7 @@ async def test_cleanup_keeps_shared_cache_path_while_remote_asset_is_pending(
 ) -> None:
     _media_provider, _media_store, asset_model, group_model = _load_modules()
     from src.plugins.yawn_core.data_models.agent_media_cache import AgentMediaCache
-    from src.plugins.yawn_core.yawn_agent import media as media_module
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media_module
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:

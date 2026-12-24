@@ -22,11 +22,11 @@ async def test_scoped_quote_recall_confirmation_and_prevention(  # noqa: PLR0915
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
-    from src.plugins.yawn_core.yawn_agent import private_memory
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.personal import (
         personal_fact_scope,
     )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private import memory as private_memory
 
     await _db_tables(chat, AgentMemory)
     matcher, ask, _ = await _client(pilot, chat, monkeypatch, tmp_path)

@@ -329,7 +329,7 @@ export function AgentConfigPanel({
                 {qq && <Form.Item name="idleThresholdMinutes" label="冷场判定" extra="安静多久后才考虑主动暖场（分钟）">
                   <InputNumber min={1} max={10080} />
                 </Form.Item>}
-                <Form.Item name="cooldownMinutes" label="参与冷却" extra="两次主动参与之间至少间隔多少分钟">
+                <Form.Item name="cooldownMinutes" label="参与冷却" extra="主动开口后，再次加入新话题前至少等几分钟。续聊单独计轮。">
                   <InputNumber min={0} max={10080} />
                 </Form.Item>
                 <Form.Item name="dailyLimit" label="每日参与上限" extra="达到后当天停止自动参与">
@@ -339,13 +339,13 @@ export function AgentConfigPanel({
               </div>
               <div hidden={hide("probability")}>
                 <div className="agent-config-grid agent-config-grid-3 section-row">
-                  {qq && <Form.Item name="proactiveProbability" label="暖场基础概率" extra="满足冷场条件后的基础概率">
+                  {qq && <Form.Item name="proactiveProbability" label="暖场基础概率" extra="同一次暖场机会不会每分钟重新抽样。无人接话时会减少尝试。">
                     <InputNumber min={0} max={1} step={0.05} />
                   </Form.Item>}
-                  <Form.Item name="proactiveActiveProbability" label="加入话题概率" extra="活跃聊天进入候选后的参与概率">
+                  <Form.Item name="proactiveActiveProbability" label="插话评估概率上限" extra="每次停顿按群聊节奏、人设和心情调整概率。进入评估后，模型仍可选择沉默。">
                     <InputNumber min={0} max={1} step={0.02} />
                   </Form.Item>
-                  <Form.Item name="proactiveActiveWindowMinutes" label="活跃话题窗口" extra="最近多少分钟的真人消息算作活跃话题">
+                  <Form.Item name="proactiveActiveWindowMinutes" label="活跃话题窗口" extra="最多回看几分钟。只看最近一段对话，同一人短时间连发算一轮。">
                     <InputNumber min={1} max={1440} />
                   </Form.Item>
                 </div>

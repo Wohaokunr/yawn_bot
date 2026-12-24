@@ -1,7 +1,7 @@
 # ruff: noqa: TID252,FAST002,E501,FBT001
 """「代码沙箱」管理页的后端：沙箱状态、运行历史、工作区文件、控制台与策略。
 
-沙箱 runner 跑在独立容器里，这里只经 ``yawn_agent.sandbox_client`` 转发并把
+沙箱 runner 跑在独立容器里，这里只经 ``yawn_agent.sandbox.client`` 转发并把
 snake_case 结果转成前端约定的 camelCase。runner 离线时只读接口返回
 ``online: false`` 的降级数据，写接口返回 503，绝不影响 WebUI 其余页面。
 
@@ -23,8 +23,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
-from ..yawn_agent import sandbox_inbox_store as inbox_store
-from ..yawn_agent.sandbox_client import (
+from ..yawn_agent.sandbox import inbox_store
+from ..yawn_agent.sandbox.client import (
     ADMIN_WORKSPACE,
     RUN_HISTORY_STATUSES,
     SandboxClient,
@@ -33,8 +33,8 @@ from ..yawn_agent.sandbox_client import (
     is_text_file,
     sandbox_endpoint,
 )
-from ..yawn_agent.sandbox_inbox import FAILURE_HINTS, host_patterns
-from ..yawn_agent.sandbox_policy import (
+from ..yawn_agent.sandbox.inbox import FAILURE_HINTS, host_patterns
+from ..yawn_agent.sandbox.policy import (
     SandboxSettings,
     isolated,
     load_settings,
@@ -249,7 +249,7 @@ def _inbox_overview(settings: SandboxSettings) -> dict[str, Any]:
 @router.get("/kits")
 async def sandbox_kits(_session: AdminReadSession) -> dict[str, Any]:
     """Bot 侧只读工具目录，离线仍可查阅，不接收和执行代码。"""
-    from ..yawn_agent.computer_kits import PACKS, open_pack
+    from ..yawn_agent.sandbox.computer_kits import PACKS, open_pack
 
     return ok([open_pack(pack) for pack in PACKS])
 

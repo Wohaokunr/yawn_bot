@@ -26,10 +26,12 @@ def runner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> Iterator[tuple[Any, Any, list[httpx.Request], dict[str, Any]]]:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_computer,
-        sandbox_client,
-        sandbox_policy,
+    from src.plugins.yawn_core.yawn_agent.private import computer as private_computer
+    from src.plugins.yawn_core.yawn_agent.sandbox import (
+        client as sandbox_client,
+    )
+    from src.plugins.yawn_core.yawn_agent.sandbox import (
+        policy as sandbox_policy,
     )
 
     monkeypatch.setattr(sandbox_policy, "STATE_DIR", tmp_path)

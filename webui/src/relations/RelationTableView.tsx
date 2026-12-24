@@ -6,11 +6,11 @@ import type { SortOrder, SorterResult, TableRowSelection } from "antd/es/table/i
 import { useEffect, useState } from "react";
 import { useAgentPhone } from "../agent-workspace/AgentSheet";
 import { RELATION_SOURCE_META } from "../agent-meta";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import { QueryErrorAlert } from "../shared";
 import type { AgentRelationListItem } from "../types";
 import { ConfidencePill, FreshnessText, MemberChip } from "./RelationDetailDrawers";
-import { relationSentence } from "./relation-analysis";
+import { canReverse, directionMark, relationSentence, SYMMETRIC_RELATION_TYPES } from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
@@ -81,13 +81,13 @@ export function RelationTableView({
     getCheckboxProps: () => ({ disabled: ctx.locked }),
   } : undefined;
   const selectedRows = rows.filter((row) => selected.includes(row.id));
-  const reversible = selectedRows.filter((row) => !row.mutual);
+  const reversible = selectedRows.filter((row) => canReverse(row.type) && !row.mutual);
 
   const columns: ColumnsType<AgentRelationListItem> = phone ? [{
     key: "relation",
     render: (_, row) => <div className="rel-mobile-pair">
-      <strong>{row.subjectName || ctx.nameOf(row.subjectUserId)} {row.mutual ? "⇄" : "→"} {row.objectName || ctx.nameOf(row.objectUserId)}</strong>
-      <span>{row.type} · {Math.round(row.confidence * 100)}%{row.note && ` · ${row.note}`}</span>
+      <strong>{row.subjectName || ctx.nameOf(row.subjectUserId)} {directionMark(row.type, row.mutual)} {row.objectName || ctx.nameOf(row.objectUserId)}</strong>
+      <span>{relationTypeLabel(row.type)} · {Math.round(row.confidence * 100)}%{row.note && ` · ${row.note}`}</span>
     </div>,
   }] : [
     {
@@ -98,9 +98,9 @@ export function RelationTableView({
         <div className="rel-cell-relation">
           <MemberChip userId={row.subjectUserId} name={row.subjectName || ctx.nameOf(row.subjectUserId)} onClick={() => ctx.openMember(row.subjectUserId)} />
           <span className="rel-cell-link">
-            <Tag color={relationTypeColor(row.type)} className="rel-cell-type">{row.type}</Tag>
-            <Tooltip title={row.mutual ? "互相成立：对方也有同类型关系指向 TA" : "单向关系"}>
-              <span className={`rel-dir${row.mutual ? " is-mutual" : ""}`} aria-label={row.mutual ? "互相" : "单向"}>{row.mutual ? "⇄" : "→"}</span>
+            <Tag color={relationTypeColor(row.type)} className="rel-cell-type">{relationTypeLabel(row.type)}</Tag>
+            <Tooltip title={SYMMETRIC_RELATION_TYPES.has(row.type) ? "无方向关系" : row.mutual ? "有同类型反向记录" : "有向记录"}>
+              <span className="rel-dir">{directionMark(row.type, row.mutual)}</span>
             </Tooltip>
           </span>
           <MemberChip userId={row.objectUserId} name={row.objectName || ctx.nameOf(row.objectUserId)} onClick={() => ctx.openMember(row.objectUserId)} />
@@ -162,7 +162,7 @@ export function RelationTableView({
             trigger={["click"]}
             menu={{
               items: [
-                { key: "reverse", icon: <RetweetOutlined />, label: "补全反向关系", disabled: !!row.mutual || ctx.locked },
+                ...(canReverse(row.type) ? [{ key: "reverse", icon: <RetweetOutlined />, label: "新增反向记录", disabled: !!row.mutual || ctx.locked }] : []),
                 { key: "graph", label: "在图谱中定位" },
                 { key: "member", label: `只看 ${row.subjectName || ctx.nameOf(row.subjectUserId)}` },
               ],
@@ -196,7 +196,7 @@ export function RelationTableView({
             </Popconfirm>
             {reversible.length > 0 && (
               <Button size="small" icon={<RetweetOutlined />} disabled={ctx.locked} onClick={() => { void ctx.createReverse(reversible).then(() => setSelected([])); }}>
-                补全反向（{reversible.length}）
+                新增反向（{reversible.length}）
               </Button>
             )}
             <Button size="small" type="link" onClick={() => setSelected([])}>取消选择</Button>
@@ -244,7 +244,7 @@ export function RelationTableView({
         expandable={phone ? undefined : {
           expandedRowRender: (row) => (
             <div className="rel-expanded">
-              <Text>{relationSentence(row.subjectName || ctx.nameOf(row.subjectUserId), row.type, row.objectName || ctx.nameOf(row.objectUserId))}{row.mutual ? "，而且是互相的。" : "。"}</Text>
+              <Text>{relationSentence(row.subjectName || ctx.nameOf(row.subjectUserId), row.type, row.objectName || ctx.nameOf(row.objectUserId))}。</Text>
               {row.note && <Text type="secondary">备注：{row.note}</Text>}
               <Text type="secondary" className="rel-mono">{row.subjectUserId} → {row.objectUserId}{writable ? ` · 证据 ${row.evidenceCount} 次` : ""}</Text>
             </div>

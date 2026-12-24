@@ -21,7 +21,13 @@ from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
 from nonebot import get_plugin_config, logger
-from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, OpenAIError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    DefaultAsyncHttpxClient,
+    OpenAIError,
+)
 from openai.types.chat import (
     ChatCompletionMessage,
     ChatCompletionMessageParam,
@@ -82,6 +88,8 @@ class LLMRoutingConfig(BaseModel):
     ai_light_model: Optional[str] = None
     ai_vision_model: Optional[str] = None
     ai_providers: list[LLMProviderConfig] = Field(default_factory=list)
+    ai_proxy_providers: set[str] = Field(default_factory=set)
+    ai_proxy_url: SecretStr | None = Field(default=None, repr=False)
     ai_provider_api_keys: dict[str, SecretStr] = Field(
         default_factory=dict, repr=False
     )
@@ -168,6 +176,8 @@ class LLMRoutingConfig(BaseModel):
                 + ", ".join(sorted(unknown_keys))
             )
         known = {"default", *provider_ids}
+        if unknown := self.ai_proxy_providers - known:
+            raise ValueError("AI_PROXY_PROVIDERS 引用了未知提供商：" + ", ".join(sorted(unknown)))
         for field_name in (
             "ai_default_provider",
             "ai_light_provider",
@@ -196,7 +206,7 @@ class AIChatConfig(LLMRoutingConfig):
 ai_config = get_plugin_config(AIChatConfig)
 
 # 仅在实际发起 AI 请求时构造 SDK 客户端。缓存键只保留密钥摘要。
-_client_pool: dict[tuple[str, str, str], AsyncOpenAI] = {}
+_client_pool: dict[tuple[str, str, str, bool], AsyncOpenAI] = {}
 
 
 def _record_ai_metric(
@@ -498,6 +508,25 @@ def resolve_provider(provider_id: str = "default") -> tuple[str, str | None]:
     )
 
 
+def _new_client(
+    base_url: str, api_key: str, *, proxy_pool: bool, retry: bool
+) -> AsyncOpenAI:
+    options: dict[str, Any] = {}
+    if proxy_pool:
+        if urlparse(base_url).scheme != "https":
+            raise ValueError("使用代理池时提供商必须配置 HTTPS")
+        proxy = _secret_value(ai_config.ai_proxy_url) or "http://llm-proxy:7890"
+        try:
+            options["http_client"] = DefaultAsyncHttpxClient(
+                proxy=proxy, trust_env=False, follow_redirects=False,
+            )
+        except ValueError:
+            raise ValueError("AI_PROXY_URL 格式不正确") from None
+    if not retry:
+        options["max_retries"] = 0
+    return AsyncOpenAI(api_key=api_key, base_url=base_url, **options)
+
+
 def get_client(provider_id: str = "default") -> Optional[AsyncOpenAI]:
     """返回指定提供商的共享客户端；未配置密钥时返回 ``None``。"""
 
@@ -505,30 +534,28 @@ def get_client(provider_id: str = "default") -> Optional[AsyncOpenAI]:
     if not resolved_key:
         return None
     key_digest = hashlib.sha256(resolved_key.encode("utf-8")).hexdigest()
-    pool_key = (provider_id, resolved_base_url, key_digest)
+    proxy_pool = provider_id in ai_config.ai_proxy_providers
+    pool_key = (provider_id, resolved_base_url, key_digest, proxy_pool)
     pooled = _client_pool.get(pool_key)
     if pooled is not None:
         return pooled
     from .deepseek import PROVIDER
 
-    if provider_id == PROVIDER:
-        created = AsyncOpenAI(
-            api_key=resolved_key, base_url=resolved_base_url, max_retries=0
-        )
-    else:
-        created = AsyncOpenAI(api_key=resolved_key, base_url=resolved_base_url)
+    created = _new_client(
+        resolved_base_url, resolved_key, proxy_pool=proxy_pool, retry=provider_id != PROVIDER
+    )
     _client_pool[pool_key] = created
     return created
 
 
 async def test_llm_connection(
     *, base_url: str, api_key: str, model: str, timeout: float = 10.0,
-    api: Literal["chat", "responses", "decisions"] = "chat"
+    api: Literal["chat", "responses", "decisions"] = "chat", proxy_pool: bool = False,
 ) -> float:
     """用极短补全验证一组草稿配置，返回毫秒耗时。"""
 
     started = time.perf_counter()
-    async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
+    async with _new_client(base_url, api_key, proxy_pool=proxy_pool, retry=False) as client:
         if api == "decisions":
             questions: list[Any] = [
                 {"type": "predicate", "name": "ok", "instructions": "Is the input OK?"}

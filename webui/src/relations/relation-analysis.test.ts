@@ -1,33 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRelationGraph, AgentRelationGraphNode, AgentRelationItem } from "../types";
+import { relationsToCsv } from "./analysis/export";
+import { betweenness, detectCommunities, egoNetwork, memberNetwork, networkStats, pathEdgeIds, shortestPath } from "./analysis/network";
+import { matrixMembers, memberProfiles, sortMemberProfiles } from "./analysis/profiles";
 import {
-  betweenness,
-  confidenceHistogram,
-  confidenceTier,
-  connectedComponents,
-  detectCommunities,
-  detectConflicts,
-  egoNetwork,
-  filterEdges,
-  freshnessBuckets,
-  freshnessTier,
-  healthScore,
-  lowConfidenceEdges,
-  matrixMembers,
-  memberProfiles,
-  mutualEdgeIds,
-  networkStats,
-  oneSidedEdges,
-  pathEdgeIds,
-  relationSentence,
-  relationsToCsv,
-  relativeTime,
-  shortestPath,
-  sortMemberProfiles,
-  staleEdges,
-  typeStats,
-  weeklyActivity,
-} from "./relation-analysis";
+  canReverse, confidenceTier, directionMark, filterEdges, freshnessTier, mutualMentionIds, relationSentence, relativeTime,
+} from "./analysis/records";
+import { confidenceHistogram, freshnessBuckets, lastSeenBuckets, reviewQueues, typeStats } from "./analysis/review";
 
 const NOW = Date.parse("2026-10-23T08:00:00+08:00");
 const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
@@ -74,6 +53,8 @@ describe("格式化", () => {
     expect(relativeTime(daysAgo(1), NOW)).toBe("昨天");
     expect(relativeTime(daysAgo(12), NOW)).toBe("12 天前");
     expect(relativeTime(daysAgo(65), NOW)).toBe("2 个月前");
+    expect(relativeTime(daysAgo(364), NOW)).toBe("12 个月前");
+    expect(relativeTime(daysAgo(365), NOW)).toBe("1 年前");
     expect(relativeTime(daysAgo(800), NOW)).toBe("2 年前");
   });
 
@@ -89,27 +70,46 @@ describe("格式化", () => {
   });
 
   it("关系句式按类型变化", () => {
-    expect(relationSentence("甲", "好友", "乙")).toBe("甲 把 乙 视为好友");
-    expect(relationSentence("甲", "mentions", "乙")).toBe("甲 经常提到 乙");
-    expect(relationSentence("甲", "对立", "乙")).toBe("甲 与 乙 不对付");
+    expect(relationSentence("甲", "好友", "乙")).toBe("甲 与 乙 的关系记录为好友");
+    expect(relationSentence("甲", "mentions", "乙")).toBe("甲 曾 @ 乙");
+    expect(relationSentence("甲", "对立", "乙")).toBe("甲 与 乙 的关系记录为对立");
   });
 });
 
 describe("结构分析", () => {
-  it("互相边：同类型反向才算", () => {
-    const edges = [edge("a", "b"), edge("b", "a"), edge("a", "c"), edge("c", "a", "对立")];
-    expect([...mutualEdgeIds(edges)].sort()).toEqual([edges[0].id, edges[1].id].sort());
+  it("只有同接收方且两条记录均可见时才算双向提及", () => {
+    const mentions = [
+      edge("a", "b", "mentions", { id: "A", reverseId: "B" }),
+      edge("b", "a", "mentions", { id: "B", reverseId: "A" }),
+      edge("a", "c", "mentions", { reverseId: null }),
+      edge("c", "a", "mentions", { reverseId: null }),
+    ];
+    const all = [...mentions, edge("a", "b"), edge("b", "a")];
+    expect([...mutualMentionIds(all)]).toEqual(["A", "B"]);
+    expect(mutualMentionIds(all.slice(1)).size).toBe(0);
+    const a = memberProfiles(graph([node("a")], all))[0];
+    expect(a).toMatchObject({ incoming: 2, outgoing: 2, mutual: 1, neighbors: 1 });
+    expect(directionMark("好友", true)).toBe("—");
+    expect(canReverse("好友")).toBe(false);
+    expect(canReverse("mentions")).toBe(false);
+    expect(canReverse("指导")).toBe(true);
   });
 
-  it("连通分量按规模降序", () => {
-    const components = connectedComponents(["a", "b", "c", "x", "y", "z", "q"], twoTriangles.slice(0, 6));
-    expect(components.map((item) => item.length)).toEqual([3, 3, 1]);
+  it("合并同一成员对，原生提及和可视化 Bot 节点不能接通两个圈子", () => {
+    const network = memberNetwork([
+      ...twoTriangles.slice(0, 6), edge("b", "a", "同学"), edge("a", "b"),
+      edge("c", "x", "mentions"), edge("agent:0", "c", "Bot 来往", { sourceKind: "bot_contact" }),
+      edge("agent:0", "x", "Bot 来往", { sourceKind: "bot_contact" }),
+    ]);
+    expect(networkStats(network)).toMatchObject({ linkedCount: 6, pairCount: 6, componentCount: 2, largestComponent: 3 });
+    expect(detectCommunities(network).has("agent:0")).toBe(false);
   });
 
   it("社群识别把两个三角形分开，结果确定", () => {
-    const ids = ["a", "b", "c", "x", "y", "z"];
-    const first = detectCommunities(ids, twoTriangles);
-    const second = detectCommunities(ids, twoTriangles);
+    const first = detectCommunities(memberNetwork(twoTriangles));
+    const second = detectCommunities(memberNetwork(
+      [...twoTriangles].reverse().map((edge) => ({ ...edge, confidence: 1 - edge.confidence })),
+    ));
     expect([...first.entries()]).toEqual([...second.entries()]);
     expect(first.get("a")).toBe(first.get("b"));
     expect(first.get("x")).toBe(first.get("y"));
@@ -117,7 +117,7 @@ describe("结构分析", () => {
   });
 
   it("介数中心性：桥两端最高", () => {
-    const scores = betweenness(["a", "b", "c", "x", "y", "z"], twoTriangles);
+    const scores = betweenness(memberNetwork(twoTriangles))!;
     const ranked = [...scores.entries()].sort((p, q) => q[1] - p[1]).map(([id]) => id);
     expect(ranked.slice(0, 2).sort()).toEqual(["c", "x"]);
     expect(scores.get("a")).toBe(0);
@@ -137,40 +137,38 @@ describe("结构分析", () => {
     expect([...egoNetwork(twoTriangles, "a", 2)].sort()).toEqual(["a", "b", "c", "x"]);
   });
 
-  it("网络统计与健康分", () => {
-    const stats = networkStats(triangleGraph, NOW);
+  it("孤立成员不占用介数计算预算，超限显式跳过计算", () => {
+    const network = memberNetwork(triangleGraph.edges);
+    const stats = networkStats(network);
     expect(stats.linkedCount).toBe(6);
-    expect(stats.isolatedCount).toBe(1);
     expect(stats.pairCount).toBe(7);
     expect(stats.density).toBeCloseTo(7 / 15, 5);
     expect(stats.componentCount).toBe(1);
-    expect(stats.lowConfidenceCount).toBe(1);
-    const health = healthScore(stats);
-    expect(health.score).toBeGreaterThan(0);
-    expect(health.score).toBeLessThanOrEqual(100);
-    expect(health.factors.map((factor) => factor.key)).toEqual(["confidence", "freshness", "reciprocity", "coverage"]);
-    expect(healthScore(networkStats(graph([], []), NOW)).score).toBe(0);
+    const roster = Array.from({ length: 401 }, (_, i) => node(String(i)));
+    const profiles = memberProfiles(graph(roster, twoTriangles), undefined, betweenness(network));
+    expect(profiles.find((item) => item.userId === "c")?.bridge).toBeCloseTo(6);
+    expect(betweenness(memberNetwork(roster.map((item) => edge("a", item.userId))))).toBeNull();
   });
 });
 
 describe("成员画像", () => {
-  it("统计主动/被动/互相与最强关系", () => {
+  it("无方向关系不产生主动或被动互动，保留可查的原始记录", () => {
     const edges = [edge("a", "b", "好友", { confidence: 0.9 }), edge("b", "a"), edge("c", "a", "同学", { confidence: 0.5 })];
     const profiles = memberProfiles(graph([node("a"), node("b"), node("c")], edges));
     const a = profiles.find((profile) => profile.userId === "a")!;
     expect(a.total).toBe(3);
-    expect(a.outgoing).toBe(1);
-    expect(a.incoming).toBe(2);
-    expect(a.mutual).toBe(1);
+    expect(a.outgoing).toBe(0);
+    expect(a.incoming).toBe(0);
+    expect(a.mutual).toBe(0);
     expect(a.neighbors).toBe(2);
-    expect(a.strongest?.otherId).toBe("b");
+    expect(a.highestConfidence?.otherId).toBe("b");
     expect(a.types[0]).toEqual({ type: "好友", count: 2 });
     expect(sortMemberProfiles(profiles, "degree")[0].userId).toBe("a");
     expect(sortMemberProfiles(profiles, "name").map((profile) => profile.name)).toEqual(["成员a", "成员b", "成员c"]);
   });
 
   it("矩阵成员：取度数最高的 N 人并按社群排列", () => {
-    const communities = detectCommunities(["a", "b", "c", "x", "y", "z"], twoTriangles);
+    const communities = detectCommunities(memberNetwork(twoTriangles));
     const profiles = memberProfiles(triangleGraph, communities);
     const top = matrixMembers(profiles, 4);
     expect(top).toHaveLength(4);
@@ -182,24 +180,24 @@ describe("成员画像", () => {
 });
 
 describe("待复核队列", () => {
-  it("矛盾、单向亲密、长期未见、低置信", () => {
+  it("标签冲突按成员对展示，待查记录按低置信与长期未见的并集计数", () => {
     const edges = [
       edge("a", "b", "好友"), edge("b", "a", "对立"),
       edge("c", "d", "情侣"), edge("e", "f", "情侣"), edge("f", "e", "情侣"),
-      edge("g", "h", "同学", { lastSeenAt: daysAgo(100) }),
+      edge("g", "h", "同学", { lastSeenAt: daysAgo(60), confidence: 0.39 }),
       edge("i", "j", "搭子", { confidence: 0.2 }),
     ];
-    const conflicts = detectConflicts(edges);
+    const { review, conflicts, stale, low } = reviewQueues(edges, NOW);
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0].reason).toContain("对立");
-    expect(oneSidedEdges(edges).map((item) => item.subjectUserId)).toEqual(["c"]);
-    expect(staleEdges(edges, NOW).map((item) => item.subjectUserId)).toEqual(["g"]);
-    expect(lowConfidenceEdges(edges).map((item) => item.subjectUserId)).toEqual(["i"]);
+    expect(stale.map((item) => item.subjectUserId)).toEqual(["g"]);
+    expect(low.map((item) => item.subjectUserId)).toEqual(["i", "g"]);
+    expect(review.map((item) => item.subjectUserId)).toEqual(["i", "g"]);
   });
 });
 
 describe("分布与过滤", () => {
-  it("直方图、新鲜度、周活跃与类型统计", () => {
+  it("直方图、新鲜度、最后记录时间与类型统计", () => {
     const edges = [
       edge("a", "b", "好友", { confidence: 0 }),
       edge("b", "a", "好友", { confidence: 1 }),
@@ -212,23 +210,25 @@ describe("分布与过滤", () => {
     expect(histogram[8]).toBe(1);
     expect(histogram[5]).toBe(1);
     expect(freshnessBuckets(edges, NOW).map((item) => [item.tier, item.count])).toEqual([["fresh", 2], ["recent", 1], ["aging", 0], ["stale", 1]]);
-    const weeks = weeklyActivity(edges, NOW, 4);
+    const weeks = lastSeenBuckets(edges, NOW, 4);
     expect(weeks).toEqual([0, 1, 0, 2]);
     const types = typeStats(edges);
     expect(types.map((item) => item.count)).toEqual([2, 2]);
-    expect(types.find((item) => item.type === "好友")?.mutualRate).toBe(1);
+    expect(types.find((item) => item.type === "好友")?.pairs).toBe(1);
   });
 
   it("前端过滤与列表接口同口径", () => {
     const edges = [edge("a", "b", "好友", { note: "开黑" }), edge("b", "c", "同学", { sourceKind: "manual", confidence: 0.3 })];
-    const nameOf = (id: string) => ({ a: "阿一", b: "小二", c: "张三" }[id] ?? id);
-    expect(filterEdges(edges, { types: new Set(["同学"]) })).toHaveLength(1);
-    expect(filterEdges(edges, { source: "manual" })).toHaveLength(1);
-    expect(filterEdges(edges, { maxConfidence: 0.39 })).toHaveLength(1);
-    expect(filterEdges(edges, { member: "c" })).toHaveLength(1);
-    expect(filterEdges(edges, { search: "张三" }, nameOf)).toHaveLength(1);
-    expect(filterEdges(edges, { search: "开黑" }, nameOf)).toHaveLength(1);
-    expect(filterEdges(edges, { freshness: "stale" }, nameOf, NOW)).toHaveLength(0);
+    const data = graph([node("a", { nickname: "阿一" }), node("b"), node("c", { nickname: "张三", groupNickname: "三哥" })], edges);
+    expect(filterEdges(data, { type: "同学" })).toHaveLength(1);
+    expect(filterEdges(data, { source: "manual" })).toHaveLength(1);
+    expect(filterEdges(data, { maxConfidence: 0.39 })).toHaveLength(1);
+    expect(filterEdges(data, { member: "c" })).toHaveLength(1);
+    expect(filterEdges(data, { search: "张三" })).toHaveLength(1);
+    expect(filterEdges(data, { search: "三哥", member: "a" })).toHaveLength(0);
+    expect(filterEdges(data, { search: "三哥" })).toHaveLength(1);
+    expect(filterEdges(data, { search: "开黑" })).toHaveLength(0);
+    expect(filterEdges(graph([], [edge("12", "23")]), { search: "2" })).toHaveLength(0);
   });
 
   it("CSV 带 BOM、转义并防公式注入", () => {

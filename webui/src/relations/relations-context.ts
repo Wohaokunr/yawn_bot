@@ -47,6 +47,7 @@ export interface RelationsContext {
   createReverse: (edges: AgentRelationItem[]) => Promise<void>;
   focusInGraph: (userId: string) => void;
   setView: (view: RelationsView) => void;
+  openReview: () => void;
 }
 
 export function activeFilterCount(filters: RelationFilters): number {

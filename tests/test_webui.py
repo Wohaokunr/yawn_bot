@@ -1109,7 +1109,7 @@ def test_privacy_patch_body_accepts_camel_alias() -> None:
 
 
 def test_serialize_relation_and_agent_message_as_strings() -> None:
-    relation = service.AgentRelation(
+    relation = relation_routes.AgentRelation(
         id=9_007_199_254_740_993,
         group_id=9_007_199_254_740_992,
         subject_user_id=9_007_199_254_740_991,
@@ -1121,14 +1121,14 @@ def test_serialize_relation_and_agent_message_as_strings() -> None:
         evidence_count=3,
         last_seen_at=datetime(2026, 8, 21, 12, 0, 0),  # noqa: DTZ001
     )
-    payload = service.serialize_relation(relation)
+    payload = relation_routes.serialize_relation(relation)
     assert payload["id"] == "9007199254740993"
     assert payload["subjectUserId"] == "9007199254740991"
     assert payload["sourceKind"] == "manual"
     assert payload["note"] == "管理员录入"
     assert payload["evidenceCount"] == 3  # noqa: PLR2004
 
-    guest_payload = service.serialize_guest_relation(relation)
+    guest_payload = relation_routes.serialize_relation(relation, guest=True)
     assert guest_payload == {
         "id": "9007199254740993",
         "subjectUserId": "9007199254740991",
@@ -1413,7 +1413,7 @@ async def test_agent_debug_simulation_is_read_only_and_never_executes_tool(  # n
         span["sectionId"] == "safety.honesty" for span in preview["data"]["promptSpans"]
     )
     honesty = importlib.import_module(
-        "src.plugins.yawn_core.yawn_agent.prompt"
+        "src.plugins.yawn_core.yawn_agent.prompts.group"
     ).POLICY_HONESTY
     drafted = await agent_routes.run_agent_debug(
         100,
@@ -1745,7 +1745,7 @@ async def test_create_relation_conflict_returns_409(
 async def test_update_relation_only_touches_note_and_confidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    existing = service.AgentRelation(
+    existing = relation_routes.AgentRelation(
         id=7,
         group_id=100,
         subject_user_id=111,
@@ -1817,7 +1817,7 @@ class _FakeGraphSession:
 def _graph_relation(
     relation_id: int, subject: int, target: int, relation_type: str = "好友"
 ) -> Any:
-    return service.AgentRelation(
+    return relation_routes.AgentRelation(
         id=relation_id,
         group_id=100,
         subject_user_id=subject,
@@ -1940,9 +1940,11 @@ async def test_guest_relation_graph_only_returns_linked_allowed_nodes(
 async def test_relation_graph_marks_truncation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.plugins.yawn_core.webui.group_insights.records import RELATION_GRAPH_LIMIT
+
     relations = [
         _graph_relation(index, 1000 + index, 9000 + index)
-        for index in range(service.RELATION_GRAPH_LIMIT + 1)
+        for index in range(RELATION_GRAPH_LIMIT + 1)
     ]
     session = _FakeGraphSession(relations=relations)
     monkeypatch.setattr(
@@ -1952,6 +1954,6 @@ async def test_relation_graph_marks_truncation(
     result = await relation_routes.get_relation_graph(100, None)
 
     data = result["data"]
-    assert len(data["edges"]) == service.RELATION_GRAPH_LIMIT
+    assert len(data["edges"]) == RELATION_GRAPH_LIMIT
     assert data["meta"]["relationTruncated"] is True
     assert data["meta"]["memberTruncated"] is False

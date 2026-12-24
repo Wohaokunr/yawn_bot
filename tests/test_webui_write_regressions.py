@@ -36,7 +36,9 @@ config_routes = importlib.import_module(
 persona_routes = importlib.import_module(
     "src.plugins.yawn_core.webui.agent_persona_routes"
 )
-config_store = importlib.import_module("src.plugins.yawn_core.yawn_agent.config_store")
+config_store = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.runtime.config_store"
+)
 group_agent_config = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_config"
 )

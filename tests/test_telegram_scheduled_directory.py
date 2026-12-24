@@ -37,9 +37,17 @@ async def test_confirm_fire_and_receipt(  # noqa: C901, PLR0915
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_computer, private_organizer
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        computer as private_computer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -77,7 +85,9 @@ async def test_confirm_fire_and_receipt(  # noqa: C901, PLR0915
             sent[-1]["text"].startswith("已安排到点委派")
             and _FOLDER in sent[-1]["text"]
         )
-        (row,) = read()["reminders"]
+        saved = read()
+        assert saved is not None
+        (row,) = saved["reminders"]
         assert row["telegram_worker_directory"] == _FOLDER
         assert row["telegram_worker_tools"] == ["computer_directory"]
         assert _FOLDER not in row["content"]
@@ -87,7 +97,9 @@ async def test_confirm_fire_and_receipt(  # noqa: C901, PLR0915
             _event('/提醒 Agent {"action":"edit","ref":"p1","content":"inbox/"}', 24)
         )
         assert "不能直接改" in sent[-1]["text"]
-        assert read()["reminders"][0]["telegram_worker_directory"] == _FOLDER
+        saved = read()
+        assert saved is not None
+        assert saved["reminders"][0]["telegram_worker_directory"] == _FOLDER
     finally:
         matcher.destroy()
     no_draft_model.assert_not_called()
@@ -156,13 +168,13 @@ async def test_confirm_fire_and_receipt(  # noqa: C901, PLR0915
         if scenario == "wire":
             enabled = False
         if not await before_attempt():
-            raise reminders.TelegramOutboundAuthorizationError
+            raise delivery.TelegramOutboundAuthorizationError
         assert message.target == own.actor.user
         delivered.append(message.text)
         return "121"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", wire
+        delivery.TelegramTextOutbound, "send_guarded_private_text", wire
     )
     dispatch = partial(
         reminders.dispatch_telegram_private_reminders,

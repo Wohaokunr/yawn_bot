@@ -25,7 +25,7 @@ def _load_agent_modules() -> None:
 
 def test_p7_fresh_topic_is_not_replaced_by_every_raw_followup() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.topic_state import (
+    from src.plugins.yawn_core.yawn_agent.context.topic_state import (
         TOPIC_ACTION_CONTINUE,
         TopicState,
         resolve_topic_transition,
@@ -48,7 +48,7 @@ def test_p7_fresh_topic_is_not_replaced_by_every_raw_followup() -> None:
 
 def test_p7_stale_topic_can_shift_without_storing_full_raw_message() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.topic_state import (
+    from src.plugins.yawn_core.yawn_agent.context.topic_state import (
         TOPIC_ACTION_SHIFT,
         TopicState,
         resolve_topic_transition,
@@ -64,10 +64,10 @@ def test_p7_stale_topic_can_shift_without_storing_full_raw_message() -> None:
 
 def test_p8_tool_backed_reply_enters_tool_result_scene_with_evidence() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech_runtime import (
+    from src.plugins.yawn_core.yawn_agent.speech.runtime import (
         build_runtime_speech_plan,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_result_speech import (
+    from src.plugins.yawn_core.yawn_agent.tools.result_speech import (
         build_speech_evidence,
     )
 
@@ -88,8 +88,8 @@ def test_p8_tool_backed_reply_enters_tool_result_scene_with_evidence() -> None:
 
 def test_p9_proactive_scene_builds_the_same_speech_plan_model() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech import SpeechPlan
-    from src.plugins.yawn_core.yawn_agent.speech_runtime import (
+    from src.plugins.yawn_core.yawn_agent.speech.plan import SpeechPlan
+    from src.plugins.yawn_core.yawn_agent.speech.runtime import (
         build_runtime_speech_plan,
     )
 
@@ -114,12 +114,12 @@ def test_p9_proactive_scene_builds_the_same_speech_plan_model() -> None:
 
 def test_p10_speech_trace_is_a_distinct_stage() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.execution_trace import (
+    from src.plugins.yawn_core.yawn_agent.runtime.execution_trace import (
         begin_execution_trace,
         bind_execution_trace,
         reset_execution_trace,
     )
-    from src.plugins.yawn_core.yawn_agent.speech_runtime import (
+    from src.plugins.yawn_core.yawn_agent.speech.runtime import (
         build_runtime_speech_plan,
         trace_speech_decision,
     )
@@ -144,10 +144,10 @@ def test_p10_speech_trace_is_a_distinct_stage() -> None:
 
 def test_p12_dialogue_no_longer_owns_context_activity_or_persistence() -> None:
     dialogue = (
-        PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/dialogue.py"
+        PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/group/dialogue.py"
     ).read_text(encoding="utf-8")
     proactive = (
-        PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/proactive.py"
+        PROJECT_ROOT / "src/plugins/yawn_core/yawn_agent/group/proactive.py"
     ).read_text(encoding="utf-8")
     webui = (PROJECT_ROOT / "src/plugins/yawn_core/webui/agent.py").read_text(
         encoding="utf-8"
@@ -158,7 +158,7 @@ def test_p12_dialogue_no_longer_owns_context_activity_or_persistence() -> None:
     assert "async def persist_bot_reply" not in dialogue
     assert "from .dialogue import (" not in proactive
     assert (
-        "yawn_agent.dialogue import _history_message_meta, _load_context" not in webui
+        "yawn_agent.group.dialogue import _history_message_meta, _load_context" not in webui
     )
     assert (
         len(dialogue.splitlines()) < 1500

@@ -46,8 +46,8 @@ perks = importlib.import_module(f"{_PKG}.affinity_perks")
 economy = importlib.import_module(f"{_PKG}.affinity_economy")
 commands = importlib.import_module(f"{_PKG}.affinity_commands")
 service = importlib.import_module(f"{_PKG}.checkin_service")
-tool_affinity = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.affinity")
-tool_args = importlib.import_module(f"{_PKG}.yawn_agent.tool_args")
+tool_affinity = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers.affinity")
+tool_args = importlib.import_module(f"{_PKG}.yawn_agent.tools.args")
 _models = f"{_PKG}.data_models"
 AffinityEvent = importlib.import_module(f"{_models}.affinity_event").AffinityEvent
 BotUser = importlib.import_module(f"{_models}.bot_user").BotUser
@@ -1069,23 +1069,23 @@ async def test_tool_actions_and_errors(maker):
 
 
 def test_tools_are_registered_in_checkin_family():
-    registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
+    registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
     defs = registry.TOOL_BY_NAME
     assert (
         defs["my_affinity"].family == "checkin"
         and defs["affinity_action"].family == "checkin"
     )
-    handlers = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers")
+    handlers = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers")
     assert {"my_affinity", "affinity_action"} <= set(handlers._HANDLERS)
-    private_tools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
+    private_tools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
     assert "affinity" in private_tools.AFFINITY_NAMES
-    claims = importlib.import_module(f"{_PKG}.yawn_agent.speech_claims")
+    claims = importlib.import_module(f"{_PKG}.yawn_agent.speech.claims")
     assert "affinity_item" in str(vars(claims))
 
 
 @pytest.mark.asyncio
 async def test_offers_locked_for_strangers():
-    turn = importlib.import_module(f"{_PKG}.yawn_agent.private_offer_turn")
+    turn = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.offers")
     perks.remember_points(USER, 0)
     assert await turn._offers_locked(USER) is True
     perks.remember_points(USER, 30)
@@ -1097,21 +1097,21 @@ async def test_offers_locked_for_strangers():
 
 def test_offers_gate_reason_label():
     labels = importlib.import_module(
-        f"{_PKG}.yawn_agent.private_offer_policy"
+        f"{_PKG}.yawn_agent.private.proactive.policy"
     ).REASON_LABELS
     assert "affinity_level" in labels
 
 
 def test_private_memory_list_keep_grows_with_level():
-    memory = importlib.import_module(f"{_PKG}.yawn_agent.private_memory")
+    memory = importlib.import_module(f"{_PKG}.yawn_agent.private.memory")
     base = memory.list_keep(USER)
     perks.remember_points(USER, 600)
     assert memory.list_keep(USER) == base + 8
 
 
 def test_quota_modules_use_bonus():
-    web = importlib.import_module(f"{_PKG}.yawn_agent.web_search_policy")
-    sandbox = importlib.import_module(f"{_PKG}.yawn_agent.sandbox_policy")
+    web = importlib.import_module(f"{_PKG}.yawn_agent.web_search.policy")
+    sandbox = importlib.import_module(f"{_PKG}.yawn_agent.sandbox.policy")
     perks.remember_points(USER, 160)
     assert web.member_daily_limit(10, USER) == 18
     assert sandbox.member_daily_limit(10, USER) == 18

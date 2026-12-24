@@ -1,5 +1,5 @@
 # ruff: noqa: ANN001, ANN003, E501, F811, PLR0913, PLW0108
-"""群聊记忆 ↔ 私聊记忆打通（yawn_agent/memory_link.py）。
+"""群聊记忆 ↔ 私聊记忆打通（yawn_agent/memory/link.py）。
 
 覆盖：忘掉的墓碑（私聊/某群/各处）、私聊 → 群按类别共享、静音群与“私聊里别提群”、
 群画像跨群合并与冲突、称呼统一、recall 扩源、群里工具（各处都忘掉、亲口说的私聊也记着、
@@ -36,17 +36,17 @@ from test_private_agent import (
 )
 
 _PKG = "src.plugins.yawn_core"
-link = importlib.import_module(f"{_PKG}.yawn_agent.memory_link")
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-memory = importlib.import_module(f"{_PKG}.yawn_agent.memory")
-memory_handler = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers.memory")
-tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tool_execution")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
-context_loader = importlib.import_module(f"{_PKG}.yawn_agent.context_loader")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompt")
-sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
-agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.agent_bridge")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
+link = importlib.import_module(f"{_PKG}.yawn_agent.memory.link")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+memory = importlib.import_module(f"{_PKG}.yawn_agent.memory.compaction")
+memory_handler = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers.memory")
+tool_execution = importlib.import_module(f"{_PKG}.yawn_agent.tools.execution")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
+context_loader = importlib.import_module(f"{_PKG}.yawn_agent.context.loader")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompts.group")
+sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
+agent_bridge = importlib.import_module(f"{_PKG}.yawn_agent.group.agent_bridge")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
 routes = importlib.import_module(f"{_PKG}.webui.private_agent_routes")
 
 G_TWO = 104

@@ -66,7 +66,7 @@ def _visual(kind: str, **options: Any) -> Any:
 async def test_explicit_private_visual_preparation_has_safe_placeholder(
     wire: Any, kind: str, emoji: str, notice: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -80,7 +80,7 @@ async def test_explicit_private_visual_preparation_has_safe_placeholder(
 async def test_visual_preparation_uses_limit_notice_and_ignores_group(
     wire: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -107,7 +107,7 @@ async def test_visual_preparation_uses_limit_notice_and_ignores_group(
 async def test_animation_download_does_not_trust_gif_metadata(
     wire: Any, mime: str | None, payload: bytes, *, recognized: bool
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -130,11 +130,12 @@ async def test_registered_private_gif_uses_shared_caption_and_dialogue(  # noqa:
 ) -> None:
     from src.plugins.yawn_core import llm
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import media, turn_media
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.media_provider import InlineMediaProvider
+    from src.plugins.yawn_core.yawn_agent.group import turn_media
+    from src.plugins.yawn_core.yawn_agent.media import inputs as media
+    from src.plugins.yawn_core.yawn_agent.media.provider import InlineMediaProvider
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot

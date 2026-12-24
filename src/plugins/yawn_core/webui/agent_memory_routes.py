@@ -13,13 +13,12 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from ..data_models.agent_memory import AgentMemory, AgentRelation
+from ..data_models.agent_memory import AgentMemory
 from ..data_models.bot_user import BotUser
 from ..data_models.user_group import UserGroup
-from ..yawn_agent.bot_bond import BOND_MEMORY_TYPE
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.group_memory_scope import SCOPED_GROUP_VISIBILITY
-from ..yawn_agent.memory import (
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.memory.bot_bond import BOND_MEMORY_TYPE
+from ..yawn_agent.memory.compaction import (
     compact_group_memory_backlog,
     delete_group_memories,
     delete_member_memories,
@@ -27,7 +26,8 @@ from ..yawn_agent.memory import (
     rebuild_group_memories,
     record_memory_failure,
 )
-from ..yawn_agent.memory_hygiene import looks_like_instruction
+from ..yawn_agent.memory.hygiene import looks_like_instruction
+from ..yawn_agent.memory.scope import SCOPED_GROUP_VISIBILITY
 from .agent_route_helpers import (
     check_group_members,
     group_visibility,
@@ -35,6 +35,11 @@ from .agent_route_helpers import (
 )
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, GroupViewSession, ok, page_params
+from .group_insights.records import (
+    RELATION_GRAPH_LIMIT,
+    recent_relations,
+    serialize_relation,
+)
 from .hub import hub
 from .route_helpers import (
     check_version,
@@ -48,7 +53,6 @@ from .route_models import (
     MemoryPatchBody,
 )
 from .service import (
-    RELATION_GRAPH_LIMIT,
     agent_memory_status,
     delete_one_memory,
     iso,
@@ -57,7 +61,6 @@ from .service import (
     page_meta,
     serialize_guest_memory,
     serialize_memory,
-    serialize_relation,
 )
 
 router = APIRouter(prefix=API_PATH)
@@ -116,10 +119,10 @@ async def get_memories(
     if subject_user_id is not None:
         clauses.append(AgentMemory.subject_user_id == subject_user_id)
     async with get_session() as db:
-        platform = (await require_group(db, group_id)).platform
+        scope = await group_visibility(db, group_id, guest=guest_view)
+        platform = scope.platform
         if platform_filter is not None and platform != platform_filter:
             return ok([], {**page_meta(page, page_size, 0), "platform": platform})
-        scope = await group_visibility(db, group_id, guest=guest_view)
         clauses.extend(scope.memories())
         total = int(
             await db.scalar(
@@ -161,7 +164,6 @@ async def get_memory_subjects(
 ) -> dict[str, Any]:
     page, page_size = page_params(page, page_size)
     async with get_session() as db:
-        await require_group(db, group_id)
         scope = await group_visibility(db, group_id, guest=is_guest_view(_session))
         # 过滤和按成员聚合都必须早于分页。
         latest = func.max(AgentMemory.updated_at)
@@ -227,7 +229,6 @@ async def get_memory_subjects(
 @router.get("/agent/groups/{group_id}/memories/export")
 async def export_memories(group_id: int, _session: AdminReadSession) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
         scope = await group_visibility(db, group_id)
         rows = list(
             (
@@ -244,10 +245,7 @@ async def export_memories(group_id: int, _session: AdminReadSession) -> dict[str
         relation_rows = list(
             (
                 await db.execute(
-                    select(AgentRelation)
-                    .where(*scope.relations())
-                    .order_by(AgentRelation.id)
-                    .limit(RELATION_GRAPH_LIMIT)
+                    recent_relations(scope).limit(RELATION_GRAPH_LIMIT)
                 )
             )
             .scalars()
@@ -402,7 +400,6 @@ async def update_memory(
     if not updates:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "没有可更新的字段")
     async with optimistic_write_lock, get_session() as db:
-        await require_group(db, group_id)
         row = await load_visible_memory(db, group_id, memory_id)
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "记忆不存在")
@@ -437,7 +434,6 @@ async def delete_memory(
     group_id: int, memory_id: int, _session: AdminWriteSession
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
         count = await delete_one_memory(db, group_id, memory_id)
         if not count:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "记忆不存在")

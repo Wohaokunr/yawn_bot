@@ -35,14 +35,10 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
         TelegramPrivateAccess,
     )
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
-    from src.plugins.yawn_core.yawn_agent import agent_bridge as bridge
-    from src.plugins.yawn_core.yawn_agent import group_manage as manage
-    from src.plugins.yawn_core.yawn_agent import (
-        private_store,
-    )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_relay as relay,
-    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import relay
+    from src.plugins.yawn_core.yawn_agent.group import agent_bridge as bridge
+    from src.plugins.yawn_core.yawn_agent.group import group_manage as manage
+    from src.plugins.yawn_core.yawn_agent.private import store as private_store
     from src.yawn_telegram_adapter import Adapter
 
     _, db, models, _ = capture_db
@@ -237,8 +233,8 @@ async def test_registered_relay_requires_bound_human_review(  # noqa: C901, PLR0
     # Original private Agent tool, narrowed to post; the model only gets a receipt.
     from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.private_tools import (
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private.tools import (
         PrivateToolContext,
         execute_private_tool,
     )
@@ -528,18 +524,20 @@ async def _check_group_organizer(  # noqa: PLR0915 - write, replay and revocatio
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import relay
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         load_telegram_private_agenda,
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.notes import (
+        run_scoped_notes,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
 
     command = {
         "todo": "记到我的待办",
@@ -622,7 +620,7 @@ async def _check_group_organizer(  # noqa: PLR0915 - write, replay and revocatio
             ]
         else:
             await _assert_private_reminder_delivery(store, scope, bot, mp)
-        from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+        from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
         with pytest.raises(ToolError, match=r"已经添加|已处理|已经设置过"):
             await binding.execute(request, ctx)
@@ -651,10 +649,10 @@ async def _confirm_handoff_with_original_agent(  # noqa: PLR0913 - relay fixture
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.private_prompt import (
+    from src.plugins.yawn_core.yawn_agent.private.prompt import (
         PRIVATE_HANDOFF_NOTICE,
         PRIVATE_HANDOFF_TURN,
     )
@@ -702,14 +700,14 @@ async def _check_handoff_tool(
     from nonebot.adapters.telegram.event import Event, GroupMessageEvent
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import relay
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         provision_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
@@ -723,7 +721,7 @@ async def _check_handoff_tool(
     scoped = root / "handoff-agenda"
     scoped.mkdir()
     label = "只在本人待办中的测试记录"
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
     )
 
@@ -793,8 +791,8 @@ async def _check_ask_flow(  # noqa: PLR0913, PLR0915 - fresh reply batching fixt
     from nonebot.adapters.telegram.event import Event, GroupMessageEvent
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import telegram_group_dialogue as dialogue
-    from src.plugins.yawn_core.yawn_agent import telegram_private_asks as asks
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import dialogue
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import asks
 
     monkeypatch.setattr(asks, "get_session", factory)
     monkeypatch.setattr(dialogue, "get_session", factory)
@@ -870,10 +868,10 @@ async def _check_group_followups(
     from nonebot.adapters.telegram.event import Event, GroupMessageEvent
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import group_manage as manage
-    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import relay
+    from src.plugins.yawn_core.yawn_agent.group import group_manage as manage
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
 
     for group_id, actor_id, other_bot in ((-8, -3, 600), (-8, -5, 601), (-81, -5, 600)):
         manage.audit(
@@ -932,8 +930,11 @@ async def _assert_private_reminder_delivery(
     from datetime import datetime
     from unittest.mock import AsyncMock
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminder
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import delivery
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        reminders as reminder,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         read_telegram_private_record,
     )
@@ -950,7 +951,7 @@ async def _assert_private_reminder_delivery(
         wires.append((msg.target, msg.text))
         return "79"
 
-    mp.setattr(reminder.TelegramTextOutbound, "send_guarded_private_text", send)
+    mp.setattr(delivery.TelegramTextOutbound, "send_guarded_private_text", send)
     assert (
         await reminder.dispatch_telegram_private_reminders(
             root, scope, bot, due, AsyncMock(return_value=True)
@@ -1028,25 +1029,25 @@ async def _check_recent_digest(
 
     from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        group_recent,
+        relay,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
         SCOPED_GROUP_VISIBILITY,
         TelegramMemoryReceiver,
     )
-    from src.plugins.yawn_core.yawn_agent.private_tools import (
+    from src.plugins.yawn_core.yawn_agent.private.tools import (
         PrivateToolContext,
         execute_private_tool,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_group_recent import (
-        GROUP_RECENT_FLAG,
     )
 
     ask = Event.parse_event(_update("绑定群最近聊了什么？"))
     assert isinstance(ask, PrivateMessageEvent)
     assert await relay.private_group_recent_scope(bot, ask) is None
     with monkeypatch.context() as mp:
-        mp.setenv(GROUP_RECENT_FLAG, "1")
+        mp.setenv(group_recent.GROUP_RECENT_FLAG, "1")
         mp.setenv("TELEGRAM_GROUP_AGENT_CONTEXT", "1")
         own = TelegramMemoryReceiver(-8, -4, 600, GROUP_ID)
         other = TelegramMemoryReceiver(-8, -9, 601, GROUP_ID)
@@ -1143,9 +1144,9 @@ async def _check_recent_digest(
 async def _memory_control(bot: Bot, text: str, args: dict[str, Any]) -> dict[str, Any]:
     from nonebot.adapters.telegram.event import Event, PrivateMessageEvent
 
-    from src.plugins.yawn_core.yawn_agent import telegram_private_relay as relay
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.private_tools import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import relay
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.private.tools import (
         PrivateToolContext,
         execute_private_tool,
     )
@@ -1182,26 +1183,30 @@ async def _check_bound_profile_erase(  # noqa: PLR0915
     """One authenticated private preview; never send the result to the group."""
     from unittest.mock import AsyncMock
 
-    from src.plugins.yawn_core.yawn_agent import (
-        group_memory_filters,
-        memory_link,
-        memory_self,
-        private_memory,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.profile_tools import (
+        SWITCH,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import group_recent
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
-    from src.plugins.yawn_core.yawn_agent.group_memory_scope import (
-        TelegramMemoryReceiver,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_group_profile_tools import SWITCH
-    from src.plugins.yawn_core.yawn_agent.telegram_private_group_recent import (
-        GROUP_RECENT_FLAG,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_personal import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.personal import (
         personal_fact_scope,
     )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.memory import (
+        filters as group_memory_filters,
+    )
+    from src.plugins.yawn_core.yawn_agent.memory import (
+        link as memory_link,
+    )
+    from src.plugins.yawn_core.yawn_agent.memory import (
+        self_service as memory_self,
+    )
+    from src.plugins.yawn_core.yawn_agent.memory.scope import (
+        TelegramMemoryReceiver,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import memory as private_memory
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     receiver = TelegramMemoryReceiver(-8, -4, 600, GROUP_ID)
@@ -1245,7 +1250,11 @@ async def _check_bound_profile_erase(  # noqa: PLR0915
     factory = async_sessionmaker(db.bind, expire_on_commit=False)
     with monkeypatch.context() as mp:
         mp.setattr(boot, "get_session", factory)
-        for flag in (GROUP_RECENT_FLAG, SWITCH, "TELEGRAM_GROUP_AGENT_CONTEXT"):
+        for flag in (
+            group_recent.GROUP_RECENT_FLAG,
+            SWITCH,
+            "TELEGRAM_GROUP_AGENT_CONTEXT",
+        ):
             mp.setenv(flag, "1")
         matcher = boot.install_configured_telegram_private_pilot(
             register_private_text_pilot, complete=provider

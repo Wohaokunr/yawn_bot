@@ -22,9 +22,9 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-tools = importlib.import_module(f"{_PKG}.tools")
-router = importlib.import_module(f"{_PKG}.tool_router")
-audit_outcome = importlib.import_module(f"{_PKG}.audit_outcome")
+tools = importlib.import_module(f"{_PKG}.tools.executor")
+router = importlib.import_module(f"{_PKG}.tools.router")
+audit_outcome = importlib.import_module(f"{_PKG}.runtime.audit_outcome")
 
 NOTICE_CAPS = tools.BotGroupCapabilities(
     role="admin",
@@ -159,7 +159,7 @@ def test_audit_outcome_classification(result: str, outcome: str) -> None:
 
 
 def test_discovery_guard_allows_family_only_and_dedupes_aliases() -> None:
-    support = importlib.import_module(f"{_PKG}.dialogue_turn_support")
+    support = importlib.import_module(f"{_PKG}.group.turn_support")
     guard = support.DiscoveryRoundGuard(set())
     # 只传 family 的第一次调用是合法的，不能被当作重复拦下。
     assert guard.preflight({"family": "notice"}) is None

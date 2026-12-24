@@ -8,6 +8,7 @@ import asyncio
 import importlib
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from test_private_agent import (
@@ -30,12 +31,12 @@ from test_private_agent_multi import (
 )
 
 _PKG = "src.plugins.yawn_core"
-store = importlib.import_module(f"{_PKG}.yawn_agent.private_store")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
-ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
-worker = importlib.import_module(f"{_PKG}.yawn_agent.private_worker")
-voice = importlib.import_module(f"{_PKG}.yawn_agent.private_voice")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.private_prompt")
+store = importlib.import_module(f"{_PKG}.yawn_agent.private.store")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
+ptasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
+worker = importlib.import_module(f"{_PKG}.yawn_agent.private.worker")
+voice = importlib.import_module(f"{_PKG}.yawn_agent.private.voice")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.private.prompt")
 orm = importlib.import_module("nonebot_plugin_orm")
 CFG = bridge.private_agent_config
 
@@ -70,8 +71,9 @@ def _ctx(**extra) -> Any:
 
 
 class _PrivateBot(_Bot):
-    async def send_private_msg(self, *, user_id, message) -> None:
+    async def send_private_msg(self, *, user_id, message) -> dict[str, int]:
         self.sent.append(str(message))
+        return {"message_id": len(self.sent)}
 
 
 # ── 对外只有一个“我” ────────────────────────────────────────────
@@ -361,13 +363,19 @@ async def test_handoff_nudge_after_heavy_calls(maker, monkeypatch) -> None:
     monkeypatch.setattr(CFG, "private_agent_max_tool_rounds", 6)
     monkeypatch.setattr(CFG, "private_agent_handoff_after", 2)
     seen: list[dict] = []
-    _script(monkeypatch, [_web_search(), _web_search(), _web_search(), _message("好啦")], seen)
+    from src.plugins.yawn_core.yawn_agent.private import services
+
+    search = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(services, "web_search", search)
+    _script(monkeypatch, [_web_search("甲"), _web_search("甲"), _web_search("乙"), _message("好啦")], seen)
     async with maker() as session:
         text = await pagent.handle_private_turn(_request(session, _Bot(), "帮我比较三家手机"))
     assert text == "好啦"
     nudge = prompt.PRIVATE_HANDOFF_NUDGE
     assert nudge not in _system_texts(seen[1])
-    assert nudge in _system_texts(seen[2])
+    assert nudge not in _system_texts(seen[2])  # 重复的成功查询被去重
+    assert search.await_count == 2
+    assert nudge in _system_texts(seen[3])
     assert sum(1 for m in seen[-1]["messages"] if m.get("content") == nudge) == 1
 
 
@@ -470,9 +478,9 @@ async def test_reports_are_batched(monkeypatch, recorder) -> None:
     assert len(recorder.reports[0]["batch"]) == 1
     for task_id in ("t1", "t2"):
         assert ptasks.get_task(USER, task_id)["reported_state"] == "done"
-    payload = pagent.report_payload(recorder.reports[0])
+    payload = ptasks.reports.report_payload(recorder.reports[0])
     assert len(payload["results"]) == 2
-    fallback = pagent.fallback_report(recorder.reports[0])
+    fallback = ptasks.reports.fallback_report(recorder.reports[0])
     assert "北京晴" in fallback and "上海雨" in fallback
 
 
@@ -561,3 +569,46 @@ async def test_project_progress_uses_project_title(monkeypatch, recorder) -> Non
         await asyncio.sleep(0)
     assert recorder.progress == ["A 家查好了"]
     assert recorder.reports and recorder.reports[-1]["asked"] == "帮我比下手机"
+
+
+@pytest.mark.asyncio
+async def test_report_entering_quiet_while_waiting_for_turn_stays_held(monkeypatch) -> None:
+    _seed_tasks({"id": "t1", "status": "done", "title": "查天气", "created_at": "2025-01-01 09:00:00"})
+    bot = _PrivateBot()
+    busy = False
+    monkeypatch.setattr(ptasks.reports, "quiet", lambda *_: busy)
+
+    async def report(_bot, uid, task):
+        nonlocal busy
+        busy = True
+        return await pagent.report_task(bot, uid, task)
+
+    ptasks.reports.register_reporter(report)
+    assert not await ptasks.reports.deliver_report(USER, "t1")
+    row = ptasks.get_task(USER, "t1")
+    assert row["held"] and not row.get("reported_state")
+    assert bot.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["quiet", "cancel"])
+async def test_report_rechecks_while_drafting(maker, monkeypatch, change) -> None:
+    monkeypatch.setattr(orm, "get_session", maker)
+    bot = _PrivateBot()
+    _seed_tasks({"id": "t1", "title": "查天气", "status": "blocked",
+                 "question": "看哪个城市？", "created_at": "2025-01-01 09:00:00"})
+    _script(monkeypatch, [_message("看哪个城市？")])
+    original = pagent.llm.complete_with_tools_result
+
+    async def generate(*args: Any, **kwargs):
+        if change == "quiet":
+            monkeypatch.setattr(ptasks.reports, "quiet", lambda *_: True)
+        else:
+            ptasks.cancel_task(USER, "t1")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(pagent.llm, "complete_with_tools_result", generate)
+    assert not await pagent.report_task(bot, USER, ptasks.get_task(USER, "t1"))
+    assert bot.sent == []
+    row = ptasks.get_task(USER, "t1")
+    assert bool(row.get("held")) == (change == "quiet")

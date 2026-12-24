@@ -30,16 +30,16 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-tools = importlib.import_module(f"{_PKG}.tools")
-router = importlib.import_module(f"{_PKG}.tool_router")
-policy = importlib.import_module(f"{_PKG}.sandbox_policy")
-client_mod = importlib.import_module(f"{_PKG}.sandbox_client")
-refs = importlib.import_module(f"{_PKG}.sandbox_refs")
-output = importlib.import_module(f"{_PKG}.sandbox_output")
-handler = importlib.import_module(f"{_PKG}.tool_handlers.sandbox")
-claims = importlib.import_module(f"{_PKG}.speech_claims")
-outbound = importlib.import_module(f"{_PKG}.outbound")
-tool_args = importlib.import_module(f"{_PKG}.tool_args")
+tools = importlib.import_module(f"{_PKG}.tools.executor")
+router = importlib.import_module(f"{_PKG}.tools.router")
+policy = importlib.import_module(f"{_PKG}.sandbox.policy")
+client_mod = importlib.import_module(f"{_PKG}.sandbox.client")
+refs = importlib.import_module(f"{_PKG}.sandbox.refs")
+output = importlib.import_module(f"{_PKG}.sandbox.output")
+handler = importlib.import_module(f"{_PKG}.tools.handlers.sandbox")
+claims = importlib.import_module(f"{_PKG}.speech.claims")
+outbound = importlib.import_module(f"{_PKG}.adapters.qq.outbound")
+tool_args = importlib.import_module(f"{_PKG}.tools.args")
 
 GROUP = 123456
 USER = 42

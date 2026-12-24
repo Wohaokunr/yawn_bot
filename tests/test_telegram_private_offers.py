@@ -29,6 +29,7 @@ _ARRIVED = _NOW - timedelta(hours=4)
     "scenario", [
         "sent", "default_off", "no_start", "revoked", "interruption", "skip",
         "user_off", "quiet", "disabled_in_flight", "quiet_cleared",
+        "reminder_removed", "master_off", "policy_disabled",
     ],
 )
 async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope(  # noqa: C901, PLR0915 - end-to-end scenario matrix
@@ -46,20 +47,23 @@ async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope( 
         record_telegram_private_block,
         record_telegram_private_start,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        private_offer_turn,
-        private_offers,
-        private_organizer,
-        telegram_private_offers,
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import integration as qq
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        offers as telegram_private_offers,
     )
-    from src.plugins.yawn_core.yawn_agent.private_offer_policy import OfferSettings
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         handle_telegram_chat_prefs,
         read_telegram_private_record,
         update_telegram_reminder_record,
     )
+    from src.plugins.yawn_core.yawn_agent.private import jobs
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.private.proactive import (
+        feedback as private_offers,
+    )
+    from src.plugins.yawn_core.yawn_agent.private.proactive.policy import OfferSettings
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, enable, sent, bot = pilot
     bot.adapter.driver = nonebot.get_driver()
@@ -97,8 +101,8 @@ async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope( 
     ):
         monkeypatch.setattr(private_agent_config, field, True)
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
-    monkeypatch.setattr(private_offer_turn, "get_bots", dict)
-    monkeypatch.setattr(private_offer_turn, "now_beijing", lambda: _NOW)
+    monkeypatch.setattr(qq, "get_qq_bots", dict)
+    monkeypatch.setattr(jobs, "now_beijing", lambda: _NOW)
     monkeypatch.setattr(telegram_private_offers, "get_bots", lambda: {bot.self_id: bot})
     monkeypatch.setattr(telegram_private_offers, "get_session", chat.factory)
     monkeypatch.setattr(telegram_private_offers, "now_beijing", lambda: _ARRIVED)
@@ -121,6 +125,13 @@ async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope( 
         assert "已保存" in handle_telegram_chat_prefs(
             tmp_path, scope, "/聊天偏好 主动提议 关闭", 1,
         )
+    if scenario == "master_off":
+        for mid, change in enumerate(("主动消息 关闭", "主动提议 开启"), 1):
+            assert "已保存" in handle_telegram_chat_prefs(
+                tmp_path, scope, f"/聊天偏好 {change}", mid,
+            )
+        status = handle_telegram_chat_prefs(tmp_path, scope, "/聊天偏好 查看", 3)
+        assert "主动消息：关闭" in status and "主动提议：开启" in status
     update = partial(update_telegram_reminder_record, tmp_path, scope)
     private_organizer.persist_reminder(
         update, {"title": "报告", "content": "待交的实验报告", "in_minutes": 60}, _NOW
@@ -148,6 +159,13 @@ async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope( 
             assert "已保存" in handle_telegram_chat_prefs(
                 tmp_path, scope, "/聊天偏好 主动提议 关闭", 2,
             )
+        if scenario == "reminder_removed":
+            update(lambda record: record["reminders"].clear())
+        if scenario == "policy_disabled":
+            monkeypatch.setattr(
+                telegram_private_offers, "load_settings",
+                lambda: OfferSettings(enabled=False),
+            )
         if scenario == "interruption":
             monkeypatch.setattr(telegram_private_offers, "now_beijing", lambda: _NOW)
             await bot.handle_event(Event.parse_event(_update("我先说一句")))
@@ -159,20 +177,37 @@ async def test_shared_scheduler_proposes_without_tools_only_to_consented_scope( 
         return ChatCompletionMessage(role="assistant", content=content)
 
     monkeypatch.setattr(telegram_private_offers, "_complete", complete)
-    await private_offer_turn._tick()
+    await jobs.offer_tick()
     sends = scenario in {"sent", "quiet_cleared"}
-    reaches_model = sends or scenario in {"interruption", "skip", "disabled_in_flight"}
+    reaches_model = sends or scenario in {
+        "interruption", "skip", "disabled_in_flight",
+        "reminder_removed", "policy_disabled",
+    }
     assert bool(calls) is reaches_model
     assert [m["text"] for m in sent] == (["需要我帮你列报告清单吗？"] if sends else [])
     record = read_telegram_private_record(
         tmp_path, scope, TelegramPrivateRecord.REMINDERS
     )
     assert record is not None
-    assert len(record["reminders"]) == 1
+    assert len(record["reminders"]) == (0 if scenario == "reminder_removed" else 1)
     if sends or scenario == "skip":
         (log,) = private_offers.peek(record)["log"]
         assert log["status"] == ("sent" if sends else "skipped")
-        await private_offer_turn._tick()
+        await jobs.offer_tick()
         assert len(calls) == 1
+        if scenario == "sent":
+            replied = _NOW + timedelta(minutes=10)
+            monkeypatch.setattr(telegram_private_offers, "now_beijing", lambda: replied)
+            monkeypatch.setattr(jobs, "now_beijing", lambda: replied)
+            update_event = _update("说个别的")
+            update_event["message"]["message_id"] += 1
+            await bot.handle_event(Event.parse_event(update_event))
+            await jobs.offer_tick()
+            fresh = read_telegram_private_record(
+                tmp_path, scope, TelegramPrivateRecord.REMINDERS,
+            )
+            assert fresh and private_offers.stats(fresh)["replied"] == 1
+            assert not private_offers.peek(fresh).get("pending")
+            assert private_offers.stats(fresh)["accepted"] == 0
     else:
         assert not private_offers.peek(record)["log"]

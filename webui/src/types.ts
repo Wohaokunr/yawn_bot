@@ -485,14 +485,15 @@ export interface MemorySubjectItem {
 
 export interface AgentRelationItem {
   id: string;
-  groupId: string;
+  groupId?: string;
   subjectUserId: string;
   objectUserId: string;
   type: string;
-  sourceKind: string;
+  sourceKind?: string;
   note: string;
   confidence: number;
-  evidenceCount: number;
+  evidenceCount?: number;
+  reverseId?: string | null;
   lastSeenAt: string | null;
 }
 
@@ -522,6 +523,9 @@ export interface AgentRelationSummary {
   lastSeenAt: string | null;
   avgConfidence?: number | null;
   mutualEdgeCount?: number;
+  mentionEdgeCount?: number;
+  mutualMentionCount?: number;
+  reviewCount?: number;
   freshEdgeCount?: number;
   staleEdgeCount?: number;
   lowConfidenceCount?: number;
@@ -532,6 +536,7 @@ export interface GroupAgentPerspective {
   botId?: string;
   name: string;
   place: string;
+  interactionMembers?: { callers: number; recipients: number; exchanged: number; regular: number; recent: number };
   contacts: Pick<AgentBondItem, "userId" | "name" | "stage" | "stageLabel" | "label" | "lastInteractionAt">[];
 }
 
@@ -540,7 +545,7 @@ export interface AgentRelationGraph {
   background?: { text: string; updatedAt: string | null };
   nodes: AgentRelationGraphNode[];
   edges: AgentRelationItem[];
-  meta: { relationTruncated: boolean; memberTruncated: boolean };
+  meta: { relationTruncated: boolean; memberTruncated?: boolean; receiverUnavailable?: boolean };
 }
 
 export interface AgentMessageItem {
@@ -841,6 +846,7 @@ export interface EnvironmentEntry {
 
 export interface LLMProviderSnapshot {
   id: string;
+  proxyPool: boolean;
   baseUrl: string;
   builtIn: boolean;
   apiKeyConfigured: boolean;

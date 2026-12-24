@@ -12,7 +12,7 @@ import { formatTime, QueryErrorAlert, useApiQuery } from "../shared";
 import type { AgentBondDetail } from "../types";
 import { Meter } from "./RelationCharts";
 import { affinityWord, BOND_FIELD_LABELS, BOND_LOCK_KEYS, initiativeRatio, isLocked, stageMeta, trustWord } from "./bond-meta";
-import { relativeTime } from "./relation-analysis";
+import { relativeTime } from "./analysis/records";
 
 const { Text, Paragraph } = Typography;
 

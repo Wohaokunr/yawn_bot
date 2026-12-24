@@ -68,15 +68,15 @@ def _file_result(**overrides: Any) -> dict[str, Any]:
 async def test_self_reply_returns_once_through_the_same_bot(
     wire: Any, downloads: list[httpx.Request], kind: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        export_telegram_private_attachment,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
     from src.yawn_telegram_media_update import parse_private_attachment_export_update
 
     outbound, calls, replies = wire
     replies.extend((_success(_file_result()), _success(_message(44, 100))))
     guard = AsyncMock(return_value=True)
-    result = await export_telegram_private_attachment(
+    result = await attachment_export.export_telegram_private_attachment(
         outbound._bot,
         parse_private_attachment_export_update(_reply(kind)),
         before_attempt=guard,
@@ -114,16 +114,17 @@ async def test_self_reply_returns_once_through_the_same_bot(
 async def test_refuses_foreign_protected_and_forwarded_quotes_without_downloading(
     wire: Any, field: str, value: object
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
-        export_telegram_private_attachment,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     outbound, calls, _ = wire
     update = _reply()
     update["message"]["reply_to_message"][field] = value
-    with pytest.raises(TelegramAttachmentExportNotice, match="请回复"):
-        await export_telegram_private_attachment(
+    with pytest.raises(
+        attachment_export.TelegramAttachmentExportNotice, match="请回复"
+    ):
+        await attachment_export.export_telegram_private_attachment(
             outbound._bot,
             Event.parse_event(update),
             before_attempt=AsyncMock(return_value=True),
@@ -134,9 +135,8 @@ async def test_refuses_foreign_protected_and_forwarded_quotes_without_downloadin
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", ["missing", "voice", "url", "path"])
 async def test_only_opaque_ids_in_supported_reply_media(wire: Any, bad: str) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
-        export_telegram_private_attachment,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     outbound, calls, _ = wire
@@ -148,8 +148,10 @@ async def test_only_opaque_ids_in_supported_reply_media(wire: Any, bad: str) -> 
         message["reply_to_message"]["document"]["file_id"] = (
             "https://example.invalid" if bad == "url" else "/tmp/some-file"
         )
-    with pytest.raises(TelegramAttachmentExportNotice, match="请回复"):
-        await export_telegram_private_attachment(
+    with pytest.raises(
+        attachment_export.TelegramAttachmentExportNotice, match="请回复"
+    ):
+        await attachment_export.export_telegram_private_attachment(
             outbound._bot,
             Event.parse_event(update),
             before_attempt=AsyncMock(return_value=True),
@@ -162,15 +164,15 @@ async def test_only_opaque_ids_in_supported_reply_media(wire: Any, bad: str) -> 
 async def test_revocation_at_download_or_paced_upload_sends_nothing(
     wire: Any, downloads: list[httpx.Request], *, lose_before_download: bool
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        export_telegram_private_attachment,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     outbound, calls, replies = wire
     replies.append(_success(_file_result()))
     guard = AsyncMock(side_effect=[False] if lose_before_download else [True, False])
     assert (
-        await export_telegram_private_attachment(
+        await attachment_export.export_telegram_private_attachment(
             outbound._bot, Event.parse_event(_reply()), before_attempt=guard
         )
         is None
@@ -183,15 +185,16 @@ async def test_revocation_at_download_or_paced_upload_sends_nothing(
 async def test_oversize_at_get_file_becomes_a_safe_private_notice(
     wire: Any, downloads: list[httpx.Request]
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_attachment_export import (
-        TelegramAttachmentExportNotice,
-        export_telegram_private_attachment,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        attachment_export,
     )
 
     outbound, calls, replies = wire
     replies.append(_success(_file_result(file_size=21 * 1024 * 1024)))
-    with pytest.raises(TelegramAttachmentExportNotice, match="20 MiB"):
-        await export_telegram_private_attachment(
+    with pytest.raises(
+        attachment_export.TelegramAttachmentExportNotice, match="20 MiB"
+    ):
+        await attachment_export.export_telegram_private_attachment(
             outbound._bot,
             Event.parse_event(_reply()),
             before_attempt=AsyncMock(return_value=True),
@@ -224,10 +227,10 @@ async def test_private_command_reports_named_limit_without_get_file(
         Platform,
     )
     from src.plugins.yawn_core.telegram_private import telegram_private_only
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         TelegramPrivateTextPilot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
@@ -243,7 +246,9 @@ async def test_private_command_reports_named_limit_without_get_file(
     identity = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(TELEGRAM_ID))
     model = AsyncMock()
     pilot = TelegramPrivateTextPilot(
-        authorize=AsyncMock(return_value=TelegramPrivateAgentIdentity(identity, -170)),
+        authorize=AsyncMock(
+            return_value=agent_identity.TelegramPrivateAgentIdentity(identity, -170)
+        ),
         complete=model,
         tools=(),
         session=Mock(),

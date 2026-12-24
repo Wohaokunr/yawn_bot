@@ -6,7 +6,7 @@
 
 ```
 bot 容器 ──HTTP over Unix socket──▶ sandbox 容器（sandbox-egress，只读根，NET_ADMIN 管 iptables）
-  yawn_agent/sandbox_client.py         yawn_sandbox serve（root，仅负责降权与监督）
+  yawn_agent/sandbox/client.py         yawn_sandbox serve（root，仅负责降权与监督）
   webui/sandbox.py                       └─ 每次运行 fork 一个子进程：
                                             独立 uid、rlimit、工作区 cwd、干净环境
 ```
@@ -17,7 +17,7 @@ bot 容器 ──HTTP over Unix socket──▶ sandbox 容器（sandbox-egress�
 |---|---|
 | `yawn_sandbox/` | runner：只用标准库。`server.py`（Unix socket 上的 HTTP API、鉴权、并发队列）、`executor.py`（fork → 降权 → rlimit → 执行 → `wait4` 回收、按 uid 清扫残留进程、输出与配额检查）、`workspace.py`（每个工作区一个 uid，`openat`+`O_NOFOLLOW` 访问文件）、`history.py`（运行历史与统计）、`netpolicy.py`（按工作区 uid 开关外网、始终拒绝内网/保留地址的 iptables 链）、`system.py`（隔离自检、资源统计）、`bootstrap.py`（子进程里的 notebook 式执行：最后一行表达式回显、`plt.show()` 自动存图）、`limits.py`、`config.py` |
 | `yawnkit/` | 沙箱里预装的小工具库：`charts`（中文字体、`save()`）、`files`（`save_table` 存 csv/xlsx）、`music`（音符/和弦/和弦进行解析、合成 WAV、写 MIDI、鼓组） |
-| `yawnkit/caps/` | 能力包（1.2）：13 个包 167 个现成能力（files、archive、net、image、pdf、doc、data、text、dev、audio、apk、math、system），`call(name, args)` 返回结构化结果，`run()` 把结果包在 `<<YAWNKIT_RESULT>>` 标记里打印。Bot 侧目录在 `yawn_agent/computer_kits.py`，两边的能力名与参数由 `tests/test_private_computer_kits.py` 对照签名保证一致；新增能力两边都要登记 |
+| `yawnkit/caps/` | 能力包（1.2）：13 个包 167 个现成能力（files、archive、net、image、pdf、doc、data、text、dev、audio、apk、math、system），`call(name, args)` 返回结构化结果，`run()` 把结果包在 `<<YAWNKIT_RESULT>>` 标记里打印。Bot 侧目录在 `yawn_agent/sandbox/computer_kits.py`，两边的能力名与参数由 `tests/test_private_computer_kits.py` 对照签名保证一致；新增能力两边都要登记 |
 | `requirements.in` / `requirements.txt` | 沙箱里的第三方库（numpy、pandas、scipy、matplotlib、seaborn、sympy、networkx、pillow、openpyxl、mido、soundfile、jieba、wordcloud、qrcode 等），`--require-hashes` 锁定 |
 
 ## 隔离模型

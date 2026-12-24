@@ -1,10 +1,10 @@
 // 关系指标条：轻量摘要接口驱动，不需要全量图谱。数字可点击直达对应筛选/视图。
 import { Skeleton, Tooltip, Typography } from "antd";
 import { RELATION_SOURCE_META } from "../agent-meta";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import type { AgentRelationSummary } from "../types";
 import { DistributionBar } from "./RelationCharts";
-import { relativeTime } from "./relation-analysis";
+import { relativeTime } from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
@@ -41,16 +41,16 @@ export function RelationMetrics({
   }
   const edges = summary.edgeCount;
   const members = summary.linkedMemberCount;
-  const review = (summary.staleEdgeCount ?? 0) + (summary.lowConfidenceCount ?? 0);
+  const { reviewCount, mentionEdgeCount, mutualMentionCount } = summary;
   const kpis: Kpi[] = [
-    { key: "edges", label: "关系边", value: String(edges), hint: `${summary.typeCounts.length} 种类型`, tip: "当前可见的全部关系边（已排除隐私退出成员）" },
-    { key: "members", label: "关系成员", value: String(members), hint: members > 1 ? `人均 ${(edges / members).toFixed(1)} 条` : "—", tip: "至少出现在一条关系边里的成员数", onClick: () => ctx.setView("members") },
+    { key: "edges", label: "可见记录", value: String(edges), hint: `${summary.typeCounts.length} 种类型`, tip: "全群可见的原始记录数，不随筛选变化" },
+    { key: "members", label: "涉及成员", value: String(members), hint: "按成员去重", tip: "至少出现在一条记录里的成员数", onClick: () => ctx.setView("members") },
     {
       key: "mutual",
-      label: "互相成立",
-      value: summary.mutualEdgeCount === undefined || edges === 0 ? "—" : percent(summary.mutualEdgeCount / edges),
-      hint: summary.mutualEdgeCount === undefined ? "旧后端未提供" : `${summary.mutualEdgeCount} 条有反向边`,
-      tip: "A→B 同时存在同类型 B→A 的比例",
+      label: "双向提及率",
+      value: mentionEdgeCount && mutualMentionCount != null ? percent(mutualMentionCount / mentionEdgeCount) : "—",
+      hint: mentionEdgeCount && mutualMentionCount != null ? `${mutualMentionCount} / ${mentionEdgeCount} 条提及` : "暂无提及数据",
+      tip: "有反向提及的记录占全部有向提及记录的比例。同一对双向提及计两条。",
     },
     {
       key: "confidence",
@@ -63,20 +63,20 @@ export function RelationMetrics({
     },
     {
       key: "fresh",
-      label: "近 7 天活跃",
+      label: "近 7 天记录",
       value: summary.freshEdgeCount === undefined ? "—" : String(summary.freshEdgeCount),
       hint: summary.lastSeenAt ? `最近 ${relativeTime(summary.lastSeenAt)}` : "暂无记录",
       tone: summary.freshEdgeCount ? "good" : undefined,
-      tip: "最近 7 天内被再次见到或更新的关系边",
+      tip: "最后记录时间在最近 7 天内的条目数",
     },
     {
       key: "review",
       label: "待复核",
-      value: summary.staleEdgeCount === undefined ? "—" : String(review),
-      hint: summary.staleEdgeCount === undefined ? "" : `${summary.staleEdgeCount} 条超 60 天未见`,
-      tone: review > 0 ? "warn" : undefined,
-      tip: "长期未见 + 低置信，点击到洞察页集中处理",
-      onClick: review > 0 ? () => ctx.setView("insights") : undefined,
+      value: reviewCount == null ? "—" : String(reviewCount),
+      hint: summary.staleEdgeCount === undefined ? "" : `${summary.staleEdgeCount} 条至少 60 天未见`,
+      tone: reviewCount ? "warn" : undefined,
+      tip: "低置信或至少 60 天未见，重叠记录只计一次。点击查看全群待复核记录。",
+      onClick: reviewCount ? ctx.openReview : undefined,
     },
   ];
   return (
@@ -105,7 +105,7 @@ export function RelationMetrics({
         <DistributionBar
           ariaLabel="关系类型分布"
           active={ctx.filters.type || undefined}
-          items={summary.typeCounts.map((item) => ({ key: item.type, label: item.type, count: item.count }))}
+          items={summary.typeCounts.map((item) => ({ key: item.type, label: relationTypeLabel(item.type), count: item.count }))}
           onSelect={(type) => ctx.patchFilters({ type: ctx.filters.type === type ? "" : type })}
         />
         <div className="rel-dist-legend">
@@ -118,7 +118,7 @@ export function RelationMetrics({
               aria-pressed={ctx.filters.type === item.type}
             >
               <span className="rel-type-dot" style={{ background: relationTypeColor(item.type) }} />
-              {item.type}<span className="rel-legend-count">{item.count}</span>
+              {relationTypeLabel(item.type)}<span className="rel-legend-count">{item.count}</span>
             </button>
           ))}
           {summary.typeCounts.length === 0 && <Text type="secondary">暂无关系记忆</Text>}

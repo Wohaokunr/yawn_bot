@@ -28,13 +28,13 @@ _STORAGE_ID = -170
 
 @pytest.fixture
 def pilot(chat: Any, runtime: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    from src.plugins.yawn_core.yawn_agent.private_tools import available_tools
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         build_telegram_private_text_pilot,
     )
+    from src.plugins.yawn_core.yawn_agent.private.tools import available_tools
 
     adapter, clock = runtime
     bot = _bot(adapter, "12")
@@ -311,7 +311,7 @@ async def test_unavailable_guest_policy_discards_result_and_temporary_history(
 async def test_composed_pilot_rechecks_switch_and_releases_each_read_session(
     pilot: Any, chat: Any
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
 
@@ -368,7 +368,7 @@ async def test_profiles_cannot_insert_telegram_only_prompt_instructions(
         system = "\n".join(
             entry["content"] for entry in messages if entry["role"] == "system"
         )
-        from src.plugins.yawn_core.yawn_agent.private_prompt import (
+        from src.plugins.yawn_core.yawn_agent.private.prompt import (
             PRIVATE_SAFETY,
             PRIVATE_SHARED_ROLE,
             PRIVATE_SHARED_RULES,
@@ -421,8 +421,10 @@ async def test_profiles_cannot_insert_telegram_only_prompt_instructions(
 async def test_revocation_during_profile_read_stops_before_model(
     pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_text_pilot as module
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_pilot as module,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramReplyLength,
         TelegramTurnProfile,
     )
@@ -497,8 +499,9 @@ async def test_pilot_does_not_send_or_remember_when_revoked_while_waiting(
 async def test_persona_uses_the_shared_compiler_without_qq_fallback(
     pilot: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_persona, prompt_sections
-    from src.plugins.yawn_core.yawn_agent.persona import PersonaCard
+    from src.plugins.yawn_core.yawn_agent.private import persona as private_persona
+    from src.plugins.yawn_core.yawn_agent.prompts import sections as prompt_sections
+    from src.plugins.yawn_core.yawn_agent.prompts.persona import PersonaCard
 
     build, enable, sent, bot = pilot
     await enable()

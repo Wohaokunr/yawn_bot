@@ -1,9 +1,11 @@
 """本子插件的命令声明；matcher 与帮助目录共享同一数据源。"""
 
+from src.plugins.yawn_core.command_definition import (
+    CommandDefinition,
+    command_map,
+)
+from src.plugins.yawn_core.platform.identity import Platform
 from src.yawn_binding import BIND
-
-from ..command_definition import CommandDefinition, command_map  # noqa: TID252
-from ..platform.identity import Platform  # noqa: TID252
 
 COMMAND_DEFINITIONS = (
     CommandDefinition(

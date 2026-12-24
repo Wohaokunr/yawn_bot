@@ -88,6 +88,7 @@ export const LLM_CONFIG_KEYS = new Set<string>([
   "AI_BASE_URL",
   "AI_API_KEY",
   "AI_PROVIDERS",
+  "AI_PROXY_PROVIDERS",
   "AI_PROVIDER_API_KEYS",
 ]);
 

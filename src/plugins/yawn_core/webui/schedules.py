@@ -2,7 +2,7 @@
 """「定时任务」管理页的后端：任务列表/详情、新建与编辑、暂停恢复取消、立即执行、
 规则预览、运行记录与策略。
 
-任务与运行逻辑都在 ``yawn_agent.schedule_store`` / ``schedule_runner``，这里只做
+任务与运行逻辑都在 ``yawn_agent.schedule.store`` / ``schedule_runner``，这里只做
 camelCase 投影和参数校验。全部接口仅管理员可用：任务内容可能包含群成员信息。
 表还没迁移时只读接口返回 ``ready: false`` 的空数据，写接口返回 503，不影响其它页面。
 """
@@ -26,18 +26,18 @@ from ..data_models.bot_group import BotGroup
 from ..data_models.user_group import UserGroup
 from ..platform.identity import Platform
 from ..platform.runtime import selected_platforms
-from ..yawn_agent import private_schedule as ps
-from ..yawn_agent import private_store
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.schedule_policy import (
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.private import schedule as ps
+from ..yawn_agent.private import store as private_store
+from ..yawn_agent.schedule.policy import (
     ScheduleSettings,
     load_settings,
     save_settings,
     usage_snapshot,
 )
-from ..yawn_agent.schedule_runner import RESULT_LABELS, execute_task
-from ..yawn_agent.schedule_spec import KIND_LABELS
-from ..yawn_agent.schedule_store import (
+from ..yawn_agent.schedule.runner import RESULT_LABELS, execute_task
+from ..yawn_agent.schedule.spec import KIND_LABELS
+from ..yawn_agent.schedule.store import (
     OPEN_STATUSES,
     STATUSES,
     ScheduleRuleError,
@@ -56,7 +56,7 @@ from ..yawn_agent.schedule_store import (
     task_platform_scope,
     validate_draft,
 )
-from ..yawn_agent.schedule_wake import SOURCE_LABELS, TELEGRAM_AGENT_SOURCE
+from ..yawn_agent.schedule.wake import SOURCE_LABELS, TELEGRAM_AGENT_SOURCE
 from .config import API_PATH
 from .deps import AdminReadSession, AdminWriteSession, ok
 from .hub import hub
@@ -361,7 +361,7 @@ async def schedule_status(
             ).scalars().all()
             groups = await _task_groups(session, soon)
     except Exception as exc:
-        from ..yawn_agent.schedule_store import is_missing_table
+        from ..yawn_agent.schedule.store import is_missing_table
 
         if not is_missing_table(exc):
             raise
@@ -561,7 +561,7 @@ async def schedule_preview(body: PreviewBody, _session: AdminReadSession) -> dic
         )
     except ScheduleRuleError as exc:
         return ok({"valid": False, "error": str(exc), "code": exc.code, "hint": exc.hint or None})
-    from ..yawn_agent.schedule_spec import upcoming
+    from ..yawn_agent.schedule.spec import upcoming
 
     fires = upcoming(validated.spec, now, count=10, anchor=now, remaining_runs=validated.max_runs)
     return ok(

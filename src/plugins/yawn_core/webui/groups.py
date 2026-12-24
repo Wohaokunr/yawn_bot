@@ -11,7 +11,7 @@ from nonebot_plugin_orm import get_session
 from ..data_models.group_feature import GroupFeature
 from ..data_models.user_group import UserGroup
 from ..platform.identity import Platform
-from ..yawn_agent.conversation import close_group_conversations
+from ..yawn_agent.group.conversation import close_group_conversations
 from .config import API_PATH
 from .deps import (
     AdminReadSession,

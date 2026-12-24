@@ -13,8 +13,8 @@ _NOW = datetime(2026, 12, 5, 23, 14, tzinfo=timezone.utc)
 
 @pytest.fixture
 def call(catalog: Any) -> Any:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_tool_execution import (
-        run_telegram_private_text_tool,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        tool_execution,
     )
 
     _, tools, chat = catalog
@@ -23,7 +23,9 @@ def call(catalog: Any) -> Any:
         args: Any, *, name: str = "toolbox", target: Any = chat, enabled: bool = True
     ) -> Any:
         pool = tools.available_tools(computer=False) if enabled else ()
-        return run_telegram_private_text_tool(target, pool, name, args, now=_NOW)
+        return tool_execution.run_telegram_private_text_tool(
+            target, pool, name, args, now=_NOW
+        )
 
     return invoke
 
@@ -93,7 +95,7 @@ async def test_both_private_entries_dispatch_through_the_same_toolbox(
 ) -> None:
     from unittest.mock import Mock
 
-    from src.plugins.yawn_core.yawn_agent import private_toolbox
+    from src.plugins.yawn_core.yawn_agent.private import toolbox as private_toolbox
 
     _, qq_tools, _ = catalog
     qq = qq_tools.PrivateToolContext(
@@ -127,7 +129,7 @@ async def test_qq_world_time_still_uses_the_live_clock(
     from datetime import timedelta
     from types import SimpleNamespace
 
-    from src.plugins.yawn_core.yawn_agent import private_services
+    from src.plugins.yawn_core.yawn_agent.private import services as private_services
 
     _, qq_tools, _ = catalog
     live = _NOW + timedelta(days=1)

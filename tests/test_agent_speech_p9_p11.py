@@ -25,7 +25,7 @@ def _load_agent_modules() -> None:
 
 def test_p9_explicit_turn_is_answer_but_closure_stays_closed() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech_act import (
+    from src.plugins.yawn_core.yawn_agent.speech.act import (
         SPEECH_ACT_ANSWER,
         SPEECH_ACT_CLOSE,
         plan_speech_act,
@@ -50,7 +50,7 @@ def test_p9_explicit_turn_is_answer_but_closure_stays_closed() -> None:
 
 def test_p9_short_ack_does_not_expand_into_new_topic() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech_act import (
+    from src.plugins.yawn_core.yawn_agent.speech.act import (
         SPEECH_ACT_ACKNOWLEDGE,
         plan_speech_act,
         speech_act_instruction,
@@ -63,7 +63,7 @@ def test_p9_short_ack_does_not_expand_into_new_topic() -> None:
 
 def test_p10_turn_pressure_is_high_only_for_non_explicit_busy_group() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.turn_taking import (
+    from src.plugins.yawn_core.yawn_agent.group.turn_taking import (
         TURN_PRESSURE_HIGH,
         TURN_PRESSURE_LOW,
         plan_turn_taking,
@@ -99,7 +99,7 @@ def test_p10_turn_pressure_is_high_only_for_non_explicit_busy_group() -> None:
 
 def test_p10_prompt_compiles_act_and_turn_taking_only_in_volatile_tail() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.prompt import build_messages
+    from src.plugins.yawn_core.yawn_agent.prompts.group import build_messages
 
     context = {
         "group_id": 1,
@@ -130,8 +130,8 @@ def test_p10_prompt_compiles_act_and_turn_taking_only_in_volatile_tail() -> None
 
 def test_p11_scorecard_penalizes_assistant_boilerplate_and_reopened_close() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech_act import SPEECH_ACT_CLOSE
-    from src.plugins.yawn_core.yawn_agent.speech_scorecard import score_speech_output
+    from src.plugins.yawn_core.yawn_agent.speech.act import SPEECH_ACT_CLOSE
+    from src.plugins.yawn_core.yawn_agent.speech.scorecard import score_speech_output
 
     poor = score_speech_output(
         "好的！问题已经解决。如果你还有其他问题可以继续问我。",
@@ -150,15 +150,15 @@ def test_p11_scorecard_penalizes_assistant_boilerplate_and_reopened_close() -> N
 
 def test_p11_scorecard_suite_is_deterministic_and_ci_friendly() -> None:
     _load_agent_modules()
-    from src.plugins.yawn_core.yawn_agent.speech_act import (
+    from src.plugins.yawn_core.yawn_agent.group.turn_taking import TURN_PRESSURE_HIGH
+    from src.plugins.yawn_core.yawn_agent.speech.act import (
         SPEECH_ACT_ACKNOWLEDGE,
         SPEECH_ACT_ANSWER,
     )
-    from src.plugins.yawn_core.yawn_agent.speech_scorecard import (
+    from src.plugins.yawn_core.yawn_agent.speech.scorecard import (
         SpeechScenario,
         run_speech_scorecard,
     )
-    from src.plugins.yawn_core.yawn_agent.turn_taking import TURN_PRESSURE_HIGH
 
     result = run_speech_scorecard(
         [

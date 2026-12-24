@@ -29,22 +29,21 @@ if (
 ):
     nonebot.load_from_toml("pyproject.toml")
 
-from src.plugins.yawn_core.yawn_agent import (
-    capabilities,
+from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities, outbound
+from src.plugins.yawn_core.yawn_agent.group import (
     collector,
     conversation,
-    outbound,
     proactive,
-    speech,
-    tools,
     turn_intake,
 )
-from src.plugins.yawn_core.yawn_agent.message_parser import (
+from src.plugins.yawn_core.yawn_agent.group.messages import (
     NormalizedMessage,
     SegmentNode,
 )
+from src.plugins.yawn_core.yawn_agent.speech import plan as speech
+from src.plugins.yawn_core.yawn_agent.tools import executor as tools
 
-dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.dialogue")
+dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.dialogue")
 orm_base = importlib.import_module("nonebot_plugin_orm")
 config_models = importlib.import_module(
     "src.plugins.yawn_core.data_models.group_agent_config"

@@ -19,10 +19,10 @@ import pytest
 import test_private_agent  # noqa: F401 - 先初始化 nonebot 并加载插件
 
 _PKG = "src.plugins.yawn_core"
-kits = importlib.import_module(f"{_PKG}.yawn_agent.computer_kits")
-computer = importlib.import_module(f"{_PKG}.yawn_agent.private_computer")
-policy = importlib.import_module(f"{_PKG}.yawn_agent.sandbox_policy")
-ptools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
+kits = importlib.import_module(f"{_PKG}.yawn_agent.sandbox.computer_kits")
+computer = importlib.import_module(f"{_PKG}.yawn_agent.private.computer")
+policy = importlib.import_module(f"{_PKG}.yawn_agent.sandbox.policy")
+ptools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
 
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"

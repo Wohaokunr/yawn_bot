@@ -22,9 +22,10 @@ async def test_verified_link_resolves_only_personal_facts_on_live_turn(  # noqa:
 ) -> None:
     from src.plugins.yawn_core.data_models.agent_memory import AgentMemory
     from src.plugins.yawn_core.data_models.memory_account import MemoryAccount
-    from src.plugins.yawn_core.yawn_agent import account_binding as binding
-    from src.plugins.yawn_core.yawn_agent import memory_link, private_memory
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.memory import account_binding as binding
+    from src.plugins.yawn_core.yawn_agent.memory import link as memory_link
+    from src.plugins.yawn_core.yawn_agent.private import memory as private_memory
 
     monkeypatch.setenv("PRIVATE_AGENT_DATA_DIR", str(tmp_path / "qq"))
     memory_link.reset()
@@ -146,8 +147,8 @@ async def test_binding_expiration_and_cancellation(
 
     from src.plugins.yawn_core.data_models.memory_account import MemoryAccount
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import account_binding as binding
-    from src.plugins.yawn_core.yawn_agent import commands
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import commands
+    from src.plugins.yawn_core.yawn_agent.memory import account_binding as binding
 
     await _db_tables(chat, MemoryAccount)
     monkeypatch.setattr(binding, "_pending", {})
@@ -203,7 +204,7 @@ async def test_binding_expiration_and_cancellation(
 def test_verification_codes_stay_out_of_quotes_groups_and_logs() -> None:
     from test_private_agent import _private_event
 
-    from src.plugins.yawn_core.yawn_agent import commands
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import commands
     from src.yawn_telegram_adapter import (
         _contains_web_code,
         _private_command_description,

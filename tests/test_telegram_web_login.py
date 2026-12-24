@@ -39,15 +39,17 @@ def _scope(user_id: int = TELEGRAM_ID, canonical: int = _STORAGE_ID) -> Any:
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
     identity = ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(user_id))
-    return TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(identity, canonical))
+    return TelegramTextHistoryKey(
+        12, agent_identity.TelegramPrivateAgentIdentity(identity, canonical)
+    )
 
 
 @pytest_asyncio.fixture
@@ -58,11 +60,13 @@ async def web(
     from src.plugins.yawn_core.webui import auth, telegram_space_routes
     from src.plugins.yawn_core.webui.app import register
     from src.plugins.yawn_core.webui.config import config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
@@ -294,7 +298,9 @@ async def test_browser_rate_limit_and_logout_use_the_separate_session(
     web: tuple[AsyncClient, Any, list[Request], Any],
 ) -> None:
     from src.plugins.yawn_core.webui import auth
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
 
     client, _, _, _ = web
     code = telegram_web_login.logins.issue(_scope())
@@ -316,7 +322,7 @@ async def test_browser_rate_limit_and_logout_use_the_separate_session(
 
 
 def test_codes_expire_rotate_and_are_single_use(platform: Any) -> None:  # noqa: ARG001 - plugin
-    from src.plugins.yawn_core.yawn_agent.telegram_web_login import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.web_login import (
         CODE_SECONDS,
         TelegramWebLogins,
     )
@@ -336,7 +342,9 @@ def test_codes_expire_rotate_and_are_single_use(platform: Any) -> None:  # noqa:
 
 
 async def _login_space(client: AsyncClient) -> str:
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
 
     code = telegram_web_login.logins.issue(_scope())
     assert code is not None
@@ -352,9 +360,13 @@ async def test_task_buttons_use_the_signed_in_private_agenda_and_exact_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.plugins.yawn_core.data_models.timeutil import beijing_now
-    from src.plugins.yawn_core.yawn_agent import telegram_private_agenda as tasks
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
-    from src.plugins.yawn_core.yawn_agent.tool_args import ToolError
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agenda as tasks,
+    )
+    from src.plugins.yawn_core.yawn_agent.tools.args import ToolError
 
     now = 0
     monkeypatch.setattr(
@@ -410,7 +422,9 @@ async def test_reenabling_a_private_chat_cannot_revive_a_code_or_cookie(
     from src.plugins.yawn_core import telegram_private_access as access
     from src.plugins.yawn_core.webui import telegram_private_access as admin
     from src.plugins.yawn_core.webui.auth import Session
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
 
     monkeypatch.setattr(admin, "get_session", chat.factory)
     monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_REQUIRE_START", "1")
@@ -456,7 +470,9 @@ async def test_current_telegram_owner_can_disable_exactly_one_approved_sticker(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_login as telegram_web_login,
+    )
 
     client, bot, sent, complete = web
     random_token = telegram_web_login.secrets.token_urlsafe
@@ -592,8 +608,10 @@ async def test_private_login_alert_status_and_exact_confirmed_session_exit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_web_account as account
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login as login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        web_account as account,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import web_login as login
 
     client, bot, sent, complete = web
     monkeypatch.setenv("YAWN_TELEGRAM_PRIVATE_PILOT_PROFILE_ROOT", str(tmp_path))
@@ -644,7 +662,7 @@ async def test_private_login_alert_status_and_exact_confirmed_session_exit(
 async def test_exit_is_scoped_to_exact_credentials_and_stops_pending_redemption(
     platform: Any,  # noqa: ARG001
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_web_login as login
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import web_login as login
 
     now = 0
     store = login.TelegramWebLogins(clock=lambda: now)

@@ -18,7 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
-from src.plugins.yawn_core.yawn_agent.emotion import (
+from src.plugins.yawn_core.yawn_agent.speech.emotion import (
     EMOTION_HALF_LIFE_MINUTES,
     emotion_context_state,
     emotion_public_state,
@@ -40,8 +40,8 @@ def test_dynamic_emotion_starts_neutral_and_keeps_prompt_sparse() -> None:
 
 
 def test_only_declared_reply_stance_changes_emotion() -> None:
-    from src.plugins.yawn_core.yawn_agent.speech import speech_plan_from_text
-    from src.plugins.yawn_core.yawn_agent.speech_rhythm import declared_emotion
+    from src.plugins.yawn_core.yawn_agent.speech.plan import speech_plan_from_text
+    from src.plugins.yawn_core.yawn_agent.speech.rhythm import declared_emotion
 
     for body in (
         "垃圾回收为什么慢",
@@ -109,8 +109,8 @@ async def test_group_listener_never_interprets_member_words_as_emotion(
 ) -> None:
     from types import SimpleNamespace
 
-    from src.plugins.yawn_core.yawn_agent import agent
-    from src.plugins.yawn_core.yawn_agent.message_parser import (
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import agent
+    from src.plugins.yawn_core.yawn_agent.group.messages import (
         NormalizedMessage,
         SegmentNode,
     )
@@ -187,7 +187,7 @@ async def test_privacy_opt_out_stops_emotion_update_before_message_parse(
 ) -> None:
     from types import SimpleNamespace
 
-    from src.plugins.yawn_core.yawn_agent import agent
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import agent
 
     config = SimpleNamespace(enabled=True, emotion_state={})
     parsed = False

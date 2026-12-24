@@ -29,17 +29,17 @@ async def test_notebook_search_limit_and_directory_are_separately_owner_bound(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer as qq
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        handoff_tools,
+        worker_tools,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_handoff_tools import (
-        is_handoff_tool_request,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_notes import run_scoped_notes
-    from src.plugins.yawn_core.yawn_agent.telegram_private_worker_tools import (
-        bind_scoped_worker_notes,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.notes import (
+        run_scoped_notes,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as qq
 
     monkeypatch.setattr(boot, "_utc_now", lambda: _NOW)
     matcher, ask, _ = await _client(pilot, chat, monkeypatch, tmp_path)
@@ -72,9 +72,9 @@ async def test_notebook_search_limit_and_directory_are_separately_owner_bound(
         assert (await ask(narrow, "notes", args))["result"] == {
             key: expected[key] for key in ("notes", "matched")
         }
-        assert not is_handoff_tool_request(full)
-        assert not is_handoff_tool_request(narrow)
-        worker = bind_scoped_worker_notes(
+        assert not handoff_tools.is_handoff_tool_request(full)
+        assert not handoff_tools.is_handoff_tool_request(narrow)
+        worker = worker_tools.bind_scoped_worker_notes(
             tmp_path,
             _scope("12"),
             keyword=term,
@@ -105,8 +105,7 @@ async def test_combined_prefs_are_atomic_and_keep_private_opt_ins(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.private_organizer import set_chat_prefs
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         TelegramPrivateRecord,
         handle_telegram_chat_prefs,
@@ -114,6 +113,7 @@ async def test_combined_prefs_are_atomic_and_keep_private_opt_ins(
         read_telegram_private_record,
         update_telegram_reply_length,
     )
+    from src.plugins.yawn_core.yawn_agent.private.organizer import set_chat_prefs
 
     key = _scope("12")
     assert provision_telegram_private_profile(
@@ -185,7 +185,7 @@ async def test_combined_prefs_are_atomic_and_keep_private_opt_ins(
                 {"action": "set", "emoji": "none", "birthday": "14-32"},
             )
         )["ok"]
-        dupe = "/聊天偏好 组合 主动消息 开启；主动提议 关闭"
+        dupe = "/聊天偏好 组合 主动消息 开启；主动消息 关闭"
         assert "用法" in handle_telegram_chat_prefs(tmp_path, key, dupe, mid + 1)
         assert read() == saved
         native = "/聊天偏好 组合 免打扰开始 23:15；早安 09:30"
@@ -210,15 +210,15 @@ async def test_completion_stamp_matches_qq_without_legacy_guess(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer as qq
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
         update_telegram_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as qq
 
     key = _scope("12")
     clock = [_NOW]
@@ -291,11 +291,11 @@ async def test_owner_literal_args_use_original_schema_not_another_tool_or_scope(
 ) -> None:
     import json
 
-    from src.plugins.yawn_core.yawn_agent.private_tools import TOOLS_BY_NAME
-    from src.plugins.yawn_core.yawn_agent.telegram_organizer_args import _FIELDS
-    from src.plugins.yawn_core.yawn_agent.telegram_private_handoff_tools import (
-        is_handoff_tool_request,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.organizer_args import (
+        _FIELDS,
     )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import handoff_tools
+    from src.plugins.yawn_core.yawn_agent.private.tools import TOOLS_BY_NAME
 
     assert set(_FIELDS) == {"notes", "todos", "mood", "chat_prefs"}
     for name, by_action in _FIELDS.items():
@@ -321,7 +321,7 @@ async def test_owner_literal_args_use_original_schema_not_another_tool_or_scope(
 
     try:
         note = {"action": "add", "content": "摘抄：茶", "tag": "《图书【上】》"}
-        assert not is_handoff_tool_request(command("notes", note))
+        assert not handoff_tools.is_handoff_tool_request(command("notes", note))
         assert (await use("notes", note))["result"]["saved"]["tag"] == note["tag"]
         listing = {"action": "list", "keyword": "茶", "tag": note["tag"], "limit": 1}
         result = (await use("notes", listing, "附上笔记总数和全部标签："))["result"]

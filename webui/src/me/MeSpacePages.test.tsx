@@ -97,7 +97,7 @@ describe("我的空间 2.0", () => {
       if (path === "/me/assistant/moods" && method === "GET") return ok({ items: [], week: { days: 7, count: 0, average: null, averageLabel: null, trend: null }, month: { days: 30, count: 0, average: null, averageLabel: null, trend: null }, scores: {}, limit: 120 });
       if (path === "/me/assistant/moods" && method === "POST") return ok({ items: [{ index: 0, at: "2026-11-04 09:00", score: 5, label: "很好", note: "" }], week: { days: 7, count: 1, average: 5, averageLabel: "很好", trend: "flat" }, month: { days: 30, count: 1, average: 5, averageLabel: "很好", trend: "flat" }, scores: {}, limit: 120 });
       if (path === "/me/chat") return ok(CHAT);
-      if (path === "/me/chat/prefs") return ok({ ...CHAT, prefs: { ...CHAT.prefs, callMe: "小猫" } });
+      if (path === "/me/chat/prefs") return ok({ ...CHAT, prefs: { ...CHAT.prefs, ...JSON.parse(String(init?.body)) } });
       if (path === "/me/chat/pause") return ok({ ...CHAT, agent: { ...CHAT.agent, paused: true } });
       if (path === "/me/offers" && method === "GET") return ok(OFFERS);
       if (path === "/me/offers" && method === "PATCH") return ok({ ...OFFERS, on: false, ownChoice: true });
@@ -206,7 +206,8 @@ describe("我的空间 2.0", () => {
     renderAt("/me/chat");
     fireEvent.click(await screen.findByRole("button", { name: /干脆利落/ }));
     await waitFor(() => expect(state.api).toHaveBeenCalledWith("/me/chat/prefs", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ replyLength: "short", emoji: "none", proactive: false }) })));
-    expect(screen.getByRole("button", { name: /刚刚好/ })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("已关闭「允许 Bot 主动找你」")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /干脆利落/ })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("gives the werewolf record a title and filters recent games", async () => {

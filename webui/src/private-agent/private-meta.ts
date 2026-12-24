@@ -232,7 +232,7 @@ export function offerReasonColor(reason: string | null | undefined): string {
   if (reason === "ok") return "green";
   if (reason === "backoff") return "red";
   if (["env_off", "agent_off", "policy_off", "not_listed", "blocked"].includes(reason)) return "default";
-  if (["user_off", "paused", "snoozed", "unanswered", "not_friend"].includes(reason)) return "orange";
+  if (["user_off", "proactive_off", "paused", "snoozed", "unanswered", "not_friend", "friend_unknown"].includes(reason)) return "orange";
   return "blue";
 }
 
@@ -240,6 +240,7 @@ export function offerStatusColor(status: string | null | undefined, outcome?: st
   if (outcome === "accepted") return "green";
   if (outcome === "declined") return "orange";
   if (status === "failed") return "red";
+  if (status === "delivery_unknown") return "orange";
   if (status === "sent") return "blue";
   return "default";
 }
@@ -262,6 +263,7 @@ export const OFFER_DROP_LABELS: Record<string, string> = {
   cooldown: "最近问过，冷却中",
   low_score: "分数不够",
   duplicate: "重复",
+  limit: "本轮优先考虑其他事项",
 };
 
 /** 白名单/屏蔽名单输入：逗号、空格、换行分隔的 QQ 号。 */

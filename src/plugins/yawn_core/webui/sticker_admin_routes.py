@@ -14,8 +14,16 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from ..yawn_agent import sticker_archive, sticker_health, sticker_insights
-from ..yawn_agent.sticker_library import (
+from ..yawn_agent.stickers import (
+    archive as sticker_archive,
+)
+from ..yawn_agent.stickers import (
+    health as sticker_health,
+)
+from ..yawn_agent.stickers import (
+    insights as sticker_insights,
+)
+from ..yawn_agent.stickers.library import (
     StickerError,
     all_packs,
     all_stickers,
@@ -34,7 +42,7 @@ from ..yawn_agent.sticker_library import (
     update_pack,
     update_sticker,
 )
-from ..yawn_agent.sticker_policy import (
+from ..yawn_agent.stickers.policy import (
     dismiss_miss,
     forget_stats,
     load_settings,

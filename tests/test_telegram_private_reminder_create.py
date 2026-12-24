@@ -33,8 +33,8 @@ def _event(text: str, mid: int) -> Event:
 async def test_configured_private_matcher_creates_original_one_time_reminder_once(
     pilot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -92,14 +92,19 @@ async def test_configured_private_matcher_creates_original_one_time_reminder_onc
 def test_owner_can_cancel_pending_but_not_already_claimed_reminder(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_schedule
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_reminder_record,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_reminders import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.reminders import (
         handle_telegram_private_reminder as command,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own, other = key(), key(native_id="24")
@@ -141,11 +146,11 @@ async def test_registered_recurring_reminder_rearms_and_can_be_cancelled(
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_reminders import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.reminders import (
         dispatch_telegram_private_reminders,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -200,11 +205,11 @@ async def test_registered_snooze_keeps_qq_recurrence_and_shows_scoped_history(
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_reminders import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.reminders import (
         dispatch_telegram_private_reminders,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -252,11 +257,11 @@ async def test_registered_advanced_rule_uses_qq_parser_and_delivery_limits(
 ) -> None:
     from test_telegram_private_sticker_command import _scope
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_reminders import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.reminders import (
         dispatch_telegram_private_reminders,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot
@@ -307,15 +312,16 @@ async def test_registered_advanced_rule_uses_qq_parser_and_delivery_limits(
 def test_edit_keeps_agent_consent_and_rejects_cross_scope_and_invalid_content(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import reminders
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -356,9 +362,9 @@ def test_edit_keeps_agent_consent_and_rejects_cross_scope_and_invalid_content(
 async def test_native_private_agent_crud_lifecycle(
     pilot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import reminders
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     build, enable, sent, bot = pilot

@@ -22,7 +22,9 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 agent_routes = importlib.import_module("src.plugins.yawn_core.webui.agent")
-tracing = importlib.import_module("src.plugins.yawn_core.yawn_agent.execution_trace")
+tracing = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.runtime.execution_trace"
+)
 audit_models = importlib.import_module("src.plugins.yawn_core.data_models.agent_audit")
 
 

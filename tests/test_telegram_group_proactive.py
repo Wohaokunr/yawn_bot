@@ -27,19 +27,35 @@ __all__ = ["capture_db", "core"]
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scenario",
-    ["sent", "off", "withdrawn", "inactive", "model_wait", "followup", "followup_off"],
+    [
+        "sent",
+        "off",
+        "withdrawn",
+        "inactive",
+        "newer",
+        "quota",
+        "model_wait",
+        "followup",
+        "followup_off",
+    ],
 )
 async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, PLR0915
     capture_db: Any, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        proactive as telegram_group_proactive,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import (
         conversation,
         proactive,
         proactive_policy,
-        telegram_group_dialogue,
-        telegram_group_proactive,
     )
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group.participation import pause
+    from src.plugins.yawn_core.yawn_agent.group.participation.timing import Pace
 
     _, db, models, _ = capture_db
     adapter, bot = _bot()
@@ -60,8 +76,10 @@ async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, 
         "TELEGRAM_GROUP_AGENT_SHORT_CONVERSATION", "1" if followup else "0"
     )
     monkeypatch.setattr(conversation, "CONVERSATION_DIRECT_QUIET_SECONDS", 0.01)
-    monkeypatch.setattr(telegram_group_proactive, "_probes", OrderedDict())
-    monkeypatch.setattr(proactive_policy.random, "random", lambda: 0.0)
+    monkeypatch.setattr(pause, "_probes", OrderedDict())
+    monkeypatch.setattr(pause, "MIN_PAUSE", 0)
+    monkeypatch.setattr(Pace, "pause", property(lambda _self: 0.0))
+    monkeypatch.setattr(proactive_policy, "episode_roll", lambda *_: 0.0)
 
     @asynccontextmanager
     async def session() -> AsyncIterator[Any]:
@@ -113,6 +131,8 @@ async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, 
         combined = json.dumps(messages, ensure_ascii=False)
         assert ("第一手放哪里" if prompts else "刚讲到残局") in combined
         assert "围棋讨论" in combined
+        assert "当前是 Telegram 群" in combined
+        assert "QQ 原生表达" not in combined
         assert "QQ隔离" not in combined and "他Bot隔离" not in combined
         is_followup = bool(prompts)
         prompts.append(combined)
@@ -123,6 +143,18 @@ async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, 
             return '{"action":"speak","text":"我会先从角落试一手。"}'
         if scenario == "withdrawn":
             monkeypatch.setenv("TELEGRAM_GROUP_AGENT_ACTIVE_INTERJECTION", "0")
+        if scenario == "newer":
+            db.add(
+                msg(
+                    **{**template, "received_at": now_beijing()},
+                    message_id=31,
+                    normalized_text="我已经答过了",
+                )
+            )
+            await db.commit()
+        if scenario == "quota":
+            cfg.daily_limit = 0
+            await db.commit()
         if scenario == "model_wait":
             return '{"action":"wait","reason":"先听他们说完"}'
         return '{"action":"speak","text":"这盘残局可以先看劫争。"}'
@@ -140,8 +172,10 @@ async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, 
     raw = _group_update("刚讲到残局")
     raw["message"]["message_id"] = 30
     await bot.handle_event(Event.parse_event(raw))
+    if task := pause._waiting.get(-8):
+        await asyncio.wait_for(task, timeout=2)
     sent = scenario == "sent" or followup
-    assert bool(prompts) is (sent or scenario in {"withdrawn", "model_wait"})
+    assert bool(prompts) is (scenario not in {"off", "inactive"})
     assert delivered == (["这盘残局可以先看劫争。"] if sent else [])
     bot_rows = (await db.scalars(select(msg).where(msg.role == "bot"))).all()
     assert [row.normalized_text for row in bot_rows] == delivered
@@ -165,6 +199,8 @@ async def test_actual_group_matcher_reuses_active_participation(  # noqa: C901, 
     elif scenario == "sent":
         assert cfg.proactive_count == 1
         await bot.handle_event(Event.parse_event(raw))
+        if task := pause._waiting.get(-8):
+            await asyncio.wait_for(task, timeout=2)
         assert len(prompts) == len(delivered) == 1
     else:
         assert not cfg.proactive_count

@@ -46,10 +46,11 @@ def _receipt(*rows: dict[str, Any], **overrides: Any) -> dict[str, Any]:
 @pytest.fixture
 def artifact_fixture(wire: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import private_delivery, sandbox_client
-    from src.plugins.yawn_core.yawn_agent.telegram_private_artifacts import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.artifacts import (
         telegram_private_artifact_sender,
     )
+    from src.plugins.yawn_core.yawn_agent.private import delivery as private_delivery
+    from src.plugins.yawn_core.yawn_agent.sandbox import client as sandbox_client
 
     outbound, calls, replies = wire
     event = Event.parse_event(_update("Send the results"))
@@ -303,7 +304,7 @@ async def test_confirmed_artifact_cannot_be_sent_twice_by_duplicate_marker(
 async def test_background_document_uses_native_receipt_without_sending_replaced_file(
     artifact_fixture: SimpleNamespace, *, changed: bool,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_artifacts import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.artifacts import (
         capture_background_artifact,
         send_background_artifact,
     )

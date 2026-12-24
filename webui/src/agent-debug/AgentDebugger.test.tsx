@@ -21,6 +21,17 @@ vi.mock("../api", () => ({
 }));
 
 import { AgentDebugger } from "./AgentDebugger";
+import { TraceHumanSummary } from "./TraceEventInspector";
+
+it("区分获得判断机会和实际发言", () => {
+  const event = {
+    ...detail("trace-old-0002").events[0], phase: "policy", label: "发言时机",
+    output: { gate: "sample", people: 3, turns: 5, bot_turns: 1, pause_s: 12, probability: 0.125 },
+  };
+  render(<TraceHumanSummary event={event} />);
+  expect(screen.getByText(/最近 3 位群友说了 5 轮/)).toBeTruthy();
+  expect(screen.getByText(/12.5%，未抽中，继续听/)).toBeTruthy();
+});
 
 const summaries: AgentExecutionTraceSummary[] = [
   {

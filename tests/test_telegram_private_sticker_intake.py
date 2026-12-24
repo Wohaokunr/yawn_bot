@@ -50,14 +50,14 @@ async def collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[Any, dict[str, str], Path, AsyncMock, list[Request]]]:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import sticker_intake
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_sticker_intake as collect,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_intake as collect,
     )
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_core.yawn_agent.stickers import intake as sticker_intake
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _, bot = pilot
@@ -109,7 +109,7 @@ async def test_explicit_collection_saves_labels_to_own_review_queue(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
     tmp_path: Path,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.sticker_library import (
+    from src.plugins.yawn_core.yawn_agent.stickers.library import (
         read_scoped_private_stickers,
     )
 
@@ -221,7 +221,7 @@ async def test_failed_collection_has_no_index_change_or_orphan_photo(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import sticker_library
+    from src.plugins.yawn_core.yawn_agent.stickers import library as sticker_library
 
     bot, _, index, download, sent = collection
     original = index.read_bytes()
@@ -293,7 +293,7 @@ def _collect_native_sticker(*, animated: bool = False) -> dict[str, Any]:
 async def test_real_static_sticker_is_converted_and_uses_existing_photo_send(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.sticker_meta import image_info
+    from src.plugins.yawn_core.yawn_agent.stickers.meta import image_info
 
     bot, _, index, download, sent = collection
     download.return_value = _WEBP
@@ -375,8 +375,8 @@ async def test_animated_native_sticker_is_not_downloaded_without_codec(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_sticker_intake as intake,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_intake as intake,
     )
 
     monkeypatch.setattr(intake, "tgs_renderer_available", AsyncMock(return_value=False))
@@ -392,11 +392,11 @@ async def test_animated_native_sticker_is_not_downloaded_without_codec(
 async def test_real_animated_tgs_uses_shared_review_and_gif_send(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_transcode import (
-        tgs_renderer_available,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_transcode,
     )
 
-    if not await tgs_renderer_available():
+    if not await sticker_transcode.tgs_renderer_available():
         pytest.skip("optional rlottie and ffmpeg absent")
     bot, _, index, download, sent = collection
     data = gzip.compress(json.dumps(_tgs_document()).encode())
@@ -444,21 +444,21 @@ async def test_real_animated_tgs_uses_shared_review_and_gif_send(
 
 
 def test_tgs_vector_input_bounds_and_external_assets() -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_tgs_renderer import _vector_document
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import tgs_renderer
 
     def gz(doc: dict[str, Any]) -> bytes:
         return gzip.compress(json.dumps(doc).encode())
 
     doc = _tgs_document()
-    assert _vector_document(gz(doc)) is not None
-    assert _vector_document(gz({**doc, "op": 181})) is None
-    assert _vector_document(gz({**doc, "w": 1024})) is None
-    assert _vector_document(gz({**doc, "padding": "a" * 600_000})) is None
+    assert tgs_renderer._vector_document(gz(doc)) is not None
+    assert tgs_renderer._vector_document(gz({**doc, "op": 181})) is None
+    assert tgs_renderer._vector_document(gz({**doc, "w": 1024})) is None
+    assert tgs_renderer._vector_document(gz({**doc, "padding": "a" * 600_000})) is None
     assert (
-        _vector_document(gz({**doc, "assets": [{"p": "https://example.invalid/a"}]}))
+        tgs_renderer._vector_document(gz({**doc, "assets": [{"p": "https://example.invalid/a"}]}))
         is None
     )
-    assert _vector_document(gz({**doc, "layers": [{"ty": 2}]})) is None
+    assert tgs_renderer._vector_document(gz({**doc, "layers": [{"ty": 2}]})) is None
 
 
 @pytest.fixture
@@ -496,7 +496,7 @@ async def test_native_vp9_sticker_uses_the_existing_gif_library_and_send(
     collection: tuple[Any, dict[str, str], Path, AsyncMock, list[Request]],
     native_webm: bytes,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.sticker_meta import image_info
+    from src.plugins.yawn_core.yawn_agent.stickers.meta import image_info
 
     bot, _, index, download, sent = collection
     update = _collect_native_sticker()
@@ -571,8 +571,8 @@ def test_probe_rejects_nonsticker_video_details(
     duration: float,
     extra_tracks: list[dict[str, Any]],
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_transcode import (
-        _is_video_sticker,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_transcode,
     )
 
     video = {
@@ -586,4 +586,4 @@ def test_probe_rejects_nonsticker_video_details(
         "streams": [{**video, **change}, *extra_tracks],
         "format": {"duration": duration},
     }
-    assert not _is_video_sticker(json.dumps(details).encode())
+    assert not sticker_transcode._is_video_sticker(json.dumps(details).encode())

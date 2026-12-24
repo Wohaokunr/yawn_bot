@@ -16,21 +16,23 @@ _NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 
 @pytest.fixture
 def run(catalog: Any) -> Any:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramPrivateTextHistory,
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_turn import (
         run_telegram_private_text_with_history,
     )
 
     _, tools, chat = catalog
 
     async def invoke(complete: Any, *, target: Any = chat) -> Any:
-        key = TelegramTextHistoryKey(12, TelegramPrivateAgentIdentity(target, -170))
+        key = TelegramTextHistoryKey(
+            12, agent_identity.TelegramPrivateAgentIdentity(target, -170)
+        )
         return await run_telegram_private_text_with_history(
             key,
             TelegramPrivateTextHistory(),
@@ -53,6 +55,8 @@ def _call(call_id: str, name: str, args: str) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_model_can_open_use_and_answer_without_history(run: Any) -> None:
+    from src.plugins.yawn_core.yawn_agent.private.prompt import PRIVATE_SHARED_ROLE
+
     choices: list[str] = []
     responses = iter(
         [
@@ -83,7 +87,7 @@ async def test_model_can_open_use_and_answer_without_history(run: Any) -> None:
         if len(choices) == 1:
             assert len(transcript) == 1
             assert "Telegram 私聊" in messages[0]["content"]
-            assert "不是客服也不是搜索框" in messages[0]["content"]
+            assert PRIVATE_SHARED_ROLE in messages[0]["content"]
             assert "QQ群" not in messages[0]["content"]
             assert [tool["function"]["name"] for tool in tools] == [
                 "open_tools",
@@ -155,20 +159,20 @@ async def test_regular_turn_uses_shared_history_without_qq_anchor(
     catalog: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import private_cache
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramPrivateTextHistory,
         TelegramTextHistoryKey,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_turn import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_turn import (
         run_telegram_private_text_with_history,
     )
+    from src.plugins.yawn_core.yawn_agent.private import cache as private_cache
 
     _, _, chat = catalog
-    user = TelegramPrivateAgentIdentity(chat, -170)
+    user = agent_identity.TelegramPrivateAgentIdentity(chat, -170)
     key = TelegramTextHistoryKey(12, user)
     other_bot = TelegramTextHistoryKey(13, user)
     history = TelegramPrivateTextHistory()

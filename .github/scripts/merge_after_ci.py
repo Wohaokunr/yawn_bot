@@ -91,8 +91,8 @@ MANUAL_FILES = frozenset(
         "tools/history_secret_audit.py",
         "tests/test_production_deployment_control_plane.py",
         "src/plugins/yawn_core/command_identity.py",
-        "src/plugins/yawn_core/yawn_agent/telegram_private_agent_identity.py",
-        "src/plugins/yawn_core/yawn_agent/telegram_private_text_pilot.py",
+        "src/plugins/yawn_core/yawn_agent/adapters/telegram/private/agent_identity.py",
+        "src/plugins/yawn_core/yawn_agent/adapters/telegram/private/text_pilot.py",
         "src/yawn_telegram_adapter.py",
     }
 )
@@ -237,6 +237,9 @@ def _needs_manual_review(path: str) -> bool:
     return (
         path.startswith(MANUAL_PREFIXES)
         or path in MANUAL_FILES
+        or path.startswith(
+            "src/plugins/yawn_core/yawn_agent/adapters/telegram/private/pilot_"
+        )
         or name in MANUAL_FILES
         or any(part in {"migration", "migrations", "alembic"} for part in directories)
         or any(part in {"auth", "permissions", "security"} for part in directories)

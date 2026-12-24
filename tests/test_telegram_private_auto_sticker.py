@@ -34,16 +34,16 @@ async def test_collected_sticker_is_reviewed_and_selected_by_the_same_agent_turn
     pilot: Any, chat: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: "Path"
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_auto_sticker as auto,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        auto_sticker as auto,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_sticker_intake as intake,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_intake as intake,
     )
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _, bot = pilot
@@ -160,11 +160,13 @@ async def test_explicit_private_sticker_tool_only_sends_requested_asset(  # noqa
     from test_telegram_private_sticker_search_turn import _call
 
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import telegram_private_auto_sticker as auto
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        auto_sticker as auto,
     )
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, _, bot = pilot

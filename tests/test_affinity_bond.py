@@ -214,8 +214,8 @@ def test_offer_interval_factor_by_initiative():
 
 
 def test_private_offers_next_due_uses_factor_unless_user_set_interval():
-    po = importlib.import_module(f"{_PKG}.yawn_agent.private_offers")
-    policy = importlib.import_module(f"{_PKG}.yawn_agent.private_offer_policy")
+    po = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.gates")
+    policy = importlib.import_module(f"{_PKG}.yawn_agent.private.proactive.policy")
     settings = policy.OfferSettings()
     record: dict = {}
     last = DAY - timedelta(hours=1)
@@ -568,9 +568,9 @@ async def test_tool_views_and_fortune_action(maker):
 
 
 def test_moment_tool_registered_blocked_in_wake_and_in_checkin_family():
-    registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
-    wake = importlib.import_module(f"{_PKG}.yawn_agent.schedule_wake")
-    handlers = importlib.import_module(f"{_PKG}.yawn_agent.tool_handlers")
+    registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
+    wake = importlib.import_module(f"{_PKG}.yawn_agent.schedule.wake")
+    handlers = importlib.import_module(f"{_PKG}.yawn_agent.tools.handlers")
     defs = {d.name: d for d in registry.TOOL_DEFINITIONS} if hasattr(registry, "TOOL_DEFINITIONS") else None
     if defs is not None:
         assert defs["affinity_moment"].family == "checkin"
@@ -579,15 +579,15 @@ def test_moment_tool_registered_blocked_in_wake_and_in_checkin_family():
 
 
 def test_group_prompt_adds_affinity_guidance_only_with_fields():
-    prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompt")
-    sections = importlib.import_module(f"{_PKG}.yawn_agent.prompt_sections")
+    prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompts.group")
+    sections = importlib.import_module(f"{_PKG}.yawn_agent.prompts.sections")
     assert prompt._has_affinity_fields([{"user_id": 1, "title": "点头之交"}])
     assert not prompt._has_affinity_fields([{"user_id": 1, "overall": "面熟"}])
     assert "core.affinity_guidance" in {s.id for s in sections.SECTIONS}
 
 
 def test_private_tool_schema_has_new_actions():
-    tools = importlib.import_module(f"{_PKG}.yawn_agent.private_tools")
+    tools = importlib.import_module(f"{_PKG}.yawn_agent.private.tools")
     affinity_tool = tools.TOOLS_BY_NAME["affinity"]
     enum = affinity_tool.parameters["action"]["enum"] if hasattr(affinity_tool, "parameters") else None
     if enum is not None:
@@ -596,7 +596,7 @@ def test_private_tool_schema_has_new_actions():
 
 
 def test_private_context_splits_stable_and_today():
-    ctx_mod = importlib.import_module(f"{_PKG}.yawn_agent.private_context")
+    ctx_mod = importlib.import_module(f"{_PKG}.yawn_agent.private.context")
     record = store.empty_record()
     record["gifts_today"] = {"day": DAY.date().isoformat(), "names": ["苹果"]}
     store.save(USER, record)
@@ -610,7 +610,7 @@ def test_private_context_splits_stable_and_today():
 
 
 def test_private_task_daily_limit_grows_with_level():
-    tasks = importlib.import_module(f"{_PKG}.yawn_agent.private_tasks")
+    tasks = importlib.import_module(f"{_PKG}.yawn_agent.private.tasks")
     bridge = importlib.import_module(f"{_PKG}.private_chat_bridge")
     base = int(bridge.private_agent_config.private_agent_task_daily)
     perks.remember_points(USER, 700)

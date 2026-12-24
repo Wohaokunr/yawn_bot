@@ -1,6 +1,5 @@
 """Telegram 群定时提醒。每次请求重新鉴权，只管理当前群。"""
 
-from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import GroupMessageEvent
 from nonebot.adapters.telegram.model import User
@@ -173,7 +172,7 @@ async def _create(  # noqa: PLR0913
         schedule=reminder._parse_schedule(when),
         target_type="group",
         target_user_id=None,
-        message=Message(MessageSegment.text(body)),
+        message=body,
         telegram_bot_id=bot_id,
         telegram_pin=pin,
         telegram_mentions=mentions,
@@ -263,7 +262,7 @@ async def _handle(
         else:
             try:
                 if argument.strip() == "确认":
-                    from .yawn_agent.telegram_group_schedule_tools import (
+                    from .yawn_agent.adapters.telegram.group.schedule_tools import (
                         confirm_group_schedule,
                     )
 
@@ -271,7 +270,7 @@ async def _handle(
                         bot, event, session, (user_id, group_id)
                     )
                 elif argument.strip().startswith("Agent "):
-                    from .yawn_agent.telegram_group_schedule_tools import (
+                    from .yawn_agent.adapters.telegram.group.schedule_tools import (
                         native_group_agent_schedule,
                     )
 

@@ -510,7 +510,7 @@ class Adapter(TelegramAdapter):
             return
         from nonebot_plugin_orm import get_session
 
-        from src.plugins.yawn_core.yawn_agent.telegram_group_capture import (
+        from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.capture import (
             GroupCaptureGrant,
             capture_telegram_group_message,
         )

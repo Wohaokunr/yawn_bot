@@ -1,12 +1,11 @@
-// 矩阵视图：关系最多的 N 位成员两两交叉，行=主体、列=客体；同社群相邻排列，
-// 对角线附近的色块团就是小圈子。格子颜色=类型色，深浅=置信度，多类型时拆分成条纹。
+// 有向记录按行指向列。无方向关系映射到两侧，共用同一条源记录。
 import { Empty, Segmented, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import type { AgentRelationGraph, AgentRelationItem } from "../types";
-import {
-  communityColor, detectCommunities, filterEdges, matrixMembers, memberProfiles,
-} from "./relation-analysis";
+import { communityColor, detectCommunities, memberNetwork } from "./analysis/network";
+import { matrixMembers, memberProfiles } from "./analysis/profiles";
+import { directionMark, SYMMETRIC_RELATION_TYPES } from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
@@ -14,27 +13,22 @@ const { Text } = Typography;
 export function RelationMatrixView({ ctx, graph }: { ctx: RelationsContext; graph: AgentRelationGraph }): React.JSX.Element {
   const [limit, setLimit] = useState(24);
   const [hover, setHover] = useState<{ row: number; col: number } | null>(null);
-  const filters = ctx.filters;
-
-  const edges = useMemo(() => filterEdges(graph.edges, {
-    types: filters.type ? new Set([filters.type]) : undefined,
-    source: filters.source || undefined,
-    minConfidence: filters.minConfidence ?? undefined,
-    maxConfidence: filters.maxConfidence ?? undefined,
-  }), [graph.edges, filters.type, filters.source, filters.minConfidence, filters.maxConfidence]);
-
+  const { edges } = graph;
   const members = useMemo(() => {
-    const communities = detectCommunities(graph.nodes.map((node) => node.userId), edges);
-    return matrixMembers(memberProfiles({ ...graph, edges }, communities), limit);
+    const communities = graph.meta.relationTruncated ? undefined : detectCommunities(memberNetwork(edges));
+    return matrixMembers(memberProfiles(graph, communities), limit);
   }, [graph, edges, limit]);
 
   const cells = useMemo(() => {
     const map = new Map<string, AgentRelationItem[]>();
+    const add = (key: string, edge: AgentRelationItem) => {
+      const bucket = map.get(key) ?? [];
+      if (!bucket.some((item) => item.type === edge.type)) bucket.push(edge);
+      map.set(key, bucket);
+    };
     for (const edge of edges) {
-      const key = `${edge.subjectUserId}>${edge.objectUserId}`;
-      const bucket = map.get(key);
-      if (bucket) bucket.push(edge);
-      else map.set(key, [edge]);
+      add(`${edge.subjectUserId}>${edge.objectUserId}`, edge);
+      if (SYMMETRIC_RELATION_TYPES.has(edge.type)) add(`${edge.objectUserId}>${edge.subjectUserId}`, edge);
     }
     return map;
   }, [edges]);
@@ -50,7 +44,7 @@ export function RelationMatrixView({ ctx, graph }: { ctx: RelationsContext; grap
   return (
     <div className="rel-matrix-view">
       <div className="rel-subbar">
-        <Text type="secondary" className="rel-small">点格子看两人的关系，同色圆点表示同一个圈子。</Text>
+        <Text type="secondary" className="rel-small">有向记录从行指向列，无方向关系在两侧显示。点击查看记录。</Text>
         <span className="rel-grow" />
         {graph.nodes.length > 16 && <Segmented
           size="small"
@@ -100,7 +94,7 @@ export function RelationMatrixView({ ctx, graph }: { ctx: RelationsContext; grap
                       <Tooltip
                         title={<div className="rel-matrix-tip">
                           {list.map((edge) => (
-                            <div key={edge.id}>{rowMember.name} → {colMember.name}：{edge.type} · {Math.round(edge.confidence * 100)}%{edge.note ? ` · ${edge.note}` : ""}</div>
+                            <div key={edge.id}>{rowMember.name} {directionMark(edge.type)} {colMember.name} · {relationTypeLabel(edge.type)} · {Math.round(edge.confidence * 100)}%{edge.note ? ` · ${edge.note}` : ""}</div>
                           ))}
                         </div>}
                       >
@@ -122,7 +116,7 @@ export function RelationMatrixView({ ctx, graph }: { ctx: RelationsContext; grap
       </div>
       <div className="rel-matrix-legend">
         {shownTypes.map((type) => (
-          <span key={type} className="rel-legend-item"><span className="rel-type-dot" style={{ background: relationTypeColor(type) }} />{type}</span>
+          <span key={type} className="rel-legend-item"><span className="rel-type-dot" style={{ background: relationTypeColor(type) }} />{relationTypeLabel(type)}</span>
         ))}
         <span className="rel-legend-item rel-matrix-legend-scale">
           浅<span className="rel-matrix-scale" aria-hidden="true" />深 = 置信度

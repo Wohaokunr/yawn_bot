@@ -30,7 +30,10 @@ async def test_native_group_executes_real_shared_tools_without_private_or_qq_sco
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     _, db, models, _ = capture_db
     adapter_type, bot = _bot()
@@ -135,8 +138,8 @@ async def _assert_group_moment_contract(moment: Any) -> None:
 
     from src.plugins.yawn_core import affinity_store
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import affinity
-    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.tools.executor import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import affinity
 
     args = {"kind": "up", "reason": "认真向我道谢"}
     assert (
@@ -196,19 +199,16 @@ async def test_native_account_write_and_explicit_public_search_share_real_servic
     from src.plugins.yawn_core.data_models.checkin_record import CheckinRecord
     from src.plugins.yawn_core.data_models.checkin_user import CheckinUser
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_business_tools import (
-        addressed_request,
-        business_bindings,
-    )
-    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import business_tools
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.reader import (
         telegram_group_reader,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import web
-    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
-    from src.plugins.yawn_core.yawn_agent.web_search_client import (
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tools.executor import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import web
+    from src.plugins.yawn_core.yawn_agent.web_search import policy
+    from src.plugins.yawn_core.yawn_agent.web_search.client import (
         FetchedPage,
         SearchHit,
         SearchResponse,
@@ -266,9 +266,9 @@ async def test_native_account_write_and_explicit_public_search_share_real_servic
         assert isinstance(event, GroupMessageEvent)
         message = incoming_from_telegram(event)
         assert message is not None
-        bindings = business_bindings(
+        bindings = business_tools.business_bindings(
             incoming=message,
-            request_text=addressed_request(text, ("小助手",)),
+            request_text=business_tools.addressed_request(text, ("小助手",)),
             group_id=-8,
             user_id=-5,
             allowed=admitted,
@@ -343,15 +343,15 @@ async def test_original_web_admin_policy_uses_live_telegram_role(  # noqa: PLR09
     from test_telegram_group_transport import _get_member_payload
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_capabilities import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.capabilities import (
         _web_admin,
         enabled_group_bindings,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import web
-    from src.plugins.yawn_core.yawn_agent.web_search_client import (
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import web
+    from src.plugins.yawn_core.yawn_agent.web_search import policy
+    from src.plugins.yawn_core.yawn_agent.web_search.client import (
         SearchHit,
         SearchResponse,
     )
@@ -447,11 +447,9 @@ async def test_original_web_admin_policy_uses_live_telegram_role(  # noqa: PLR09
 
 
 async def _check_fixed_group_filters(context: Any, outgoing: list[str]) -> None:
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.telegram_group_business_tools import (
-        _search_grant,
-    )
-    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import business_tools
+    from src.plugins.yawn_core.yawn_agent.tools.executor import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.web_search import policy
 
     args = {
         "query": "秋分", "site": "example.org", "exclude_sites": ["example.com"],
@@ -479,8 +477,8 @@ async def _check_fixed_group_filters(context: Any, outgoing: list[str]) -> None:
     assert "spent_today_yuan" not in result and "operators" in result
     assert result["quota"]["member_used"] == len(before)
     assert result["full_content"] is False
-    assert not _search_grant('搜索 {"query":"指定","query":"另一个"}')[0]
-    assert not _search_grant('搜索 {"query":"指定","unknown":true}')[0]
+    assert not business_tools._search_grant('搜索 {"query":"指定","query":"另一个"}')[0]
+    assert not business_tools._search_grant('搜索 {"query":"指定","unknown":true}')[0]
     body = {**args, "include_content": True}
     full = context("搜索 " + json.dumps(body, ensure_ascii=False))
     assert not (

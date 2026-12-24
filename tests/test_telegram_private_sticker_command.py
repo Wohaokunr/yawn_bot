@@ -70,14 +70,14 @@ def _scope(bot_id: str, user: int = TELEGRAM_ID, canonical: int = _STORAGE_ID) -
         IdentityKind,
         Platform,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agent_identity import (
-        TelegramPrivateAgentIdentity,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        agent_identity,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_history import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.history import (
         TelegramTextHistoryKey,
     )
 
-    actor = TelegramPrivateAgentIdentity(
+    actor = agent_identity.TelegramPrivateAgentIdentity(
         ChatIdentity(Platform.TELEGRAM, IdentityKind.USER, str(user)), canonical
     )
     return TelegramTextHistoryKey(int(bot_id), actor)
@@ -113,8 +113,8 @@ async def test_scoped_alias_sends_exactly_one_asset_through_registered_pilot(
     asset: tuple[bytes, str, str],
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
@@ -174,9 +174,7 @@ async def test_scoped_alias_sends_exactly_one_asset_through_registered_pilot(
 async def test_an_equal_name_in_another_library_cannot_send(
     wire: Any, assets: Path, wrong: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-        send_telegram_private_sticker,
-    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import sticker_send
 
     outbound, calls, replies = wire
     bot = outbound._bot
@@ -196,7 +194,7 @@ async def test_an_equal_name_in_another_library_cannot_send(
             (directory / "wave.png").write_bytes(_PNG)
             (directory / "index.json").symlink_to(foreign)
     replies.append(_success(_message(91, TELEGRAM_ID)))
-    await send_telegram_private_sticker(
+    await sticker_send.send_telegram_private_sticker(
         bot, _command(), scope, _QUERY, before_attempt=AsyncMock(return_value=True)
     )
     (notice,) = calls
@@ -220,9 +218,7 @@ async def test_an_equal_name_in_another_library_cannot_send(
 async def test_sticker_must_be_approved_for_this_private_account(
     wire: Any, assets: Path, fields: dict[str, object]
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-        send_telegram_private_sticker,
-    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import sticker_send
 
     outbound, calls, replies = wire
     bot = outbound._bot
@@ -236,7 +232,7 @@ async def test_sticker_must_be_approved_for_this_private_account(
         fields=fields,
     )
     replies.append(_success(_message(91, TELEGRAM_ID)))
-    await send_telegram_private_sticker(
+    await sticker_send.send_telegram_private_sticker(
         bot, _command(), scope, _QUERY, before_attempt=AsyncMock(return_value=True)
     )
     (notice,) = calls
@@ -252,9 +248,7 @@ async def test_revocation_during_rate_limit_prevents_second_attempt(
     from src.plugins.yawn_core.platform.telegram_rate_limit import (
         TelegramOutboundAuthorizationError,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-        send_telegram_private_sticker,
-    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import sticker_send
 
     outbound, _, _ = wire
     bot = outbound._bot
@@ -279,7 +273,7 @@ async def test_revocation_during_rate_limit_prevents_second_attempt(
 
     monkeypatch.setattr(TelegramAdapter, "request", request)
     with pytest.raises(TelegramOutboundAuthorizationError):
-        await send_telegram_private_sticker(
+        await sticker_send.send_telegram_private_sticker(
             bot, _command(), scope, _QUERY, before_attempt=authorize
         )
     (path_sent,) = calls
@@ -291,7 +285,9 @@ async def test_revocation_during_rate_limit_prevents_second_attempt(
 async def test_noncommand_sources_cannot_fetch_the_scoped_catalog(
     wire: Any, assets: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_sticker_send as output
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_send as output,
+    )
 
     outbound, calls, _ = wire
     bot = outbound._bot
@@ -322,12 +318,18 @@ async def test_noncommand_sources_cannot_fetch_the_scoped_catalog(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("data", [b"GIF89a invalid", _GIF[:-1], _PNG + bytes(65536)])
+@pytest.mark.parametrize(
+    "data",
+    [b"GIF89a invalid", _GIF[:-1], _PNG + bytes(65536)],
+    ids=["invalid", "truncated", "oversize"],
+)
 async def test_unsupported_or_oversize_assets_only_get_a_notice(
     wire: Any, assets: Path, monkeypatch: pytest.MonkeyPatch, data: bytes
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_sticker_send as output
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        sticker_send as output,
+    )
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
 
     outbound, calls, replies = wire
     bot = outbound._bot

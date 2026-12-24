@@ -44,16 +44,19 @@ async def harness(  # noqa: C901, PLR0915 - full offline registered path
     from src.plugins.yawn_core import telegram_group
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
-    from src.plugins.yawn_core.yawn_agent import group_manage, telegram_group_manage
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_capabilities import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        manage as telegram_group_manage,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.capabilities import (
         enabled_group_bindings,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import (
+    from src.plugins.yawn_core.yawn_agent.group import group_manage
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import (
         NativeGroupReader,
         ToolExecutionContext,
     )
-    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.tools.executor import execute_tool_with_meta
     from src.yawn_telegram_adapter import Adapter
 
     _, db, models, _ = capture_db
@@ -227,7 +230,7 @@ async def test_original_schemas_publish_pin_list_and_withdraw_after_owner_quote(
     assert (await h.tool(CREATE, {"content": body, "confirm_required": True}))[
         "error_code"
     ] == "permission"
-    from src.plugins.yawn_core.yawn_agent.tool_result_speech import (
+    from src.plugins.yawn_core.yawn_agent.tools.result_speech import (
         build_speech_evidence,
     )
 

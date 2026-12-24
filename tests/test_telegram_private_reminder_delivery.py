@@ -25,17 +25,22 @@ _DUE = _NOW + timedelta(minutes=20)
 async def test_scoped_reminder_delivery_reuses_original_due_and_text(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_schedule,
-        telegram_private_reminders,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import delivery
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        reminders as telegram_private_reminders,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateRecord,
         read_telegram_private_record,
         update_telegram_reminder_record,
     )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import (
+        schedule as private_schedule,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -49,7 +54,7 @@ async def test_scoped_reminder_delivery_reuses_original_due_and_text(
 
     async def send_native(_self: Any, message: Any, *, before_attempt: Any) -> str:
         if not await before_attempt():
-            raise telegram_private_reminders.TelegramOutboundAuthorizationError
+            raise delivery.TelegramOutboundAuthorizationError
         wires.append(message.target)
         message_text.append(message.text)
         if scenario == "uncertain":
@@ -57,7 +62,7 @@ async def test_scoped_reminder_delivery_reuses_original_due_and_text(
         return "92"
 
     monkeypatch.setattr(
-        telegram_private_reminders.TelegramTextOutbound,
+        delivery.TelegramTextOutbound,
         "send_guarded_private_text",
         send_native,
     )
@@ -116,23 +121,24 @@ async def test_original_job_dispatches_only_current_telegram_enrollment_without_
 ) -> None:
     from unittest.mock import MagicMock, Mock
 
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_scheduler,
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import integration as qq
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_reminders as reminders,
-    )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.countdowns import (
         handle_telegram_countdown,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         TelegramPrivateProfile,
         handle_telegram_chat_prefs,
         provision_telegram_private_profile,
         update_telegram_reminder_record,
     )
+    from src.plugins.yawn_core.yawn_agent.private import jobs
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -152,7 +158,7 @@ async def test_original_job_dispatches_only_current_telegram_enrollment_without_
         "private_agent_auto_reply",
         "private_agent_proactive",
     ):
-        monkeypatch.setattr(private_scheduler.private_agent_config, field, True)
+        monkeypatch.setattr(private_agent_config, field, True)
     bot = Mock(spec=reminders.Bot)
     bot.self_id = str(own.bot_id)
     bot.adapter = Mock(spec=reminders.Adapter)
@@ -177,16 +183,16 @@ async def test_original_job_dispatches_only_current_telegram_enrollment_without_
         return "311"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", wire
+        delivery.TelegramTextOutbound, "send_guarded_private_text", wire
     )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
-    monkeypatch.setattr(private_scheduler, "get_bots", dict)
-    monkeypatch.setattr(private_scheduler, "now_beijing", lambda: _DUE)
+    monkeypatch.setattr(qq, "get_qq_bots", dict)
+    monkeypatch.setattr(jobs, "now_beijing", lambda: _DUE)
     commands = ["/聊天偏好 早安 16:00", "/聊天偏好 生日 12-07"]
     if scenario == "quiet":
         commands.append("/聊天偏好 免打扰 15:00-08:00")
     if scenario == "user_off":
-        commands.append("/聊天偏好 主动提议 关闭")
+        commands.append("/聊天偏好 主动消息 关闭")
     if scenario == "countdown_only":
         commands = []
         assert "09:00 后通知" in handle_telegram_countdown(
@@ -214,16 +220,21 @@ async def test_original_job_dispatches_only_current_telegram_enrollment_without_
         private_organizer.persist_reminder(
             update, {"action": "add", "content": "交报告", "in_minutes": 20}, _NOW
         )
-    await private_scheduler._tick()
-    await private_scheduler._tick()
+    await jobs.reminder_tick()
+    await jobs.reminder_tick()
+    if scenario == "eligible":
+        assert [text for _, text in wires] == ["⏰ 提醒：交报告"]
+    monkeypatch.setattr(
+        jobs, "now_beijing", lambda: _DUE + timedelta(minutes=5)
+    )
+    await jobs.reminder_tick()
     assert all(target == own.actor.user for target, _ in wires)
     messages = [text for _, text in wires]
     has_reminder = scenario in {"eligible", "quiet", "legacy", "user_off"}
     assert ("⏰ 提醒：交报告" in messages) is has_reminder
     greetings = [text for text in messages if text != "⏰ 提醒：交报告"]
     if scenario in {"eligible", "greet_only"}:
-        expected_count = 2
-        assert len(greetings) == expected_count
+        assert len(greetings) == 1  # 同一时刻的日历问候合并投递
         assert any("早" in text for text in greetings)
         assert any("生日快乐" in text for text in greetings)
     elif scenario == "countdown_only":
@@ -242,10 +253,14 @@ async def test_approved_text_only_agent_wake_uses_qq_notice_and_fallback(  # noq
 ) -> None:
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.private_prompt import PRIVATE_SCHEDULED_NOTICE
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.private.prompt import PRIVATE_SCHEDULED_NOTICE
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -253,7 +268,7 @@ async def test_approved_text_only_agent_wake_uses_qq_notice_and_fallback(  # noq
     for flag in (
         "private_agent_proactive", "private_agent_enabled", "private_agent_auto_reply"
     ):
-        monkeypatch.setattr(private_scheduler.private_agent_config, flag, True)
+        monkeypatch.setattr(private_agent_config, flag, True)
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
 
@@ -320,7 +335,7 @@ async def test_approved_text_only_agent_wake_uses_qq_notice_and_fallback(  # noq
         return "902"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native
     )
     if case == "disabled":
         monkeypatch.setattr(reminders, "load_settings", lambda: ScheduleSettings(
@@ -367,16 +382,20 @@ async def test_scheduled_toolbox_is_bound_to_the_exact_authorized_reminder(  # n
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
     bot: Any = SimpleNamespace(self_id=str(own.bot_id))
     for flag in ("proactive", "enabled", "auto_reply"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -437,7 +456,7 @@ async def test_scheduled_toolbox_is_bound_to_the_exact_authorized_reminder(  # n
 
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native
     )
     count = await reminders.dispatch_telegram_private_reminders(
         tmp_path, own, bot, _DUE, current, complete=model,
@@ -649,29 +668,30 @@ async def test_scheduled_delegation_reuses_qq_worker_and_quota(  # noqa: C901, P
 ) -> None:
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import (
-        computer_kits,
-        private_organizer,
-        private_scheduler,
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_worker_tools as binding,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        worker_tools as binding,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.sandbox import computer_kits
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
     bot: Any = SimpleNamespace(self_id=str(own.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(
-        private_scheduler.private_agent_config, "private_agent_task_daily", 1
+        private_agent_config, "private_agent_task_daily", 1
     )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -783,7 +803,7 @@ async def test_scheduled_delegation_reuses_qq_worker_and_quota(  # noqa: C901, P
 
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native
     )
     allowed = AsyncMock(return_value=True)
     def get_tasks() -> Path | None:
@@ -843,14 +863,13 @@ async def test_scheduled_delegation_reuses_qq_worker_and_quota(  # noqa: C901, P
 async def test_crashing_agent_does_not_abandon_other_claimed_reminders(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revoke: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_scheduler,
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_reminders as reminders,
-    )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
@@ -858,7 +877,7 @@ async def test_crashing_agent_does_not_abandon_other_claimed_reminders(
     guard = AsyncMock(return_value=True)
     for flag in ("proactive", "enabled", "auto_reply"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -886,7 +905,7 @@ async def test_crashing_agent_does_not_abandon_other_claimed_reminders(
         return "924"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native
     )
     model = AsyncMock(side_effect=broken_model)
     expected = ["⏰ 到点了：课程在周四", "⏰ 提醒：还书"] if revoke == "keep" else []
@@ -921,21 +940,25 @@ async def test_scheduled_worker_only_reads_the_approved_pending_todo_view(  # no
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         load_telegram_private_agenda,
         provision_telegram_private_agenda,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
     bot: Any = SimpleNamespace(self_id=str(own.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -1036,12 +1059,12 @@ async def test_scheduled_worker_only_reads_the_approved_pending_todo_view(  # no
         if case == "revoke_before_send":
             has_agenda = False
         if not await before_attempt():
-            raise reminders.TelegramOutboundAuthorizationError
+            raise delivery.TelegramOutboundAuthorizationError
         wires.append((message.target, message.text))
         return "900"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send
     )
     tick = partial(
         reminders.dispatch_telegram_private_reminders,
@@ -1085,20 +1108,24 @@ async def test_scheduled_worker_combines_only_the_exact_approved_tool_grant(  # 
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         provision_telegram_private_agenda,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     own = key()
     bot: Any = SimpleNamespace(self_id=str(own.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True
+            private_agent_config, f"private_agent_{flag}", True
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -1191,7 +1218,7 @@ async def test_scheduled_worker_combines_only_the_exact_approved_tool_grant(  # 
         return "900"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send
     )
     model = AsyncMock(side_effect=complete)
     assert await reminders.dispatch_telegram_private_reminders(
@@ -1218,21 +1245,24 @@ async def test_due_worker_uses_only_the_owner_fixed_web_target(  # noqa: C901, P
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent import web_search_client as client
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.private_web_scope import (
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.web_scope import (
         telegram_private_web_scope,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.web_search import client, policy
 
     _, key, _ = setup
     owner = key()
     bot: Any = SimpleNamespace(self_id=str(owner.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True,
+            private_agent_config, f"private_agent_{flag}", True,
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -1348,7 +1378,7 @@ async def test_due_worker_uses_only_the_owner_fixed_web_target(  # noqa: C901, P
 
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native,
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native,
     )
     assert await reminders.dispatch_telegram_private_reminders(
         scheduled, owner, bot, _DUE, allowed, complete=model,
@@ -1388,25 +1418,28 @@ async def test_due_worker_reads_only_owner_selected_inbox_text(  # noqa: C901, P
 
     from openai.types.chat import ChatCompletionMessage
 
-    from src.plugins.yawn_core.yawn_agent import (
-        private_computer,
-        private_organizer,
-        private_scheduler,
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as worker,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as worker,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        reminders,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_reminders as reminders,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        computer as private_computer,
     )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.private import (
+        organizer as private_organizer,
+    )
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     owner = key()
     bot: Any = SimpleNamespace(self_id=str(owner.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True,
+            private_agent_config, f"private_agent_{flag}", True,
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -1516,7 +1549,7 @@ async def test_due_worker_reads_only_owner_selected_inbox_text(  # noqa: C901, P
         return "905"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", send_native,
+        delivery.TelegramTextOutbound, "send_guarded_private_text", send_native,
     )
     fire = partial(
         reminders.dispatch_telegram_private_reminders, scheduled, owner, bot,
@@ -1548,28 +1581,27 @@ async def test_scheduled_file_kit_shares_qq_quota_and_sends_only_original_dm(  #
     import json
     from hashlib import sha256
 
-    from src.plugins.yawn_core.yawn_agent import (
-        private_organizer,
-        private_scheduler,
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        artifacts,
+        delivery,
+        reminders,
     )
-    from src.plugins.yawn_core.yawn_agent import telegram_private_artifacts as artifacts
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_background_tasks as tasks,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        background_tasks as tasks,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_reminders as reminders,
-    )
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         update_telegram_background_tasks,
     )
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
 
     _, key, _ = setup
     owner = key()
     bot: Any = SimpleNamespace(self_id=str(owner.bot_id))
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True,
+            private_agent_config, f"private_agent_{flag}", True,
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)
@@ -1637,7 +1669,7 @@ async def test_scheduled_file_kit_shares_qq_quota_and_sends_only_original_dm(  #
         return "93"
 
     monkeypatch.setattr(
-        reminders.TelegramTextOutbound, "send_guarded_private_text", text,
+        delivery.TelegramTextOutbound, "send_guarded_private_text", text,
     )
     run = partial(
         reminders.dispatch_telegram_private_reminders, scheduled, owner, bot, _DUE,
@@ -1661,8 +1693,11 @@ async def test_scheduled_file_kit_shares_qq_quota_and_sends_only_original_dm(  #
 async def test_countdown_at_nine_reuses_qq_and_rechecks_deletion(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, withdrawn: bool,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_greetings as greetings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_countdowns import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        delivery,
+        greetings,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.countdowns import (
         handle_telegram_countdown,
     )
 
@@ -1682,12 +1717,12 @@ async def test_countdown_at_nine_reuses_qq_and_rechecks_deletion(
                 tmp_path, own, "/倒数日 删除 1", 2, due,
             )
         if not await before_attempt():
-            raise greetings.TelegramOutboundAuthorizationError
+            raise delivery.TelegramOutboundAuthorizationError
         wires.append((message.target, message.text))
         return "52"
 
     monkeypatch.setattr(
-        greetings.TelegramTextOutbound, "send_guarded_private_text", wire,
+        delivery.TelegramTextOutbound, "send_guarded_private_text", wire,
     )
     guard = AsyncMock(return_value=True)
     assert await greetings.dispatch_telegram_private_greetings(
@@ -1708,16 +1743,17 @@ async def test_countdown_at_nine_reuses_qq_and_rechecks_deletion(
 async def test_combined_timed_web_scope_is_validated_and_not_editable(
     setup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import private_organizer, private_scheduler
-    from src.plugins.yawn_core.yawn_agent import telegram_private_reminders as reminders
-    from src.plugins.yawn_core.yawn_agent import web_search_policy as policy
-    from src.plugins.yawn_core.yawn_agent.schedule_policy import ScheduleSettings
+    from src.plugins.yawn_core.private_chat_bridge import private_agent_config
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import reminders
+    from src.plugins.yawn_core.yawn_agent.private import organizer as private_organizer
+    from src.plugins.yawn_core.yawn_agent.schedule.policy import ScheduleSettings
+    from src.plugins.yawn_core.yawn_agent.web_search import policy
 
     _, key, _ = setup
     owner = key()
     for flag in ("proactive", "enabled", "auto_reply", "tasks_enabled"):
         monkeypatch.setattr(
-            private_scheduler.private_agent_config, f"private_agent_{flag}", True,
+            private_agent_config, f"private_agent_{flag}", True,
         )
     monkeypatch.setattr(private_organizer, "_schedule_settings", ScheduleSettings)
     monkeypatch.setattr(reminders, "load_settings", ScheduleSettings)

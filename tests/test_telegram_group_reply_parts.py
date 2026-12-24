@@ -50,7 +50,10 @@ async def test_requested_send_message_through_verified_group_adapter(  # noqa: C
     case: str,
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
     from src.yawn_telegram_media_update import parse_media_update
 
     mixed = case not in {"confirmed", "unknown", "revoked", "forged"}

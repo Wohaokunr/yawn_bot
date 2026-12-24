@@ -19,7 +19,9 @@ _MP4 = b"\x00\x00\x00\x18ftypisom"
 
 @pytest.fixture
 def flow(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
-    from src.plugins.yawn_core.yawn_agent import telegram_generated_animation_delivery
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        generated_animation_delivery as telegram_generated_animation_delivery,
+    )
 
     return telegram_generated_animation_delivery
 
@@ -32,7 +34,7 @@ async def test_preflight_conversion_failure_sends_unchanged_document_then_notice
     monkeypatch: pytest.MonkeyPatch,
     status: Literal["unavailable", "failed", "timed_out"],
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_animation_transcode import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.animation_transcode import (
         TelegramAnimationConversion,
     )
 
@@ -58,7 +60,7 @@ async def test_preflight_conversion_failure_sends_unchanged_document_then_notice
 async def test_native_animation_success_never_sends_document_or_notice(
     flow: Any, wire: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_animation_transcode import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.animation_transcode import (
         TelegramAnimationConversion,
     )
 
@@ -108,7 +110,7 @@ async def test_oversize_and_unsupported_use_notice_without_upload(
 async def test_uncertain_upload_is_never_replayed(
     flow: Any, wire: Any, monkeypatch: pytest.MonkeyPatch, *, native: bool
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_animation_transcode import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.animation_transcode import (
         TelegramAnimationConversion,
     )
 
@@ -148,7 +150,7 @@ async def test_oversize_conversion_output_never_falls_back_to_a_file(
     from dataclasses import replace
 
     from src.plugins.yawn_core.platform import capabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_animation_transcode import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.animation_transcode import (
         TelegramAnimationConversion,
     )
 

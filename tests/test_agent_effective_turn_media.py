@@ -25,7 +25,8 @@ def _load_modules() -> tuple[Any, Any]:
         and nonebot.get_plugin("src.plugins.yawn_core") is None
     ):
         nonebot.load_from_toml("pyproject.toml")
-    from src.plugins.yawn_core.yawn_agent import context_history, media_context
+    from src.plugins.yawn_core.yawn_agent.context import history as context_history
+    from src.plugins.yawn_core.yawn_agent.media import context as media_context
 
     return context_history, media_context
 
@@ -222,7 +223,7 @@ def test_direct_media_query_keeps_existing_history_behavior() -> None:
 
 def test_prompt_promotes_split_question_into_current_turn() -> None:
     context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import prompt
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
 
     context = {
         "messages": [
@@ -262,7 +263,7 @@ def test_prompt_promotes_split_question_into_current_turn() -> None:
 
 def test_prompt_preserves_media_fallback_and_prepends_split_question() -> None:
     context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import prompt
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
 
     context = {
         "messages": [
@@ -367,7 +368,7 @@ async def test_media_resolver_prefers_effective_turn_image_for_at_only_trigger(
 
 def test_mention_only_semantic_query_is_not_nontext_placeholder() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent.message_parser import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
 
     normalized = NormalizedMessage(plain_text="", segments=[])
     normalized.trigger_source = "mention"
@@ -379,7 +380,7 @@ def test_mention_only_semantic_query_is_not_nontext_placeholder() -> None:
 
 def test_real_media_keeps_nontext_media_semantics_even_when_mentioned() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent.message_parser import NormalizedMessage
+    from src.plugins.yawn_core.yawn_agent.group.messages import NormalizedMessage
 
     normalized = NormalizedMessage(
         plain_text="",
@@ -455,7 +456,7 @@ def test_bare_mention_repair_ping_separates_primary_support_and_media() -> None:
 
 def test_repair_ping_prompt_does_not_rebind_older_image() -> None:
     context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import prompt
+    from src.plugins.yawn_core.yawn_agent.prompts import group as prompt
 
     context = {
         "messages": [
@@ -520,8 +521,10 @@ def test_bare_mention_never_crosses_another_human() -> None:
 
 def test_trace_shape_recovers_adapter_consumed_bot_mention() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue_turn_support
-    from src.plugins.yawn_core.yawn_agent.message_parser import (
+    from src.plugins.yawn_core.yawn_agent.group import (
+        turn_support as dialogue_turn_support,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.messages import (
         NormalizedMessage,
         SegmentNode,
     )
@@ -547,8 +550,10 @@ def test_trace_shape_recovers_adapter_consumed_bot_mention() -> None:
 
 def test_trace_shape_keeps_real_at_without_marking_recovery() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue_turn_support
-    from src.plugins.yawn_core.yawn_agent.message_parser import (
+    from src.plugins.yawn_core.yawn_agent.group import (
+        turn_support as dialogue_turn_support,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.messages import (
         NormalizedMessage,
         SegmentNode,
     )
@@ -573,8 +578,10 @@ def test_trace_shape_keeps_real_at_without_marking_recovery() -> None:
 
 def test_trace_shape_leaves_plain_text_message_unchanged() -> None:
     _context_history, _media_context = _load_modules()
-    from src.plugins.yawn_core.yawn_agent import dialogue_turn_support
-    from src.plugins.yawn_core.yawn_agent.message_parser import (
+    from src.plugins.yawn_core.yawn_agent.group import (
+        turn_support as dialogue_turn_support,
+    )
+    from src.plugins.yawn_core.yawn_agent.group.messages import (
         NormalizedMessage,
         SegmentNode,
     )

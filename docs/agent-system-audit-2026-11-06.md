@@ -30,7 +30,7 @@
 
 同一用户的 A、B 两条提醒在一个 tick 中到期，A 发送失败。系统会给 A 安排重试，但 B 从未尝试发送，也没有失败或重试记录。一次性 B 会一直保持 `done=True`；循环 B 则漏掉本次触发。
 
-根因在 [private_scheduler.py:180](../src/plugins/yawn_core/yawn_agent/private_scheduler.py#L180)：先调用 `collect_due()` 并持久化所有到期任务的推进结果，然后逐条执行；第 187 行遇到首条失败就 `break`。[private_schedule.py:377](../src/plugins/yawn_core/yawn_agent/private_schedule.py#L377) 已将一次性任务标为完成、循环任务推进到下次；第 359 行又会跳过没有重试计划的已完成任务。未执行的 B 因此没有机会进入 `finish()`。
+根因在 [private_scheduler.py:180](../src/plugins/yawn_core/yawn_agent/private_scheduler.py#L180)：先调用 `collect_due()` 并持久化所有到期任务的推进结果，然后逐条执行；第 187 行遇到首条失败就 `break`。[private_schedule.py:377](../src/plugins/yawn_core/yawn_agent/private/schedule.py#L377) 已将一次性任务标为完成、循环任务推进到下次；第 359 行又会跳过没有重试计划的已完成任务。未执行的 B 因此没有机会进入 `finish()`。
 
 隔离复现结果：第一次调用发送器只出现 A；3 分钟后网络恢复，调用序列为 A、A，B 仍留在个人数据中且 `done=True`，没有 `retry/history`。使用真实 `private_schedule` 模块和从当前源码编译的 `run_tick()`、`_run_firing()`，存储与发送器为内存替身。
 
@@ -42,7 +42,7 @@
 
 用户让 Bot 在群内提问，群友引用该提问回答。转发回私聊时，只要 `send_private_msg()` 明确失败，这批回答便不再进入后续待发送集合。用户只能看到“没人回复”般的沉默。
 
-[agent_bridge.py:518](../src/plugins/yawn_core/yawn_agent/agent_bridge.py#L518) 的 `take_undelivered()` 读取回复时立刻把 `delivered=True` 写回。真正发送发生在第 584 行。第 571 行的异常处理只记日志并移除调度任务，没有恢复待发送状态。
+[agent_bridge.py:518](../src/plugins/yawn_core/yawn_agent/adapters/qq/agent_bridge.py#L518) 的 `take_undelivered()` 读取回复时立刻把 `delivered=True` 写回。真正发送发生在第 584 行。第 571 行的异常处理只记日志并移除调度任务，没有恢复待发送状态。
 
 复现使用真实 relay、回复记录和个人数据存储，发送器抛出模拟失败。失败后回复仍为 `delivered=True`，再次取待发送回复得到空数组。正文尚在存储中；丢失的是自动投递机会，并非正文被物理删除。
 
@@ -54,9 +54,9 @@
 
 这项包含两个入口，影响的是删除后的原文再次进入 Agent，不等同于“删除聊天自动清除所有既有派生记忆”。
 
-第一种：在 QQ `/面板` 删除单条消息。[panel_router.py:282](../src/plugins/yawn_core/panel_router.py#L282) 设置 `ChatMessage.is_deleted=True` 并显示“已删除消息”，正常对话加载会排除该消息。但是 [private_agent.py:1528](../src/plugins/yawn_core/yawn_agent/private_agent.py#L1528) 的 `_recent_history()` 只按会话 ID 查询，没有检查消息删除标记。后台汇报、协调、等候恢复、定时回合、群转私聊和主动提议会使用这个函数。
+第一种：在 QQ `/面板` 删除单条消息。[panel_router.py:282](../src/plugins/yawn_core/panel_router.py#L282) 设置 `ChatMessage.is_deleted=True` 并显示“已删除消息”，正常对话加载会排除该消息。但是 [private_agent.py:1528](../src/plugins/yawn_core/yawn_agent/private/agent.py#L1528) 的 `_recent_history()` 只按会话 ID 查询，没有检查消息删除标记。后台汇报、协调、等候恢复、定时回合、群转私聊和主动提议会使用这个函数。
 
-第二种：在网页删除整段对话。[me_insight_routes.py:660](../src/plugins/yawn_core/webui/me_insight_routes.py#L660) 只设置 `ChatSession.is_deleted=True`。但 [private_memory.py:309](../src/plugins/yawn_core/yawn_agent/private_memory.py#L309) 的整理输入，以及 [private_services.py:196](../src/plugins/yawn_core/yawn_agent/private_services.py#L196) 的聊天检索，只排除已删除消息，没有排除已删除会话。会话里的未逐条删除消息仍可进入记忆整理和召回。消息计数也存在同样遗漏。
+第二种：在网页删除整段对话。[me_insight_routes.py:660](../src/plugins/yawn_core/webui/me_insight_routes.py#L660) 只设置 `ChatSession.is_deleted=True`。但 [private_memory.py:309](../src/plugins/yawn_core/yawn_agent/private/memory.py#L309) 的整理输入，以及 [private_services.py:196](../src/plugins/yawn_core/yawn_agent/private/services.py#L196) 的聊天检索，只排除已删除消息，没有排除已删除会话。会话里的未逐条删除消息仍可进入记忆整理和召回。消息计数也存在同样遗漏。
 
 两项均以内存 SQLite 复现：单条软删除正文出现在 `_recent_history()` 结果中；整段软删除正文同时出现在 `_recent_user_lines()` 和 `_private_messages()` 结果中。未调用真实模型，验证的是实际传给后续模型组装路径的数据。
 
@@ -68,7 +68,7 @@
 
 例如用户要求删笔记，工具已真正删除，但模型随后返回 `【不回】`，整轮没有任何确认。用户无法区分已执行、未理解和失败，容易重复操作。
 
-[private_agent.py:1201](../src/plugins/yawn_core/yawn_agent/private_agent.py#L1201) 计算了较宽的写操作标记 `wrote`，但第 1218 行沉默分支和第 1232 行空回复兜底只检查另一份 `_WRITE_RESULTS`。该集合遗漏 `notes.delete` 等动作，导致执行结果与回复决策口径不同。
+[private_agent.py:1201](../src/plugins/yawn_core/yawn_agent/private/agent.py#L1201) 计算了较宽的写操作标记 `wrote`，但第 1218 行沉默分支和第 1232 行空回复兜底只检查另一份 `_WRITE_RESULTS`。该集合遗漏 `notes.delete` 等动作，导致执行结果与回复决策口径不同。
 
 复现实际创建并删除临时笔记，只模拟模型输出。结果：笔记已不存在，`handle_private_turn()` 返回空字符串，Bot 发送列表为空。
 
@@ -78,7 +78,7 @@
 
 **B05 · P2：回复条数上限会静默丢弃用户需要的产物**
 
-私聊发送图片、文件时，文本与每个媒体各算一个发送项。组合回复超过 6 项后，[private_delivery.py:213](../src/plugins/yawn_core/yawn_agent/private_delivery.py#L213) 只保留前 5 项，尾部仅合并文本，图片和文件直接被过滤。被删项不进入发送循环，也不会计入媒体失败提示。
+私聊发送图片、文件时，文本与每个媒体各算一个发送项。组合回复超过 6 项后，[private_delivery.py:213](../src/plugins/yawn_core/yawn_agent/private/delivery.py#L213) 只保留前 5 项，尾部仅合并文本，图片和文件直接被过滤。被删项不进入发送循环，也不会计入媒体失败提示。
 
 复现输入为“第一张图 + 图片 A + 第二张图 + 图片 B + 第三张图 + 图片 C + Excel 文件”。真实规划函数仅返回前 5 项：两张图片及三段文字，第三张图片和最终文件全部消失。这个例子中甚至没有使用完整的 6 条额度。
 
@@ -90,7 +90,7 @@
 
 取消任务后，再要求“把刚才取消的任务改到明早”，调用 `update_scheduled_task(action=edit, kind=once, ...)` 可以成功修改时间和正文，但任务仍是 `cancelled`、`next_run_at=None`。
 
-[tool_handlers/schedule.py:366](../src/plugins/yawn_core/yawn_agent/tool_handlers/schedule.py#L366) 放行已结束任务的编辑，并明确提示“已结束的任务可以用 action=edit 改时间重新启用”。但 [schedule_store.py:457](../src/plugins/yawn_core/yawn_agent/schedule_store.py#L457) 仅恢复 `completed/failed`，遗漏 `cancelled`。工具最终仍返回 `updated=True`。同文件第 478 行的领取逻辑只处理 `active` 且有下次运行时间的任务。
+[tool_handlers/schedule.py:366](../src/plugins/yawn_core/yawn_agent/tools/handlers/schedule.py#L366) 放行已结束任务的编辑，并明确提示“已结束的任务可以用 action=edit 改时间重新启用”。但 [schedule_store.py:457](../src/plugins/yawn_core/yawn_agent/schedule/store.py#L457) 仅恢复 `completed/failed`，遗漏 `cancelled`。工具最终仍返回 `updated=True`。同文件第 478 行的领取逻辑只处理 `active` 且有下次运行时间的任务。
 
 隔离执行真实 `apply_draft()` 后，任务正文已更新，状态仍为 `cancelled`、下次执行时间仍为空。
 
@@ -182,7 +182,7 @@ Hook 复现中摘要从 running 变成 completed，详情仍为 running，详情
 
 **U01：提示词作用域存在两个“切换”入口，只有一个实际生效。** [PromptsTab.tsx:439](../webui/src/private-agent/PromptsTab.tsx#L439) 中，输入 QQ 后点击“某位用户”，只把输入框设为原值，不改变 `pa.user`，所以仍在全局作用域；必须点旁边“切换”才生效。页面的全局选中状态仍可见，因此不能说系统偷偷切换了作用域，但这个按钮本身的动作与名称不符。建议统一成一个明确的用户选择动作，并在保存处醒目标明影响所有私聊还是某个用户。证据为代码审查。
 
-**U02：群回合排队过期或队列满时，调用者没有终态反馈。** [collector.py:195](../src/plugins/yawn_core/yawn_agent/collector.py#L195) 的过期分支直接跳过；[agent.py:390](../src/plugins/yawn_core/yawn_agent/agent.py#L390) 在入队失败时仅记录日志。120 秒排队 TTL 与有界队列本身合理，但在前一个沙箱回合很慢时，后续明确 @ 的用户无法知道自己的请求已被丢弃。建议对明确触发合并、限频发送一次“排队超时，请重发”类终态反馈，并保留诊断原因；不要对普通群消息逐条刷提示。未运行真实负载测试，本项结论只覆盖上述两个确定退出分支。
+**U02：群回合排队过期或队列满时，调用者没有终态反馈。** [collector.py:195](../src/plugins/yawn_core/yawn_agent/group/collector.py#L195) 的过期分支直接跳过；[agent.py:390](../src/plugins/yawn_core/yawn_agent/adapters/qq/agent.py#L390) 在入队失败时仅记录日志。120 秒排队 TTL 与有界队列本身合理，但在前一个沙箱回合很慢时，后续明确 @ 的用户无法知道自己的请求已被丢弃。建议对明确触发合并、限频发送一次“排队超时，请重发”类终态反馈，并保留诊断原因；不要对普通群消息逐条刷提示。未运行真实负载测试，本项结论只覆盖上述两个确定退出分支。
 
 **修复顺序与收敛方向**
 

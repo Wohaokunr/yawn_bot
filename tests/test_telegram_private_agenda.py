@@ -41,11 +41,11 @@ def _row(**changes: object) -> dict[str, object]:
 def test_agenda_reads_only_the_exact_identity_and_namespace(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         load_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_profile import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.profile import (
         load_telegram_private_profile,
     )
 
@@ -95,7 +95,7 @@ def test_agenda_reads_only_the_exact_identity_and_namespace(
 def test_agenda_rejects_invalid_records_as_a_unit(
     setup: Any, tmp_path: "Path", items: list[object]
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         load_telegram_private_agenda,
     )
 
@@ -111,7 +111,7 @@ def test_agenda_rejects_invalid_records_as_a_unit(
 def test_provision_agenda_validates_and_never_replaces(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         load_telegram_private_agenda,
         provision_telegram_private_agenda,
@@ -135,7 +135,7 @@ def test_provision_agenda_validates_and_never_replaces(
 def test_provision_agenda_keeps_an_aware_deadline_exact(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         TelegramAgendaItem,
         load_telegram_private_agenda,
         provision_telegram_private_agenda,
@@ -156,7 +156,7 @@ def test_provision_agenda_keeps_an_aware_deadline_exact(
 def test_todo_add_port_has_an_id_only_receipt_and_shares_command_record(
     setup: Any, tmp_path: "Path"
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         add_telegram_private_todo,
         update_telegram_tasks,
     )
@@ -204,11 +204,14 @@ def test_todo_add_port_has_an_id_only_receipt_and_shares_command_record(
 def test_todo_add_port_rejects_other_actions_or_invalid_content(
     setup: Any, tmp_path: "Path", args: dict[str, object]
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         add_telegram_private_todo,
         load_telegram_private_agenda,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import ERROR_INVALID_ARGS, ToolError
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
+        ERROR_INVALID_ARGS,
+        ToolError,
+    )
 
     _, key, _ = setup
     scope = key()
@@ -222,11 +225,13 @@ def test_todo_add_port_rejects_other_actions_or_invalid_content(
 def test_todo_add_keeps_record_and_returns_no_id_on_failure(
     setup: Any, tmp_path: "Path", monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_private_profile
-    from src.plugins.yawn_core.yawn_agent.telegram_private_agenda import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        profile as telegram_private_profile,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.agenda import (
         add_telegram_private_todo,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_args import (
+    from src.plugins.yawn_core.yawn_agent.tools.args import (
         ERROR_INVALID_ARGS,
         ERROR_QUOTA,
         ERROR_UPSTREAM,

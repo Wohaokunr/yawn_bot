@@ -28,15 +28,15 @@ if nonebot.get_plugin("yawn_core") is None:
 
 _PKG = "src.plugins.yawn_core"
 affinity = importlib.import_module(f"{_PKG}.affinity")
-standing = importlib.import_module(f"{_PKG}.yawn_agent.member_standing")
-repo_mod = importlib.import_module(f"{_PKG}.yawn_agent.context_repository")
-registry = importlib.import_module(f"{_PKG}.yawn_agent.tool_registry")
-router = importlib.import_module(f"{_PKG}.yawn_agent.tool_router")
-planner = importlib.import_module(f"{_PKG}.yawn_agent.tool_planner")
-claims = importlib.import_module(f"{_PKG}.yawn_agent.speech_claims")
-capabilities = importlib.import_module(f"{_PKG}.yawn_agent.capabilities")
-tools = importlib.import_module(f"{_PKG}.yawn_agent.tools")
-prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompt")
+standing = importlib.import_module(f"{_PKG}.yawn_agent.group.member_standing")
+repo_mod = importlib.import_module(f"{_PKG}.yawn_agent.context.repository")
+registry = importlib.import_module(f"{_PKG}.yawn_agent.tools.registry")
+router = importlib.import_module(f"{_PKG}.yawn_agent.tools.router")
+planner = importlib.import_module(f"{_PKG}.yawn_agent.tools.planner")
+claims = importlib.import_module(f"{_PKG}.yawn_agent.speech.claims")
+capabilities = importlib.import_module(f"{_PKG}.yawn_agent.adapters.qq.capabilities")
+tools = importlib.import_module(f"{_PKG}.yawn_agent.tools.executor")
+prompt = importlib.import_module(f"{_PKG}.yawn_agent.prompts.group")
 Model = importlib.import_module("nonebot_plugin_orm").Model
 BotUser = importlib.import_module(f"{_PKG}.data_models.bot_user").BotUser
 BotGroup = importlib.import_module(f"{_PKG}.data_models.bot_group").BotGroup

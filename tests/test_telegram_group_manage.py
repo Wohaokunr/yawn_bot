@@ -39,7 +39,7 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
 
     from src.plugins.yawn_core import telegram_group
     from src.plugins.yawn_core.platform.telegram_rate_limit import TelegramOutboundPacer
-    from src.plugins.yawn_core.yawn_agent import group_manage as manage
+    from src.plugins.yawn_core.yawn_agent.group import group_manage as manage
     from src.yawn_telegram_adapter import Adapter
 
     _, db, models, _ = capture_db
@@ -324,15 +324,15 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     from nonebot.adapters.telegram.event import GroupMessageEvent
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_admin_bindings import (
-        admin_bindings,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        admin_bindings as tg_admin_bindings,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import (
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import (
         NativeGroupReader,
         ToolExecutionContext,
     )
-    from src.plugins.yawn_core.yawn_agent.tools import (
+    from src.plugins.yawn_core.yawn_agent.tools.executor import (
         _run_handler_with_policy,
         build_tool_schemas,
     )
@@ -356,7 +356,7 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     monkeypatch.setattr(
         orm, "get_session", async_sessionmaker(db.bind, expire_on_commit=False)
     )
-    bindings = await admin_bindings(
+    bindings = await tg_admin_bindings.admin_bindings(
         bot=bot,
         event=event,
         incoming=incoming,
@@ -436,7 +436,7 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     assert isinstance(title_event, GroupMessageEvent)
     title_incoming = incoming_from_telegram(title_event)
     assert title_incoming is not None
-    title_bindings = await admin_bindings(
+    title_bindings = await tg_admin_bindings.admin_bindings(
         bot=bot, event=title_event, incoming=title_incoming,
         group_id=-8, user_id=-5, bot_id=-4, allowed=still_allowed,
     )
@@ -485,7 +485,7 @@ async def test_registered_current_group_moderation(  # noqa: C901, PLR0915
     assert isinstance(mute_list_event, GroupMessageEvent)
     mute_incoming = incoming_from_telegram(mute_list_event)
     assert mute_incoming is not None
-    mute_bindings = await admin_bindings(
+    mute_bindings = await tg_admin_bindings.admin_bindings(
         bot=bot, event=mute_list_event, incoming=mute_incoming,
         group_id=-8, user_id=-5, bot_id=-4, allowed=still_allowed,
     )

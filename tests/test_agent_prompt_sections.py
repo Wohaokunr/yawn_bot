@@ -28,12 +28,18 @@ if (
 ):
     nonebot.load_from_toml("pyproject.toml")
 
-sections = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompt_sections")
-prompt = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompt")
-capture = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompt_capture")
-tracing = importlib.import_module("src.plugins.yawn_core.yawn_agent.execution_trace")
-tools_module = importlib.import_module("src.plugins.yawn_core.yawn_agent.tools")
-turn_budget = importlib.import_module("src.plugins.yawn_core.yawn_agent.turn_budget")
+sections = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.sections")
+prompt = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.group")
+capture = importlib.import_module("src.plugins.yawn_core.yawn_agent.prompts.capture")
+tracing = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.runtime.execution_trace"
+)
+tools_module = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.tools.executor"
+)
+turn_budget = importlib.import_module(
+    "src.plugins.yawn_core.yawn_agent.group.turn_budget"
+)
 llm = importlib.import_module("src.plugins.yawn_core.llm")
 prompt_routes = importlib.import_module(
     "src.plugins.yawn_core.webui.agent_prompt_routes"

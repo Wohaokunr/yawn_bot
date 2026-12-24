@@ -18,7 +18,7 @@ from .. import webui_accounts, webui_devices
 from ..game_registry import game_loaded
 from ..permission import managed_features
 from ..platform.runtime import active_platforms
-from ..yawn_agent.telegram_web_login import telegram_space_address
+from ..yawn_agent.adapters.telegram.web_login import telegram_space_address
 from .auth import (
     Session,
     check_admin_token,

@@ -27,17 +27,17 @@ if nonebot.get_plugin("yawn_core") is None:
     nonebot.load_from_toml("pyproject.toml")
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-tools = importlib.import_module(f"{_PKG}.tools")
-policy = importlib.import_module(f"{_PKG}.sandbox_policy")
-client_mod = importlib.import_module(f"{_PKG}.sandbox_client")
-inbox = importlib.import_module(f"{_PKG}.sandbox_inbox")
-store = importlib.import_module(f"{_PKG}.sandbox_inbox_store")
-inbox_tools = importlib.import_module(f"{_PKG}.tool_handlers.inbox")
-sandbox_tools = importlib.import_module(f"{_PKG}.tool_handlers.sandbox")
-claims = importlib.import_module(f"{_PKG}.speech_claims")
-preload = importlib.import_module(f"{_PKG}.tool_preload")
-parser = importlib.import_module(f"{_PKG}.message_parser")
-tool_args = importlib.import_module(f"{_PKG}.tool_args")
+tools = importlib.import_module(f"{_PKG}.tools.executor")
+policy = importlib.import_module(f"{_PKG}.sandbox.policy")
+client_mod = importlib.import_module(f"{_PKG}.sandbox.client")
+inbox = importlib.import_module(f"{_PKG}.sandbox.inbox")
+store = importlib.import_module(f"{_PKG}.sandbox.inbox_store")
+inbox_tools = importlib.import_module(f"{_PKG}.tools.handlers.inbox")
+sandbox_tools = importlib.import_module(f"{_PKG}.tools.handlers.sandbox")
+claims = importlib.import_module(f"{_PKG}.speech.claims")
+preload = importlib.import_module(f"{_PKG}.tools.preload")
+parser = importlib.import_module(f"{_PKG}.adapters.qq.message_parser")
+tool_args = importlib.import_module(f"{_PKG}.tools.args")
 
 GROUP = 123456
 USER = 42

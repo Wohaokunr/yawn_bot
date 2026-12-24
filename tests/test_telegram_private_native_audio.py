@@ -24,8 +24,8 @@ async def test_registered_native_audio_uses_existing_asr_for_private_user(
 ) -> None:
     from src.plugins.yawn_core import deepseek
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 

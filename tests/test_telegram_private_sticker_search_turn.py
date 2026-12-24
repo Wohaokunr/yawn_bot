@@ -46,17 +46,17 @@ async def test_configured_matcher_scoped_search_uses_literal_request_and_no_hist
     pilot: Any, chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        private_sticker_tool,
-        telegram_private_text_pilot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import sticker_send
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        text_pilot as telegram_private_text_pilot,
     )
-    from src.plugins.yawn_core.yawn_agent.sticker_policy import StickerSettings
-    from src.plugins.yawn_core.yawn_agent.telegram_private_sticker_send import (
-        telegram_private_sticker_root,
+    from src.plugins.yawn_core.yawn_agent.private import (
+        sticker_tool as private_sticker_tool,
     )
+    from src.plugins.yawn_core.yawn_agent.stickers.policy import StickerSettings
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 
     _, enable, sent, bot = pilot
@@ -73,7 +73,7 @@ async def test_configured_matcher_scoped_search_uses_literal_request_and_no_hist
     qq = Mock(side_effect=AssertionError("must not read QQ or send any sticker"))
     monkeypatch.setattr(private_sticker_tool, "available_stickers", qq)
     scope = _scope(bot.self_id)
-    root = telegram_private_sticker_root(scope)
+    root = sticker_send.telegram_private_sticker_root(scope)
     assert root is not None
     _seed(
         root,

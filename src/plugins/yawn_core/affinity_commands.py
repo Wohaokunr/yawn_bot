@@ -487,7 +487,7 @@ def clean_nickname(raw: str) -> str | None:
     if not text:
         return None
     try:
-        from .yawn_agent.memory_hygiene import looks_like_instruction
+        from .yawn_agent.memory.hygiene import looks_like_instruction
 
         if looks_like_instruction(text):
             return None

@@ -26,7 +26,9 @@ def _wave(width: int = 2) -> bytes:
 
 @pytest.fixture
 def converter(platform: Any) -> Any:  # noqa: ARG001 - bootstrap
-    from src.plugins.yawn_core.yawn_agent import telegram_voice_transcode
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram import (
+        voice_transcode as telegram_voice_transcode,
+    )
 
     return telegram_voice_transcode
 
@@ -80,14 +82,15 @@ async def test_timeout_kills_and_drains_child(
 @pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="optional ffmpeg is absent")
 async def test_real_ffmpeg_output_passes_voice_gate_and_decodes(converter: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_voice_delivery import (
-        _has_opus_identification_packet,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        voice_delivery,
     )
 
     converted = await converter.transcode_telegram_pcm_voice(_wave())
     assert converted.status == "ok"
-    assert converted.audio is not None and _has_opus_identification_packet(
-        converted.audio
+    assert (
+        converted.audio is not None
+        and voice_delivery._has_opus_identification_packet(converted.audio)
     )
     decoder = await asyncio.create_subprocess_exec(
         "ffmpeg",

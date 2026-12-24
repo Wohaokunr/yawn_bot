@@ -1,7 +1,7 @@
 # ruff: noqa: TID252, E501, FBT001, FBT002, C901
 """个人账号「我的定时任务」：私聊提醒 + 他在各群设的群任务一起看、一起管（前缀 ``/me/schedules``）。
 
-权限全在服务端，与私聊工具 ``schedules`` 同一套规则（``yawn_agent.schedule_hub``）：
+权限全在服务端，与私聊工具 ``schedules`` 同一套规则（``yawn_agent.schedule.hub``）：
 
 - “本人”只认会话里的 QQ；私聊提醒只动本人的个人数据；
 - 群任务只能动自己设的；别人设的要他此刻是那个群的群主/管理员（Bot 在线时实时确认）；
@@ -21,13 +21,13 @@ from sqlalchemy import select
 
 from ..data_models.bot_group import BotGroup
 from ..data_models.user_group import UserGroup
-from ..yawn_agent import private_organizer as organizer
-from ..yawn_agent import private_schedule as ps
-from ..yawn_agent import private_store
-from ..yawn_agent import schedule_hub as hub
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.schedule_policy import load_settings
-from ..yawn_agent.schedule_store import (
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.private import organizer
+from ..yawn_agent.private import schedule as ps
+from ..yawn_agent.private import store as private_store
+from ..yawn_agent.schedule import hub
+from ..yawn_agent.schedule.policy import load_settings
+from ..yawn_agent.schedule.store import (
     OPEN_STATUSES,
     STATUS_ACTIVE,
     STATUS_PAUSED,
@@ -43,7 +43,7 @@ from ..yawn_agent.schedule_store import (
     task_mentions,
     validate_draft,
 )
-from ..yawn_agent.tool_args import ToolError
+from ..yawn_agent.tools.args import ToolError
 from .config import API_PATH
 from .deps import UserReadSession, UserWriteSession, ok
 from .hub import hub as change_hub
@@ -179,7 +179,7 @@ async def my_schedule_detail(ref: str, session: UserReadSession) -> dict[str, An
 
 
 async def _readable_task(db: Any, user_id: int, task_id: int) -> Any:
-    from ..yawn_agent.schedule_store import get_task
+    from ..yawn_agent.schedule.store import get_task
 
     task = await get_task(db, task_id)
     if task is None:
@@ -312,7 +312,7 @@ async def my_schedule_create(body: MyScheduleBody, session: UserWriteSession) ->
 
 def _audit(group_id: int, user_id: int, action: str, detail: str) -> None:
     try:
-        from ..yawn_agent.group_manage import audit
+        from ..yawn_agent.group.group_manage import audit
 
         audit(group_id, actor_id=user_id, actor_role="member", source="webui", action=action, result="success", detail=detail[:200])
     except Exception:  # noqa: BLE001

@@ -34,8 +34,11 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
     capture_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import dialogue, telegram_group_dialogue
-    from src.plugins.yawn_core.yawn_agent.context import now_beijing
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as telegram_group_dialogue,
+    )
+    from src.plugins.yawn_core.yawn_agent.context.models import now_beijing
+    from src.plugins.yawn_core.yawn_agent.group import dialogue
 
     _, db, models, _ = capture_db
     adapter_type, bot = _bot()
@@ -298,7 +301,7 @@ async def test_group_agent_uses_only_registered_scoped_read_tools(  # noqa: C901
 async def test_member_reader_returns_no_identity_after_consent_or_privacy_changes(
     capture_db: Any, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.reader import (
         telegram_group_reader,
     )
 
@@ -349,12 +352,12 @@ async def test_qq_and_telegram_group_info_share_the_real_tool_projection(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.reader import (
         telegram_group_reader,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import history
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import history
 
     _, db, _, _ = capture_db
     adapter_type, tg = _bot()

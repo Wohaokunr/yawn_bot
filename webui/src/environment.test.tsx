@@ -83,6 +83,7 @@ function stubEnvironmentFetch(entries: EnvironmentEntry[], extra: Record<string,
             id: "default",
             baseUrl: "https://example.test/v1",
             builtIn: true,
+            proxyPool: false,
             apiKeyConfigured: entries.some((item) => item.key === "AI_API_KEY" && item.effectiveConfigured),
             apiKeyRootConfigured: entries.some((item) => item.key === "AI_API_KEY" && item.configured),
             baseUrlSource: "env",
@@ -292,6 +293,7 @@ it("新增命名提供商时统一保存脱敏密钥配置", async () => {
   fireEvent.change(screen.getByDisplayValue("provider1"), { target: { value: "fast" } });
   fireEvent.change(screen.getByDisplayValue("https://example.com/v1"), { target: { value: "https://fast.test/v1" } });
   fireEvent.change(screen.getByPlaceholderText("输入 API Key"), { target: { value: "draft-secret" } });
+  fireEvent.click(screen.getByRole("switch", { name: "fast 使用代理池" }));
   fireEvent.click(screen.getByRole("button", { name: /保存 1 项/ }));
   expect(await screen.findByText("保存 1 项修改")).toBeInTheDocument();
   expect(screen.queryByText("draft-secret")).not.toBeInTheDocument();
@@ -303,8 +305,8 @@ it("新增命名提供商时统一保存脱敏密钥配置", async () => {
       version: "a".repeat(64),
       changes: [],
       providers: [
-        { id: "default", baseUrl: "https://example.test/v1" },
-        { id: "fast", baseUrl: "https://fast.test/v1", apiKey: "draft-secret" },
+        { id: "default", baseUrl: "https://example.test/v1", proxyPool: false },
+        { id: "fast", baseUrl: "https://fast.test/v1", apiKey: "draft-secret", proxyPool: true },
       ],
     });
   });
@@ -324,6 +326,7 @@ it("模型档位连接测试使用当前草稿路由且不回填已有密钥", a
     const testCall = fetchMock.mock.calls.find((call) => String(call[0]).endsWith("/llm/test"));
     expect(JSON.parse(String(testCall?.[1]?.body))).toEqual({
       providerId: "default",
+      proxyPool: false,
       baseUrl: "https://example.test/v1",
       model: "default-model",
       api: "chat",

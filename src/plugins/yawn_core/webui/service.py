@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import loaded_sub_plugin
 from ..data_models.agent_audit import AgentAudit
-from ..data_models.agent_memory import AgentMemory, AgentRelation
+from ..data_models.agent_memory import AgentMemory
 from ..data_models.bot_group import BotGroup
 from ..data_models.bot_user import BotUser
 from ..data_models.global_user_feature import GlobalUserFeature
@@ -38,29 +38,17 @@ from ..permission import managed_features
 from ..platform.identity import Platform
 from ..platform.qq_bots import get_qq_bots as get_bots
 from ..platform.runtime import active_platforms, platform_rows
-from ..yawn_agent import conversation as _conversation_runtime
-from ..yawn_agent import idle_warmup as _idle_warmup
-from ..yawn_agent import turn_intake as _turn_intake
-from ..yawn_agent.activity import warmup_state as _warmup_state
-from ..yawn_agent.audit_outcome import classify_audit_result
-from ..yawn_agent.bot_bond import bond_summary, prefetch_bonds
-from ..yawn_agent.config_store import (
-    agent_runtime_enabled,
-    agent_switches_clause,
-    agent_switches_on,
-    get_or_create_config,
-    set_agent_runtime_enabled,
-)
-from ..yawn_agent.conversation import current_conversation
-from ..yawn_agent.emotion import emotion_public_state
-from ..yawn_agent.group_memory_scope import summary_visible_to_group
-from ..yawn_agent.memory import compacting_group_count, is_memory_compacting
-from ..yawn_agent.memory_access import pending_access_count
-from ..yawn_agent.memory_hygiene import reject_reason
-from ..yawn_agent.persona import (
+from ..yawn_agent.adapters.telegram.group.capabilities import telegram_group_status
+from ..yawn_agent.group import conversation as _conversation_runtime
+from ..yawn_agent.group import idle_warmup as _idle_warmup
+from ..yawn_agent.group import turn_intake as _turn_intake
+from ..yawn_agent.group.activity import warmup_state as _warmup_state
+from ..yawn_agent.group.conversation import current_conversation
+from ..yawn_agent.memory.access import pending_access_count
+from ..yawn_agent.memory.compaction import compacting_group_count, is_memory_compacting
+from ..yawn_agent.prompts.persona import (
     PERSONA_PROMPT_TOKEN_LIMIT,
     PERSONA_SCHEMA_VERSION,
-    effective_persona_card,
     global_persona,
     group_persona_card,
     persona_behavior,
@@ -73,10 +61,16 @@ from ..yawn_agent.persona import (
     resolve_persona,
     resolve_persona_source,
 )
-from ..yawn_agent.social_memory import group_positions
-from ..yawn_agent.telegram_group_capabilities import telegram_group_status
+from ..yawn_agent.runtime.audit_outcome import classify_audit_result
+from ..yawn_agent.runtime.config_store import (
+    agent_runtime_enabled,
+    agent_switches_clause,
+    agent_switches_on,
+    get_or_create_config,
+    set_agent_runtime_enabled,
+)
+from ..yawn_agent.speech.emotion import emotion_public_state
 from .agent_route_helpers import (
-    GroupVisibility,
     group_visibility,
     visible_message_clauses,
 )
@@ -995,225 +989,6 @@ def serialize_guest_memory(row: AgentMemory) -> dict[str, Any]:
     }
 
 
-def serialize_relation(row: AgentRelation) -> dict[str, Any]:
-    """Administrator projection with relation evidence/source metadata."""
-
-    return {
-        "id": str(row.id),
-        "groupId": str(row.group_id),
-        "subjectUserId": str(row.subject_user_id),
-        "objectUserId": str(row.object_user_id),
-        "type": row.relation_type,
-        "sourceKind": row.source_kind,
-        "note": row.note,
-        "confidence": row.confidence,
-        "evidenceCount": row.evidence_count,
-        "lastSeenAt": iso(row.last_seen_at),
-    }
-
-
-def serialize_guest_relation(row: AgentRelation) -> dict[str, Any]:
-    """Minimal relation projection for guest viewers."""
-
-    return {
-        "id": str(row.id),
-        "subjectUserId": str(row.subject_user_id),
-        "objectUserId": str(row.object_user_id),
-        "type": row.relation_type,
-        "note": row.note,
-        "confidence": row.confidence,
-        "lastSeenAt": iso(row.last_seen_at),
-    }
-
-
-# 图谱端点与导出端点同口径：全量边上限 5000，超出时以 meta.truncated 告知前端。
-RELATION_GRAPH_LIMIT = 5000
-
-
-async def _group_story(
-    session: AsyncSession,
-    scope: GroupVisibility,
-    *,
-    active: dict[int, str],
-) -> dict[str, Any]:
-    """仅投影真实的 Bot 来往，访客永远不加载摘要、个人资料和经历原文。"""
-    now = datetime.now(BEIJING_TZ).replace(tzinfo=None)
-    group_id, guest, receiver = scope.group_id, scope.guest, scope.receiver
-    users = set(active) - scope.opted_out
-    if group_id < 0:
-        if receiver is None:
-            return {}
-        users &= scope.members
-    bonds = await prefetch_bonds(
-        session, group_id, user_ids=users, bot_id=receiver.bot_id if receiver else None
-    )
-    story: dict[str, Any] = {}
-    if bonds:
-        config = await session.get(GroupAgentConfig, group_id)
-        persona = effective_persona_card(config).name or "Bot"
-        positions = await group_positions(
-            session, {group_id}, now=now, allowed_members=users
-        )
-        bots: dict[int, dict[str, Any]] = {}
-        for (bot, user), row in sorted(bonds.items()):
-            if bot == user or bot in scope.opted_out:
-                continue
-            data = bond_summary(row, now)
-            if bot not in bots:
-                bots[bot] = {
-                    "name": persona,
-                    "place": positions.get((group_id, bot), ""),
-                    "contacts": [],
-                    **({} if guest else {"botId": str(bot)}),
-                }
-            bots[bot]["contacts"].append(
-                {
-                    "userId": str(user),
-                    "name": active[user],
-                    "stage": data["stage"],
-                    "stageLabel": data["stage_label"],
-                    "label": data["label"],
-                    "lastInteractionAt": iso(row.last_interaction_at),
-                }
-            )
-        story["agents"] = list(bots.values())
-    if not guest and (background := await _group_background(session, scope, now)):
-        story["background"] = background
-    return story
-
-
-async def _group_background(
-    session: AsyncSession, scope: GroupVisibility, now: datetime
-) -> dict[str, Any] | None:
-    receiver = scope.receiver
-    if receiver:
-        summaries = [
-            *receiver.summary_clauses,
-            AgentMemory.memory_key.startswith("tg_daily:", autoescape=True),
-            AgentMemory.expires_at >= now,
-        ]
-    else:
-        summaries = [
-            *scope.memories(),
-            AgentMemory.memory_type == "summary",
-            AgentMemory.visibility == "group",
-            AgentMemory.subject_user_id == 0,
-            ~AgentMemory.memory_key.startswith("public_daily:"),
-        ]
-    rows = await session.scalars(
-        select(AgentMemory)
-        .where(*summaries)
-        .order_by(AgentMemory.updated_at.desc(), AgentMemory.id.desc())
-        .limit(6)
-    )
-    for summary in rows:
-        if receiver and not summary_visible_to_group(summary, scope.members):
-            continue
-        if not reject_reason(summary.content):
-            return {
-                "text": summary.content[:360],
-                "updatedAt": iso(summary.updated_at),
-            }
-    return None
-
-
-async def load_relation_graph(
-    session: AsyncSession, group_id: int, *, guest: bool = False
-) -> dict[str, Any]:
-    """关系图谱数据。
-
-    管理员保留全群成员节点以支持治理视图；访客仅返回实际出现在可展示
-    关系边中的节点，避免通过孤立节点泄露 opted-out 或无关群成员。
-    """
-
-    scope = await group_visibility(session, group_id, guest=guest)
-    opted_out = scope.opted_out
-    relation_rows = list(
-        (
-            await session.execute(
-                select(AgentRelation)
-                .where(*scope.relations())
-                .order_by(AgentRelation.id)
-                .limit(RELATION_GRAPH_LIMIT + 1)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    relation_truncated = len(relation_rows) > RELATION_GRAPH_LIMIT
-    if relation_truncated:
-        relation_rows = relation_rows[:RELATION_GRAPH_LIMIT]
-
-    degrees: dict[int, int] = {}
-    for row in relation_rows:
-        degrees[int(row.subject_user_id)] = (
-            degrees.get(int(row.subject_user_id), 0) + 1
-        )
-        degrees[int(row.object_user_id)] = degrees.get(int(row.object_user_id), 0) + 1
-
-    member_rows = list(
-        (
-            await session.execute(
-                select(UserGroup, BotUser)
-                .join(BotUser, BotUser.user_id == UserGroup.user_id)
-                .where(UserGroup.group_id == group_id)
-                .order_by(UserGroup.user_id)
-                .limit(RELATION_GRAPH_LIMIT + 1)
-            )
-        )
-        .all()
-    )
-    member_truncated = len(member_rows) > RELATION_GRAPH_LIMIT
-    if member_truncated:
-        member_rows = member_rows[:RELATION_GRAPH_LIMIT]
-
-    nodes: dict[int, dict[str, Any]] = {}
-    active = {
-        int(user.user_id): (
-            membership.group_nickname or user.nickname or str(user.user_id)
-        )
-        for membership, user in member_rows
-        if membership.is_active
-    }
-    for membership, user in member_rows:
-        user_id = int(user.user_id)
-        if user_id in opted_out:
-            continue
-        if guest and user_id not in degrees:
-            continue
-        nodes[user_id] = {
-            "userId": str(user.user_id),
-            "nickname": user.nickname,
-            "groupNickname": membership.group_nickname,
-            "role": membership.role,
-            "linked": user_id in degrees,
-            "degree": degrees.get(user_id, 0),
-        }
-    # 关系端点可能已不在成员表（退群残留），补齐为昵称回退节点，避免边悬空。
-    for user_id, degree in degrees.items():
-        if user_id not in nodes:
-            nodes[user_id] = {
-                "userId": str(user_id),
-                "nickname": "",
-                "groupNickname": None,
-                "role": "member",
-                "linked": True,
-                "degree": degree,
-            }
-
-    relation_serializer = serialize_guest_relation if guest else serialize_relation
-    meta = {"relationTruncated": relation_truncated}
-    if not guest:
-        # 这是管理员治理视图的成员表截断信息；访客没有必要知道群成员表规模。
-        meta["memberTruncated"] = member_truncated
-    return {
-        **await _group_story(session, scope, active=active),
-        "nodes": [nodes[key] for key in sorted(nodes)],
-        "edges": [relation_serializer(row) for row in relation_rows],
-        "meta": meta,
-    }
-
-
 def serialize_agent_message(row: GroupAgentMessage) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -1257,7 +1032,7 @@ async def agent_memory_status(
         last_compacted_at = await session.scalar(
             select(GroupAgentMessage.received_at).where(GroupAgentMessage.id == cursor)
         )
-    scope = await group_visibility(session, group_id)
+    scope = await group_visibility(session, group_id, platform=platform)
     memory_clauses = scope.memories()
     type_rows = (
         await session.execute(
@@ -1322,8 +1097,8 @@ TELEGRAM_MEMORY_GRANTS = (
 
 
 def telegram_agent_limits() -> dict[str, Any]:
-    from ..yawn_agent.telegram_group_manage import MODEL_COMMANDS
-    from ..yawn_agent.telegram_group_proactive import DAILY_CAP, MIN_GAP
+    from ..yawn_agent.adapters.telegram.group.manage import MODEL_COMMANDS
+    from ..yawn_agent.adapters.telegram.group.proactive import DAILY_CAP, MIN_GAP
 
     return {
         "maxDaily": DAILY_CAP,
@@ -1367,7 +1142,7 @@ async def agent_diagnostics(  # noqa: C901,PLR0912,PLR0915
     pipeline = agent_pipeline_constants()
     limits = telegram_agent_limits() if native is not None else None
     if native is not None and limits is not None:
-        from ..yawn_agent.telegram_group_proactive import followup_limit
+        from ..yawn_agent.adapters.telegram.group.proactive import followup_limit
 
         daily_limit = min(daily_limit, limits["maxDaily"])
         cooldown_minutes = max(cooldown_minutes, limits["minCooldown"])

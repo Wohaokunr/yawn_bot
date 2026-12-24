@@ -70,6 +70,6 @@ async def record_telegram_private_block(
     updated = result.first()
     await db.commit()
     if updated is not None and (updated.started_at is None or updated.started_at <= at):
-        from .yawn_agent.telegram_web_login import logins
+        from .yawn_agent.adapters.telegram.web_login import logins
 
         logins.revoke_private_access(bot_id, user_id)

@@ -27,9 +27,9 @@ if nonebot.get_plugin("yawn_core") is None:
 routes = importlib.import_module("src.plugins.yawn_core.webui.sandbox")
 deps = importlib.import_module("src.plugins.yawn_core.webui.deps")
 config = importlib.import_module("src.plugins.yawn_core.webui.config")
-policy = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox_policy")
-client_mod = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox_client")
-inbox_store = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox_inbox_store")
+policy = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox.policy")
+client_mod = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox.client")
+inbox_store = importlib.import_module("src.plugins.yawn_core.yawn_agent.sandbox.inbox_store")
 
 BASE = f"{config.API_PATH}/sandbox"
 

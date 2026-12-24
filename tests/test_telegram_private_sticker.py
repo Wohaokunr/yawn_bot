@@ -37,7 +37,7 @@ def _event(*, group: bool = False, animated: bool = False, size: int = 36) -> An
 
 @pytest.mark.asyncio
 async def test_supported_static_sticker_is_prepared_as_webp(wire: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -63,7 +63,7 @@ async def test_supported_static_sticker_is_prepared_as_webp(wire: Any) -> None:
     ],
 )
 async def test_unknown_static_sticker_bytes_use_emoji(wire: Any, body: bytes) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 
@@ -75,7 +75,7 @@ async def test_unknown_static_sticker_bytes_use_emoji(wire: Any, body: bytes) ->
 
 @pytest.mark.asyncio
 async def test_oversize_group_and_animated_skip_download(wire: Any) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_media import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.media import (
         prepare_telegram_private_media,
     )
 

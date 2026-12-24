@@ -22,11 +22,11 @@ __all__ = ["clock", "platform", "wire"]
 @pytest.fixture
 def ports(platform: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     from src.plugins.yawn_core.platform.message import IncomingMessage
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
     )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_stickers as media_stickers,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        stickers as media_stickers,
     )
 
     monkeypatch.delenv(media.STICKERS, raising=False)
@@ -78,7 +78,7 @@ def ports(platform: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any
 async def test_default_off_and_untrusted_room_never_touch_storage(
     ports: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import sticker_library
+    from src.plugins.yawn_core.yawn_agent.stickers import library as sticker_library
 
     media, args, _, _ = ports
     never = Mock(side_effect=AssertionError("do not open a runner or catalog"))
@@ -107,7 +107,7 @@ async def test_default_off_and_untrusted_room_never_touch_storage(
 async def test_stickers_only_search_approved_labels_in_provisioned_room(
     ports: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import reactions
+    from src.plugins.yawn_core.yawn_agent.stickers import reactions
 
     media, args, context, _ = ports
     monkeypatch.setenv(media.STICKERS, "1")
@@ -278,7 +278,7 @@ async def test_exact_requested_sticker_uses_paced_group_receipt(  # noqa: PLR091
 ) -> None:
     from nonebot.drivers import Response
 
-    from src.plugins.yawn_core.yawn_agent import telegram_group_stickers as stickers
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import stickers
 
     media, args, context, _ = ports
     outbound, calls, replies = wire
@@ -431,7 +431,7 @@ async def test_group_inbox_native_document_and_shared_upload(  # noqa: C901, PLR
     ports: Any, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     from src.plugins.yawn_core.platform.message import Attachment, AttachmentKind
-    from src.plugins.yawn_core.yawn_agent import telegram_group_inbox as inbox
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import inbox
 
     media, args, context, settings = ports
     monkeypatch.setenv(media.SANDBOX, "1")
@@ -693,7 +693,7 @@ async def test_admin_only_sandbox_never_checks_unattributed_requests(
 async def test_group_python_shares_qq_run_but_not_its_workspace_or_network(  # noqa: C901, PLR0915
     ports: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import sandbox
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import sandbox
 
     media, args, context, settings = ports
     monkeypatch.setenv(media.SANDBOX, "1")
@@ -863,11 +863,11 @@ async def test_group_sandbox_returns_only_current_run_named_output(
 async def test_group_scheduled_kit_uses_qq_runner_and_the_same_workspace(  # noqa: PLR0915
     ports: Any, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.computer_kits import MARK
-    from src.plugins.yawn_core.yawn_agent.telegram_group_schedule_wake import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.schedule_wake import (
         TELEGRAM_GROUP_SCHEDULE_FILES,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_handlers import sandbox
+    from src.plugins.yawn_core.yawn_agent.sandbox.computer_kits import MARK
+    from src.plugins.yawn_core.yawn_agent.tools.handlers import sandbox
 
     media, args, context, settings = ports
     bot = args["bot"]
@@ -966,7 +966,9 @@ async def test_group_collection_reuses_intake_for_explicit_own_photo(  # noqa: P
     from test_telegram_group_transport import _group_update
 
     from src.plugins.yawn_core.platform.telegram import incoming_from_telegram
-    from src.plugins.yawn_core.yawn_agent import telegram_group_sticker_intake as intake
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        sticker_intake as intake,
+    )
     from src.yawn_telegram_media_update import has_native_media, parse_media_update
 
     media, args, _, _ = ports
@@ -1021,12 +1023,12 @@ async def test_group_collection_reuses_intake_for_explicit_own_photo(  # noqa: P
         download.assert_not_awaited()
         return
     assert "save_sticker" in bindings
-    from src.plugins.yawn_core.yawn_agent.capabilities import BotGroupCapabilities
-    from src.plugins.yawn_core.yawn_agent.telegram_group_reader import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.reader import (
         telegram_group_reader,
     )
-    from src.plugins.yawn_core.yawn_agent.tool_execution import ToolExecutionContext
-    from src.plugins.yawn_core.yawn_agent.tools import execute_tool_with_meta
+    from src.plugins.yawn_core.yawn_agent.group.capabilities import BotGroupCapabilities
+    from src.plugins.yawn_core.yawn_agent.tools.execution import ToolExecutionContext
+    from src.plugins.yawn_core.yawn_agent.tools.executor import execute_tool_with_meta
 
     reader = telegram_group_reader(
         args["bot"],

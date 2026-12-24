@@ -19,7 +19,8 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from ..data_models.agent_bot_bond import AgentBotBond
 from ..data_models.agent_memory import AgentMemory
 from ..data_models.group_agent_message import GroupAgentMessage
-from ..yawn_agent.bot_bond import (
+from ..yawn_agent.context.models import now_beijing
+from ..yawn_agent.memory.bot_bond import (
     BOND_LIST_FIELDS,
     BOND_LOCKABLE_FIELDS,
     BOND_MEMORY_TYPE,
@@ -34,8 +35,7 @@ from ..yawn_agent.bot_bond import (
     recompute,
     store_moment,
 )
-from ..yawn_agent.context import now_beijing
-from ..yawn_agent.group_memory_scope import (
+from ..yawn_agent.memory.scope import (
     SCOPED_GROUP_VISIBILITY,
     TelegramMemoryReceiver,
 )
@@ -48,7 +48,7 @@ from .agent_route_helpers import (
 from .config import API_PATH
 from .deps import AdminWriteSession, RelationViewSession, ok, page_params
 from .hub import hub
-from .route_helpers import require_group
+from .route_helpers import parse_entity_id
 from .route_models import BondMomentBody, BondPatchBody
 from .service import iso, page_meta
 
@@ -70,19 +70,25 @@ _TABLE_MISSING_HINT = "Bot 关系表尚未迁移，请先执行 nb orm upgrade"
 
 
 async def _bond_clauses(
-    db: Any, group_id: int
+    db: Any, group_id: int, *, guest: bool = False
 ) -> tuple[list[Any], TelegramMemoryReceiver | None]:
-    scope = await group_visibility(db, group_id)
-    clauses: list[Any] = [AgentBotBond.group_id == group_id]
-    if group_id < 0:
-        if scope.receiver is None:
+    scope = await group_visibility(db, group_id, guest=guest)
+    clauses: list[Any] = [
+        AgentBotBond.group_id == group_id,
+        AgentBotBond.bot_id != AgentBotBond.user_id,
+    ]
+    if scope.telegram:
+        if scope.receiver is None or guest:
             return [False], None
         clauses.extend((
             AgentBotBond.bot_id == scope.receiver.bot_id,
             AgentBotBond.user_id.in_(scope.members),
         ))
     elif scope.opted_out:
-        clauses.append(AgentBotBond.user_id.not_in(scope.opted_out))
+        clauses.extend((
+            AgentBotBond.user_id.not_in(scope.opted_out),
+            AgentBotBond.bot_id.not_in(scope.opted_out),
+        ))
     return clauses, scope.receiver
 
 
@@ -199,22 +205,20 @@ async def list_bonds(
     page, page_size = page_params(page, page_size)
     guest = is_guest_view(_session)
     async with get_session() as db:
-        await require_group(db, group_id)
-        clauses, receiver = await _bond_clauses(db, group_id)
+        clauses, receiver = await _bond_clauses(db, group_id, guest=guest)
         if stage in BOND_STAGES:
             clauses.append(_stage_clause(stage))
         if source and not guest:
             clauses.append(AgentBotBond.source_kind == source)
         keyword = search.strip()
-        if keyword.isdigit():
-            clauses.append(AgentBotBond.user_id == int(keyword))
+        if (target := parse_entity_id(keyword)) is not None:
+            clauses.append(AgentBotBond.user_id == target)
         elif keyword:
-            matched = await matching_member_ids(db, group_id, keyword)
-            label_hit = AgentBotBond.label.ilike(f"%{keyword}%")
             clauses.append(
-                or_(AgentBotBond.user_id.in_(matched), label_hit)
-                if matched
-                else label_hit
+                or_(
+                    AgentBotBond.user_id.in_(matching_member_ids(group_id, keyword)),
+                    AgentBotBond.label.icontains(keyword, autoescape=True),
+                )
             )
         column = _BOND_SORTS.get(sort, AgentBotBond.familiarity)
         ordering = (
@@ -270,8 +274,7 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
 
     now = now_beijing()
     async with get_session() as db:
-        await require_group(db, group_id)
-        clauses, _ = await _bond_clauses(db, group_id)
+        clauses, _ = await _bond_clauses(db, group_id, guest=is_guest_view(_session))
         try:
             rows = list(
                 (await db.execute(select(AgentBotBond).where(*clauses))).scalars().all()
@@ -346,9 +349,9 @@ async def bond_overview(group_id: int, _session: RelationViewSession) -> dict[st
 
 
 async def _load_bond(
-    db: Any, group_id: int, user_id: int, bot_id: int | None
+    db: Any, group_id: int, user_id: int, bot_id: int | None, *, guest: bool = False
 ) -> tuple[AgentBotBond, TelegramMemoryReceiver | None]:
-    clauses, receiver = await _bond_clauses(db, group_id)
+    clauses, receiver = await _bond_clauses(db, group_id, guest=guest)
     statement = select(AgentBotBond).where(*clauses, AgentBotBond.user_id == user_id)
     if bot_id is not None:
         statement = statement.where(AgentBotBond.bot_id == bot_id)
@@ -375,8 +378,7 @@ async def get_bond(
 ) -> dict[str, Any]:
     guest = is_guest_view(_session)
     async with get_session() as db:
-        await require_group(db, group_id)
-        row, receiver = await _load_bond(db, group_id, user_id, bot_id)
+        row, receiver = await _load_bond(db, group_id, user_id, bot_id, guest=guest)
         names = await member_names(db, group_id, {user_id})
         name = names.get(user_id, str(user_id))
         if guest:
@@ -450,7 +452,6 @@ async def patch_bond(
             status.HTTP_422_UNPROCESSABLE_ENTITY, f"不能解锁的字段：{sorted(unknown)}"
         )
     async with get_session() as db:
-        await require_group(db, group_id)
         row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         locked = [str(item) for item in row.locked_fields or [] if item not in unlock]
         for name in BOND_TEXT_FIELDS:
@@ -517,7 +518,6 @@ async def reset_bond(
     """只重置选中的 Bot 和该成员的关系，保留手工经历。"""
 
     async with get_session() as db:
-        await require_group(db, group_id)
         row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         row.source_kind = "auto"
         await db.flush()
@@ -538,7 +538,6 @@ async def add_bond_moment(
     bot_id: Annotated[int | None, Query(alias="botId")] = None,
 ) -> dict[str, Any]:
     async with get_session() as db:
-        await require_group(db, group_id)
         row, receiver = await _load_bond(db, group_id, user_id, bot_id)
         moment = await store_moment(
             db,

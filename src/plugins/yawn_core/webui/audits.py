@@ -13,7 +13,7 @@ from ..data_models.agent_audit import AgentAudit
 from ..data_models.bot_group import BotGroup
 from ..data_models.web_admin_audit import WebAdminAudit
 from ..platform.identity import Platform
-from ..yawn_agent.audit_outcome import audit_results_for
+from ..yawn_agent.runtime.audit_outcome import audit_results_for
 from .config import API_PATH
 from .deps import AdminReadSession, ok, page_params
 from .service import page_meta, serialize_agent_audit, serialize_web_audit

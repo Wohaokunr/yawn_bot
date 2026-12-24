@@ -37,17 +37,17 @@ async def catalog(  # noqa: C901, PLR0915 - actual scoped receiver, database and
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
     from src.plugins.yawn_core.llm import LLMToolCompletionResult
-    from src.plugins.yawn_core.yawn_agent import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as entry,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        file_proposals as proposals,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
+    )
+    from src.plugins.yawn_core.yawn_agent.group import (
         dialogue,
-    )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_dialogue as entry,
-    )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_file_proposals as proposals,
-    )
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
     )
 
     _, db, models, _ = capture_db
@@ -257,7 +257,9 @@ async def test_registered_discovery_directory_selection_and_confirmed_original(
     catalog: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_group_dialogue as entry
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as entry,
+    )
 
     h = catalog
     # Even a Bot with history enabled must not read history for a catalog turn.
@@ -385,9 +387,11 @@ async def test_admin_only_revocation_and_invalid_folder_never_look_into_history(
     catalog: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import telegram_group_dialogue as entry
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_group_media_computer_ports as media,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        dialogue as entry,
+    )
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group import (
+        media_computer_ports as media,
     )
 
     h = catalog
@@ -491,10 +495,10 @@ async def test_own_nested_file_transfer_requires_live_admin_and_preview(
     service: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent import sandbox_policy
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_file_organizer as organizer,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        file_organizer as organizer,
     )
+    from src.plugins.yawn_core.yawn_agent.sandbox import policy as sandbox_policy
 
     h = catalog
     monkeypatch.setattr(organizer, "load_settings", sandbox_policy.load_settings)

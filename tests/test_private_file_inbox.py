@@ -23,11 +23,11 @@ from test_private_agent import (  # noqa: F401  (fixture)
 )
 
 _PKG = "src.plugins.yawn_core.yawn_agent"
-inbox = importlib.import_module(f"{_PKG}.sandbox_inbox")
-policy = importlib.import_module(f"{_PKG}.sandbox_policy")
-pcomputer = importlib.import_module(f"{_PKG}.private_computer")
-pagent = importlib.import_module(f"{_PKG}.private_agent")
-ftext = importlib.import_module(f"{_PKG}.private_file_text")
+inbox = importlib.import_module(f"{_PKG}.sandbox.inbox")
+policy = importlib.import_module(f"{_PKG}.sandbox.policy")
+pcomputer = importlib.import_module(f"{_PKG}.private.computer")
+pagent = importlib.import_module(f"{_PKG}.private.agent")
+ftext = importlib.import_module(f"{_PKG}.private.file_text")
 
 
 def _docx(*paragraphs: str) -> bytes:

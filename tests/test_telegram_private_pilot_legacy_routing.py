@@ -18,10 +18,10 @@ _NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
 async def test_active_legacy_route_owns_turns_until_exit_or_pilot_is_explicit(
     chat: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         build_telegram_private_text_pilot,
     )
     from src.plugins.yawn_telegram_ai_chat import try_private_text_pilot
@@ -61,10 +61,10 @@ async def test_active_legacy_route_owns_turns_until_exit_or_pilot_is_explicit(
 async def test_entering_legacy_dialogue_during_generation_discards_pilot_reply(
     chat: Any,
 ) -> None:
-    from src.plugins.yawn_core.yawn_agent.telegram_private_pilot_gate import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.pilot_gate import (
         TelegramPrivatePilotSettings,
     )
-    from src.plugins.yawn_core.yawn_agent.telegram_private_text_pilot import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private.text_pilot import (
         build_telegram_private_text_pilot,
     )
     from src.plugins.yawn_telegram_ai_chat import try_private_text_pilot

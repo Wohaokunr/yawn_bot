@@ -28,24 +28,33 @@ if (
 ):
     nonebot.load_from_toml("pyproject.toml")
 
-from src.plugins.yawn_core.yawn_agent import (
-    outbound,
-    progress_notice,
-    speech,
-    speech_delivery,
-    speech_policy,
-    speech_quality,
-    speech_rhythm,
-)
-from src.plugins.yawn_core.yawn_agent.message_parser import (
+from src.plugins.yawn_core.yawn_agent.adapters.qq import delivery as qq_delivery
+from src.plugins.yawn_core.yawn_agent.adapters.qq import outbound
+from src.plugins.yawn_core.yawn_agent.group.messages import (
     NormalizedMessage,
     SegmentNode,
 )
+from src.plugins.yawn_core.yawn_agent.runtime import progress_notice
+from src.plugins.yawn_core.yawn_agent.speech import (
+    delivery as speech_delivery,
+)
+from src.plugins.yawn_core.yawn_agent.speech import (
+    plan as speech,
+)
+from src.plugins.yawn_core.yawn_agent.speech import (
+    policy as speech_policy,
+)
+from src.plugins.yawn_core.yawn_agent.speech import (
+    quality as speech_quality,
+)
+from src.plugins.yawn_core.yawn_agent.speech import (
+    rhythm as speech_rhythm,
+)
 
-dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.dialogue")
-proactive = importlib.import_module("src.plugins.yawn_core.yawn_agent.proactive")
+dialogue = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.dialogue")
+proactive = importlib.import_module("src.plugins.yawn_core.yawn_agent.group.proactive")
 message_handler = importlib.import_module(
-    "src.plugins.yawn_core.yawn_agent.tool_handlers.message"
+    "src.plugins.yawn_core.yawn_agent.tools.handlers.message"
 )
 orm_base = importlib.import_module("nonebot_plugin_orm")
 config_models = importlib.import_module(
@@ -503,7 +512,7 @@ def test_speech_instruction_includes_rhythm_rule() -> None:
 
 
 def test_send_message_schema_has_rhythm() -> None:
-    from src.plugins.yawn_core.yawn_agent.tool_registry import TOOL_BY_NAME
+    from src.plugins.yawn_core.yawn_agent.tools.registry import TOOL_BY_NAME
 
     definition = TOOL_BY_NAME["send_message"]
     assert "rhythm" in definition.properties
@@ -685,7 +694,7 @@ async def test_deliver_sends_in_order_with_delays() -> None:
         sent.append(part.normalized_text)
         return _ok(part.normalized_text, 10 + index)
 
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二"), _prepared("三")],
         delays=(0.0, 1.0, 0.5),
         send_one=send_one,
@@ -717,7 +726,7 @@ async def test_deliver_flushes_rest_when_someone_is_waiting() -> None:
         sent.append(part.normalized_text)
         return _ok(part.normalized_text, 10 + index)
 
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二"), _prepared("三")],
         delays=(0.0, 1.0, 1.0),
         send_one=send_one,
@@ -740,7 +749,7 @@ async def test_deliver_flushes_when_spread_limit_reached() -> None:
         sent.append(part.normalized_text)
         return _ok(part.normalized_text, index)
 
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二"), _prepared("三")],
         delays=(0.0, 2.0, 2.0),
         send_one=send_one,
@@ -771,7 +780,7 @@ async def test_deliver_stops_after_failure_and_cleans_files(tmp_path: Path) -> N
         return _ok(part.normalized_text, index)
 
     clock = _Clock()
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二"), _prepared("三", (leftover,))],
         delays=(0.0, 0.1, 0.1),
         send_one=send_one,
@@ -798,7 +807,7 @@ async def test_deliver_stops_after_unknown_delivery() -> None:
         )
 
     clock = _Clock()
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二")],
         delays=(0.0, 0.1),
         send_one=send_one,
@@ -817,7 +826,7 @@ async def test_deliver_reraises_first_part_exception() -> None:
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
-        await speech_delivery.deliver_parts(
+        await qq_delivery.deliver_prepared(
             [_prepared("一"), _prepared("二")], send_one=send_one
         )
 
@@ -830,7 +839,7 @@ async def test_deliver_swallows_later_part_exception() -> None:
         return _ok(part.normalized_text, 1)
 
     clock = _Clock()
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二")],
         delays=(0.0, 0.0),
         send_one=send_one,
@@ -850,7 +859,7 @@ async def test_hurry_check_errors_are_ignored() -> None:
         return _ok(part.normalized_text, index)
 
     clock = _Clock()
-    outcome = await speech_delivery.deliver_parts(
+    outcome = await qq_delivery.deliver_prepared(
         [_prepared("一"), _prepared("二")],
         delays=(0.0, 0.2),
         send_one=send_one,
@@ -873,7 +882,7 @@ def test_merge_prepared_keeps_only_first_reply() -> None:
             {"type": "text", "data": {"text": "一"}, "text": "一", "children": [], "depth": 0},
         ),
     )
-    merged = speech_delivery.merge_prepared([first, _prepared("二")])
+    merged = qq_delivery.merge_prepared([first, _prepared("二")])
     assert [segment.type for segment in merged.message] == ["reply", "text", "text", "text"]
     assert merged.normalized_text == "一\n二"
 
@@ -1049,7 +1058,7 @@ async def test_send_message_tool_splits_on_markers(monkeypatch: pytest.MonkeyPat
             segment_types=("text",),
         )
 
-    from src.plugins.yawn_core.yawn_agent import capabilities
+    from src.plugins.yawn_core.yawn_agent.adapters.qq import capabilities
 
     monkeypatch.setattr(outbound, "send_prepared_outbound", fake_send)
     monkeypatch.setattr(

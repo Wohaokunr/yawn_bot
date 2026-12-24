@@ -3,13 +3,12 @@ import { PagedRows } from "../agent-workspace/PagedRows";
 import { AgentViews } from "../agent-workspace/AgentSheet";
 import { Empty, Input, Switch, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
-import { relationTypeColor } from "../relation-meta";
+import { relationTypeColor, relationTypeLabel } from "../relation-meta";
 import type { AgentRelationGraph } from "../types";
 import { roleTag } from "./MemberPicker";
-import {
-  betweenness, communityColor, detectCommunities, filterEdges, memberProfiles, relativeTime,
-  sortMemberProfiles, type MemberSort,
-} from "./relation-analysis";
+import { betweenness, communityColor, detectCommunities, memberNetwork } from "./analysis/network";
+import { memberProfiles, sortMemberProfiles, type MemberSort } from "./analysis/profiles";
+import { relativeTime } from "./analysis/records";
 import type { RelationsContext } from "./relations-context";
 
 const { Text } = Typography;
@@ -20,38 +19,28 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
   const [showIsolated, setShowIsolated] = useState(false);
   const filters = ctx.filters;
 
-  const filteredGraph = useMemo<AgentRelationGraph>(() => ({
-    ...graph,
-    edges: filterEdges(graph.edges, {
-      types: filters.type ? new Set([filters.type]) : undefined,
-      source: filters.source || undefined,
-      minConfidence: filters.minConfidence ?? undefined,
-      maxConfidence: filters.maxConfidence ?? undefined,
-    }),
-  }), [graph, filters.type, filters.source, filters.minConfidence, filters.maxConfidence]);
+  const { profiles, bridges } = useMemo(() => {
+    if (graph.meta.relationTruncated) return { profiles: memberProfiles(graph), bridges: null };
+    const network = memberNetwork(graph.edges);
+    const bridges = betweenness(network);
+    return { profiles: memberProfiles(graph, detectCommunities(network), bridges), bridges };
+  }, [graph]);
 
-  const profiles = useMemo(() => {
-    const ids = graph.nodes.map((node) => node.userId);
-    const communities = detectCommunities(ids, filteredGraph.edges);
-    const bridges = betweenness(ids, filteredGraph.edges);
-    return memberProfiles(filteredGraph, communities, bridges);
-  }, [graph.nodes, filteredGraph]);
   // 桥梁成员：介数排名前 10% 且大于 0。
   const bridgeThreshold = useMemo(() => {
-    const values = profiles.map((profile) => profile.bridge).filter((value) => value > 0).sort((a, b) => b - a);
+    const values = [...(bridges?.values() ?? [])].filter((value) => value > 0).sort((a, b) => b - a);
     return values[Math.max(0, Math.floor(values.length * 0.1) - 1)] ?? Infinity;
-  }, [profiles]);
+  }, [bridges]);
 
   const visible = useMemo(() => {
-    const term = (keyword || filters.search).trim().toLowerCase();
+    const term = keyword.trim().toLowerCase();
     const list = profiles.filter((profile) => {
       if (!showIsolated && profile.total === 0) return false;
-      if (filters.member && profile.userId !== filters.member) return false;
       if (term && !profile.name.toLowerCase().includes(term) && !profile.userId.includes(term)) return false;
       return true;
     });
-    return sortMemberProfiles(list, sort);
-  }, [profiles, keyword, filters.search, filters.member, showIsolated, sort]);
+    return sortMemberProfiles(list, !bridges && sort === "bridge" ? "degree" : sort);
+  }, [profiles, keyword, showIsolated, sort, bridges]);
   const maxTotal = Math.max(1, ...visible.map((profile) => profile.total));
 
   return (
@@ -63,15 +52,15 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
           className="rel-subbar-search"
           onChange={(event) => setKeyword(event.target.value)}
         />
-        <AgentViews label="成员排序" value={sort} onChange={(value) => setSort(value as MemberSort)}
-          views={[["degree", "关系最多"], ["incoming", "被提到最多"], ["bridge", "桥梁"], ["confidence", "最可信"], ["recent", "最近活跃"], ["name", "名字"]]} />
+        <AgentViews label="成员排序" value={!bridges && sort === "bridge" ? "degree" : sort} onChange={(value) => setSort(value as MemberSort)}
+          views={[["degree", "关联人数"], ["incoming", "提及者人数"], ...(bridges ? [["bridge", "介数"]] : []), ["confidence", "平均置信度"], ["recent", "最近记录"], ["name", "名字"]]} />
         {!ctx.readOnly && (
           <label className="rel-inline-switch">
             <Switch size="small" checked={showIsolated} onChange={setShowIsolated} />含无关系成员
           </label>
         )}
         <span className="rel-grow" />
-        <Text type="secondary" className="rel-small">{visible.length} 人</Text>
+        <Text type="secondary" className="rel-small">{visible.length} 人 · 提及按对方人数去重</Text>
       </div>
       {visible.length === 0 ? (
         <Empty description={keyword || filters.search ? "没有找到这位成员" : "暂无有关系记录的成员"} />
@@ -79,7 +68,7 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
         <PagedRows rows={visible} phoneSize={4} desktopSize={60} key={keyword + ":" + sort}>{(rows) => <div className="rel-member-grid">
           {rows.map((profile) => {
             const color = communityColor(profile.community);
-            const isBridge = profile.bridge >= bridgeThreshold && profile.bridge > 0;
+            const isBridge = profile.bridge !== null && profile.bridge >= bridgeThreshold;
             return (
               <button
                 key={profile.userId}
@@ -96,30 +85,30 @@ export function RelationMembersView({ ctx, graph }: { ctx: RelationsContext; gra
                     <span className="rel-mono rel-member-card-id">{profile.userId}</span>
                   </div>
                   {roleTag(profile.role)}
-                  {isBridge && <Tooltip title="连接多个小圈子的关键成员（介数中心性靠前）"><span className="rel-badge-bridge">桥梁</span></Tooltip>}
+                  {isBridge && <Tooltip title="在当前成员关系中介数较高"><span className="rel-badge-bridge">介数较高</span></Tooltip>}
                 </div>
                 <div className="rel-member-card-bar" aria-hidden="true">
                   <span style={{ width: `${(profile.total / maxTotal) * 100}%` }} />
                 </div>
                 <div className="rel-member-card-stats">
-                  <span><strong>{profile.total}</strong> 关系</span>
-                  <span><strong>{profile.outgoing}</strong> 主动</span>
-                  <span><strong>{profile.incoming}</strong> 被动</span>
-                  <span><strong>{profile.mutual}</strong> 互相</span>
+                  <span><strong>{profile.neighbors}</strong> 关联</span>
+                  <span><strong>{profile.outgoing}</strong> 提及</span>
+                  <span><strong>{profile.incoming}</strong> 被提及</span>
+                  <span><strong>{profile.mutual}</strong> 双向提及</span>
                 </div>
                 {profile.types.length > 0 && (
                   <div className="rel-member-card-types">
                     {profile.types.slice(0, 4).map((item) => (
                       <span key={item.type} className="rel-type-chip" style={{ "--rel-type-color": relationTypeColor(item.type) } as React.CSSProperties}>
-                        {item.type} {item.count}
+                        {relationTypeLabel(item.type)} {item.count}
                       </span>
                     ))}
                     {profile.types.length > 4 && <span className="rel-type-chip is-more">+{profile.types.length - 4}</span>}
                   </div>
                 )}
                 <div className="rel-member-card-foot">
-                  {profile.strongest
-                    ? <span className="rel-ellipsis">最铁：{ctx.nameOf(profile.strongest.otherId)} · {Math.round(profile.strongest.edge.confidence * 100)}%</span>
+                  {profile.highestConfidence
+                    ? <span className="rel-ellipsis">最高置信记录 · {ctx.nameOf(profile.highestConfidence.otherId)} · {Math.round(profile.highestConfidence.edge.confidence * 100)}%</span>
                     : <span className="rel-ellipsis">还没有关系记录</span>}
                   <span className="rel-member-card-time">{relativeTime(profile.lastSeenAt)}</span>
                 </div>

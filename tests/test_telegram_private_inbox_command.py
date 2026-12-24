@@ -43,8 +43,8 @@ async def test_registered_inbox_checks_opt_in_and_owner(  # noqa: PLR0915
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.plugins.yawn_core.private_chat_bridge import private_agent_config
-    from src.plugins.yawn_core.yawn_agent import (
-        telegram_private_pilot_bootstrap as boot,
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.private import (
+        pilot_bootstrap as boot,
     )
     from src.plugins.yawn_telegram_ai_chat import register_private_text_pilot
 

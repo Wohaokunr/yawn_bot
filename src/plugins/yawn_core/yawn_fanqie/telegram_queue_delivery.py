@@ -94,7 +94,7 @@ async def telegram_queue_room(
     *, bot: Bot | None = None,
 ) -> int | None:
     """Resolve the original opted-in room, and recheck live membership."""
-    from src.plugins.yawn_core.yawn_agent.telegram_group_member import (
+    from src.plugins.yawn_core.yawn_agent.adapters.telegram.group.member import (
         current_group_member,
     )
 
