@@ -8,6 +8,7 @@ external-controller: 127.0.0.1:9090
 proxy-providers:
   nodes:
     type: http
+    proxy: DIRECT
     url: "REPLACE_SUBSCRIPTION"
     path: ./nodes.yaml
     interval: 21600
